@@ -1,7 +1,6 @@
 import DuckDB
 import Foundation
 
-// MARK: - Errors and progress
 
 enum ImportFailure: Error, Equatable, LocalizedError, Sendable {
     case cancelled
@@ -85,7 +84,6 @@ struct ImportCommand: Equatable, Sendable {
     }
 }
 
-// MARK: - Repository and Python runner resolution
 
 enum RepoRootResolver {
     static func isRepository(_ url: URL, fileManager: FileManager = .default) -> Bool {
@@ -124,8 +122,6 @@ enum RepoRootResolver {
         return result
     }
 
-    /// Resolves the am-stats repository root from `AM_STATS_ROOT`, then by
-    /// walking up from the current directory, then from the executable/bundle.
     static func resolve(
         environment: [String: String] = ProcessInfo.processInfo.environment,
         cwd: URL = URL(fileURLWithPath: FileManager.default.currentDirectoryPath),
@@ -225,7 +221,6 @@ enum PythonRunnerResolver {
     }
 }
 
-// MARK: - Export inspection and snapshot validation
 
 enum ExportFolderInspector {
     static let playActivityCSVName = "Apple Music Play Activity.csv"
@@ -242,9 +237,6 @@ enum ExportFolderInspector {
         "Apple Music - Favorites.csv"
     ]
 
-    /// Structured, metadata-only inspection of an extracted export folder or a
-    /// `.zip` export archive. Only file names are inspected; no listening data
-    /// is read or extracted by the app.
     static func inspect(_ url: URL, fileManager: FileManager = .default) -> ExportFolderInspection {
         var isDirectory: ObjCBool = false
         guard fileManager.fileExists(atPath: url.path, isDirectory: &isDirectory) else {
@@ -346,7 +338,6 @@ enum ExportFolderInspector {
     }
 }
 
-// MARK: - Process execution
 
 protocol ImportProcessRunning: AnyObject, Sendable {
     var isCancelled: Bool { get }
@@ -792,7 +783,6 @@ private enum StagedDatabaseValidator {
     }
 }
 
-// MARK: - ImportService
 
 struct ImportService: Sendable {
     let repoRoot: URL
@@ -1139,7 +1129,6 @@ struct ImportService: Sendable {
     }
 }
 
-// MARK: - Snapshot path preparation (CLI and headless modes)
 
 enum SnapshotPreparer {
     static func resolveInputPath(_ raw: String, repoRoot: URL?, cwd: URL) -> URL {
@@ -1188,8 +1177,6 @@ enum SnapshotPreparer {
         return repoRoot.appendingPathComponent("analysis/local").standardizedFileURL
     }
 
-    /// Resolves the dashboard snapshot for CLI/headless use, running the import
-    /// pipeline when appropriate. An explicit input requires a matching source.
     static func resolveSnapshotPath(
         options: LaunchOptions,
         environment: [String: String] = ProcessInfo.processInfo.environment,

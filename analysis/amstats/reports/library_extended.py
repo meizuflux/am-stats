@@ -114,7 +114,6 @@ def _build_play_activity_engagement(
     *,
     precomputed: Mapping[str, Any] | None = None,
 ) -> tuple[dict[str, Any], Counter[str]]:
-    """Cross-check true Play Activity engagement against saved library tracks."""
     missing = object()
     clean_cache: dict[Any, str] = {}
     norm_cache: dict[Any, str] = {}
@@ -135,7 +134,6 @@ def _build_play_activity_engagement(
             clean_cache[value] = cached
         return cached
 
-    # Map normalized (title, album) -> list of track indices
     key_to_indices: dict[tuple[str, str], list[int]] = defaultdict(list)
     track_genres: list[str] = []
     track_durations: list[int] = []
@@ -449,9 +447,7 @@ def _build_playlist_ecosystem(
     in_two_plus = sum(1 for c in membership.values() if c >= 2)
     in_three_plus = sum(1 for c in membership.values() if c >= 3)
 
-    # Reconstruct playlist growth curves from updateContainer snapshots + appendContainerItems.
     pl_events: dict[str, list[tuple[str, str, int, int]]] = defaultdict(list)
-    # tuple: (date_iso, kind ['snapshot'|'append'], value, edit_inc)
     pl_stats: dict[str, dict[str, Any]] = defaultdict(
         lambda: {"edits": 0, "appendEvents": 0, "appendedItems": 0, "first": None, "last": None}
     )
@@ -563,7 +559,6 @@ def _build_playlist_ecosystem(
         )
     curves.sort(key=lambda c: (-c["currentCount"], -c["editCount"], c["title"]))
 
-    # Pairwise chord matrix across the top N non-folder playlists by size.
     chord_targets = [c for c in curves if c["currentCount"] > 0][:TOP_CHORD_PLAYLISTS]
     matrix: list[list[int]] = []
     for a in chord_targets:
@@ -650,7 +645,6 @@ def build_extended_insights(
             clean_cache[value] = cached
         return cached
 
-    # --- Track composition & cumulative growth ---
     added_by_month: Counter[str] = Counter()
     added_dur_by_month: Counter[str] = Counter()
     added_by_day: Counter[str] = Counter()
@@ -767,7 +761,6 @@ def build_extended_insights(
         if _truthy(t.get("Is Checked")):
             checked_count += 1
 
-    # --- Activity churn & device telemetry ---
     purged_by_month: Counter[str] = Counter()
     added_tx_by_month: Counter[str] = Counter()
     device_counts: Counter[str] = Counter()
@@ -822,7 +815,6 @@ def build_extended_insights(
             }
         )
 
-    # Streamgraph series: cumulative tracks by top genres + Other
     top_genres = [g for g, _ in genre_counts.most_common(TOP_GENRES_STREAMGRAPH)]
     genre_running: Counter[str] = Counter()
     streamgraph = []
@@ -849,14 +841,12 @@ def build_extended_insights(
         for m, cnt in purged_by_month.most_common(TOP_PEAK_PURGE_MONTHS)
     ]
 
-    # Artist breadth stats
     total_artists = len(artist_counts)
     one_track = sum(1 for c in artist_counts.values() if c == 1)
     two_to_four = sum(1 for c in artist_counts.values() if 2 <= c <= 4)
     five_to_nine = sum(1 for c in artist_counts.values() if 5 <= c <= 9)
     ten_plus = sum(1 for c in artist_counts.values() if c >= 10)
 
-    # Release age summary
     ages_sorted = sorted(ages)
     median_age = (
         ages_sorted[len(ages_sorted) // 2] if ages_sorted else None
@@ -864,7 +854,6 @@ def build_extended_insights(
     avg_age = round(sum(ages_sorted) / len(ages_sorted), 2) if ages_sorted else None
     dated_age_total = len(ages_sorted)
 
-    # Play Activity true engagement & genre save-vs-play ratio
     precomputed_engagement: Mapping[str, Any] | None = None
     if isinstance(play_activity_summary, Mapping):
         candidate = play_activity_summary.get("engagement")
@@ -896,7 +885,6 @@ def build_extended_insights(
             }
         )
 
-    # Cumulative favorites momentum
     fav_cum = []
     running_fav = 0
     for item in favorites_section.get("byMonth") or []:

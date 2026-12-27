@@ -1,7 +1,6 @@
 import CoreGraphics
 import Foundation
 
-/// Width-aware presentation of Home listening activity, independent of data queries.
 enum HomeChartResolution: String, Sendable, Equatable {
     case single, daily, weekly, monthly, yearly
     var title: String { self == .single ? "Single value" : rawValue.capitalized }
@@ -96,7 +95,6 @@ struct HomeChartPresentation: Sendable, Equatable {
                 isVisible: visible))
         }
 
-        // Break lines at gaps, uncovered dates, and partial-bucket boundaries.
         var segments: [[Int]] = []
         var current: [Int] = []
         var previousEnd: Int?

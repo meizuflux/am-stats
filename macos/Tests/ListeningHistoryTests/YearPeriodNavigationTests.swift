@@ -408,7 +408,6 @@ final class YearPeriodNavigationTests: XCTestCase {
         initialSongs.explorer.selectSong(id: targetID)
 
         controller.navigation.select(.overview)
-        // Simulate discarding the cached Songs view (e.g., snapshot reload).
         controller.songsView?.removeFromSuperview()
         controller.songsView = nil
 

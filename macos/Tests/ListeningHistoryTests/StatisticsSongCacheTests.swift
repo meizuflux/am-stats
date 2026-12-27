@@ -12,7 +12,6 @@ final class StatisticsSongCacheTests: XCTestCase {
         return dir
     }
 
-    // MARK: - Song explorer cache and model
 
     private func syntheticSongs(count: Int) -> SongsArchive {
         var songs: [SongRecord] = []
@@ -38,7 +37,6 @@ final class StatisticsSongCacheTests: XCTestCase {
         return SongsArchive(schemaVersion: 1, through: "2024-12-31", songs: songs)
     }
 
-    /// Reference implementation of the previous fold/filter/sort behaviour.
     private func naiveSongResults(_ songs: [SongRecord], query: String, sort: SongSort) -> [SongRecord] {
         let tokens = SongsPresentation.tokens(for: query)
         let matches: [SongRecord]
@@ -197,7 +195,6 @@ final class StatisticsSongCacheTests: XCTestCase {
         XCTAssertNotEqual(secondData.archive.songs.first?.title, first.archive.songs.first?.title)
     }
 
-    // MARK: - Statistics cache
 
     private func syntheticStatistics(periods: Int = 6, ranks: Int = 100) -> StatisticsArchive {
         let periodCount = min(12, max(1, periods))
@@ -396,7 +393,6 @@ final class StatisticsSongCacheTests: XCTestCase {
         let missingStats = await StatisticsArchive.loadPrepared(beside: dashboard)
         XCTAssertNil(missingStats)
         if case .missing = await SongsArchive.loadPrepared(beside: dashboard) {
-            // expected
         } else {
             XCTFail("Expected .missing for absent songs.json")
         }
@@ -427,7 +423,6 @@ final class StatisticsSongCacheTests: XCTestCase {
         let corruptStats = await StatisticsArchive.loadPrepared(beside: dashboard)
         XCTAssertNil(corruptStats)
         if case .invalid = await SongsArchive.loadPrepared(beside: dashboard) {
-            // expected
         } else {
             XCTFail("Expected .invalid for corrupt songs.json")
         }

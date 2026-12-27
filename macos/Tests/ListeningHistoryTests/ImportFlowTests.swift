@@ -3,7 +3,6 @@ import DuckDB
 import XCTest
 @testable import ListeningHistory
 
-// MARK: - Test support
 
 private final class LockedBox<T>: @unchecked Sendable {
     private let lock = NSLock()
@@ -377,7 +376,6 @@ private func makeService(repo: URL, python: PythonRunner? = nil) throws -> Impor
     )
 }
 
-// MARK: - LaunchOptions tests
 
 final class LaunchOptionsTests: XCTestCase {
     func testPositionalSnapshotAndDefaults() {
@@ -460,7 +458,6 @@ final class LaunchOptionsTests: XCTestCase {
     }
 }
 
-// MARK: - Runner and repo resolution tests
 
 final class ImportResolutionTests: XCTestCase {
     func testRepoRootFromEnvironmentWins() throws {
@@ -671,7 +668,6 @@ final class ImportResolutionTests: XCTestCase {
     }
 }
 
-// MARK: - ImportService pipeline tests
 
 final class ImportServiceTests: XCTestCase {
     private func manifestVersion(of dashboard: URL) throws -> Int {
@@ -1159,7 +1155,6 @@ final class ImportServiceTests: XCTestCase {
     }
 }
 
-// MARK: - SnapshotPreparer tests
 
 final class SnapshotPreparerTests: XCTestCase {
     private func makeEnvironment() -> [String: String] {
@@ -1480,7 +1475,6 @@ final class SnapshotPreparerTests: XCTestCase {
     }
 }
 
-// MARK: - Recent sources tests
 
 final class RecentSourcesStoreTests: XCTestCase {
     func testAddDedupeLimitFilterMissingAndClear() throws {
@@ -1523,7 +1517,6 @@ final class RecentSourcesStoreTests: XCTestCase {
     }
 }
 
-// MARK: - Welcome / Import view tests
 
 @MainActor
 final class WelcomeImportViewTests: XCTestCase {

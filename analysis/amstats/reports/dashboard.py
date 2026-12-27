@@ -183,7 +183,6 @@ def report_path_for(output_path: str | os.PathLike[str]) -> Path:
 
 
 def locate_activity_dir(input_path: str | os.PathLike[str]) -> Path:
-    """Locate an activity folder, tolerating a missing optional Daily Tracks CSV."""
     try:
         return library.locate_activity_dir(input_path)
     except FileNotFoundError:
@@ -224,7 +223,6 @@ def _parse_daily_date_text(text: str) -> str | None:
 
 
 def parse_daily_date(raw: str | None) -> str | None:
-    """Parse Daily Tracks Date Played (YYYYMMDD or ISO YYYY-MM-DD) to ISO."""
     text = library.clean_display(raw)
     if not text:
         return None
@@ -232,7 +230,6 @@ def parse_daily_date(raw: str | None) -> str | None:
 
 
 def split_artist_title(description: str | None) -> tuple[str, str] | None:
-    """Conservatively split 'Artist - Title' only when the delimiter occurs once."""
     text = library.clean_display(description)
     if not text or text.count(" - ") != 1:
         return None
@@ -249,7 +246,6 @@ _MISSING = object()
 
 
 def _load_daily_tracks_polars(path: Path) -> tuple[list[str], Any] | None:
-    """Read the two Daily Tracks columns with Polars when loaded and simple."""
     pl = sys.modules.get("polars")
     if pl is None:
         return None
@@ -483,7 +479,6 @@ def load_daily_tracks_index(
 def lookup_daily_artist(
     daily_index: dict[str, Any] | None, utc_date: str | None, song_name: str | None
 ) -> tuple[str | None, str]:
-    """Look up an unambiguous UTC-date + normalized-title Daily Tracks artist."""
     if daily_index is None or not daily_index.get("available"):
         return None, "unavailable"
     title_key = library.normalize_text(song_name)
@@ -513,7 +508,6 @@ def _parse_utc_timestamp_date_text(text: str) -> str | None:
 
 
 def parse_utc_timestamp_date(timestamp_raw: str | None) -> str | None:
-    """Return the ISO UTC date of an Event Start Timestamp, or None if invalid."""
     text = "" if timestamp_raw is None else str(timestamp_raw).strip()
     if not text:
         return None
@@ -521,7 +515,6 @@ def parse_utc_timestamp_date(timestamp_raw: str | None) -> str | None:
 
 
 def classify_item_stratum(item_type: str | None) -> str:
-    """Separate non-catalog aggregates and STREAM from ordinary catalog rows."""
     value = library.clean_display(item_type)
     if value == "AGGREGATE_NON_CATALOG_PLAY_TIME":
         return "aggregate_non_catalog_play_time"
@@ -542,7 +535,6 @@ def summarize_date_stats(
     start_date: str | None = None,
     end_date: str | None = None,
 ) -> dict[str, Any]:
-    """Aggregate date-keyed provenance counters into an aggregate-only block."""
     totals: Counter[str] = Counter()
     for date_iso, counts in date_stats.items():
         if start_date is not None and date_iso < start_date:
@@ -626,7 +618,6 @@ def summarize_date_stats(
 
 
 def build_report_sidecar(report: dict[str, Any]) -> dict[str, Any]:
-    """Build the aggregate-only provenance/reason sidecar for a dashboard run."""
     end_date = report.get("endDate")
     start_date = (
         (dt.date.fromisoformat(end_date) - dt.timedelta(days=29)).isoformat()
@@ -672,7 +663,6 @@ def _iso_date(date_obj: dt.date) -> str:
 def _parse_event_start(
     timestamp_raw: str | None, offset_raw: str | None
 ) -> tuple[dt.datetime | None, dt.datetime | None, str]:
-    """Parse timestamp+offset once, returning (local_dt, utc_dt, status)."""
     timestamp_text = "" if timestamp_raw is None else str(timestamp_raw).strip()
     if not timestamp_text:
         return None, None, "missing_timestamp"
@@ -731,7 +721,6 @@ def _display_or_none(index: dict[str, Any], display_map: str, key: str) -> str |
 
 
 def load_catalog_metadata(path: str | os.PathLike[str]) -> Any:
-    """Lazily load the optional catalog_metadata module and its index object."""
     import importlib
 
     try:
@@ -776,7 +765,6 @@ def _apply_catalog_lookup(
     artist: str | None,
     genre: str | None,
 ) -> tuple[str | None, str | None, str]:
-    """Fill only missing fields from catalog lookup, rejecting contradictions."""
     if (
         not utc_date
         or not library.normalize_text(title)
@@ -817,7 +805,6 @@ def _clean_playlist_id(raw: str) -> str | None:
 
 
 def _load_playlist_titles(activity_dir: Path) -> dict[str, str]:
-    """Map non-folder library playlist Container Identifiers to display titles."""
     path = activity_dir / library.PLAYLISTS_ZIP
     if not path.is_file():
         return {}
@@ -929,7 +916,6 @@ def _is_dataframe_like(rows: Any) -> bool:
 
 
 def _csv_data_row_count(path: Path) -> int | None:
-    """Estimate the data row count from the file size/newline count."""
     try:
         newlines = 0
         with open(path, "rb") as handle:
@@ -955,7 +941,6 @@ def _notify_progress(
 
 
 def _prepare_provided_activity_rows(rows: Any) -> tuple[list[str], Iterable[Any]]:
-    """Normalize pre-parsed Play Activity rows into a header and row iterator."""
     if isinstance(rows, Mapping):
         header_raw = rows.get("header")
         if header_raw is None:
@@ -1718,13 +1703,6 @@ def analyze_export(
     file_hashes: Any | None = None,
     daily_tracks_df: Any | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Read a local export and return (handoff_payload, aggregate_report).
-
-    Optional pre-parsed ``tracks`` (Library Tracks JSON list),
-    ``activity_rows`` (Play Activity rows or dataframe), and
-    ``daily_tracks_df`` avoid re-reading those files. ``file_hashes`` is
-    accepted for shared-pipeline callers.
-    """
     if baseline:
         enrich = False
     activity_dir = locate_activity_dir(input_path)

@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Synthetic-fixture tests for analysis/library_insights.py."""
 
 from __future__ import annotations
 

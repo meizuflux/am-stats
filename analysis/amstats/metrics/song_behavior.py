@@ -213,7 +213,6 @@ def _read_play_activity(
     identity_by_title_artist: dict[tuple[str, str], str],
     artist_by_day_title: dict[tuple[str, str], str],
 ) -> tuple[dict[str, dict[str, Any]], dict[str, Any]]:
-    """Stream Play Activity PLAY_END segments and match conservatively."""
     coverage: dict[str, Any] = {
         "available": False,
         "rowsScanned": 0,

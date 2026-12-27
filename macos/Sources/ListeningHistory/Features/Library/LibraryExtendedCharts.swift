@@ -1,14 +1,13 @@
 import AppKit
 import Charts
 import SwiftUI
-/// Shared harmonious dark-mode palette for extended Library charts.
 enum LibraryChartPalette {
     static let series: [NSColor] = [
         Theme.chartSeriesCoralRose, Theme.chartSeriesTeal,
         Theme.chartSeriesForestGreen, Theme.chartSeriesAmber,
         Theme.chartSeriesPink, Theme.chartSeriesSkyBlue,
         Theme.chartSeriesLime, Theme.chartSeriesSlate,
-    ] // coral-rose, teal, forest green, amber, pink, sky blue, lime, slate (Other)
+    ]
     static let healthBucketColors: [NSColor] = [
         Theme.chartHealthBucketSlate, Theme.chartHealthBucketRose,
         Theme.chartHealthBucketCoral, Theme.chartHealthBucketGold,
@@ -581,9 +580,9 @@ final class PlaylistChordDiagramView: NSView {
         guard let chord, chord.playlists.count >= 2 else { super.keyDown(with: event); return }
         let count = min(chord.playlists.count, 8)
         switch event.keyCode {
-        case 123: // left
+        case 123:
             hoveredIndex = ((hoveredIndex ?? 0) - 1 + count) % count
-        case 124: // right
+        case 124:
             hoveredIndex = ((hoveredIndex ?? -1) + 1) % count
         default:
             super.keyDown(with: event); return

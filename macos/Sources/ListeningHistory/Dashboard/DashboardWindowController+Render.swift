@@ -1,7 +1,6 @@
 import AppKit
 
 extension DashboardWindowController {
-    // MARK: - State Rendering
 
     func updateResetControlState() {
         updateHistoryButtons()

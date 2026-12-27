@@ -1,14 +1,11 @@
 import Foundation
 
-/// Pure, unit-testable builder for Home KPI row metrics, period-over-period
-/// comparisons, and display-level genre alias normalization.
 struct HomeSongScopeStats: Sendable, Equatable {
     var plays: Int
     var uniqueSongs: Int
 }
 
 enum HomeMetricsBuilder {
-    /// Precomputes O(1) plays and unique-song counts for All Time, every year, and every month.
     static func buildSongScopeIndex(from archive: SongsArchive) -> [HomeSongScope: HomeSongScopeStats] {
         var index: [HomeSongScope: HomeSongScopeStats] = [:]
         var allPlays = 0
@@ -38,7 +35,6 @@ enum HomeMetricsBuilder {
         index[.all] = HomeSongScopeStats(plays: allPlays, uniqueSongs: allUnique)
         return index
     }
-    /// Canonical display name used to merge equivalent genre aliases consistently.
     static func canonicalGenreName(_ name: String) -> String {
         let key = name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         switch key {
@@ -49,8 +45,6 @@ enum HomeMetricsBuilder {
         }
     }
 
-    /// Merges equivalent genre display labels (e.g. "Hip-Hop" and "Hip-Hop/Rap")
-    /// without altering the underlying export totals.
     static func normalizedGenreBreakdown(_ raw: [GenreStat], totalMilliseconds: Int64) -> [GenreStat] {
         let denom = Double(max(totalMilliseconds, 1))
         var merged: [String: GenreStat] = [:]

@@ -196,7 +196,6 @@ def _rows(report: Mapping[str, Any]) -> list[list[tuple[Any, ...]]]:
         recent_rows, playback_rows,
     ]
 def write_library(connection: Any, report: Mapping[str, Any]) -> None:
-    """Replace the library-insights tables on ``connection`` from ``report``."""
     batches = _rows(report)
     extra = _extra_rows(report)
     for statement in _DDL:

@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Synthetic focused tests for replay reconciliation (no real data)."""
 from __future__ import annotations
 import csv, json, os, stat, subprocess, sys, tempfile, unittest
 from pathlib import Path

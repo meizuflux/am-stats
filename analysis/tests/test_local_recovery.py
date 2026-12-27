@@ -193,9 +193,7 @@ def make_row(**kwargs: str) -> dict[str, str]:
 
 def build_rows() -> list[dict[str, str]]:
     return [
-        # Row 0: non-PLAY_END consumes an ordinal.
         make_row(**{"Event Type": "PLAY_START"}),
-        # Row 1: high-confidence corroborated T1.
         make_row(**{"Play Duration Milliseconds": "200000"}),
         # Row 2: T2, last-played later -> not used for earlier event.
         make_row(
@@ -261,7 +259,6 @@ def build_rows() -> list[dict[str, str]]:
                 "Media Duration In Milliseconds": "260000",
             }
         ),
-        # Row 11: non-target item type consumes an ordinal.
         make_row(
             **{
                 "Item Type": "ITUNES_STORE_CONTENT",

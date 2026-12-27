@@ -37,7 +37,6 @@ class ReplayReconciliationError(Exception):
 
 
 def _daily_duration(raw: Any) -> tuple[int | None, str]:
-    """Mirror Replay's non-negative integer duration rule with categories."""
     if raw is None:
         return None, "blank"
     text = str(raw).strip()

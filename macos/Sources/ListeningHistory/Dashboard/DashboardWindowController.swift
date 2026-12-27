@@ -9,10 +9,7 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
     var reduceMotionOverride: Bool?
     private(set) var isImportMorphAnimating = false
     var didBuildDashboard = false
-    /// Navigation history state for period drills, date/rankings/section stacks.
     var navigationRouter = DashboardNavigationRouter()
-    /// Overview's own range and artist filter survive switching into Explore
-    /// sections and period contexts (Years). Only an explicit Reset / ⌘0 clears them.
     var periodNavigation: PeriodNavigationState {
         get { navigationRouter.periodNavigation }
         set { navigationRouter.periodNavigation = newValue }
@@ -45,7 +42,6 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
     // Physical scrollable Metal Calendar journal.
     let calendarJournalView = CalendarJournalView()
 
-    // Genre section
     let genreSubtitleLabel = NSTextField(labelWithString: "")
     let genreRowsStack = NSStackView()
     let genreNoteBox = LayerSurfaceView()
@@ -60,8 +56,6 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
     var customRangePopover: NSPopover?
     var customRangeController: CustomRangePopoverController?
 
-    /// Reset is available whenever the range, artist filter, period, or day
-    /// selection differs from the active section's default state.
     var isResetAvailable: Bool {
         if currentSection == .overview {
             let atDefaultPeriod: Bool
@@ -78,7 +72,6 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
         return !store.isDefaultState || selectedDayISO != nil
     }
 
-    // Selected day ISO (inspected inside CalendarJournalView's docked Day Inspector drawer)
     var selectedDayISO: String?
     var dayDetailArchive: DayDetailArchive?
     var usesSynchronousDayArchive = false
@@ -224,7 +217,6 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
         saveSessionState()
     }
 
-    // MARK: - Ready → Dashboard
 
     func showDashboard(replacing previous: NSWindow?) {
         guard launchedAfterImport, let window, let previous, previous.isVisible,
@@ -282,7 +274,6 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
         saveSessionState()
     }
 
-    /// Applies the fixed dark layer colors once after the window hierarchy exists.
     func applyInitialDarkAppearance() {
         guard let window else { return }
         window.backgroundColor = .clear
@@ -327,7 +318,6 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
         scheduleTier2ArtworkPrefetch()
     }
 
-    // MARK: - Settings integration
 
     @objc func appSettingsDidChange(_ notification: Notification) {
         guard let changed = notification.object as? AppSettings, changed === AppSettings.shared else { return }

@@ -2,7 +2,6 @@ import AppKit
 import DuckDB
 import Foundation
 
-// MARK: - Hourly Day Timeline & Listening Cluster Models
 
 struct CalendarHourTrack: Sendable, Equatable {
     let hour: Int
@@ -90,11 +89,8 @@ struct CalendarDayTimeline: Sendable, Equatable {
     let totalMilliseconds: Int64
     let activeHourCount: Int
     let peakHour: Int?
-    /// Exact Daily Tracks counts for this day; `nil` when Daily Tracks does not cover this date.
     let plays: Int64?
     let skips: Int64?
-    /// Exact per-track Daily Tracks counts keyed by SQL `"\(artistKey ?? "")\u{1F}\(songKey)"`
-    /// (falling back to `trackLookupKey(artist:title:)` when SQL keys are absent).
     let trackPlayStats: [String: CalendarTrackPlayStats]
 
     static func trackLookupKey(artist: String?, title: String?) -> String {
@@ -143,7 +139,6 @@ struct CalendarDayTimeline: Sendable, Equatable {
         }
     }
 
-    /// Groups contiguous active hours into listening sessions/clusters.
     static func build(
         isoDay: String,
         hourlyTracks: [CalendarHourTrack],
@@ -191,7 +186,6 @@ struct CalendarDayTimeline: Sendable, Equatable {
             ))
         }
 
-        // Build clusters from contiguous active hours.
         var clusters: [CalendarListeningCluster] = []
         var runStart: Int?
         func flushCluster(start: Int, end: Int) {
@@ -298,7 +292,6 @@ struct CalendarDayTimeline: Sendable, Equatable {
     }
 }
 
-// MARK: - Read-Only DuckDB Hourly Timeline Loader
 
 actor CalendarDayTimelineCache {
     static let shared = CalendarDayTimelineCache()
@@ -490,7 +483,6 @@ actor CalendarDayTimelineCache {
     }
 }
 
-// MARK: - Interactive 24-Hour Listening Timeline Strip
 
 @MainActor
 final class DayHourlyTimelineView: NSView {
@@ -678,7 +670,6 @@ final class DayHourlyTimelineView: NSView {
             }
         }
 
-        // Hour axis ticks (12 AM, 6 AM, 12 PM, 6 PM, 12 AM).
         let labelAttrs: [NSAttributedString.Key: Any] = [
             .font: FontSupport.monospacedDigit(size: 9.5, weight: .medium),
             .foregroundColor: Theme.textTertiary

@@ -258,7 +258,6 @@ class MetricTests(unittest.TestCase):
             metrics["different_targets"]["ndcg_at_10"], 0.5, places=6
         )
 
-        # Existing k=10 scoring plus k=11 different-target rescoring.
         self.assertEqual(len(self.ranker.fit_calls), 1)
         self.assertEqual(len(self.ranker.prefix_calls), 6)
         self.assertTrue(all(len(prefix) == 1 for prefix in self.ranker.prefix_calls))
@@ -281,9 +280,9 @@ class MetricTests(unittest.TestCase):
         train = [listen("P", 0, 0), listen("T", 0, 1)]
         train.extend(listen(f"F{i}", 0, i + 2) for i in range(1, 10))
         validation = [
-            listen("P", 1, 10), listen("P", 1, 11),  # repeat target
+            listen("P", 1, 10), listen("P", 1, 11),
             listen("P", 2, 12), listen("T", 2, 13),  # different, rank 10 after cut
-            listen("P", 3, 14), listen("Z", 3, 15),  # different cold target
+            listen("P", 3, 14), listen("Z", 3, 15),
         ]
         report = ml_benchmark.evaluate(
             {"Split": SplitKRanker()},

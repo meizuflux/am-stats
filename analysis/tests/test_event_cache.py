@@ -268,7 +268,6 @@ class EventCacheTestCase(unittest.TestCase):
         self.assertEqual(diagnostics["selection"]["excluded_unknown_track"], 1)
         self.assertTrue(source_times)
 
-        # Cache payload is the unfiltered Event table, including ineligible rows.
         payload = json.loads(gzip.decompress(self.cache.read_bytes()).decode("utf-8"))
         cached_rows = payload["events"]
         raw_events = self.load_source()
@@ -454,7 +453,6 @@ class EventCacheTestCase(unittest.TestCase):
         self.assertFalse(self.cache.exists())
 
     def test_events_cache_does_not_hold_fitted_or_split_state(self) -> None:
-        # Re-loading repeatedly returns fresh Event instances and fresh ML outputs.
         first_events = ml_data.load(self.source, cache_path=self.cache)
         with mock.patch.object(
             event_cache.events_module, "load_events", side_effect=AssertionError("must hit")

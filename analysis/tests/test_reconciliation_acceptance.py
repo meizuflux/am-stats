@@ -346,7 +346,6 @@ def _write_synthetic_itunes_cache(path: Path, entries: dict[str, dict[str, Any]]
 
 
 class _CompliantMockResolver:
-    """Minimal reference resolver used only to self-test the acceptance harness."""
 
     def __init__(self, candidates: list[dict[str, Any]]) -> None:
         self._candidates = [dict(c) for c in candidates]
@@ -471,7 +470,6 @@ def _run_resolver_adversarial_suite(
     *,
     use_subtests: bool = True,
 ) -> None:
-    """Shared adversarial contract checks executed against any Resolver."""
 
     def case_ctx(**kwargs: Any) -> Any:
         return testcase.subTest(**kwargs) if use_subtests else contextlib.nullcontext()

@@ -51,7 +51,6 @@ def _duckdb_snapshot() -> Any:
 
 
 def _module_identity(name: str) -> Any:
-    """Return a lightweight code-fingerprint stand-in without importing heavy modules."""
     module = sys.modules.get(name)
     if module is not None:
         return module
@@ -109,7 +108,6 @@ class ReconciliationError(Exception):
     """Expected user-facing error without raw personal metadata."""
 
 
-# ---------------------------------------------------------------------------
 # Shared-module loading (kept lazy so tests can mock the interfaces)
 
 
@@ -121,7 +119,6 @@ def load_candidates(
     file_hashes: Any | None = None,
     daily_tracks_df: Any | None = None,
 ) -> list[dict[str, Any]]:
-    """Load recording-source candidates via recording_sources.load_candidates."""
     try:
         recording_sources = importlib.import_module("amstats.ingestion.recording_sources")
     except ImportError:
@@ -155,7 +152,6 @@ def load_supplemental(
     music_library_path: str | os.PathLike[str] | None = None,
     itunes_cache: str | os.PathLike[str] | None = None,
 ) -> list[dict[str, Any]]:
-    """Load optional supplemental candidates via recording_sources.load_supplemental."""
     import importlib
 
     if music_library_path is None and itunes_cache is None:
@@ -189,7 +185,6 @@ def load_album_metadata(
     activity_rows: Any | None = None,
     file_hashes: Any | None = None,
 ) -> list[dict[str, Any]]:
-    """Load optional album-container metadata when the source module supports it."""
     import importlib
 
     try:
@@ -245,7 +240,6 @@ def _probe_supplemental(
     *, music_library_path: str | os.PathLike[str] | None = None,
     itunes_cache: str | os.PathLike[str] | None = None,
 ) -> bool:
-    """Return whether one auto-detected supplemental cache is valid."""
     try:
         load_supplemental(
             music_library_path=music_library_path,
@@ -260,7 +254,6 @@ def discover_supplemental_paths(
     music_library_path: str | os.PathLike[str] | None = None,
     itunes_cache: str | os.PathLike[str] | None = None,
 ) -> tuple[Path | None, Path | None]:
-    """Resolve existing default local caches, skipping absent or invalid ones."""
     music = Path(music_library_path) if music_library_path is not None else None
     itunes = Path(itunes_cache) if itunes_cache is not None else None
     if music is None:
@@ -352,8 +345,6 @@ def make_resolver(
     return resolver
 
 
-# ---------------------------------------------------------------------------
-# Query construction and result normalization
 
 
 def _clean_optional(value: Any) -> str | None:
@@ -499,8 +490,6 @@ def apply_resolution(
     }
 
 
-# ---------------------------------------------------------------------------
-# Streaming reconciliation
 
 
 _OBSERVED_PROVENANCE_SET = frozenset(OBSERVED_PROVENANCE)
@@ -531,7 +520,6 @@ def _pair(counter: Counter[str], prefix: str) -> dict[str, int]:
 
 
 class Reconciler:
-    """Dashboard event callback accumulating observed totals and inferences."""
 
     def __init__(
         self,
@@ -557,7 +545,6 @@ class Reconciler:
         self.on_normalized_event: Callable[[dict[str, Any]], None] | None = None
         # Positional fast path used by the in-process SnapshotDatabase sink.
         self.on_normalized_fields: Callable[..., None] | None = None
-        # Direct batch buffer used by the in-process SnapshotDatabase.
         self.normalized_buffer: list[tuple[Any, ...]] | None = None
 
     def _emit_normalized(
@@ -852,8 +839,6 @@ class Reconciler:
         }
 
 
-# ---------------------------------------------------------------------------
-# Coverage and report assembly
 
 
 def _date_in_window(
@@ -1302,7 +1287,6 @@ write_json_atomic = dashboard.write_json_atomic
 def _resolve_file_digest(
     path: Path, label: str, file_hashes: Mapping[Any, Any]
 ) -> tuple[int, str] | None:
-    """Resolve one (size, sha256) pair from caller-supplied shared file hashes."""
     value = None
     found = False
     for key in (label, str(path), path, path.name):
@@ -1400,7 +1384,6 @@ def _compute_cache_key(
     modules: list[Any],
     file_hashes: Any | None,
 ) -> str:
-    """Compute the shared cache key, optionally reusing precomputed file hashes."""
     if isinstance(file_hashes, Mapping):
         input_fingerprint = _fingerprint_inputs_with_file_hashes(inputs, file_hashes)
         canonical_options = getattr(export_cache, "_canonical_options", None)
@@ -1874,8 +1857,6 @@ def run_reconciliation(
         raise
 
 
-# ---------------------------------------------------------------------------
-# CLI
 
 
 def build_parser() -> argparse.ArgumentParser:

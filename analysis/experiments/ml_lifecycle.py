@@ -68,7 +68,6 @@ class LifecycleError(Exception):
 def build_coverage_spells(
     timestamps: Iterable[int], gap_days: float = DEFAULT_GAP_DAYS
 ) -> list[tuple[int, int]]:
-    """Build observed activity spells from timestamp endpoints."""
     if gap_days <= 0 or not math.isfinite(gap_days):
         raise LifecycleError("gap_days must be a positive finite number")
     gap_ms = int(round(gap_days * DAY_MS))
@@ -103,7 +102,6 @@ def track_observation(
     dormancy_days: float = DEFAULT_DORMANCY_DAYS,
     data_end_ms: int | None = None,
 ) -> tuple[float, bool, str] | None:
-    """Return (duration_days, event, censor_reason) for one track."""
     times = sorted(int(value) for value in play_times)
     if not times:
         return None
@@ -142,7 +140,6 @@ def kaplan_meier(
     *,
     horizons: Sequence[float] = HORIZON_DAYS,
 ) -> dict[str, Any]:
-    """Kaplan-Meier survival curve with Greenwood pointwise 95% intervals."""
     times = sorted({float(t) for t, event in observations if event and t >= 0.0})
     curve: list[dict[str, Any]] = []
     survival = 1.0
@@ -257,7 +254,6 @@ def analyze(
     gap_days: float = DEFAULT_GAP_DAYS,
     dormancy_days: float = DEFAULT_DORMANCY_DAYS,
 ) -> dict[str, Any]:
-    """Run lifecycle analysis from eligible listens and source activity clock."""
     tracks: dict[str, list[int]] = defaultdict(list)
     for listen in listens:
         tracks[listen.track].append(int(listen.start_ms))

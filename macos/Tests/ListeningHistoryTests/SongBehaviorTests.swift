@@ -73,7 +73,6 @@ final class SongBehaviorModelTests: XCTestCase {
         XCTAssertTrue(summary.contains("skips"))
         XCTAssertTrue(summary.contains("2024-03"))
 
-        // Years longer than the cap show the most recent window honestly.
         let longSong = SongBehavior(
             id: "long",
             summary: nil,

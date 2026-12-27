@@ -140,7 +140,6 @@ final class ArtworkTests: XCTestCase {
         XCTAssertEqual(ArtworkStore.manifestURL(beside: snapshotURL), manifestURL)
         XCTAssertEqual(store.entryCount, 1)
 
-        // Normalization: casing and whitespace differences resolve to the same hash.
         XCTAssertEqual(store.entry(album: "  example   ALBUM ", artist: "example artist")?.id, "abc123")
         XCTAssertEqual(store.entry(title: "Example Song", artist: "Example Artist")?.id, "abc123")
         XCTAssertEqual(store.entry(catalogID: " 123456 ")?.id, "abc123")
@@ -192,7 +191,6 @@ final class ArtworkTests: XCTestCase {
         _ = try ArtworkFixture.writeManifest(unsupported, in: dir)
         XCTAssertNil(ArtworkStore.load(beside: snapshotURL))
 
-        // Dangling index reference.
         let dangling = ArtworkManifest(source: "synthetic", entries: [], index: ArtworkFixture.index(entryID: "missing"))
         XCTAssertNil(ArtworkStore.load(beside: try ArtworkFixture.writeManifest(dangling, in: dir)))
 
@@ -388,7 +386,6 @@ final class ArtworkTests: XCTestCase {
         XCTAssertEqual(store.cachedImageCount, 1)
     }
 
-    // MARK: - AppleArtworkFetcher & on-demand CoverLibrary tests (synthetic mocks only)
 
     private final class MockArtworkTransport: ArtworkHTTPTransport, @unchecked Sendable {
         private let lock = NSLock()
@@ -574,7 +571,6 @@ final class ArtworkTests: XCTestCase {
         ArtworkFetchPolicy.setProcessDisabled(false)
     }
 
-    // MARK: - App-wide artwork cache, batch lookup & tiered prefetch tests
 
     private func lookupJSON(for ids: [String], artworkURL: String = "https://is1-ssl.mzstatic.com/image/thumb/Music/100x100bb.jpg") -> Data {
         let results: [[String: Any]] = ids.map { ["trackId": NSNumber(value: Int($0) ?? 0), "artworkUrl100": artworkURL] }
@@ -1028,7 +1024,6 @@ final class ArtworkTests: XCTestCase {
         XCTAssertEqual(plan.tier2CatalogIDs.first, "300006")
         XCTAssertTrue(plan.tier2CatalogIDs.allSatisfy { AppleArtworkFetcher.validatedCatalogID($0) == $0 })
 
-        // Explicit landing year override moves that year's songs to the front.
         let overridden = ArtworkPrefetchPlanner.plan(songs: songs, playlists: playlists, landingYear: 2023)
         XCTAssertEqual(overridden.landingYear, 2023)
         XCTAssertEqual(overridden.tier1CatalogIDs.first, "400001")

@@ -1,6 +1,5 @@
 import Foundation
 
-// MARK: - Source and coverage models
 
 enum MusicSourceStatus: Equatable, Sendable {
     case available
@@ -58,7 +57,6 @@ enum MusicMissingReason: Equatable, Sendable {
     case ambiguous
 }
 
-// MARK: - Detail scope
 
 /// Active time window for the detail inspector sidebar.
 /// Keeps monthly song counts honest (never slicing monthly buckets into rolling days).
@@ -77,7 +75,6 @@ struct MusicDetailScope: Equatable, Sendable {
 
     var isAllTime: Bool { kind == .allTime }
 
-    /// Exact `YYYY-MM` / `YYYY-` prefix for monthly `SongRecord` buckets; `nil` for rolling day windows.
     var supportsMonthlySongCounts: Bool {
         switch kind {
         case .allTime, .year, .month: return true
@@ -130,7 +127,6 @@ struct MusicDetailScope: Equatable, Sendable {
     }
 }
 
-// MARK: - Page models
 
 struct MusicGenreCredit: Equatable, Sendable {
     let name: String
@@ -311,7 +307,6 @@ struct MusicSongCandidate: Equatable, Sendable {
         MusicIdentity.display(albumTitle)
     }
 
-    /// Media length only, distinct from accumulated listening time.
     var displayDurationMS: Int64? {
         guard let durationMS, durationMS > 0 else { return nil }
         return durationMS

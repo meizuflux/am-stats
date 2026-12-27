@@ -32,7 +32,6 @@ EXPORT_CACHE_VERSION = 2
 
 
 def resolve_csv_path(input_path: Path) -> Path:
-    """Accept either the CSV file itself or a directory containing it."""
     if input_path.is_dir():
         candidate = input_path / CSV_FILENAME
         if candidate.is_file():
@@ -54,13 +53,11 @@ def cell(row: dict[str, str | None], key: str) -> str:
 
 
 def parse_duration_ms(raw: str) -> int | None:
-    """Return a positive integer duration using the dashboard parser, else None."""
     value, _category = library.parse_duration_ms(raw)
     return value
 
 
 def parse_local_datetime(row: dict[str, str | None]) -> datetime | None:
-    """Resolve local time with the dashboard timestamp and offset parser."""
     local_dt, _status = dashboard.parse_local_event_start(
         cell(row, "Event Start Timestamp"), cell(row, "UTC Offset In Seconds")
     )

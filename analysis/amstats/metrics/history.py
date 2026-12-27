@@ -114,7 +114,6 @@ class HistoryError(Exception):
 
 
 def find_activity_csv(input_path: str | os.PathLike[str]) -> Path:
-    """Resolve an explicit CSV file or locate CSV_NAME recursively under a directory."""
     path = Path(input_path)
     if not path.exists():
         raise HistoryError(f"Input path does not exist: {path}")
@@ -143,12 +142,6 @@ def find_activity_csv(input_path: str | os.PathLike[str]) -> Path:
 
 
 def classify_duration_ms(raw: str | None) -> tuple[str, int | None]:
-    """Classify a Play/Media Duration Milliseconds cell.
-
-    Returns (bucket, integer value). Value is populated for integer-valued
-    inputs, including negative and zero values; it is None for blanks,
-    non-numeric, non-finite, and fractional values.
-    """
     text = (raw or "").strip()
     if not text:
         return "missing", None
@@ -185,7 +178,6 @@ def classify_duration_ms(raw: str | None) -> tuple[str, int | None]:
 
 
 def parse_utc_timestamp(raw: str | None) -> tuple[str, datetime | None]:
-    """Parse Event Start Timestamp as naive UTC; return (status, datetime)."""
     text = (raw or "").strip()
     if not text:
         return "missing", None
@@ -201,12 +193,6 @@ def parse_utc_timestamp(raw: str | None) -> tuple[str, datetime | None]:
 
 
 def classify_offset(raw: str | None) -> tuple[str, int | None]:
-    """Classify UTC Offset In Seconds.
-
-    Valid offsets are integer seconds in [-14h, +14h]. Missing, non-integer,
-    and out-of-range offsets are audited separately and excluded from local
-    time conversions.
-    """
     text = (raw or "").strip()
     if not text:
         return "missing", None
@@ -220,7 +206,6 @@ def classify_offset(raw: str | None) -> tuple[str, int | None]:
 
 
 def to_local_datetime(utc_dt: datetime, offset_seconds: int) -> datetime:
-    """Convert naive UTC datetime to naive local datetime using signed offset."""
     return utc_dt + timedelta(seconds=offset_seconds)
 
 
@@ -1799,7 +1784,6 @@ def _assemble_result(
 
 
 def analyze_csv(csv_path: str | os.PathLike[str], top_n: int = DEFAULT_TOP_N) -> dict[str, Any]:
-    """Stream the CSV and return a machine-readable descriptive aggregate."""
     if top_n < 0:
         raise HistoryError("--top must be >= 0")
     path = Path(csv_path)
@@ -2739,7 +2723,6 @@ def _render_limitations_section(result: dict[str, Any]) -> list[str]:
 
 
 def build_markdown_report(result: dict[str, Any]) -> str:
-    """Build a readable aggregate report from the analyzed result."""
     lines: list[str] = []
     lines.extend(_render_title_and_scope_section(result))
     lines.extend(_render_row_event_type_section(result))

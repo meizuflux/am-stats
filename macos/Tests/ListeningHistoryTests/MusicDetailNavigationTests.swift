@@ -73,7 +73,6 @@ private final class MusicDetailFlowHarness {
 }
 
 final class MusicDetailNavigationTests: XCTestCase {
-    // MARK: Fixtures
 
     private func makeStore() -> DashboardStore {
         MusicDetailTestSupport.store([
@@ -147,7 +146,6 @@ final class MusicDetailNavigationTests: XCTestCase {
         )!
     }
 
-    // MARK: Navigation model
 
     func testNavigationModelRetainsOriginFiltersSelectionFocusAndScroll() {
         let model = MusicNavigationModel()
@@ -202,7 +200,6 @@ final class MusicDetailNavigationTests: XCTestCase {
         XCTAssertEqual(model.depth, 1)
     }
 
-    // MARK: View navigation, back and links
 
     @MainActor
     func testDetailViewBackButtonKeyboardLinksAndSongsAction() throws {
@@ -228,7 +225,6 @@ final class MusicDetailNavigationTests: XCTestCase {
         var songsActions: [MusicSongsAction] = []
         view.onOpenSongs = { songsActions.append($0) }
 
-        // Back availability + button, Escape, ⌘[ and cancelOperation.
         view.show(index: index, route: .artist(name: "Artist A"), canGoBack: false)
         XCTAssertTrue(view.backButton.isHidden)
         XCTAssertFalse(view.performBack())
@@ -248,7 +244,6 @@ final class MusicDetailNavigationTests: XCTestCase {
         view.cancelOperation(nil)
         XCTAssertEqual(backCount, 5)
 
-        // Artist page: title, representative cover tooltip, song/album links, Songs action.
         view.show(index: index, route: .artist(name: "Artist A"), canGoBack: true)
         guard case .artist(let artistPage)? = view.currentPage else {
             return XCTFail("Expected artist page")
@@ -281,7 +276,6 @@ final class MusicDetailNavigationTests: XCTestCase {
         albumTrackButton.performClick(nil)
         XCTAssertEqual(navigated.last, .song(id: "s1", title: "Track 1", artist: "Artist A"))
 
-        // Song page: dedicated SongDetailPageView, observes day-detail albums, visible artist & Songs controls directly.
         view.show(index: index, route: .song(id: "s1", title: nil, artist: nil), canGoBack: true)
         XCTAssertTrue(view.isShowingSongPage)
         XCTAssertEqual(view.contentStack.arrangedSubviews.count, 1)
@@ -309,7 +303,6 @@ final class MusicDetailNavigationTests: XCTestCase {
 
     }
 
-    // MARK: Collision pickers and meaningful back navigation
 
     @MainActor
     func testCollisionPickersResolveExactEntityAndBackStackRewindsPagesNotPicker() throws {
@@ -416,7 +409,6 @@ final class MusicDetailNavigationTests: XCTestCase {
         XCTAssertEqual(harness.navigation.depth, 0)
     }
 
-    // MARK: Songs destination explicit action
 
     @MainActor
     func testSongsSelectedActionUsesSelectedRecordIDPreservesSourceAndBackRestoresOrigin() throws {
@@ -462,7 +454,6 @@ final class MusicDetailNavigationTests: XCTestCase {
         XCTAssertEqual(explorer.query, queryBefore)
         XCTAssertEqual(explorer.sort.rawValue, sortBefore)
 
-        // Back returns the recorded Songs origin through the shared model.
         let index = makeIndex(songs: archive)
         let harness = MusicDetailFlowHarness(index: index)
         harness.open(route, from: origin)
@@ -557,13 +548,9 @@ final class MusicDetailNavigationTests: XCTestCase {
         XCTAssertEqual(explorer.displayedSongs[try XCTUnwrap(explorer.listTable.selectedRowIndexes.first)].id, "s2")
     }
 
-    // MARK: Missing / empty / partial view states
 
-    // MARK: Artwork preference, representative covers and opt-out
 
-    // MARK: Dark appearance and layout
 
-    // MARK: Focused review regressions
 
     @MainActor
     func testEmbeddedSongDetailHidesDuplicateOpenHistoryActionAndLibraryRowIsButton() throws {
@@ -669,7 +656,6 @@ final class MusicDetailNavigationTests: XCTestCase {
         let sourceButton = songsView.explorer.listTable
         XCTAssertTrue(window.makeFirstResponder(sourceButton))
 
-        // Navigation stays uncommitted until the async load completes; dismissing cancels cleanly.
         controller.openMusicDetail(.song(id: "s1", title: "Track 1", artist: "Artist A"))
         XCTAssertEqual(controller.musicNavigation.depth, 0)
         controller.dismissMusicDetail()
@@ -771,7 +757,6 @@ final class MusicDetailNavigationTests: XCTestCase {
         _ = NSApplication.shared
         let index = makeIndex()
 
-        // Unattached coordinator: open is an explicit no-op.
         let unattachedOriginCalls = LockedCounter()
         let unattachedLoadCalls = LockedCounter()
         let unattached = MusicDetailCoordinator(
@@ -832,7 +817,6 @@ final class MusicDetailNavigationTests: XCTestCase {
         XCTAssertTrue(coordinator.isVisible)
         XCTAssertEqual(coordinator.navigation.current, .artist(name: "Artist A"))
 
-        // Start a suspended replacement load while on depth 2, then Back to depth 1.
         let detailView = try XCTUnwrap(coordinator.detailView)
         detailView.onNavigate?(.album(title: "Greatest Hits", artist: "Artist A", artistIsKnown: true))
         XCTAssertEqual(coordinator.navigation.depth, 2)
@@ -862,7 +846,6 @@ final class MusicDetailNavigationTests: XCTestCase {
         XCTAssertFalse(coordinator.handleForward())
         XCTAssertTrue(coordinator.handleBack())
 
-        // Start a suspended replacement load at depth 1, then Back to origin (closes overlay).
         gate.arm()
         coordinator.open(.song(id: "s1", title: "Track 1", artist: "Artist A"))
         for _ in 0..<100 where !gate.isWaiting {
@@ -1009,7 +992,6 @@ final class MusicDetailNavigationTests: XCTestCase {
         ])
         let index = MusicDetailTestSupport.index(store: store, songs: songs, days: days)
 
-        // Month scope filters Song record, observed calendar, Artist and Album accurately.
         let feb = MusicDetailScope(kind: .month(2024, 2), label: "Feb 2024")
         guard case .song(let scopedSong) = index.page(for: .song(id: "s1", title: "Track 1", artist: "Artist A"), scope: feb, store: store) else {
             return XCTFail("Expected scoped song page")
@@ -1029,7 +1011,6 @@ final class MusicDetailNavigationTests: XCTestCase {
         XCTAssertEqual(daySong.observed?.observationDates, [marDay])
         XCTAssertEqual(daySong.observed?.observedMilliseconds, 9_000)
 
-        // Artist & Album scoping filter rows accurately.
         guard case .artist(let scopedArtist) = index.page(for: .artist(name: "Artist A"), scope: feb, store: store) else {
             return XCTFail("Expected scoped artist page")
         }

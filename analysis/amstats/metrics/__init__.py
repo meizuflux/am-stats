@@ -1,4 +1,3 @@
-"""Quantitative listening metrics, sessions, behavior, temporal, and topography exports."""
 
 from __future__ import annotations
 

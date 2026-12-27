@@ -102,7 +102,6 @@ struct DashboardNavigationRouter {
     var priorSections: [SectionVisit] = []
     var nextSections: [SectionVisit] = []
 
-    // MARK: - History state transitions
 
     mutating func recordSectionDeparture(_ visit: SectionVisit) {
         discardForward()
@@ -210,7 +209,6 @@ struct DashboardNavigationRouter {
         return target
     }
 
-    // MARK: - Availability
 
     func canGoBack(
         isCalendarSection: Bool = true,

@@ -115,7 +115,6 @@ class StageFailure(PipelineError):
 
 
 class ProgressEmitter:
-    """Line-delimited compact UTF-8 JSON progress emitter."""
 
     def __init__(self, target: str | None, *, start_time: float | None = None) -> None:
         self.start = start_time if start_time is not None else time.monotonic()
@@ -475,7 +474,6 @@ def extract_export_zip(
 
 
 def inspect_export(root: Path) -> dict[str, Any]:
-    """Locate the export Activity directory and report found/missing files."""
     best: tuple[tuple[int, int, int], Path, list[str]] | None = None
     if root.is_dir():
         for current, dirs, files in os.walk(root):
@@ -563,7 +561,6 @@ def _collect_source_digests(
     activity_dir: Path | None,
     extra_paths: Sequence[Path | None] = (),
 ) -> dict[Any, tuple[int, str]]:
-    """Hash every source export file once for reuse by stage caches."""
     from amstats.storage import private_io
 
     digests: dict[Any, tuple[int, str]] = {}
@@ -589,7 +586,6 @@ def _collect_source_digests(
 
 
 def _load_shared_activity_frame(path: Path) -> Any | None:
-    """Load Play Activity once as a Polars frame (None when unavailable)."""
     try:
         import polars as pl
         from amstats.reports import dashboard as dashboard_module
@@ -648,7 +644,6 @@ def _load_shared_activity_frame(path: Path) -> Any | None:
 
 
 def _load_shared_daily_frame(path: Path) -> Any | None:
-    """Load the needed Daily Tracks columns once as a Polars frame."""
     try:
         import polars as pl
     except ImportError:
@@ -701,7 +696,6 @@ def _load_shared_daily_frame(path: Path) -> Any | None:
 
 
 class _SharedSources:
-    """Lazy per-import cache of parsed export sources shared across stages."""
 
     def __init__(self, activity_dir: Path | None) -> None:
         self.activity_dir = Path(activity_dir) if activity_dir is not None else None
@@ -766,7 +760,6 @@ def _stage_commands(
     music_library: Path | None,
     itunes_cache: Path | None,
 ) -> tuple[str, list[str]] | None:
-    """Return (module_name, argv) for an in-process stage module main."""
     if stage_id == "songs":
         return (
             "amstats.metrics.song_explorer.main",
@@ -1121,7 +1114,6 @@ def _stage_duckdb_reports(
 
 
 def _completion_stats_from_dashboard(payload: Any) -> dict[str, Any]:
-    """Compute completion summary stats from an in-memory dashboard payload."""
     rows = payload.get("rows") if isinstance(payload, Mapping) else None
     rows = rows if isinstance(rows, list) else []
     row_dates: list[str] = []
@@ -1188,7 +1180,6 @@ def run_pipeline(
     itunes_cache: str | os.PathLike[str] | None = None,
     progress_jsonl: str | None = None,
 ) -> int:
-    """Run the unified import pipeline synchronously; return a process exit code."""
     start = time.monotonic()
     emitter = ProgressEmitter(_read_progress_target(progress_jsonl), start_time=start)
     temp_extract: Path | None = None

@@ -1,6 +1,5 @@
 import Foundation
 
-// MARK: - Snapshot file inspection (presence only, never contents)
 
 struct SiblingFileStatus: Identifiable, Equatable, Sendable {
     let fileName: String
@@ -52,7 +51,6 @@ enum SettingsDataInspector {
     }
 }
 
-// MARK: - Aggregate-only diagnostics
 
 enum SettingsDiagnostics {
     static let supportedSchemaVersion = 1

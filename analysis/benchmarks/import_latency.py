@@ -252,7 +252,6 @@ def read_progress(path: Path) -> tuple[dict, list[dict]]:
 
 
 def parse_stage_breakdown(events: list[dict]) -> dict[str, dict]:
-    """Collapse JSONL ``stage`` events into one terminal record per stage."""
     stages: dict[str, dict] = {}
     for event in events:
         if event.get("type") != "stage":

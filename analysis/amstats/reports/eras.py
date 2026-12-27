@@ -102,7 +102,6 @@ class ErasError(Exception):
 
 @dataclass(frozen=True)
 class EraConfig:
-    """Pre-specified support, segmentation, calibration and reporting rules."""
 
     min_week_plays: int = 5
     min_week_duration_ms: int = 1_800_000
@@ -166,7 +165,6 @@ class EraConfig:
 
 @dataclass(frozen=True)
 class PlayRecord:
-    """One eligible reconstructed play with local week and linked metadata."""
 
     week_start: date
     artist: str | None
@@ -199,7 +197,6 @@ class WeekAggregate:
 
 @dataclass
 class BlockSelection:
-    """Consecutive supported coverage blocks and suppressed sparse blocks."""
 
     blocks: list[list[WeekAggregate]]
     suppressed: list[dict[str, Any]]
@@ -210,20 +207,12 @@ class BlockSelection:
     unsupported_duration_ms: int = 0
 
 
-# ---------------------------------------------------------------------------
-# Extraction and weekly aggregation
-# ---------------------------------------------------------------------------
 
 def validate_events(
     segment_list: Sequence[Any],
     expected_segments: int | None = None,
     expected_recorded_ms: int | None = None,
 ) -> dict[str, Any]:
-    """Compare loaded segment totals with explicitly supplied expected totals.
-
-    Expected values are optional.  Passing only the actual totals is not a
-    baseline check and makes no claim about source completeness.
-    """
     actual_segments = len(segment_list)
     actual_ms = sum(int(seg.duration_ms) for seg in segment_list)
     seg_delta = (
@@ -360,7 +349,6 @@ def _conservation_ok(checks: Sequence[Mapping[str, Any]]) -> bool:
 def _primary_conservation_checks(
     weekly: Sequence[WeekAggregate], primary: Mapping[str, Any]
 ) -> list[dict[str, Any]]:
-    """Check weekly totals partition into modeled eras, suppressed and sparse weeks."""
     weekly_plays = sum(int(w.plays) for w in weekly)
     weekly_ms = sum(int(w.duration_ms) for w in weekly)
     cov = primary["coverage"]
@@ -411,7 +399,6 @@ def _local_date(start_ms: int, offset_s: int) -> date:
 
 
 def iso_week_start(local_date: date) -> date:
-    """Monday of the local ISO week containing ``local_date``."""
     iso = local_date.isocalendar()
     return date.fromisocalendar(iso.year, iso.week, 1)
 
@@ -419,7 +406,6 @@ def iso_week_start(local_date: date) -> date:
 def extract_records(
     segment_list: Iterable[Any],
 ) -> tuple[list[PlayRecord], dict[str, Any]]:
-    """Reconstruct plays, drop >24 h anomalies, and aggregate extraction stats."""
     segment_list = list(segment_list)
     plays = sessions.reconstruct(segment_list)
     records: list[PlayRecord] = []
@@ -535,7 +521,6 @@ def extract_records(
 
 
 def filter_records(records: Iterable[PlayRecord], mode: str) -> list[PlayRecord]:
-    """Filter plays to a pre-specified mode stratum."""
     out: list[PlayRecord] = []
     for r in records:
         if mode == "all":
@@ -610,7 +595,6 @@ def select_blocks(
     min_week_duration_ms: int | None = None,
     min_week_plays: int | None = None,
 ) -> BlockSelection:
-    """Keep supported consecutive-week blocks; suppress short sparse blocks."""
     min_dur = config.min_week_duration_ms if min_week_duration_ms is None else min_week_duration_ms
     min_plays = config.min_week_plays if min_week_plays is None else min_week_plays
     weeks = sorted(weekly, key=lambda w: w.week_start)
@@ -656,9 +640,7 @@ def select_blocks(
     )
 
 
-# ---------------------------------------------------------------------------
 # Hellinger vectors, penalized dynamic programming, null calibration
-# ---------------------------------------------------------------------------
 
 def week_weights(week: WeekAggregate, category: str, weight_mode: str) -> Mapping[str, int]:
     if category == "artist":
@@ -710,7 +692,6 @@ def _prepare_vectors(
 def _segment_cost(
     prepared: Sequence[tuple[list[tuple[str, float]], float]], start: int, end: int
 ) -> float:
-    """Hellinger squared distance sum to segment centroid (half SSE)."""
     n = end - start
     if n <= 0:
         return 0.0
@@ -756,7 +737,6 @@ def _dense_items(items: list[tuple[str, float]]) -> list[tuple[int, float]]:
 def _build_cost_matrix(
     prepared: Sequence[tuple[list[tuple[str, float]], float]], min_len: int
 ) -> list[list[float]]:
-    """Precompute clamped segment SSE costs for every valid start/end pair."""
     n_weeks = len(prepared)
     dense = [(_dense_items(items), norm2) for items, norm2 in prepared]
     nkeys = len(_ERA_KEY_IDS) + 1
@@ -842,7 +822,6 @@ def penalized_segmentation(
     penalty: float,
     min_len: int,
 ) -> dict[str, Any] | None:
-    """Optimal penalized partition with every segment at least min_len weeks."""
     n_weeks = len(prepared)
     if min_len < 1 or n_weeks < min_len:
         return None
@@ -931,7 +910,6 @@ def _block_bootstrap(
     block_weeks: int,
     rng: random.Random,
 ) -> list[Any]:
-    """Circular moving-block bootstrap sample of the same length."""
     n = len(sequence)
     if n == 0:
         return []
@@ -953,7 +931,6 @@ def calibrate_penalty(
     *,
     replicates: int | None = None,
 ) -> dict[str, Any]:
-    """Dependence-aware moving-block permutation calibration of penalty."""
     n = len(prepared)
     if n < 2 * config.min_era_weeks:
         return {
@@ -1039,7 +1016,6 @@ def _resample_within_eras(
     block_weeks: int,
     rng: random.Random,
 ) -> list[tuple[list[tuple[str, float]], float]]:
-    """Block-bootstrap weeks inside each era while preserving era order."""
     out: list[tuple[list[tuple[str, float]], float]] = []
     for start, end in zip(starts, ends):
         out.extend(_block_bootstrap(prepared[start:end], block_weeks, rng))
@@ -1117,9 +1093,6 @@ def bootstrap_stability(
     }
 
 
-# ---------------------------------------------------------------------------
-# Era summaries, concentration, comparisons and drivers
-# ---------------------------------------------------------------------------
 
 def _pct(value: float | None) -> float | None:
     if value is None or not math.isfinite(value):
@@ -1345,7 +1318,6 @@ def _hellinger_between_weights(
 
 
 def _bh_adjust(pvalues: Mapping[str, float]) -> dict[str, float]:
-    """Benjamini-Hochberg FDR adjusted q-values."""
     items = list(pvalues.items())
     m = len(items)
     if m == 0:
@@ -1558,7 +1530,6 @@ def _compare_eras(
             [r for r in rows if r["delta"] <= -threshold],
             key=lambda r: (r["delta"], r["name"]),
         )[: config.top_drivers]
-        # Attach linked representative tracks to artist drivers.
         if category == "artist":
             prev_tracks = _track_stats_for_era(prev_raw, labels)
             cur_tracks = _track_stats_for_era(cur_raw, labels)
@@ -1614,7 +1585,6 @@ def analyze_block(
     track_labels: Mapping[str, str] | None = None,
     salt: str = "primary",
 ) -> dict[str, Any]:
-    """Segment one coverage block and summarise its eras."""
     labels = track_labels or {}
     prepared = _prepare_vectors(block, category, weight_mode, exclude_unknown)
     n = len(block)
@@ -1774,7 +1744,6 @@ def analyze_block(
                 "recovery_near": stability["boundary_recovery_near"].get(str(boundary)),
             }
             comparisons.append(cmp)
-    # Confidence labels depend on comparisons and stability.
     cmp_by_era: dict[int, list[dict[str, Any]]] = defaultdict(list)
     for cmp in comparisons:
         cmp_by_era[cmp["to_era"]].append(cmp)
@@ -1975,9 +1944,6 @@ def analyze_aggregates(
     }
 
 
-# ---------------------------------------------------------------------------
-# Report helpers, sensitivities, CLI
-# ---------------------------------------------------------------------------
 
 def _track_label_map(weekly: Sequence[WeekAggregate], top_n: int = 400) -> dict[str, str]:
     totals: dict[str, int] = defaultdict(int)
@@ -2275,7 +2241,6 @@ def run_analysis(
     include_sensitivity: bool = True,
     require_baseline: bool = False,
 ) -> dict[str, Any]:
-    """Full analysis from loaded events to JSON-serializable report."""
     cfg = config or EraConfig()
     records, extraction = extract_records(segment_list)
     weekly = build_weekly(records)

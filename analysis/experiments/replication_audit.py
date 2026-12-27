@@ -180,7 +180,6 @@ def _stats(item_day_a: dict[int, int], item_day_b: dict[int, int], day_c: dict[i
 
 
 def audit_records(records: Sequence[AuditPlay], item_type: str) -> dict[str, Any]:
-    """Independently construct support/statistics and selected/confirmed sets."""
 
     grouped: dict[tuple[int, int], set[str]] = defaultdict(set)
     for rec in records:

@@ -77,7 +77,7 @@ MAX_ARTIST_MOVERS = 5
 
 
 class ArchiveError(ValueError):
-    """Raised when the Replay archive does not match the shared contract."""
+    pass
 
 
 @dataclass
@@ -95,8 +95,6 @@ class Candidate:
     presentation: dict[str, Any] | None = None
 
 
-# ---------------------------------------------------------------------------
-# Dates, labels, formatting
 
 
 def parse_iso(value: Any) -> date | None:
@@ -171,7 +169,6 @@ def round6(value: float) -> float:
     return round(float(value), 6)
 
 
-# ---------------------------------------------------------------------------
 # Structured presentation payload (additive, optional for older readers)
 #
 # Every insight keeps its legacy `title`, `detail`, `evidence`, `score` and
@@ -590,7 +587,6 @@ def _artist_comparison(
     prior_window_days: int,
     prior_cutoff: date,
 ) -> dict[str, Any] | None:
-    """Strict matched-window artist movers. Returns None when not comparable."""
     if window_days != prior_window_days:
         return None
     p_first, _ = _dates(period)
@@ -645,8 +641,6 @@ def _artist_rank_entries(
     }
 
 
-# ---------------------------------------------------------------------------
-# Validation
 
 
 def _require(condition: bool, message: str) -> None:
@@ -671,7 +665,6 @@ def _validate_rank_list(period: dict[str, Any], field: str) -> None:
 
 
 def validate_archive(archive: Any) -> None:
-    """Validate the shared Replay archive contract without mutating it."""
     _require(isinstance(archive, dict), "archive must be a JSON object")
     _require(is_int(archive.get("schemaVersion")) and archive["schemaVersion"] == 1, "schemaVersion must be 1")
     through = parse_iso(archive.get("through"))
@@ -732,8 +725,6 @@ def validate_archive(archive: Any) -> None:
             _require_int(row, "plays")
 
 
-# ---------------------------------------------------------------------------
-# Period helpers
 
 
 def _dates(period: dict[str, Any]) -> tuple[date, date]:
@@ -744,7 +735,6 @@ def _dates(period: dict[str, Any]) -> tuple[date, date]:
 
 
 def has_full_coverage(period: dict[str, Any], through: date | None = None) -> bool:
-    """True only for a complete, non-partial calendar period in the archive."""
     if period.get("partial") is True:
         return False
     first, last = _dates(period)
@@ -775,7 +765,6 @@ def _ranked(period: dict[str, Any], field: str) -> list[dict[str, Any]]:
 
 
 def _daily_rows(period: dict[str, Any]) -> list[tuple[date, int, int]]:
-    """Valid observed daily rows, sorted by date, without duplicates."""
     first, last = _dates(period)
     rows: list[tuple[date, int, int]] = []
     seen: set[date] = set()
@@ -813,7 +802,6 @@ def _window_stats(
 
 
 def base_support(milliseconds: int, active_days: int) -> float:
-    """Support from both listening volume and active-day count."""
     time_support = min(1.0, (milliseconds / 3_600_000) / 5.0)
     day_support = min(1.0, active_days / 10.0)
     return round6(0.5 * time_support + 0.5 * day_support)
@@ -867,8 +855,6 @@ def _make_candidate(
     )
 
 
-# ---------------------------------------------------------------------------
-# Insight builders
 
 
 def _matched_volume_candidate(
@@ -1555,7 +1541,6 @@ def _artist_rank_change(period: dict[str, Any], prior: dict[str, Any]) -> Candid
         base_support(prior.get("milliseconds", 0), prior.get("activeDays", 0)),
     )
     effect = min(1.0, abs_delta / 5.0)
-    # Movement rows highlight the largest rank shifts in the top lists.
     movement_rows: list[dict[str, Any]] = []
     for _, _, mover_name, mover_old, mover_new in moves[:4]:
         mover_entry = next(entry for entry in cur if entry["name"] == mover_name)
@@ -1974,7 +1959,6 @@ def _streak(period: dict[str, Any]) -> Candidate | None:
 def _complete_chain(
     period: dict[str, Any], by_key: dict[str, dict[str, Any]]
 ) -> list[dict[str, Any]]:
-    """Consecutive complete periods ending at ``period``, newest first."""
     chain = [period]
     cursor = previous_key(period["key"])
     while cursor is not None and cursor in by_key:
@@ -2193,7 +2177,6 @@ def _year_ago_key(key: str) -> str | None:
 
 
 def _weekday_rhythm(period: dict[str, Any]) -> Candidate | None:
-    """Weekend versus weekday listening share from observed daily rows."""
     rows = _daily_rows(period)
     observed_days = len(rows)
     active = [(day, ms) for day, ms, _ in rows if ms > 0]
@@ -2286,7 +2269,6 @@ def _weekday_rhythm(period: dict[str, Any]) -> Candidate | None:
                 "tone": "weekend" if index >= 5 else "weekday",
             }
         )
-    # Comparing totals would give five weekdays a built-in advantage.
     weekend_mean = weekend_ms / weekend_active
     weekday_mean = weekday_ms / weekday_active
     gap = abs(weekend_mean - weekday_mean)
@@ -2337,7 +2319,6 @@ def _weekday_rhythm(period: dict[str, Any]) -> Candidate | None:
 
 
 def _daily_consistency(period: dict[str, Any]) -> Candidate | None:
-    """Within-period spread of observed active-day listening totals."""
     rows = _daily_rows(period)
     active = [ms for _, ms, _ in rows if ms > 0]
     if len(active) < MIN_WINDOW_DAYS:
@@ -2451,7 +2432,6 @@ def _daily_consistency(period: dict[str, Any]) -> Candidate | None:
 def _year_over_year(
     period: dict[str, Any], prior: dict[str, Any]
 ) -> Candidate | None:
-    """Same-month comparison against the prior year when coverage is comparable."""
     p_key = period["key"]
     q_key = prior["key"]
     if period_granularity(p_key) != "month":
@@ -2486,12 +2466,9 @@ def _year_over_year(
     )
 
 
-# ---------------------------------------------------------------------------
-# Ranking and generation
 
 
 def deduplicate(candidates: list[Candidate]) -> list[Candidate]:
-    """Keep the strongest candidate per kind/period and normalized text."""
     ordered = sorted(
         candidates,
         key=lambda c: (-c.raw_score, -c.support, -c.effect, c.id),

@@ -15,7 +15,6 @@ MONDAY = date(2025, 1, 6)
 
 
 def week_rows(start_monday: date, n_weeks: int, profile) -> list[diurnal.Observation]:
-    """One representative day per ISO week; profile(hour) -> (genre, weight) rows."""
     rows: list[diurnal.Observation] = []
     for offset in range(n_weeks):
         day = start_monday + timedelta(days=7 * offset)

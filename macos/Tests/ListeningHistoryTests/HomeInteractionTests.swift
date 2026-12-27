@@ -103,7 +103,6 @@ final class HomeInteractionTests: XCTestCase {
         )
         controller.homePlaylistsView.update(insights: libraryInsights, covers: nil, resolved: true)
 
-        // 1. Metric cards are unwired and non-interactive while preserving labels.
         XCTAssertNil(controller.homeMetricsRow.onOpenPlays)
         XCTAssertNil(controller.homeMetricsRow.onOpenArtists)
         XCTAssertNil(controller.homeMetricsRow.onOpenSongs)
@@ -119,7 +118,6 @@ final class HomeInteractionTests: XCTestCase {
         let chartButtons = InsightTestSupport.allViews(chart).compactMap { $0 as? NSButton }
         XCTAssertFalse(chartButtons.contains { !$0.isHidden && ($0.title == "Calendar" || $0.accessibilityLabel() == "Open Calendar") })
 
-        // 3. Rankings open song and artist detail in the inspector while staying on Overview.
         XCTAssertNotNil(controller.homeRankings.onOpen)
         let columns = InsightTestSupport.allViews(controller.homeRankings).compactMap { $0 as? HomeRankingColumn }
         XCTAssertEqual(columns.count, 2)
@@ -128,7 +126,6 @@ final class HomeInteractionTests: XCTestCase {
             XCTAssertTrue(column.isInteractiveForTesting)
         }
 
-        // 4. Playlists section has no "Library" link.
         XCTAssertNil(controller.homePlaylistsView.onSeeAll)
         XCTAssertEqual(controller.currentSection, .overview)
 

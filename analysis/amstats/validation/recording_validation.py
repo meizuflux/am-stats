@@ -51,11 +51,9 @@ _ISRC_RE = re.compile(r"^[A-Z]{2}[A-Z0-9]{3}[0-9]{7}$")
 
 
 class ValidationError(ValueError):
-    """Raised for an invalid fixture or validation configuration."""
+    pass
 
 
-# ---------------------------------------------------------------------------
-# Interface helpers
 
 
 def normalize_isrc(value: Any) -> str | None:
@@ -183,8 +181,6 @@ def sanitize_query(
     return sanitized
 
 
-# ---------------------------------------------------------------------------
-# Response contract and scoring
 
 
 def validate_response(
@@ -192,7 +188,6 @@ def validate_response(
     query: Mapping[str, Any],
     candidates: Sequence[Mapping[str, Any]],
 ) -> tuple[dict[str, Any], list[str]]:
-    """Validate a resolver response against the shared contract."""
     violations: list[str] = []
     if not isinstance(response, Mapping):
         return (
@@ -467,7 +462,6 @@ def validate_fixture(
     resolver_factory: Callable[[list[dict[str, Any]]], Any] | None = None,
     resolver_module: str = "amstats.identity.recording_identity",
 ) -> dict[str, Any]:
-    """Run all fixture cases and return an aggregate-only report."""
     if not isinstance(fixture, Mapping):
         raise ValidationError("fixture must be an object")
     raw_candidates = fixture.get("candidates")
@@ -699,7 +693,6 @@ def validate_fixture(
     return report
 
 
-# ---------------------------------------------------------------------------
 # Synthetic fixture builder (for tests and offline demonstration)
 
 
@@ -1072,8 +1065,6 @@ def build_synthetic_fixture() -> dict[str, Any]:
     }
 
 
-# ---------------------------------------------------------------------------
-# CLI
 
 
 def load_fixture(path: str | Path) -> dict[str, Any]:

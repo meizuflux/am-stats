@@ -99,8 +99,6 @@ def _normalize_text_cached(text: str) -> str:
         text = text.lower()
     else:
         text = unicodedata.normalize("NFC", text).casefold()
-    # str.split() has the same Unicode whitespace definition as \s+, so
-    # joining with one ASCII space matches collapse-and-trim exactly.
     return " ".join(text.split())
 
 
@@ -126,7 +124,6 @@ def normalize_text(value):
 
 
 def clean_display(value):
-    """Return a display-safe, single-line string without changing wording."""
     if value is None:
         return ""
     text = str(value)
@@ -150,7 +147,6 @@ def pct(part, whole):
 
 
 def classify_membership_flag(value):
-    """Classify Playlist Only Track into playlist-only / saved / unknown."""
     if value is True:
         return "playlist_only"
     if value is False:
@@ -186,7 +182,6 @@ def locate_activity_dir(input_path):
 
 
 def load_json_zip(path):
-    """Load the JSON array from a zip archive without extracting it to disk."""
     with zipfile.ZipFile(path) as archive:
         members = [
             item
@@ -245,11 +240,6 @@ def _parse_duration_text(text: str):
 
 
 def parse_duration_ms(raw):
-    """Return (integer_ms_or_None, category) for Play Duration Milliseconds.
-
-    Only finite positive integers are returned as comparable time. Every other
-    value receives a separate anomaly category; no value is capped or deduped.
-    """
     if raw is None:
         return None, "blank"
     text = str(raw).strip()
@@ -294,7 +284,6 @@ def _parse_event_utc_datetime(text: str):
 
 
 def local_from_event(end_timestamp, utc_offset_seconds):
-    """Convert Event End Timestamp (UTC) to local time using UTC offset."""
     if end_timestamp is None:
         return None
     text = str(end_timestamp).strip()
@@ -317,7 +306,6 @@ def daypart_key_for_hour(hour):
 
 
 def build_track_index(tracks):
-    """Create exact normalized (title, album) -> metadata candidates index."""
     by_key = defaultdict(list)
     artist_displays = defaultdict(Counter)
     genre_displays = defaultdict(Counter)
@@ -1120,7 +1108,6 @@ def _daily_id_stats(daily_id, by_id):
 
 
 def summarize_daily_id_group(ids, by_id, stats_by_id=None):
-    """Aggregate daily-history rows for a set of distinct daily track IDs."""
     ids = list(ids)
     distinct_ids = len(ids)
     rows = 0
@@ -1195,7 +1182,6 @@ def denominator_values(summary):
 
 
 def add_history_shares(summary, bases):
-    """Return summary with explicit shares against each supplied denominator."""
     result = dict(summary)
     for label, denom in bases.items():
         result[f"distinct_id_share_pct_{label}"] = pct(

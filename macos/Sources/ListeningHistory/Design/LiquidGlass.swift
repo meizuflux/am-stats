@@ -1,9 +1,7 @@
 import AppKit
 
-// MARK: - Appearance resolution
 
 extension NSAppearance {
-    /// Resolves a `NSColor` against this appearance for layer snapshots.
     func resolvedCGColor(_ color: NSColor) -> CGColor {
         var resolved = color.cgColor
         performAsCurrentDrawingAppearance { resolved = color.cgColor }
@@ -15,9 +13,7 @@ extension NSAppearance {
     }
 }
 
-// MARK: - Policy (pure, testable)
 
-/// Which visual surface the shell should draw for a material request.
 enum LiquidGlassSurfaceKind: Equatable, Sendable {
     /// Native Liquid Glass (`NSGlassEffectView`), macOS 26+.
     case glass
@@ -56,13 +52,10 @@ enum LiquidGlassPolicy {
     }
 }
 
-// MARK: - Native window chrome
 
 enum NativeChrome {
     static let minimumWindowSize = NSSize(width: 900, height: 660)
 
-    /// Applies the unified modern window look: full-size content, transparent titlebar
-    /// without a separator, hidden title text (title stays available for Window menu/AX).
     @MainActor
     static func configureWindow(_ window: NSWindow) {
         window.styleMask.insert(.fullSizeContentView)
@@ -76,7 +69,6 @@ enum NativeChrome {
     }
 }
 
-// MARK: - Glass surface view
 
 /// A reusable shell surface: native Liquid Glass on macOS 26+, and an opaque
 /// tonal color when Reduce Transparency or Increase Contrast is enabled (or when
@@ -199,8 +191,6 @@ final class LiquidGlassSurfaceView: NSView {
         applySurface(kind: LiquidGlassPolicy.currentSurfaceKind())
     }
 
-    /// Applies the surface kind for an explicit accessibility environment.
-    /// Keeps callers from re-implementing `LiquidGlassPolicy.surfaceKind`.
     func apply(reduceTransparency: Bool, increaseContrast: Bool) {
         let kind = LiquidGlassPolicy.surfaceKind(
             reduceTransparency: reduceTransparency,
@@ -304,7 +294,6 @@ final class LiquidGlassSurfaceView: NSView {
     }
 }
 
-// MARK: - Layer-backed surface view
 
 /// A plain `NSView` whose layer colors are resolved from `NSColor`s at draw time.
 final class LayerSurfaceView: NSView {

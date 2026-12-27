@@ -192,7 +192,6 @@ def tolerance_sweep_with_neg_control(
     tolerances: tuple[int, ...] = TOLERANCES_MS,
     shifts: tuple[int, ...] = NEG_CONTROL_SHIFTS_MS,
 ) -> dict[str, dict[str, Any]]:
-    """Measure duration match rate vs negative-control shifted durations."""
     sorted_refs = sorted(set(ref_durations))
     valid_rows = [r for r in rows if r.media_ms is not None and r.media_ms > 0]
     total_ev = len(valid_rows)
@@ -236,7 +235,6 @@ def tolerance_sweep_with_neg_control(
 
 
 def _load_json_zip(path: Path) -> list[Any]:
-    """Load a JSON array archive via the canonical library helper."""
     return library.load_json_zip(path)
 
 
@@ -288,7 +286,6 @@ def _classify_lib_match(
 def _load_library_activity_durations(
     path: Path, current_ta: set[tuple[str, str]], current_tids: set[str]
 ) -> tuple[list[int], list[int], int]:
-    """Return (all_la_durs, absent_from_current_lib_durs, absent_track_records)."""
     if not path.is_file():
         return [], [], 0
     data = _load_json_zip(path)
@@ -337,7 +334,6 @@ def _load_import_track_durations(path: Path) -> list[int]:
 
 
 def _check_running_total_patterns(rows: list[NonCatRow]) -> dict[str, Any]:
-    """Test whether Media Duration behaves like a running total across time."""
     chrono = sorted(
         [r for r in rows if r.start_utc is not None and r.media_ms is not None and r.media_ms > 0],
         key=lambda r: (r.start_utc, r.idx),  # type: ignore[arg-type,return-value]
@@ -385,10 +381,8 @@ def _check_running_total_patterns(rows: list[NonCatRow]) -> dict[str, Any]:
             "mediaNearPlay1s": near_play_1s,
         }
 
-    # Global sequence
     global_res = analyze_seq(chrono)
 
-    # Grouped by (device_bucket, local_date)
     by_dev_day: dict[tuple[str, str], list[NonCatRow]] = defaultdict(list)
     for r in chrono:
         d_key = r.local_dt.date().isoformat() if r.local_dt else r.start_utc.date().isoformat()  # type: ignore[union-attr]
@@ -495,7 +489,6 @@ def _check_timeline_overlaps(
     noncat_rows: list[NonCatRow],
     other_audio_intervals: list[tuple[dt.datetime, dt.datetime, str]],
 ) -> dict[str, Any]:
-    """Measure overlap of non-catalog rows with catalog & sibling audio intervals."""
     other_sorted = sorted(other_audio_intervals, key=lambda x: x[0])
     other_starts = [x[0] for x in other_sorted]
     other_prefix_max_end: list[dt.datetime] = []
@@ -511,7 +504,6 @@ def _check_timeline_overlaps(
     no_overlap_ms = 0
     missing_interval_ev = 0
 
-    # Sibling overlap among noncat rows
     nc_valid = sorted(
         [r for r in noncat_rows if r.start_utc is not None and r.end_utc is not None and r.end_utc > r.start_utc],
         key=lambda r: r.start_utc,  # type: ignore[arg-type,return-value]
@@ -711,7 +703,6 @@ def run_audit(input_path: str | os.PathLike[str] = DEFAULT_INPUT) -> tuple[dict[
         if r.media_ms is not None and r.media_ms > 0:
             no_exact_media_play_ms[r.media_ms] += r.play_ms
 
-    # Repeat frequency buckets
     rep_bucket_ev: Counter[str] = Counter()
     rep_bucket_ms: Counter[str] = Counter()
     for r in no_exact_rows:
@@ -723,7 +714,6 @@ def run_audit(input_path: str | os.PathLike[str] = DEFAULT_INPUT) -> tuple[dict[
         rep_bucket_ev[bk] += 1
         rep_bucket_ms[bk] += r.play_ms
 
-    # Top concentration of repeated durations in no_exact_rows
     ranked_durs = sorted(no_exact_media_play_ms.items(), key=lambda x: (-x[1], -no_exact_media_counts[x[0]]))
     no_exact_ms_total = sum(r.play_ms for r in no_exact_rows)
     top_conc = {}
@@ -731,7 +721,6 @@ def run_audit(input_path: str | os.PathLike[str] = DEFAULT_INPUT) -> tuple[dict[
         s = sum(v for _, v in ranked_durs[:k])
         top_conc[f"top_{k}_durations"] = {"ms": s, "hours": _hours(s), "pctOfNoExactMs": common.pct_ratio(s, no_exact_ms_total, digits=2)}
 
-    # Disjoint strata summing EXACTLY to total_ev / total_ms
     strata_ev: Counter[str] = Counter()
     strata_ms: Counter[str] = Counter()
     for r in noncat_rows:
@@ -760,7 +749,6 @@ def run_audit(input_path: str | os.PathLike[str] = DEFAULT_INPUT) -> tuple[dict[
         strata_ev[sk] += 1
         strata_ms[sk] += r.play_ms
 
-    # Tolerance sweeps with negative controls
     tol_lib_all = tolerance_sweep_with_neg_control(noncat_rows, all_lib_durs)
     tol_lib_no_exact = tolerance_sweep_with_neg_control(no_exact_rows, all_lib_durs, tolerances=(1, 5, 10, 50, 100, 250, 500, 1000, 2000))
     tol_la_absent = tolerance_sweep_with_neg_control(no_exact_rows, la_absent_durs, tolerances=(0, 10, 100, 1000))
@@ -768,7 +756,6 @@ def run_audit(input_path: str | os.PathLike[str] = DEFAULT_INPUT) -> tuple[dict[
     tol_import = tolerance_sweep_with_neg_control(no_exact_rows, import_durs, tolerances=(0, 100, 1000))
     tol_other_cat = tolerance_sweep_with_neg_control(no_exact_rows, list(other_catalog_media_durs), tolerances=(0, 100, 1000))
 
-    # Rounding modulo checks
     def rounding_stats(vals: list[int]) -> dict[str, Any]:
         n = len(vals)
         return {
@@ -781,7 +768,6 @@ def run_audit(input_path: str | os.PathLike[str] = DEFAULT_INPUT) -> tuple[dict[
             "mod10_zero_pct": common.pct_ratio(sum(1 for v in vals if v % 10 == 0), n, digits=2),
         }
 
-    # Play vs media duration
     p_vs_m_ev: Counter[str] = Counter()
     p_vs_m_ms: Counter[str] = Counter()
     ratio_ev: Counter[str] = Counter()

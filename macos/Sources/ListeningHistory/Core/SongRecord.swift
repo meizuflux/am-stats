@@ -130,8 +130,6 @@ struct SongRecord: Codable, Sendable, Equatable, Identifiable {
         return trimmed.isEmpty ? nil : trimmed
     }
 
-    /// Latest month first, matching the detail table's descending timeline.
-    /// Normalized archives are already ascending, so reversing avoids a sort.
     var monthsNewestFirst: [SongMonth] {
         guard months.count > 1 else { return months }
         let first = months[0].month
@@ -159,7 +157,6 @@ struct SongRecord: Codable, Sendable, Equatable, Identifiable {
         )
     }
 
-    // MARK: - Confirmed recording grouping
 
     private struct RecordingGroupKey: Hashable {
         let recordingKey: String
@@ -268,13 +265,11 @@ struct SongRecord: Codable, Sendable, Equatable, Identifiable {
 
     private static func compatibleDuration(_ lhs: Int64?, _ rhs: Int64?) -> Bool {
         guard let lhs, let rhs else { return true }
-        // The importer allows one second of variation in media lengths.
         guard lhs >= 0, rhs >= 0 else { return false }
         return abs(lhs - rhs) <= 1_000
     }
 
     private static func metadataCompatible(_ lhs: SongRecord, _ rhs: SongRecord) -> Bool {
-        // Different catalog IDs and evidence sources can identify one recording.
         compatibleISRC(lhs.isrc, rhs.isrc)
             && compatibleString(lhs.albumTitle, rhs.albumTitle)
             && compatibleDuration(lhs.durationMS, rhs.durationMS)

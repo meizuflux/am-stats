@@ -4,7 +4,6 @@ import MetalKit
 import QuartzCore
 import simd
 
-// MARK: - Accessibility Elements
 
 final class CalendarJournalAccessibilityElement: NSAccessibilityElement {
     enum Kind: Equatable {
@@ -49,7 +48,6 @@ final class CalendarJournalAccessibilityElement: NSAccessibilityElement {
     }
 }
 
-// MARK: - Crisp Overlay Layer (Visible Month Headers, Weekdays, Day Numbers)
 
 private final class CalendarJournalOverlayView: NSView {
     weak var owner: CalendarJournalMetalView?
@@ -62,7 +60,6 @@ private final class CalendarJournalOverlayView: NSView {
     }
 }
 
-// MARK: - Virtualized Metal Journal Viewport
 
 /// On-demand Metal renderer for the scrollable physical calendar journal.
 /// Draws strictly on demand (`isPaused = true`, `enableSetNeedsDisplay = true`);
@@ -106,7 +103,6 @@ final class CalendarJournalMetalView: NSView, MTKViewDelegate {
     private var lastA11yDatasetID = 0
     private var datasetGeneration = 0
 
-    // Callbacks
     var onSelectDay: ((String) -> Void)?
     var onClearDay: (() -> Void)?
     var onSelectMonth: ((Int, Int) -> Void)?
@@ -114,7 +110,6 @@ final class CalendarJournalMetalView: NSView, MTKViewDelegate {
     var onRequestRevealDocRect: ((CGRect) -> Void)?
     var onLayoutDidChange: (() -> Void)?
 
-    // Testing & diagnostics seams
     var reduceMotionOverride: Bool?
     private(set) var lastFocusAnnouncement: String?
     var hasActiveAnimationTimer: Bool { interactionTimer != nil }
@@ -226,7 +221,6 @@ final class CalendarJournalMetalView: NSView, MTKViewDelegate {
         requestRedraw()
     }
 
-    // MARK: - State Updates
 
     func configure(
         dataset: CalendarJournalDataset,
@@ -315,7 +309,6 @@ final class CalendarJournalMetalView: NSView, MTKViewDelegate {
         overlayView.needsDisplay = true
     }
 
-    // MARK: - Interaction-Only Decay Timer (Zero Idle Loops)
 
     private func triggerShimmerPulse() {
         guard !isMotionReduced else { return }
@@ -362,7 +355,6 @@ final class CalendarJournalMetalView: NSView, MTKViewDelegate {
         }
     }
 
-    // MARK: - Metal Rendering (Single Virtualized Frame)
 
     func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {
         requestRedraw()
@@ -448,7 +440,6 @@ final class CalendarJournalMetalView: NSView, MTKViewDelegate {
             pendingGapSlot = gapSlot
         }
 
-        // Pass 2: Instanced SDF day cells (intensity + bevel + quiet ticks + cursor shine + peak shimmer + selection ring).
         if !dayInstances.isEmpty,
            let dayRing,
            let daySlot = dayRing.acquire(minimumLength: dayInstances.count * MemoryLayout<CalendarDayInstance>.stride),
@@ -526,7 +517,6 @@ final class CalendarJournalMetalView: NSView, MTKViewDelegate {
                 continue
             }
 
-            // Emit quiet-stretch spanning gap bands for full quiet week rows.
             for bandRect in monthLayout.gapBandRects {
                 gapInstances.append(CalendarGapInstance(
                     rect: SIMD4<Float>(Float(bandRect.minX), Float(bandRect.minY), Float(bandRect.width), Float(bandRect.height)),
@@ -567,7 +557,6 @@ final class CalendarJournalMetalView: NSView, MTKViewDelegate {
         }
     }
 
-    // MARK: - Crisp Native Text Overlays (Virtualized)
 
     static let monthHeaderTitleFont = FontSupport.system(size: 17, weight: .semibold)
 
@@ -627,7 +616,6 @@ final class CalendarJournalMetalView: NSView, MTKViewDelegate {
                 continue
             }
 
-            // Month header title + duration metadata.
             let hRect = mLayout.headerFrame.offsetBy(dx: 0, dy: -scrollOffsetY)
             if hRect.maxY >= -20 && hRect.minY <= bounds.height + 20 {
                 let titleText = month.title as NSString
@@ -659,7 +647,6 @@ final class CalendarJournalMetalView: NSView, MTKViewDelegate {
                 }
             }
 
-            // Day numerals and bold white durations inside journal cells.
             let showDurationInCell = mLayout.cellSize.width >= 76 && mLayout.cellSize.height >= 40
             for (dIdx, day) in month.days.enumerated() where mLayout.dayRects.indices.contains(dIdx) {
                 let rect = mLayout.dayRects[dIdx].offsetBy(dx: 0, dy: -scrollOffsetY)
@@ -695,7 +682,6 @@ final class CalendarJournalMetalView: NSView, MTKViewDelegate {
         }
     }
 
-    // MARK: - Pointer Interaction
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
@@ -773,32 +759,31 @@ final class CalendarJournalMetalView: NSView, MTKViewDelegate {
         }
     }
 
-    // MARK: - Keyboard Navigation
 
     override func keyDown(with event: NSEvent) {
         let cmd = event.modifierFlags.contains(.command)
         switch event.keyCode {
-        case 53: // Escape
+        case 53:
             onEscape?()
-        case 123: // Left
+        case 123:
             moveFocus(dayDelta: -1)
-        case 124: // Right
+        case 124:
             moveFocus(dayDelta: 1)
-        case 126: // Up
+        case 126:
             if cmd { moveFocus(monthDelta: -1) }
             else { moveFocus(dayDelta: -7) }
-        case 125: // Down
+        case 125:
             if cmd { moveFocus(monthDelta: 1) }
             else { moveFocus(dayDelta: 7) }
-        case 116: // Page Up
+        case 116:
             moveFocus(monthDelta: -1)
-        case 121: // Page Down
+        case 121:
             moveFocus(monthDelta: 1)
-        case 115: // Home
+        case 115:
             focusEdge(end: false)
-        case 119: // End
+        case 119:
             focusEdge(end: true)
-        case 36, 76, 49: // Return / Enter / Space
+        case 36, 76, 49:
             if let num = focusedDayNumber, dataset.validRange.contains(num) {
                 activateAccessibilityElement(.day(dayNumber: num))
             }
@@ -855,7 +840,6 @@ final class CalendarJournalMetalView: NSView, MTKViewDelegate {
         requestRedraw()
     }
 
-    // MARK: - VoiceOver Accessibility
 
     fileprivate func monthHeaderDocRect(year: Int, month: Int) -> CGRect? {
         guard let idx = dataset.monthIndex(year: year, month: month),

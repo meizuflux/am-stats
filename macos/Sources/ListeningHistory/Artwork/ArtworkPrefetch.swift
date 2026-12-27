@@ -1,7 +1,6 @@
 import AppKit
 import Foundation
 
-// MARK: - Models
 
 struct ArtworkPrefetchPlaylist: Equatable, Sendable {
     let title: String
@@ -29,7 +28,6 @@ struct ArtworkPrefetchPlan: Equatable, Sendable {
     )
 }
 
-// MARK: - Pure planner
 
 enum ArtworkPrefetchPlanner {
     static let tier1SongLimit = 5
@@ -113,26 +111,22 @@ enum ArtworkPrefetchPlanner {
         }
 
         let rankedYearCandidates = yearCandidates.sorted(by: yearSongOrder)
-        // 1. Landing-year top songs.
         for candidate in rankedYearCandidates.prefix(tier1SongLimit) {
             appendTier1(candidate.song.id)
         }
 
         let yearArtistGroups = makeYearArtistGroups(from: yearCandidates)
-        // 2. Landing-year top artists' top year songs.
         for group in yearArtistGroups.prefix(tier1ArtistLimit) {
             if let top = group.songs.sorted(by: yearSongOrderWithoutArtist).first {
                 appendTier1(top.song.id)
             }
         }
 
-        // 3. All-time top songs.
         for song in allTimeSongs.prefix(tier1SongLimit) {
             appendTier1(song.id)
         }
 
         let allTimeArtistGroups = makeArtistGroups(from: songs, playSortKey: { $0.totalPlays }, timeSortKey: { $0.totalMilliseconds })
-        // 4. All-time top artists' top all-time songs.
         for group in allTimeArtistGroups.prefix(tier1ArtistLimit) {
             if let top = group.songs.sorted(by: allTimeSongOrder).first {
                 appendTier1(top.id)
@@ -144,13 +138,10 @@ enum ArtworkPrefetchPlanner {
             .sorted(by: playlistOrder)
         let topPlaylists = Array(rankedPlaylists.prefix(tier1PlaylistLimit))
         let tier1PlaylistTitles = topPlaylists.map(\.title)
-        // 5. Playlist representative songs.
         for playlist in topPlaylists {
             appendTier1(playlist.representativeCatalogID)
         }
 
-        // Tier 2: all-time top songs, then top artists' songs and optional playlist
-        // representatives, deduped against tier 1 until the 60-item cap.
         var tier2: [String] = []
         var tier2Seen = Set<String>()
         func appendTier2(_ raw: String?) {
@@ -184,7 +175,6 @@ enum ArtworkPrefetchPlanner {
         )
     }
 
-    // MARK: Plan helpers
 
     private static func pureYear(fromPeriodKey key: String) -> Int? {
         let bytes = Array(key.utf8)
@@ -310,7 +300,6 @@ enum ArtworkPrefetchPlanner {
     }
 }
 
-// MARK: - Summary & coordinator
 
 struct ArtworkPrefetchSummary: Equatable, Sendable {
     let plan: ArtworkPrefetchPlan
@@ -329,7 +318,6 @@ final class ArtworkPrefetchCoordinator {
     static let shared = ArtworkPrefetchCoordinator()
     static let tier1Priority = 0
     static let tier2Priority = 10_000
-    /// Testable hook; defaults to live fetch policy (false under XCTest/imports/headless).
     var isFetchingAllowed: @MainActor () -> Bool = { ArtworkFetchPolicy.isLiveFetchingAllowed() }
 
     func plan(beside sourcePath: String, landingYear: Int? = nil) async -> ArtworkPrefetchPlan {

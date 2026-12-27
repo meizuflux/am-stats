@@ -40,7 +40,6 @@ struct LibraryHistoryView: View {
             }
         }
     }
-    // Playlists
     private func playlistHistory(_ pe: LibraryExtendedInsights.PlaylistEcosystem) -> some View {
         let overlapTitle = "\(Int((pe.overlap.inTwoPlusShare * 100).rounded()))% in 2+ playlists"
         return VStack(alignment: .leading, spacing: 14) {
@@ -65,7 +64,6 @@ struct LibraryHistoryView: View {
             }
         }
     }
-    // Composition
     private func compositionTab(_ c: LibraryExtendedInsights.Composition, devices: LibraryExtendedInsights.Devices) -> some View {
         let decades = c.releaseDecades.filter { $0.decade != "Unknown" }.sorted { $0.decade < $1.decade }
         let maxCount = decades.map(\.count).max() ?? 0
@@ -104,7 +102,6 @@ struct LibraryHistoryView: View {
             }
         }
     }
-    // Health
     private func healthTab(_ h: LibraryExtendedInsights.Health) -> some View {
         let eng = h.playActivityEngagement
         let colors = LibraryChartPalette.healthBucketColors.map { Color(nsColor: $0) }

@@ -1,6 +1,5 @@
 import AppKit
 
-// MARK: - Compact Brand Mark (used in sidebar header)
 
 final class BrandBadgeView: NSView {
     override init(frame frameRect: NSRect) {
@@ -57,7 +56,6 @@ final class BrandBadgeView: NSView {
     }
 }
 
-// MARK: - Active Filter Chip (Clickable NSButton)
 
 final class FilterChipButton: NSButton {
     private var isHovered = false
@@ -185,7 +183,6 @@ final class FilterChipButton: NSButton {
     }
 }
 
-// MARK: - Quiet Action Button
 
 final class AccentButton: NSButton {
     var activeStyle = false {

@@ -170,7 +170,6 @@ def _local_datetime(start_ms: int, offset_s: int) -> datetime:
 
 
 def extract_play_facts(plays: Iterable[Any]) -> list[PlayFacts]:
-    """Map reconstructed plays to aggregate-safe analysis facts."""
     facts: list[PlayFacts] = []
     for play in plays:
         segments = tuple(play.segments)
@@ -224,7 +223,6 @@ def build_week_records(
     facts: Sequence[PlayFacts],
     config: SensitivityConfig = SENSITIVITY_CONFIGS[0],
 ) -> list[WeekRecord]:
-    """Aggregate eligible plays by local ISO week for one sensitivity config."""
     grouped: dict[date, dict[str, Any]] = {}
     for fact in facts:
         if not mode_included(fact, config.mode):
@@ -274,7 +272,6 @@ def _sum_field(weeks: Sequence[WeekRecord], field: str) -> dict[str, int]:
 
 
 def js_divergence(counts_a: dict[str, Any], counts_b: dict[str, Any]) -> float:
-    """Jensen-Shannon divergence in bits between two count/weight vectors."""
     total_a = float(sum(counts_a.values()))
     total_b = float(sum(counts_b.values()))
     if total_a <= 0.0 and total_b <= 0.0:
@@ -311,7 +308,6 @@ def js_divergence(counts_a: dict[str, Any], counts_b: dict[str, Any]) -> float:
 def js_contributions(
     counts_a: dict[str, Any], counts_b: dict[str, Any]
 ) -> dict[str, float]:
-    """Per-category contributions to JSD bits (non-negative, sum to JSD)."""
     total_a = float(sum(counts_a.values()))
     total_b = float(sum(counts_b.values()))
     if total_a <= 0.0 or total_b <= 0.0:
@@ -347,7 +343,6 @@ def build_runs(
     min_week_plays: int = MIN_WEEK_PLAYS,
     max_gap_weeks: int = 3,
 ) -> list[list[WeekRecord]]:
-    """Coverage runs; long (> max_gap_weeks) gaps split, short gaps are zero weeks."""
     observed = sorted(
         (r for r in records if r.play_count >= min_week_plays),
         key=lambda r: r.week_start,
@@ -550,7 +545,6 @@ def _max_persistent_field_sliding(
     field: str,
     min_window_plays: int,
 ) -> float:
-    """Max over boundaries of min(JSD(pre,post1), JSD(pre,post2))."""
     n = len(run)
     if n < 3 * width:
         return 0.0
@@ -598,7 +592,6 @@ def permutation_null_maxima(
     seed: int,
     min_window_plays: int = MIN_WINDOW_PLAYS,
 ) -> tuple[list[float], list[float]]:
-    """Null scan maxima for adjacent and persistent statistics."""
     rng = random.Random(seed)
     block_len = max(1, width // 4)
     null_adjacent: list[float] = []
@@ -647,7 +640,6 @@ def scan_width(
     min_window_plays: int = MIN_WINDOW_PLAYS,
     min_jsd: float = MIN_JSD,
 ) -> dict[str, Any]:
-    """Observed scan plus blocked-permutation scan-wide control for one width."""
     runs = build_runs(records, min_week_plays=min_week_plays)
     boundaries = _observe_scan(runs, width, min_window_plays=min_window_plays)
     null_adjacent, null_persistent = permutation_null_maxima(
@@ -745,7 +737,6 @@ def scan_width(
 
 
 def cluster_candidates(scan: dict[str, Any]) -> list[dict[str, Any]]:
-    """Cluster adjacent significant boundaries; peak JSD represents each."""
     width = int(scan["width"])
     significant = [
         b for b in scan["boundaries"]
@@ -1123,7 +1114,6 @@ def analyze_facts(
         "last_observed_iso": observed_weeks[-1].iso_week if observed_weeks else None,
     }
 
-    # Width comparison summary and public boundary strips.
     width_summary: dict[str, Any] = {}
     for width, scan in scans.items():
         boundaries = scan["boundaries"]

@@ -2,7 +2,6 @@ import AppKit
 import Combine
 import SwiftUI
 
-// MARK: - Filter
 
 enum ArtworkCacheFilter: String, CaseIterable, Identifiable, Sendable {
     case all
@@ -31,7 +30,6 @@ enum ArtworkCacheFilter: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
-// MARK: - Model
 
 @MainActor
 final class ArtworkCacheInspectorModel: ObservableObject {
@@ -113,7 +111,6 @@ final class ArtworkCacheInspectorModel: ObservableObject {
     }
 }
 
-// MARK: - Sheet
 
 @MainActor
 struct ArtworkCacheInspectorSheet: View {
@@ -247,7 +244,6 @@ struct ArtworkCacheInspectorSheet: View {
     }
 }
 
-// MARK: - Card
 
 @MainActor
 private struct ArtworkCacheCard: View {

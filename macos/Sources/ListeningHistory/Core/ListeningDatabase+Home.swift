@@ -15,10 +15,6 @@ extension ListeningDatabase {
         var daily: [String: Int64] = [:]
     }
 
-    /// Returns the precomputed Home rollup `period_key` (`"all"`, `"YYYY"`, or
-    /// `"YYYY-MM"`) when the query is unfiltered and matches a supported window.
-    /// Artist filters and arbitrary rolling/custom/YTD ranges return nil and
-    /// fall back to live SQL aggregation.
     static func rollupPeriodKey(
         for query: ListeningQuery,
         coverage: ListeningDatabaseCoverage
@@ -356,8 +352,6 @@ extension ListeningDatabase {
         )
     }
 
-    /// One grouping-sets scan returns daily totals, heatmap buckets, top song
-    /// and artist aggregates, and the grand scalar totals/distinct counts.
     private static func loadActivityAggregates(
         connection: Connection,
         query: ListeningQuery,
@@ -476,8 +470,6 @@ extension ListeningDatabase {
         return output
     }
 
-    /// One grouping-sets scan returns daily play totals, top song/artist play
-    /// aggregates, and the grand play total for Daily Tracks.
     private static func loadPlayAggregates(
         connection: Connection,
         filter: QueryFilter,

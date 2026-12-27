@@ -22,7 +22,6 @@ final class DashboardStoreTests: XCTestCase {
         try body(url.path)
     }
 
-    // MARK: - Synthetic fixture loading
 
     func testLoadsSyntheticFixtureFromAbsolutePath() {
         let store = fixtureStore()
@@ -108,7 +107,6 @@ final class DashboardStoreTests: XCTestCase {
         XCTAssertEqual(custom90.chartBuckets.last?.key, "2024-03-15")
     }
 
-    // MARK: - Rounding after aggregation
 
     func testAggregatesMillisecondsBeforeRounding() throws {
         let json = """
@@ -138,7 +136,6 @@ final class DashboardStoreTests: XCTestCase {
         }
     }
 
-    // MARK: - Unknown attribution
 
     func testUnknownsCountTowardTimeButNotUniqueArtists() {
         let store = fixtureStore()
@@ -196,7 +193,6 @@ final class DashboardStoreTests: XCTestCase {
         XCTAssertEqual(filtered.selectedArtistShareOfWindow, 1_800_000.0 / 5_390_000.0, accuracy: 1e-12)
     }
 
-    // MARK: - Large-collection limits, Other genre bucket, honest counts
 
     func testLargeCollectionLimitsArtistsAndGenresHonestly() {
         let store = fixtureStore()
@@ -222,11 +218,9 @@ final class DashboardStoreTests: XCTestCase {
         XCTAssertEqual(s.genreBreakdown.last?.minutes, 13)
         XCTAssertEqual(s.genreBreakdown.filter { !$0.isOther }.count, 7)
 
-        // Other + visible genres exactly partition the filtered total time and shares.
         XCTAssertEqual(s.genreBreakdown.reduce(Int64(0)) { $0 + $1.milliseconds }, s.totalMilliseconds)
         XCTAssertEqual(s.genreBreakdown.reduce(0.0) { $0 + $1.share }, 1.0, accuracy: 1e-9)
 
-        // Selecting an artist beyond the top-10 cap pins it in the visible list.
         guard let artist02Index = store.artistNames.firstIndex(of: "Artist 02") else {
             return XCTFail("Missing fixture artist")
         }
@@ -238,7 +232,6 @@ final class DashboardStoreTests: XCTestCase {
         XCTAssertEqual(pinned.visibleArtists.last?.rank, 11)
     }
 
-    // MARK: - Filters, range switching, reset
 
     func testFiltersRangeSwitchAndReset() {
         let store = fixtureStore()
@@ -293,7 +286,6 @@ final class DashboardStoreTests: XCTestCase {
         XCTAssertFalse(store.reset())
     }
 
-    // MARK: - Civil dates & shortcuts
 
     func testCivilDateParsingValidationAndArithmetic() {
         XCTAssertEqual(CivilDate.parseISO("2024-02-29")?.isoString, "2024-02-29")
@@ -325,7 +317,6 @@ final class DashboardStoreTests: XCTestCase {
         XCTAssertTrue(TimeRange.allTime.isAllTime)
     }
 
-    // MARK: - Loader failure modes & missing-data instructions
 
     func testLoaderErrorsAreUsefulAndDoNotLeakRowNames() throws {
         let missingStore = DashboardStore.load(path: "/private/tmp/listening-history-missing-dashboard.json")
@@ -415,7 +406,6 @@ final class DashboardStoreTests: XCTestCase {
         }
     }
 
-    // MARK: - All Time bounds, adaptive chart buckets, unassigned bucket
 
     func testAllTimeUsesActualSnapshotBoundsAndPreservesDailyPeaks() {
         let store = fixtureStore()
@@ -435,7 +425,6 @@ final class DashboardStoreTests: XCTestCase {
             ),
             91
         )
-        // The fixed relative ranges are unchanged by All Time bounds.
         XCTAssertEqual(TimeRange.days90.displaySpan(endDayNumber: store.endDayNumber), "Dec 17, 2023 – Mar 15, 2024")
 
         XCTAssertTrue(store.setRange(.allTime))
@@ -449,7 +438,6 @@ final class DashboardStoreTests: XCTestCase {
         XCTAssertEqual(s.dailySeries.first?.isoDay, "2023-12-16")
         XCTAssertEqual(s.dailySeries.last?.isoDay, "2024-03-15")
         XCTAssertEqual(s.activeDaysCount, 8)
-        // Peak stays the best real day, even for long All Time spans.
         XCTAssertEqual(s.peakDay?.isoDay, "2024-03-15")
         XCTAssertEqual(s.peakDay?.milliseconds, 3_080_000)
         XCTAssertEqual(s.dailyAverageMilliseconds, 7_409_000.0 / 91.0, accuracy: 1e-6)
@@ -480,7 +468,6 @@ final class DashboardStoreTests: XCTestCase {
         XCTAssertEqual(s.unassignedArtist?.minutes, 30)
         XCTAssertEqual(s.unassignedArtist?.share ?? 0, 1_800_000.0 / 7_409_000.0, accuracy: 1e-12)
 
-        // Filtering unassigned time across all history keeps totals honest.
         guard let unassignedIndex = s.unassignedArtist?.index else {
             return XCTFail("Missing unassigned bucket")
         }
@@ -497,7 +484,6 @@ final class DashboardStoreTests: XCTestCase {
         XCTAssertEqual(filtered.peakDay?.milliseconds, 1_800_000)
         XCTAssertEqual(filtered.chartBuckets.map(\.milliseconds).reduce(Int64(0), +), 1_800_000)
 
-        // Reset returns to the unchanged 30-day default.
         XCTAssertTrue(store.reset())
         XCTAssertEqual(store.snapshot.range, .days30)
         XCTAssertEqual(store.snapshot.totalMilliseconds, 5_750_000)

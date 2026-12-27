@@ -74,7 +74,6 @@ def build_events(
 
 class WeeklyProfileTest(unittest.TestCase):
     def test_local_monday_offset_and_explicit_gap_spine(self) -> None:
-        # Sunday 23:30 UTC with +2h offset is Monday 01:30 local.
         sunday_late = BASE_MS + 6 * DAY_MS + 23 * HOUR_MS + 30 * 60_000
         events = [
             ev(1, BASE_MS),

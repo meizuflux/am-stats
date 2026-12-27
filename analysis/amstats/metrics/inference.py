@@ -167,7 +167,6 @@ def build_plays(
     gap_minutes: float = DEFAULT_GAP_MINUTES,
     stitch_seconds: float = DEFAULT_STITCH_SECONDS,
 ) -> list[PlayRecord]:
-    """Reconstruct plays/sessions and derive timing, genre and mode fields."""
 
     event_list = list(event_rows)
     plays = sessions.reconstruct(
@@ -294,7 +293,6 @@ def build_plays(
 
 @dataclass(frozen=True)
 class GateStatus:
-    """Pre-fit interface and provenance gates."""
 
     events_count: int
     events_ms: int
@@ -408,7 +406,6 @@ def filter_plays(
     completed_only: bool = False,
     exclude_invalid_offset: bool = True,
 ) -> list[PlayRecord]:
-    """Apply explicit, ordered eligibility filters."""
 
     output: list[PlayRecord] = []
     for play in plays:
@@ -463,8 +460,8 @@ class ExposureSpec:
 
     name: str
     unit: str = "count"  # count | duration
-    binning: str = "start"  # start | end | split
-    duration_basis: str = "recorded"  # recorded | union
+    binning: str = "start"
+    duration_basis: str = "recorded"
     shift_hours: int = 0
 
     def __post_init__(self) -> None:
@@ -487,7 +484,6 @@ def _bin_index(hour: int, shift_hours: int) -> int:
 def _split_segment_duration(
     segments_local: Sequence[tuple[int, int]], shift_hours: int
 ) -> list[int]:
-    """Distribute segment milliseconds across fixed six-hour local bins."""
 
     weights = [0, 0, 0, 0]
     six_hours_ms = 6 * HOUR_MS
@@ -507,7 +503,6 @@ def _split_segment_duration(
 def build_observations(
     plays: Iterable[PlayRecord], spec: ExposureSpec
 ) -> list[tuple[str, tuple[int, int], int, str | None, float]]:
-    """Convert plays into estimator rows (month, ISO week, bin, genre, weight)."""
 
     rows: list[tuple[str, tuple[int, int], int, str | None, float]] = []
     for play in plays:
@@ -538,14 +533,10 @@ def build_observations(
     return rows
 
 
-# ---------------------------------------------------------------------------
-# Month-stratified Mantel-Haenszel estimator and moving-block bootstrap
-# ---------------------------------------------------------------------------
 
 
 @dataclass(frozen=True)
 class ContrastEstimate:
-    """One genre x six-hour-bin contrast with bootstrap uncertainty."""
 
     genre: str | None
     bin_index: int
@@ -741,7 +732,6 @@ def estimate_contrasts(
     month_weight_map: Mapping[int, float] | None = None,
     bin_labels: Sequence[str] = BIN_LABELS,
 ) -> EstimationResult:
-    """Compute month-stratified MH RR, standardized share difference and MBB CIs."""
 
     if bootstrap_replicates < 10:
         raise ValueError("bootstrap_replicates must be >= 10")
@@ -906,9 +896,6 @@ def estimate_contrasts(
     )
 
 
-# ---------------------------------------------------------------------------
-# Chronological purge, folds and replication
-# ---------------------------------------------------------------------------
 
 
 def _play_crosses_boundary(play: PlayRecord) -> bool:
@@ -922,7 +909,6 @@ def _play_crosses_boundary(play: PlayRecord) -> bool:
 def partition_chronological(
     plays: Iterable[PlayRecord],
 ) -> dict[str, list[PlayRecord]]:
-    """Assign plays to pre-specified 2024/2025/2026 folds with boundary purges."""
 
     blocks: dict[str, list[PlayRecord]] = {
         "train": [],
@@ -959,7 +945,6 @@ def run_chronological_analysis(
     gate_pass: bool = False,
     gate_note: str | None = None,
 ) -> dict[str, Any]:
-    """Run training-only panels and chronological block estimates."""
 
     blocks = partition_chronological(plays)
     train = blocks["train"]
@@ -1021,7 +1006,6 @@ def run_chronological_analysis(
 
 @dataclass(frozen=True)
 class ReplicationAssessment:
-    """Per-contrast chronological replication and confirmatory flags."""
 
     rows: tuple[dict[str, Any], ...]
     panel_overlap: tuple[str, ...]
@@ -1038,7 +1022,6 @@ def assess_replication(
     gate_pass: bool = False,
     gate_note: str | None = None,
 ) -> ReplicationAssessment:
-    """Apply pre-specified direction/CI/pooled-BH replication rules."""
 
     def index(result: EstimationResult) -> dict[tuple[str, int], ContrastEstimate]:
         return {
@@ -1130,9 +1113,6 @@ def assess_replication(
     )
 
 
-# ---------------------------------------------------------------------------
-# Private report generation
-# ---------------------------------------------------------------------------
 
 
 def _fmt_ci(low: float | None, high: float | None, digits: int = 3) -> str:
@@ -1250,7 +1230,6 @@ def _bin_unknown_shares(plays: Sequence[PlayRecord]) -> list[tuple[int, int, flo
 def _coverage_gate(
     plays: Sequence[PlayRecord], panel: Sequence[str]
 ) -> tuple[int, int, list[str]]:
-    """Outcome-blind top5 x bin coverage gate on training plays."""
 
     failures: list[str] = []
     total_cells = 0
@@ -1592,7 +1571,6 @@ def analyze(
         partition_base["train"], panel_primary
     )
 
-    # Missingness table by mode/bin (all eligibility minus >24h).
     missingness_modes = ("AUTO_OFF", "MANUAL_STRICT", "INCLUSIVE")
     missingness_by_mode_bin: dict[str, list[tuple[int, int, float]]] = {}
     flagged_cells = 0

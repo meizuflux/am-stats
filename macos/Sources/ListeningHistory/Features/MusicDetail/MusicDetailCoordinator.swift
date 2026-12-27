@@ -172,7 +172,6 @@ final class MusicDetailCoordinator {
             return
         }
 
-        // Optimistic UI in sidebar mode: open immediately with route preview while loading index off-main.
         if isSidebarMode {
             let wasHidden = host.isHidden
             host.isHidden = false
@@ -256,8 +255,6 @@ final class MusicDetailCoordinator {
         open(route)
     }
 
-    /// Closes the detail overlay, cancels pending work, and optionally restores
-    /// the previously focused responder beneath the overlay.
     func dismiss(restoreFocus: Bool = true) {
         discardForwardRoutes()
         _ = navigation.close()

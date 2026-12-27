@@ -81,7 +81,6 @@ _WHITESPACE_RE = re.compile(r"\s+")
 
 
 def clean_display(value: Any) -> str:
-    """Collapse whitespace and trim without changing wording."""
     if value is None:
         return ""
     text = str(value)
@@ -93,7 +92,6 @@ def clean_display(value: Any) -> str:
 
 
 def normalize_key(value: Any) -> str:
-    """NFC + casefold normalized metadata key for exact comparisons."""
     return unicodedata.normalize("NFC", clean_display(value)).casefold()
 
 
@@ -111,7 +109,6 @@ def clean_identifier(value: Any) -> str:
 
 
 def parse_daily_date(raw: Any) -> str | None:
-    """Parse Daily Tracks Date Played (YYYYMMDD or ISO) to ISO date."""
     text = clean_display(raw)
     if not text:
         return None
@@ -135,7 +132,6 @@ def parse_daily_date(raw: Any) -> str | None:
 
 
 def parse_nonnegative_int(raw: Any) -> int | None:
-    """Return an integer >= 0, rejecting blanks, fractions, and non-finite text."""
     if raw is None:
         return None
     text = str(raw).strip()
@@ -194,7 +190,6 @@ def parse_offset_seconds(raw: Any) -> int | None:
 
 
 def local_date_from_event(timestamp_raw: Any, offset_raw: Any) -> str | None:
-    """Convert Event Start Timestamp (UTC/offset) plus offset to local ISO date."""
     timestamp_text = "" if timestamp_raw is None else str(timestamp_raw).strip()
     if not timestamp_text:
         return None
@@ -435,12 +430,6 @@ def load_daily_period_buckets(
 
 
 def _classify_album_context(raw: Any) -> str:
-    """Classify Play Activity Container Type for album-context breakdown.
-
-    Only exact ALBUM labels count as album context; blank and UNKNOWN labels
-    are unknown. Other known contexts (for example playlist) remain part of
-    the all-context total only.
-    """
     label = clean_display(raw).casefold()
     if label == "album":
         return "album"
@@ -457,11 +446,6 @@ def _load_album_totals(
     dict[str, Counter[str]],
     bool,
 ]:
-    """Aggregate catalog AUDIO PLAY_END durations by local year/month.
-
-    Returns all-context, ALBUM-context, and unknown-context counters per
-    period, plus whether the optional Container Type column was present.
-    """
     albums_by_period: dict[str, Counter[str]] = defaultdict(Counter)
     album_context_by_period: dict[str, Counter[str]] = defaultdict(Counter)
     unknown_context_by_period: dict[str, Counter[str]] = defaultdict(Counter)
@@ -535,7 +519,6 @@ def _load_album_totals(
 
 
 def load_album_totals(play_activity_path: Path) -> dict[str, Counter[str]]:
-    """Aggregate catalog AUDIO PLAY_END positive durations by local year/month."""
     albums_by_period, _album_context, _unknown_context, _available = _load_album_totals(
         play_activity_path
     )
@@ -549,7 +532,6 @@ def annotate_album_context(
     *,
     available: bool,
 ) -> list[dict[str, Any]]:
-    """Attach optional per-album context milliseconds to ranked albums."""
     for item in albums:
         name = item["name"]
         if available:
@@ -562,7 +544,6 @@ def annotate_album_context(
 
 
 def longest_active_streak(days: dict[str, list[int]]) -> tuple[int, str | None, str | None]:
-    """Longest consecutive run of positive-playback observed days."""
     active_dates = sorted(date for date, values in days.items() if values[0] > 0)
     if not active_dates:
         return 0, None, None
@@ -590,7 +571,6 @@ def longest_active_streak(days: dict[str, list[int]]) -> tuple[int, str | None, 
 def rank_records(
     milliseconds_map: Counter[str], plays_map: Counter[str], *, include_plays: bool
 ) -> list[dict[str, Any]]:
-    """Union top 50 by milliseconds and by reported plays, sorted by time."""
     if include_plays:
         by_ms = sorted(
             milliseconds_map,

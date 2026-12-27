@@ -176,7 +176,6 @@ class GateAndLoaderTests(unittest.TestCase):
             self.assertEqual(len(included), 1)
 
     def test_build_plays_offset_stitch_and_global_union(self) -> None:
-        # 04:00 UTC with -5 h offset -> local 23:00 previous day.
         start = utc_ms(2024, 1, 1, 4, 0)
         events = [
             ev(
@@ -187,7 +186,6 @@ class GateAndLoaderTests(unittest.TestCase):
                 1, start + 310_000, 200_000, end_reason="NATURAL_END_OF_TRACK",
                 offset_s=-5 * 3600, genre="G1", track="T1",
             ),
-            # Different track overlapping previous play; union trims overlap.
             ev(
                 2, start + 400_000, 400_000, end_reason="NATURAL_END_OF_TRACK",
                 offset_s=-5 * 3600, genre="G2", track="T2",
@@ -266,15 +264,14 @@ class GateAndLoaderTests(unittest.TestCase):
     def test_partition_purges_boundary_weeks_and_crossing_intervals(self) -> None:
         plays = [
             make_play(date(2024, 6, 3), 0, "A"),
-            make_play(date(2024, 12, 30), 0, "A"),  # boundary week
-            make_play(date(2025, 1, 2), 0, "A"),  # boundary week
+            make_play(date(2024, 12, 30), 0, "A"),
+            make_play(date(2025, 1, 2), 0, "A"),
             make_play(date(2025, 6, 2), 0, "A"),
-            make_play(date(2025, 12, 29), 0, "A"),  # boundary week
-            make_play(date(2026, 1, 2), 0, "A"),  # boundary week
+            make_play(date(2025, 12, 29), 0, "A"),
+            make_play(date(2026, 1, 2), 0, "A"),
             make_play(date(2026, 5, 4), 0, "A"),
             make_play(date(2023, 5, 1), 0, "A"),
         ]
-        # Long play crossing the 2024/25 boundary from a non-purged week.
         crossing = make_play(date(2024, 12, 23), 0, "A")
         crossing = inference.PlayRecord(
             **{
@@ -294,7 +291,6 @@ class GateAndLoaderTests(unittest.TestCase):
         self.assertEqual(len(blocks["validation"]), 1)
         self.assertEqual(len(blocks["test"]), 1)
         self.assertEqual(len(blocks["outside"]), 1)
-        # 4 boundary-week plays + crossing long play.
         self.assertEqual(len(blocks["purged"]), 5)
         purged_dates = {play.start_date for play in blocks["purged"]}
         self.assertIn(date(2024, 12, 23), purged_dates)
@@ -489,7 +485,6 @@ class EstimatorTests(unittest.TestCase):
         )
         self.assertEqual(rec[0][4], float(HOUR_MS))
         self.assertEqual(union[0][4], float(HOUR_MS // 2))
-        # Also a play crossing the shifted 09:00 boundary.
         start2 = (day - date(1970, 1, 1)).days * 86_400_000 + (8 * 60 + 30) * 60_000
         play2 = inference.PlayRecord(
             **{

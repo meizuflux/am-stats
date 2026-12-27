@@ -1,6 +1,5 @@
 import Foundation
 
-// MARK: - Reason & normalization helpers
 
 enum DayDetailReasonPresentation {
     static func label(for code: String?) -> String {
@@ -34,7 +33,6 @@ enum DayDetailReasonPresentation {
     }
 }
 
-// MARK: - Built day detail view model
 
 struct DayDetailSummary: Sendable, Equatable {
     enum Source: Sendable, Equatable {
@@ -51,7 +49,6 @@ struct DayDetailSummary: Sendable, Equatable {
         let reason: String?
         let milliseconds: Int64
         let shareOfTotal: Double
-        /// Exact Daily Tracks counters when available; `nil` means no match.
         let plays: Int?
         let skips: Int?
 

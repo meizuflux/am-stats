@@ -121,12 +121,9 @@ class LocalRecoveryError(Exception):
     """Expected user-facing error without raw rows or personal metadata."""
 
 
-# ---------------------------------------------------------------------------
-# Parsing and atomic output helpers
 
 
 def parse_iso_ms(raw: Any) -> int | None:
-    """Parse an ISO UTC timestamp to epoch milliseconds, or return None."""
     status, parsed = history.parse_utc_timestamp(None if raw is None else str(raw))
     if status != "ok" or parsed is None:
         return None
@@ -159,8 +156,6 @@ write_text_atomic = private_io.write_text_atomic
 write_json_atomic = private_io.write_json_atomic
 
 
-# ---------------------------------------------------------------------------
-# Library, playlist, activity, and target row inputs
 
 
 @dataclass(frozen=True)
@@ -263,7 +258,6 @@ def build_library_index(
     playlists: Iterable[Any] | None = None,
     library_activity: Iterable[Any] | None = None,
 ) -> LibraryIndex:
-    """Build the duration and supporting-context index from local metadata."""
     playlist_ids = _playlist_reference_ids(playlists or [])
     historical_counts = _historical_activity_counts(library_activity or [])
 
@@ -343,7 +337,6 @@ def build_library_index(
 
 
 def select_target_rows(activity_dir: Path) -> tuple[list[TargetRow], dict[str, Any]]:
-    """Stream Play Activity and select the target aggregate segment stratum."""
     csv_path = activity_dir / library.PLAY_ACTIVITY_CSV
     if not csv_path.is_file():
         raise LocalRecoveryError("Play Activity CSV is missing from the export")
@@ -517,14 +510,11 @@ def load_inputs(root: str | os.PathLike[str]) -> InputBundle:
     )
 
 
-# ---------------------------------------------------------------------------
-# Conservative resolution, evidence, and confidence tiers
 
 
 def _candidate_evidence(
     track: TrackRecord, row: TargetRow
 ) -> tuple[dict[str, Any], dict[str, Any], list[str], bool, bool]:
-    """Return (candidate_record, checks, reasons, contradicted, corroborated)."""
     reasons: list[str] = ["exact_unique_duration_match"]
     contradictions: list[str] = []
     corroborated = False
@@ -663,7 +653,6 @@ def _candidate_evidence(
 
 
 def resolve_row(row: TargetRow, index: LibraryIndex) -> dict[str, Any]:
-    """Resolve one target row into an observed/inferred overlay entry."""
     observed = {
         "row": row.row,
         "startMs": row.start_ms,
@@ -759,7 +748,6 @@ def resolve_row(row: TargetRow, index: LibraryIndex) -> dict[str, Any]:
     return {"row": row.row, "observed": observed, "inferred": inferred}
 
 
-# ---------------------------------------------------------------------------
 # False-match controls and aggregation
 
 
@@ -889,7 +877,6 @@ def summarize_entries(
     rows: list[TargetRow],
     index: LibraryIndex,
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
-    """Aggregate bucket, tier, provenance, context, and ranked track summaries."""
     bucket_stats: dict[str, dict[str, int]] = {}
     tier_stats: dict[str, dict[str, int]] = {}
     bucket_tier_stats: dict[str, dict[str, dict[str, int]]] = {}
@@ -1332,8 +1319,6 @@ def build_recovery(
     return overlay, coverage_report, _json_safe_ranked(ranked)
 
 
-# ---------------------------------------------------------------------------
-# Rendering
 
 
 def _fmt_ms(value: int | float) -> str:
@@ -1649,8 +1634,6 @@ def render_ranked_tracks_markdown(ranked: list[dict[str, Any]]) -> str:
     return "\n".join(lines)
 
 
-# ---------------------------------------------------------------------------
-# CLI
 
 
 def run_recovery(

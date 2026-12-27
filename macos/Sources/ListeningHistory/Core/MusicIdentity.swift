@@ -1,6 +1,5 @@
 import Foundation
 
-// MARK: - Identity normalization
 
 /// Shared display/identity helpers for detail pages. Identity matching folds
 /// case, diacritics and width and collapses whitespace, but display strings are

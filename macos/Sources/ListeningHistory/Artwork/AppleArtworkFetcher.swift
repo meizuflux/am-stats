@@ -3,7 +3,6 @@ import CoreFoundation
 import CryptoKit
 import Foundation
 
-// MARK: - Privacy copy
 
 enum ArtworkPrivacyCopy {
     static let toggleTitle = "Fetch missing artwork from Apple"
@@ -11,7 +10,6 @@ enum ArtworkPrivacyCopy {
     static let shortDisclosure = "When on, only numeric Apple Music catalog IDs for displayed items missing local art are sent to Apple (itunes.apple.com) for covers (mzstatic.com)."
 }
 
-// MARK: - Process-level gating (imports, headless CLI, tests)
 
 final class ArtworkFetchPolicy: @unchecked Sendable {
     static let shared = ArtworkFetchPolicy()
@@ -54,7 +52,6 @@ final class ArtworkFetchPolicy: @unchecked Sendable {
     }
 }
 
-// MARK: - HTTP transport abstraction (no live requests in tests)
 
 protocol ArtworkHTTPTransport: Sendable {
     func fetch(url: URL) async throws -> (data: Data, statusCode: Int, retryAfterSeconds: TimeInterval?)
@@ -128,14 +125,12 @@ final class EphemeralArtworkTransport: ArtworkHTTPTransport, @unchecked Sendable
     }
 }
 
-// MARK: - Bounded remote image cache (memory + private disk)
 
 private struct RemoteMissCache: Codable, Sendable {
     var schemaVersion: Int = 1
     var expiresAt: [String: TimeInterval] = [:]
 }
 
-// MARK: - AppleArtworkFetcher
 
 /// Single-item, rate-limited, cached, and deduplicated Apple artwork fetcher.
 ///
@@ -235,7 +230,6 @@ actor AppleArtworkFetcher {
         self.sleeper = sleeper
     }
 
-    // MARK: Strict validation helpers
 
     /// Accepts only positive ASCII decimal catalog IDs (1...20 digits).
     static func validatedCatalogID(_ raw: String?) -> String? {
@@ -274,7 +268,6 @@ actor AppleArtworkFetcher {
         return ids
     }
 
-    /// Validates, drops invalid entries, and dedupes preserving first-seen order.
     static func normalizedBatchCatalogIDs(_ rawIDs: [String]) -> [String] {
         var seen = Set<String>()
         var ids: [String] = []
@@ -370,7 +363,6 @@ actor AppleArtworkFetcher {
         return url
     }
 
-    /// Picks artworkUrl100 then artworkUrl60 and upgrades /\d+x\d+bb.(jpg|jpeg|png)$ to 600x600bb.
     static func selectArtworkURL(fromResult result: [String: Any], preferLarge: Bool = true) -> URL? {
         for key in ["artworkUrl100", "artworkUrl60"] {
             guard let url = validateArtworkURL(result[key] as? String) else { continue }
@@ -419,7 +411,6 @@ actor AppleArtworkFetcher {
         return validatedCatalogID(number.stringValue)
     }
 
-    /// Maps every valid numeric id in a lookup response to the selected artwork URL.
     static func selectArtworkURLs(from lookupJSON: Data, preferLarge: Bool = true) -> [String: URL] {
         guard let root = try? JSONSerialization.jsonObject(with: lookupJSON) as? [String: Any],
               let results = root["results"] as? [[String: Any]] else {
@@ -450,11 +441,8 @@ actor AppleArtworkFetcher {
     static func hasSupportedImageHeader(_ data: Data) -> Bool {
         guard data.count >= 8 else { return false }
         let bytes = [UInt8](data.prefix(12))
-        // JPEG: FF D8 FF
         if bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF { return true }
-        // PNG: 89 50 4E 47 0D 0A 1A 0A
         if bytes.prefix(8).elementsEqual([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]) { return true }
-        // WebP: RIFF....WEBP
         if bytes.count >= 12,
            bytes[0...3].elementsEqual([0x52, 0x49, 0x46, 0x46]),
            bytes[8...11].elementsEqual([0x57, 0x45, 0x42, 0x50]) {
@@ -481,7 +469,6 @@ actor AppleArtworkFetcher {
         return max(1, byteCount)
     }
 
-    // MARK: Public API
 
     /// Returns cached image (memory or private disk) or fetches via Apple iTunes Lookup.
     /// Deduplicates concurrent requests for the same catalog ID and cancels only when
@@ -533,7 +520,6 @@ actor AppleArtworkFetcher {
         return image
     }
 
-    /// Batch cached-or-remote image lookup, chunked into validated multi-ID lookups.
     func images(
         forCatalogIDs rawIDs: [String],
         allowNetwork: Bool = true,
@@ -652,7 +638,6 @@ actor AppleArtworkFetcher {
         }
     }
 
-    // MARK: Serialized rate-limited fetch
 
     private func acquireQueueSlot(priority: Int) async -> Bool {
         guard isQueueBusy else {
@@ -700,7 +685,6 @@ actor AppleArtworkFetcher {
             return nil
         }
 
-        // Enforce backoff and minimum request interval.
         let now = clock()
         var waitSeconds: TimeInterval = 0
         if let backoffUntil, backoffUntil > now {
@@ -808,7 +792,6 @@ actor AppleArtworkFetcher {
         guard !pending.isEmpty else { return results }
         guard !Task.isCancelled else { return results }
 
-        // Enforce backoff and minimum request interval.
         var waitSeconds: TimeInterval = 0
         if let backoffUntil, backoffUntil > now {
             waitSeconds = max(waitSeconds, backoffUntil.timeIntervalSince(now))
@@ -897,7 +880,6 @@ actor AppleArtworkFetcher {
         return results
     }
 
-    // MARK: Private disk persistence (hashed keys, 0700 dir, 0600 files)
 
     private func ensureCacheDirectory() -> URL? {
         guard let cacheDirectory else { return nil }

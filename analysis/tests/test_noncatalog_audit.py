@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Synthetic unit tests for analysis/noncatalog_audit.py."""
 
 from __future__ import annotations
 
@@ -112,19 +111,15 @@ def _write_synthetic_export(root: Path) -> Path:
         ["PLAY_END", "AUDIO", "AGGREGATE_NON_CATALOG_PLAY_TIME", "2026-01-01T10:01:00Z", "2026-01-01T10:04:00Z", "0", "180000", "200000", "0", "180000", "NOT_APPLICABLE", "RAW-DEVICE-SECRET", "iOS", "iPhone", "Music", "1.0", "ORIGINATING_DEVICE", "UNKNOWN", "false", "AUTO_UNKNOWN", "SHUFFLE_UNKNOWN", "", "", ""],
         # Exact match single track WITH AM ID
         ["PLAY_END", "AUDIO", "AGGREGATE_NON_CATALOG_PLAY_TIME", "2026-01-01T11:00:00Z", "2026-01-01T11:03:00Z", "0", "180000", "180000", "0", "180000", "NOT_APPLICABLE", "RAW-DEVICE-SECRET", "iOS", "iPhone", "Music", "1.0", "ORIGINATING_DEVICE", "UNKNOWN", "false", "AUTO_UNKNOWN", "SHUFFLE_UNKNOWN", "", "", ""],
-        # Exact multi-track collision
         ["PLAY_END", "AUDIO", "AGGREGATE_NON_CATALOG_PLAY_TIME", "2026-01-01T12:00:00Z", "2026-01-01T12:02:30Z", "0", "150000", "150000", "0", "150000", "NOT_APPLICABLE", "RAW-DEVICE-SECRET", "iOS", "iPhone", "Music", "1.0", "ORIGINATING_DEVICE", "UNKNOWN", "false", "AUTO_UNKNOWN", "SHUFFLE_UNKNOWN", "", "", ""],
         # No exact lib match, exact Library Activity deleted match
         ["PLAY_END", "AUDIO", "AGGREGATE_NON_CATALOG_PLAY_TIME", "2026-01-01T13:00:00Z", "2026-01-01T13:03:42Z", "0", "222000", "222222", "0", "222000", "NOT_APPLICABLE", "RAW-DEVICE-SECRET", "iOS", "iPhone", "Music", "1.0", "ORIGINATING_DEVICE", "UNKNOWN", "false", "AUTO_UNKNOWN", "SHUFFLE_UNKNOWN", "", "", ""],
         # No exact lib match, near lib within 1000ms (200400 vs 200000)
         ["PLAY_END", "AUDIO", "AGGREGATE_NON_CATALOG_PLAY_TIME", "2026-01-01T14:00:00Z", "2026-01-01T14:03:20Z", "0", "200000", "200400", "0", "200000", "NOT_APPLICABLE", "RAW-DEVICE-SECRET", "iOS", "iPhone", "Music", "1.0", "ORIGINATING_DEVICE", "UNKNOWN", "false", "AUTO_UNKNOWN", "SHUFFLE_UNKNOWN", "", "", ""],
-        # Running-sum pair + extreme >1h media duration (300000 -> 3900000 with play=3600000!)
         ["PLAY_END", "AUDIO", "AGGREGATE_NON_CATALOG_PLAY_TIME", "2026-01-01T15:00:00Z", "2026-01-01T15:05:00Z", "0", "300000", "300000", "0", "300000", "NOT_APPLICABLE", "RAW-DEVICE-SECRET", "macOS", "Mac", "Music", "1.0", "ORIGINATING_DEVICE", "UNKNOWN", "false", "AUTO_UNKNOWN", "SHUFFLE_UNKNOWN", "", "", ""],
         ["PLAY_END", "AUDIO", "AGGREGATE_NON_CATALOG_PLAY_TIME", "2026-01-01T16:00:00Z", "2026-01-01T17:10:00Z", "0", "3600000", "3900000", "0", "3600000", "NOT_APPLICABLE", "RAW-DEVICE-SECRET", "macOS", "Mac", "Music", "1.0", "ORIGINATING_DEVICE", "UNKNOWN", "false", "AUTO_UNKNOWN", "SHUFFLE_UNKNOWN", "", "", ""],
-        # Repeated duration >=2 (two rows with 123456)
         ["PLAY_END", "AUDIO", "AGGREGATE_NON_CATALOG_PLAY_TIME", "2026-01-01T18:00:00Z", "2026-01-01T18:01:00Z", "0", "60000", "123456", "0", "60000", "NOT_APPLICABLE", "RAW-DEVICE-SECRET", "macOS", "Mac", "Music", "1.0", "ORIGINATING_DEVICE", "UNKNOWN", "false", "AUTO_UNKNOWN", "SHUFFLE_UNKNOWN", "", "", ""],
         ["PLAY_END", "AUDIO", "AGGREGATE_NON_CATALOG_PLAY_TIME", "2026-01-01T18:00:30Z", "2026-01-01T18:02:00Z", "0", "90000", "123456", "0", "90000", "NOT_APPLICABLE", "RAW-DEVICE-SECRET", "macOS", "Mac", "Music", "1.0", "ORIGINATING_DEVICE", "UNKNOWN", "false", "AUTO_UNKNOWN", "SHUFFLE_UNKNOWN", "", "", ""],
-        # Missing media duration
         ["PLAY_END", "AUDIO", "AGGREGATE_NON_CATALOG_PLAY_TIME", "2026-01-01T19:00:00Z", "2026-01-01T19:00:30Z", "0", "30000", "", "", "", "NOT_APPLICABLE", "RAW-DEVICE-SECRET", "macOS", "Mac", "Music", "1.0", "ORIGINATING_DEVICE", "UNKNOWN", "false", "AUTO_UNKNOWN", "SHUFFLE_UNKNOWN", "", "", ""],
         # Zero play duration (must be excluded)
         ["PLAY_END", "AUDIO", "AGGREGATE_NON_CATALOG_PLAY_TIME", "2026-01-01T20:00:00Z", "2026-01-01T20:00:00Z", "0", "0", "123456", "0", "0", "NOT_APPLICABLE", "RAW-DEVICE-SECRET", "macOS", "Mac", "Music", "1.0", "ORIGINATING_DEVICE", "UNKNOWN", "false", "AUTO_UNKNOWN", "SHUFFLE_UNKNOWN", "", "", ""],
@@ -195,15 +190,12 @@ class TestNonCatalogAudit(unittest.TestCase):
             self.assertEqual(strata["no_exact_singleton_le_1h"]["events"], 1)
             self.assertEqual(strata["no_exact_media_missing_or_nonpos"]["events"], 1)
 
-            # Running total caught 300000 + 3600000 == 3900000!
             rt = summary["noExactForensics"]["runningTotalCheck"]["globalSequence"]
             self.assertGreaterEqual(rt["exactRunningSum"], 1)
 
-            # Timeline overlaps caught catalog overlap (exact_rows) & sibling overlap (no_exact_rows)!
             self.assertEqual(summary["noExactForensics"]["exactMatchTimelineOverlaps"]["overlapsOtherAudioEvents"], 1)
             self.assertEqual(summary["noExactForensics"]["timelineOverlaps"]["overlapsSiblingNonCatalogEvents"], 1)
 
-            # Tolerance sweep + negative control lift
             near = summary["toleranceAndNegativeControls"]["noExactVsAllLibrary"]["1000"]
             self.assertEqual(near["observedEvents"], 1)
             self.assertEqual(near["negControlMeanEventPct"], 0.0)

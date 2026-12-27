@@ -190,7 +190,6 @@ def _find_event_cache_loader():
 
 
 def _call_event_cache(fn, export_dir: Path, cache_path: Path, **extra):
-    """Invoke event_cache loader using its actual signature without guessing."""
     sig = inspect.signature(fn)
     params = sig.parameters
     kwargs = {}
@@ -207,7 +206,6 @@ def _call_event_cache(fn, export_dir: Path, cache_path: Path, **extra):
 
 
 class BaselineEventAndLeakageRegressionTest(unittest.TestCase):
-    """Baseline checks that always run on synthetic data."""
 
     def test_events_contract_keeps_unfiltered_fields_and_drops_pii(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -277,7 +275,6 @@ class BaselineEventAndLeakageRegressionTest(unittest.TestCase):
             Listen("t9", 5, 560_000, 620_000, 60_000, False, False),
             Listen("t10", 5, 630_000, 690_000, 60_000, False, False),
         ]
-        # Force an overlapping interval from session 1 into session 4's window.
         items.append(Listen("t0", 1, 0, 450_000, 450_000, False, False))
         split = ml_benchmark.split_listens(items)
         train_sessions = {x.session for x in split.train}
@@ -314,7 +311,6 @@ class BaselineEventAndLeakageRegressionTest(unittest.TestCase):
 
 @unittest.skipIf(event_cache is None, "analysis/event_cache.py not merged yet")
 class EventCacheContractRegressionTest(unittest.TestCase):
-    """Independent contract tests auto-activated once cacheevents merges."""
 
     def test_no_pickle_imported_or_used_in_event_cache(self) -> None:
         source = Path(event_cache.__file__).read_text(encoding="utf-8")
@@ -358,7 +354,6 @@ class EventCacheContractRegressionTest(unittest.TestCase):
             cache_dir.mkdir(mode=0o700)
             cache_path = cache_dir / "events.cache"
 
-            # 1) Baseline
             _write_synthetic_export(
                 export_dir,
                 artist_name="Synth Artist A",

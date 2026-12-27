@@ -1,6 +1,5 @@
 import Foundation
 
-/// Framework-independent location classification supplied by the Music library adapter.
 public enum SourceLocationKind: Equatable, Sendable {
     case file
     case remote
@@ -8,18 +7,12 @@ public enum SourceLocationKind: Equatable, Sendable {
     case unknown
 }
 
-/// File availability derived from a media item's location metadata.
 public enum FileAvailability: Equatable, Sendable {
     case local
     case notLocal
     case unknown
 }
 
-/// Decides `hasLocalFile` conservatively.
-///
-/// A known local file requires a file location plus an existing local file.
-/// A remote-only item is known not to have a local file. Everything else
-/// (unknown location type, URL streams, missing location metadata) is unknown.
 public func classifyFileAvailability(
     kind: SourceLocationKind,
     location: URL?,
@@ -36,7 +29,6 @@ public func classifyFileAvailability(
     }
 }
 
-/// Framework-independent raw track metadata before snapshot normalization.
 public struct LibraryTrack: Equatable, Sendable {
     public let title: String
     public let album: String?
@@ -66,7 +58,6 @@ public struct LibraryTrack: Equatable, Sendable {
 }
 
 public enum SnapshotBuilder {
-    /// Builds a v1 snapshot. Cloud state and local file availability are kept independent.
     public static func build(from tracks: [LibraryTrack]) -> MusicLibrarySnapshot {
         MusicLibrarySnapshot(tracks: tracks.map { track in
             let hasLocalFile: Bool?

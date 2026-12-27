@@ -69,7 +69,6 @@ def _day_sessions(
     shuffle: bool = False,
     contexts: list[str] | None = None,
 ) -> tuple[list[SimpleNamespace], int]:
-    """sessions: list of [(track, artist, context_label), ...]."""
 
     events: list[SimpleNamespace] = []
     row = row_start

@@ -2,7 +2,6 @@ import AVFoundation
 import Darwin
 import Foundation
 
-/// Embedded artwork and lookup metadata extracted from one local media file.
 public struct LocalMediaArtwork: Equatable, Sendable {
     public let title: String
     public let album: String?
@@ -183,7 +182,6 @@ public enum LocalMediaScanner {
     }
 }
 
-/// AVFoundation-backed metadata/artwork extraction from a local media file.
 public enum AVFoundationMediaExtractor {
     private final class ResultBox: @unchecked Sendable {
         var result: Result<LocalMediaArtwork?, Error>?

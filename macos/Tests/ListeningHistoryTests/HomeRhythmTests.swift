@@ -38,7 +38,6 @@ final class HomeRhythmTests: XCTestCase {
         store.selectPeriod(try XCTUnwrap(ListeningPeriod.year(2025, in: store)))
         XCTAssertEqual(rhythm().hours[1], 120000)
         XCTAssertEqual(rhythm().weekdays.reduce(0,+), store.snapshot.totalMilliseconds)
-        // January 1, 8, 15 and 22 of 2025 were Wednesdays.
         XCTAssertEqual(rhythm().weekdays[2], (24+17+10+3)*12_000_000)
         store.selectPeriod(try XCTUnwrap(ListeningPeriod.month(year: 2025, month: 1, in: store)))
         XCTAssertEqual(rhythm().hours[1], 60000)

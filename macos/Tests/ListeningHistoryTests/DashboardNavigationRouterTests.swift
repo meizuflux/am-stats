@@ -67,7 +67,6 @@ final class DashboardNavigationRouterTests: XCTestCase {
             )
         }
 
-        // Day -> Month.
         let dayBack = router.resolveBack(
             expandedRankings: nil,
             selectedDayISO: currentDay,
@@ -78,7 +77,6 @@ final class DashboardNavigationRouterTests: XCTestCase {
         }
         currentDay = nil
 
-        // Month -> Year.
         let monthBack = router.resolveBack(
             expandedRankings: nil,
             selectedDayISO: currentDay,
@@ -90,7 +88,6 @@ final class DashboardNavigationRouterTests: XCTestCase {
         XCTAssertEqual(parent, year2024)
         currentPeriod = parent
 
-        // Year -> Overview.
         let yearBack = router.resolveBack(
             expandedRankings: nil,
             selectedDayISO: currentDay,
@@ -205,7 +202,6 @@ final class DashboardNavigationRouterTests: XCTestCase {
         router.recordMusicBack()
         XCTAssertEqual(router.forwardOrder, [.music])
 
-        // Back again pops the section visit and restores Overview state.
         let sectionBack = router.resolveBack(
             expandedRankings: nil,
             selectedDayISO: nil,

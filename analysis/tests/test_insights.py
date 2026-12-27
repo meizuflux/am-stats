@@ -623,7 +623,6 @@ class RotationAndRecordTests(unittest.TestCase):
         self.assertIn("held steady", steady["title"])
         self.assertFalse(by_kind_period(data, "artist_rank_change", "2025-02"))
 
-        # Partial current period suppresses rotation and rank changes.
         feb_partial = full_month("2025-02", 10 * HOUR_MS, songs=songs)
         feb_partial["partial"] = True
         data = insights.generate_insights(archive([jan, feb_partial], through="2025-02-28"))
@@ -683,7 +682,6 @@ class RotationAndRecordTests(unittest.TestCase):
         self.assertIn("chainStart=2025-02; priorCompletePeriods=2", record["evidence"])
         self.assertIn("since February 2025", record["title"])
         self.assertIn("partial, or missing periods", record["detail"])
-        # Partial archive still produces descriptive insights.
         self.assertTrue(by_kind_period(data, "top_five_share", "2025-01"))
         self.assertTrue(by_kind_period(data, "breadth", "2025-01"))
 
@@ -834,7 +832,6 @@ class NewDescriptiveKindTests(unittest.TestCase):
         self.assertIn(f"minActiveDayMs={HOUR_MS}", row["evidence"])
         self.assertIn(f"maxActiveDayMs={9 * HOUR_MS}", row["evidence"])
 
-        # Fewer than five observed active days is below comparison support.
         sparse = period(
             "2025-06",
             [
@@ -1182,7 +1179,6 @@ class ValidationAndCliTests(unittest.TestCase):
 
 
 class PresentationPayloadTests(unittest.TestCase):
-    """Structured human-facing presentation layer; all names are invented."""
 
     def build_archive(self):
         base_weights = [
@@ -1209,7 +1205,6 @@ class PresentationPayloadTests(unittest.TestCase):
             weights = list(base_weights)
             songs = list(base_songs)
             if year == 2025 and month == 3:
-                # Beta climbs from #2 to #1; Alpha slips; Golf enters; Foxtrot falls out.
                 weights = [
                     ("Synthetic Beta", 0.38),
                     ("Synthetic Gamma", 0.24),
@@ -1334,7 +1329,6 @@ class PresentationPayloadTests(unittest.TestCase):
             lowered = text.lower()
             for word in banned_words:
                 self.assertNotIn(word, lowered, row["kind"])
-            # Structured metrics stay numeric and bounded.
             for metric in pres.get("metrics", []):
                 self.assertTrue(metric["label"])
                 self.assertTrue(metric["value"])
@@ -1360,7 +1354,6 @@ class PresentationPayloadTests(unittest.TestCase):
         self.assertIn("matched 31-day window", artists["subtitle"])
         names = [m["name"] for m in artists["movers"]]
         self.assertEqual(len(names), len(set(names)))
-        # Beta rose from #2 to #1; Alpha slipped; Golf entered; Foxtrot left.
         by_name = {m["name"]: m for m in artists["movers"]}
         self.assertEqual(by_name["Synthetic Beta"]["status"], "up")
         self.assertEqual(by_name["Synthetic Beta"]["priorRank"], 2)

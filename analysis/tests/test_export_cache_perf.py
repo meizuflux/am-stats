@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Focused synthetic tests for export-cache hashing memoization and raw streams."""
 
 from __future__ import annotations
 

@@ -66,8 +66,8 @@ class IsrcNormalizationTests(unittest.TestCase):
             None,
             "",
             "   ",
-            "USABC230001",  # too short
-            "USABC23000011",  # too long
+            "USABC230001",
+            "USABC23000011",
             "1SABC2300001",  # country must be letters
             "USABC23A0001",  # year must be digits
             "USABC23000A1",  # serial must be digits
@@ -1108,7 +1108,6 @@ class MissingArtistInferenceTests(unittest.TestCase):
         self.assertEqual(ok["reason"], "inferred_album_conflict_corroborated")
         self.assertIn("album:conflict_corroborated", ok["evidence"])
 
-        # Catalog vs history artist disagreement (e.g. Summer Fling trap) stays blocked.
         disagreeing = [
             candidate(album="Status Update", artist="Other Artist", genre="Local Files", duration_ms=241958),
             candidate(album=None, artist="Real Artist", source="daily_tracks_history", duration_ms=None, isrc=None, catalog_id=None),

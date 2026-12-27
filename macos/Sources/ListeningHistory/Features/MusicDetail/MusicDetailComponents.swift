@@ -1,7 +1,6 @@
 import AppKit
 import QuartzCore
 
-// MARK: - Explicit Songs destination action
 
 /// A request to jump to the dedicated Songs section. `songID` selects an exact
 /// song when one exists; otherwise `query` can prefill the explorer search.
@@ -15,7 +14,6 @@ struct MusicSongsAction: Equatable, Sendable {
     }
 }
 
-// MARK: - Link button
 
 final class MusicLinkButton: NSButton {
     var onClick: (() -> Void)?
@@ -122,7 +120,6 @@ final class MusicLinkButton: NSButton {
     }
 }
 
-// MARK: - Share bar
 
 /// Thin capsule meter used by bento list rows. The track stays muted while the
 /// fill uses the iris-violet accent tokens.
@@ -169,9 +166,7 @@ final class BentoShareBarView: NSView {
     }
 }
 
-// MARK: - Hero ambient wash
 
-/// Quiet iris-violet wash behind the hero identity, clipped to the card radius.
 final class HeroAmbientWashView: NSView {
     private let gradient = CAGradientLayer()
 
@@ -217,7 +212,6 @@ struct RankedRowArtwork {
     let album: String?
 }
 
-// MARK: - Shared UI builders
 
 @MainActor
 enum MusicDetailUI {

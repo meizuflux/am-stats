@@ -1,6 +1,5 @@
 import Foundation
 
-// MARK: - Snapshot identity
 
 /// Identity of one on-disk DuckDB snapshot. Includes the file's device and
 /// inode numbers so an atomic write-and-rename replacement invalidates cached
@@ -26,7 +25,6 @@ struct DayDetailSnapshotIdentity: Hashable, Sendable {
 }
 
 enum DayDetailLoadResult: Sendable, Equatable {
-    /// Day-detail rows and coverage plus the exact database snapshot they came from.
     case loaded(DayDetailDatabaseDay, DayDetailSnapshotIdentity)
     /// No database or no `day_detail` capability at the requested path.
     case missing
@@ -34,11 +32,9 @@ enum DayDetailLoadResult: Sendable, Equatable {
     case invalid
     /// The database changed while it was being queried; stale rows were not cached.
     case stale
-    /// The awaiting task was cancelled before starting.
     case cancelled
 }
 
-// MARK: - Bounded, coalescing on-demand day cache
 
 /// Queries only the selected day's rows from the cached read-only DuckDB handle
 /// and reuses them across repeated drill-downs while the database snapshot is
@@ -187,7 +183,6 @@ actor DayDetailLoadCache {
         }
     }
 
-    // MARK: Test introspection
 
     func cachedSnapshotCount() -> Int {
         entries.count

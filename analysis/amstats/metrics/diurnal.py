@@ -137,7 +137,6 @@ class DiurnalConfig:
 
 @dataclass(frozen=True)
 class HourlyRow:
-    """Per-hour composition with separate known and unknown denominators."""
 
     hour: int
     total_weight: int
@@ -152,7 +151,6 @@ class HourlyRow:
 
 @dataclass(frozen=True)
 class Contrast:
-    """Month-adjusted six-hour-bin vs remaining-hours contrast for one genre."""
 
     genre: str
     bin_index: int
@@ -171,7 +169,6 @@ class Contrast:
 
 @dataclass(frozen=True)
 class DiurnalResult:
-    """Result of evaluating one sample (training or fixed-panel test)."""
 
     selected_genres: tuple[str, ...]
     other_known_genres: tuple[str, ...]
@@ -188,7 +185,6 @@ class DiurnalResult:
 
 @dataclass(frozen=True)
 class ReplicationRow:
-    """Train-versus-test comparison for one genre x bin contrast."""
 
     genre: str
     bin_index: int
@@ -204,7 +200,6 @@ class ReplicationRow:
 
 @dataclass(frozen=True)
 class ReplicationResult:
-    """Chronological replication using a train-frozen genre panel."""
 
     train: DiurnalResult
     test: DiurnalResult
@@ -213,9 +208,6 @@ class ReplicationResult:
     replicated: int
 
 
-# ---------------------------------------------------------------------------
-# Validation and selection
-# ---------------------------------------------------------------------------
 
 
 def _validate_row(row: object, index: int) -> Observation:
@@ -273,11 +265,6 @@ def select_top_genres(observations: Iterable[Observation], top_n: int = 5) -> tu
 def chronological_split(
     observations: Iterable[Observation], cutoff_date: date
 ) -> tuple[list[Observation], list[Observation]]:
-    """Partition validated observations into train (< cutoff) and test (>= cutoff).
-
-    Callers should choose a cutoff at a week boundary (or let :func:`replicate`
-    reject a shared ISO week) so that no week block is split across the cut.
-    """
 
     if not isinstance(cutoff_date, date) or isinstance(cutoff_date, datetime):
         raise ValueError("cutoff_date must be a date")
@@ -290,19 +277,11 @@ def chronological_split(
     return train, test
 
 
-# ---------------------------------------------------------------------------
-# Multiple-comparison adjustment
-# ---------------------------------------------------------------------------
 
 
 def adjust_pvalues(
     p_values: Sequence[float | None], method: str = "bh"
 ) -> tuple[float | None, ...]:
-    """Adjust finite p-values with Benjamini-Hochberg or Benjamini-Yekutieli.
-
-    ``None`` entries (unsupported tests) are preserved and excluded from the
-    family size.  Order and length of the input are preserved.
-    """
 
     if method not in ("bh", "by"):
         raise ValueError("method must be 'bh' or 'by'")
@@ -337,9 +316,6 @@ def adjust_pvalues(
     return tuple(result)
 
 
-# ---------------------------------------------------------------------------
-# Core estimation
-# ---------------------------------------------------------------------------
 
 
 @dataclass(frozen=True)
@@ -655,15 +631,11 @@ def _evaluate(
     )
 
 
-# ---------------------------------------------------------------------------
-# Public entry points
-# ---------------------------------------------------------------------------
 
 
 def fit(
     observations: Iterable[Observation], config: DiurnalConfig | None = None
 ) -> DiurnalResult:
-    """Select the training panel and evaluate hourly composition and contrasts."""
 
     settings = config or DiurnalConfig()
     rows = _parse_observations(observations)
@@ -678,7 +650,6 @@ def replicate(
     test_observations: Iterable[Observation],
     config: DiurnalConfig | None = None,
 ) -> ReplicationResult:
-    """Evaluate train and a strictly later, week-disjoint test with frozen panel."""
 
     settings = config or DiurnalConfig()
     train_rows = _parse_observations(train_observations)

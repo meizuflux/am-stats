@@ -227,7 +227,6 @@ class ExportCacheTestCase(unittest.TestCase):
             self.assertNotEqual(output.read_bytes(), cold_bytes)
             self.assertNotEqual(fourth.getvalue(), cold_stdout)
 
-            # Disabled cache still writes correct output.
             output.unlink()
             with mock.patch.dict(os.environ, {export_cache.ENV_CACHE: "off"}):
                 fifth = io.StringIO()

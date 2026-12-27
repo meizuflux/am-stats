@@ -50,7 +50,6 @@ final class SettingsTests: XCTestCase {
         }
     }
 
-    // MARK: - Defaults
 
     @MainActor
     func testDefaults() {
@@ -67,7 +66,6 @@ final class SettingsTests: XCTestCase {
         XCTAssertNil(settings.replayReduceMotionOverride)
     }
 
-    // MARK: - Persistence
 
     @MainActor
     func testPersistenceRoundTripInIsolatedSuite() {
@@ -125,7 +123,6 @@ final class SettingsTests: XCTestCase {
         }
     }
 
-    // MARK: - Invalid stored values
 
     @MainActor
     func testInvalidStoredValuesFallback() {
@@ -146,7 +143,6 @@ final class SettingsTests: XCTestCase {
         XCTAssertEqual(settings.defaultRange, .days30)
     }
 
-    // MARK: - Default range mapping
 
     @MainActor
     func testDefaultRangeMappingForEveryTimeRange() {
@@ -162,7 +158,6 @@ final class SettingsTests: XCTestCase {
         XCTAssertNil(TimeRange(rawValue: 12))
     }
 
-    // MARK: - Reduce motion resolution
 
     func testReduceMotionPolicyResolution() {
         XCTAssertTrue(ReduceMotionPolicy.followSystem.shouldReduceMotion(systemSetting: true))
@@ -192,7 +187,6 @@ final class SettingsTests: XCTestCase {
         XCTAssertNil(settings.replayReduceMotionOverride)
     }
 
-    // MARK: - Diagnostics
 
     @MainActor
     func testDiagnosticsContainsOnlyAggregateFields() {
@@ -232,7 +226,6 @@ final class SettingsTests: XCTestCase {
         XCTAssertFalse(summary.contains("dashboard.json"))
     }
 
-    // MARK: - Snapshot file inspection
 
     func testSiblingFilesPresenceOnly() throws {
         let dir = FileManager.default.temporaryDirectory
@@ -285,7 +278,6 @@ final class SettingsTests: XCTestCase {
         XCTAssertFalse(SettingsDataInspector.snapshotExists(for: nil))
     }
 
-    // MARK: - Settings window
 
     @MainActor
     private func keyEvent(_ keyCode: UInt16, characters: String, window: NSWindow) -> NSEvent {
@@ -322,7 +314,6 @@ final class SettingsTests: XCTestCase {
         XCTAssertFalse(copied.contains(fixtureURL.path))
     }
 
-    // MARK: - CLI flag
 
     func testShowSettingsFlagParsing() {
         let plain = LaunchOptions(args: ["ListeningHistory", "/tmp/snapshot.json"])
@@ -338,7 +329,6 @@ final class SettingsTests: XCTestCase {
         XCTAssertEqual(positional.snapshotPath, "/tmp/third.json")
     }
 
-    // MARK: - Dark-only shell
 
     func testSettingsSectionsConsolidatedToGeneralDataDiagnostics() {
         XCTAssertEqual(SettingsSection.allCases, [.general, .data, .diagnostics])
@@ -349,7 +339,6 @@ final class SettingsTests: XCTestCase {
         XCTAssertFalse(ArtworkPrivacyCopy.disclosure.lowercased().contains("turn off anytime in settings"))
     }
 
-    // MARK: - Artwork cache settings & inspector
 
     @MainActor
     func testArtworkCacheLimitDefaultsPersistenceAndInvalidFallback() {

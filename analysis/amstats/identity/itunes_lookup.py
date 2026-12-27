@@ -668,7 +668,6 @@ def collect_missing_pairs(
     *,
     limit: int | None = None,
 ) -> list[dict[str, Any]]:
-    """Collect distinct unresolved (title, album) pairs ranked by listening ms."""
     missing = _load_missing_itc_rows(reconciliation_path)
     grouped: dict[tuple[str, str], dict[str, Any]] = defaultdict(
         lambda: {"title": "", "album": "", "ms": 0, "media_durations_ms": set()}

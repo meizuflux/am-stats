@@ -69,7 +69,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         windowController?.saveSessionState()
     }
 
-    // MARK: - Launch routing
 
     private func launchInitialFlow() {
         let fm = FileManager.default
@@ -140,12 +139,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             return
         }
 
-        // Respect the user's removal until another managed import is published.
         if dataControls?.needsWelcome() == true {
             showWelcome(error: nil)
             return
         }
-        // Default launch opens the current managed snapshot database.
         let dataDir = try? resolveAppDataDirectory()
         currentDataDir = dataDir
         if let dataDir {
@@ -166,7 +163,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         showWelcome(error: nil)
     }
 
-    // MARK: - Dashboard window
 
     private func openDashboard(snapshotURL: URL, afterImport: Bool = false) {
         let store = DashboardStore.load(path: snapshotURL.path)
@@ -210,7 +206,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         refreshRecentMenu()
     }
 
-    // MARK: - Onboarding window
 
     private func showOnboarding(view: NSView, title: String) {
         let window: NSWindow
@@ -291,7 +286,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         openSnapshotFromUser(url)
     }
 
-    // MARK: - Import flow
 
     private func resolveAppDataDirectory() throws -> URL {
         if let raw = options.dataDir, !raw.isEmpty {
@@ -493,7 +487,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         }
     }
 
-    // MARK: - Panels and recent sources
 
     private func chooseExportFolder(reimport: SnapshotDataControls? = nil) {
         let panel = NSOpenPanel()
@@ -638,7 +631,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         }
     }
 
-    // MARK: - Main menu
 
     private func buildMainMenu() {
         let built = MainMenuBuilder.build(recentMenu: recentMenu, target: self)
@@ -794,7 +786,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     @objc func toggleSidebar() { windowController?.toggleSidebar() }
 }
 
-// MARK: - Headless CLI helpers
 
 private func writeStderrLine(_ line: String) {
     FileHandle.standardError.write(Data((line + "\n").utf8))

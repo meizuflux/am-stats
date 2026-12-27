@@ -331,7 +331,6 @@ def run_network(
     min_obs: int = MIN_OBS_SESSIONS,
     focus_only: bool = False,
 ) -> dict[str, Any]:
-    """Run capped co-occurrence inference for one item type and mode."""
 
     if item_type not in ("artist", "track"):
         raise ValueError("item_type must be artist or track")

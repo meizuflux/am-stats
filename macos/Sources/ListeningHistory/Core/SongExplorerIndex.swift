@@ -12,8 +12,6 @@ extension SongsArchive {
     }
 }
 
-/// Pre-decoded, normalized, folded, and pre-sorted song explorer bundle ready
-/// for instant presentation on the main actor.
 struct SongExplorerPreparedData: Sendable {
     let archive: SongsArchive
     let index: SongExplorerIndex
@@ -103,7 +101,6 @@ extension FileStampedLoadCache where Value == SongExplorerPreparedData {
     }
 }
 
-// MARK: - Search and sort
 
 struct SongExplorerRow: Sendable {
     let song: SongRecord

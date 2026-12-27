@@ -1,6 +1,5 @@
 import Foundation
 
-// MARK: - Presentation and sorting
 
 enum StatisticsSort: Int, CaseIterable, Sendable {
     case plays = 0

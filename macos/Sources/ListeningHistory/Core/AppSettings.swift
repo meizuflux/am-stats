@@ -2,13 +2,9 @@ import Combine
 import Foundation
 
 extension Notification.Name {
-    /// Posted on the main queue whenever any persisted app setting changes.
-    /// `object` is the `AppSettings` instance that changed.
     static let appSettingsDidChange = Notification.Name("ListeningHistory.appSettingsDidChange")
 }
 
-/// User-facing reduce-motion preference. `followSystem` defers to the
-/// accessibility display setting; the other two override it explicitly.
 enum ReduceMotionPolicy: String, CaseIterable, Sendable {
     case followSystem = "system"
     case alwaysReduce = "always"
@@ -63,7 +59,6 @@ enum ArtworkCacheLimit: Int, CaseIterable, Sendable {
         return rawValue * 1024 * 1024
     }
 
-    /// Non-optional value persisted in UserDefaults (0 means unlimited).
     var maxBytesForDefaults: Int { byteCount ?? 0 }
 
     init(maxBytes: Int) {
@@ -90,7 +85,6 @@ enum ArtworkCacheLimit: Int, CaseIterable, Sendable {
     }
 }
 
-/// Testable, UserDefaults-backed application preferences.
 @MainActor
 final class AppSettings: ObservableObject {
     static let shared = AppSettings()
@@ -123,7 +117,6 @@ final class AppSettings: ObservableObject {
         self.defaults = defaults
     }
 
-    /// Default time range applied to new windows at launch and when changed.
     var defaultRange: TimeRange {
         get {
             guard let stored = defaults.object(forKey: Key.defaultRange) as? NSNumber,

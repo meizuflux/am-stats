@@ -37,7 +37,6 @@ DAY_MS = 86_400_000
 
 @dataclass(frozen=True)
 class Play:
-    """One reconstructed play, made of one or more source segments."""
 
     segments: tuple[Any, ...]
     session_id: int

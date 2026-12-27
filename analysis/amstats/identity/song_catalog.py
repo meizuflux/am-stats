@@ -607,7 +607,6 @@ def _enrich_one(
 
 
 def enrich_songs(input_root: Path, songs: list[dict]) -> None:
-    """Populate shared optional recording metadata on ``songs`` in place."""
     root = Path(input_root)
     raw_candidates = recording_sources.load_candidates(root)
     raw_library_rows = _load_raw_library_rows(root)

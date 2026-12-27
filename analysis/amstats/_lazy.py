@@ -1,4 +1,3 @@
-"""Shared lazy submodule loading for ``amstats`` packages."""
 
 from __future__ import annotations
 

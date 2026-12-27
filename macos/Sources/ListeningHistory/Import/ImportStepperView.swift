@@ -1,6 +1,5 @@
 import AppKit
 
-/// Visual state of a single node in the 6-stage horizontal import stepper.
 enum ImportStepperNodeState: Equatable, Sendable {
     case upcoming
     case active
@@ -9,10 +8,6 @@ enum ImportStepperNodeState: Equatable, Sendable {
     case skipped
 }
 
-/// Dark-only horizontal 6-stage stepper docked at the bottom of the Welcome and Import views.
-///
-/// Stages are driven directly by `ImportPhase.allCases`:
-/// `Select` → `Prepare` → `Read` → `Merge` → `Build` → `Ready`.
 @MainActor
 final class ImportStepperView: NSView {
     static let preferredHeight: CGFloat = 56
@@ -47,7 +42,6 @@ final class ImportStepperView: NSView {
 
     override var isFlipped: Bool { false }
 
-    // MARK: - Public API
 
     func setPhase(
         _ phase: ImportPhase,
@@ -114,7 +108,6 @@ final class ImportStepperView: NSView {
         return (label, value)
     }
 
-    // MARK: - Accessibility
 
     override func accessibilityRole() -> NSAccessibility.Role? { .group }
     override func accessibilityLabel() -> String? { "Import progress steps" }
@@ -154,7 +147,6 @@ final class ImportStepperView: NSView {
         }
     }
 
-    // MARK: - Layout & drawing
 
     override func layout() {
         super.layout()
@@ -183,7 +175,6 @@ final class ImportStepperView: NSView {
         let centers = nodeCenters()
         guard centers.count == phases.count else { return }
 
-        // Connecting hairline tracks
         ctx.saveGState()
         ctx.setLineCap(.round)
         for index in 0..<(phases.count - 1) {
@@ -214,7 +205,6 @@ final class ImportStepperView: NSView {
         }
         ctx.restoreGState()
 
-        // Nodes and labels
         for (index, phase) in phases.enumerated() {
             let center = centers[index]
             let state = nodeStates[phase] ?? .upcoming
@@ -237,7 +227,6 @@ final class ImportStepperView: NSView {
             ctx.strokeEllipse(in: rect.insetBy(dx: 0.6, dy: 0.6))
 
         case .active:
-            // Soft outer crimson glow ring
             let glowRect = rect.insetBy(dx: -4.5, dy: -4.5)
             ctx.setFillColor(Theme.raspberry.withAlphaComponent(0.20).cgColor)
             ctx.fillEllipse(in: glowRect)

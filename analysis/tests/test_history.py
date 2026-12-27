@@ -137,22 +137,19 @@ class DurationAndTimeTests(HistoryTestBase):
             history.classify_offset("50401"), ("out_of_range", 50401)
         )
 
-        # UTC Jan 1 02:00 with -04:00 is local Dec 31 22:00 (previous year/Sunday).
         local = history.to_local_datetime(dt, -14400)
         self.assertEqual(local, datetime(2023, 12, 31, 22, 0, 0))
         self.assertEqual(local.date().isoformat(), "2023-12-31")
-        self.assertEqual(local.weekday(), 6)  # Sunday
+        self.assertEqual(local.weekday(), 6)
         self.assertEqual(local.strftime("%A"), "Sunday")
 
-        # UTC Dec 31 23:30 with +08:00 crosses to local Jan 1 07:30 (Monday).
         status, dt_cross = history.parse_utc_timestamp("2023-12-31T23:30:00Z")
         self.assertEqual(status, "ok")
         local_cross = history.to_local_datetime(dt_cross, 28800)
         self.assertEqual(local_cross, datetime(2024, 1, 1, 7, 30, 0))
         self.assertEqual(local_cross.date().isoformat(), "2024-01-01")
-        self.assertEqual(local_cross.weekday(), 0)  # Monday
+        self.assertEqual(local_cross.weekday(), 0)
 
-        # Exact local midnight boundary.
         status, dt_mid = history.parse_utc_timestamp("2024-01-01T04:00:00Z")
         self.assertEqual(status, "ok")
         self.assertEqual(
@@ -794,7 +791,6 @@ class ContainerAndSensitivityTests(HistoryTestBase):
         rec = result["recorded_audio_play_end"]
         sens = rec["sensitivity_excluding_gt_24h"]
 
-        # Raw baseline still includes the >24h row and peaks at local hour 14.
         self.assertEqual(rec["qualifying_rows"], 3)
         self.assertEqual(rec["recorded_sum_ms"], 90_021_000)
         self.assertEqual(rec["by_local_hour"]["14"]["sum_ms"], 90_000_000)

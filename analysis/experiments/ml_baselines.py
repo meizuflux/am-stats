@@ -23,7 +23,6 @@ _DAY_MS = 86_400_000
 
 
 def _ranked(scores: dict[str, float], k: int) -> list[str]:
-    """Return up to k IDs by descending score then ascending ID."""
     if k <= 0 or not scores:
         return []
     ordered = heapq.nsmallest(k, scores.items(), key=lambda item: (-item[1], item[0]))
@@ -31,7 +30,6 @@ def _ranked(scores: dict[str, float], k: int) -> list[str]:
 
 
 class Popularity:
-    """Rank training tracks by play frequency."""
 
     def __init__(self) -> None:
         self._ranking: list[str] = []

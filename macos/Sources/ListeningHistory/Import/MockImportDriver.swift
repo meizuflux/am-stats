@@ -22,7 +22,6 @@ final class MockImportDriver {
         replayTask?.cancel()
     }
 
-    // MARK: - Event generation
 
     static let coreStages: [ImportStageSpec] = [
         ImportStageSpec(id: "preflight", phase: .prepare, title: "Checking export files", tier: "core", optional: false, enabled: true),
@@ -61,9 +60,7 @@ final class MockImportDriver {
         try events(for: scenario).map { try $0.encodedLine() }
     }
 
-    // MARK: - Deterministic replay
 
-    /// Synchronously delivers every event in the scenario to `handler`.
     func stepAll(scenario: MockImportScenario, into handler: (ImportProgressEvent) -> Void) {
         let stream = Self.events(for: scenario)
         for event in stream {
@@ -71,7 +68,6 @@ final class MockImportDriver {
         }
     }
 
-    /// Asynchronously replays a scenario on the main actor with a fixed interval between events.
     func replay(
         scenario: MockImportScenario,
         interval: TimeInterval = 0.04,
@@ -110,13 +106,11 @@ final class MockImportDriver {
         isRunning = false
     }
 
-    // MARK: - Scenario builders
 
     private static func happyPathEvents() -> [ImportProgressEvent] {
         var events: [ImportProgressEvent] = [
             .plan(tsMs: 0, mode: "core", phases: [.prepare, .read, .merge, .build], stages: coreStages),
 
-            // Prepare
             .phase(
                 tsMs: 40,
                 phase: .prepare,
@@ -146,7 +140,6 @@ final class MockImportDriver {
             .log(tsMs: 270, level: .info, stage: "music_library", message: "Optional local Music library not present; continuing."),
             .phase(tsMs: 290, phase: .prepare, status: .done),
 
-            // Read
             .phase(
                 tsMs: 320,
                 phase: .read,
@@ -194,7 +187,6 @@ final class MockImportDriver {
             .log(tsMs: 960, level: .info, stage: "read_library_tracks", message: "Reused cached normalized library index."),
             .phase(tsMs: 980, phase: .read, status: .done),
 
-            // Merge
             .phase(
                 tsMs: 1020,
                 phase: .merge,
@@ -223,7 +215,6 @@ final class MockImportDriver {
             .log(tsMs: 1420, level: .info, stage: "reconcile", message: "Removed 1,284 duplicate play records."),
             .phase(tsMs: 1440, phase: .merge, status: .done),
 
-            // Build
             .phase(
                 tsMs: 1480,
                 phase: .build,
@@ -253,7 +244,6 @@ final class MockImportDriver {
             .log(tsMs: 1880, level: .info, stage: "build_dashboard", message: "Wrote aggregate dashboard snapshot."),
             .phase(tsMs: 1910, phase: .build, status: .done),
 
-            // Ready
             .phase(
                 tsMs: 1940,
                 phase: .ready,

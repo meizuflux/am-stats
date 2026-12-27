@@ -1,6 +1,5 @@
 import Foundation
 
-// MARK: - Snapshot-aware async loader
 
 enum MusicDetailLoadResult: Sendable {
     case loaded(MusicDetailIndex)
@@ -197,9 +196,6 @@ actor MusicDetailIndexCache {
         return await awaitShared(task, key: key, epoch: epoch, store: store, path: path, attempt: attempt)
     }
 
-    /// Waits for a shared build without cancelling it when one waiter goes away:
-    /// other callers may still need the same snapshot. The result is cached when
-    /// the snapshot is still current, even if this waiter was cancelled.
     private func awaitShared(
         _ task: Task<MusicDetailIndex?, Never>,
         key: MusicDetailSnapshotKey,

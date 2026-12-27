@@ -163,7 +163,6 @@ final class CalendarDayInspectorView: NSView {
     private let timelineDivider = HairlineView(axis: .horizontal, color: Theme.hairline)
     private let columnDivider = HairlineView(axis: .vertical, color: Theme.hairline)
 
-    // Header
     private let dateLabel = NSTextField(labelWithString: "Select a day")
     private let subtitleLabel = NSTextField(labelWithString: "")
     private let totalLabel = NSTextField(labelWithString: "—")
@@ -301,7 +300,6 @@ final class CalendarDayInspectorView: NSView {
             navStack.centerYAnchor.constraint(equalTo: header.centerYAnchor)
         ])
 
-        // Timeline + cluster chips band.
         timelineSection.translatesAutoresizingMaskIntoConstraints = false
         timelineSection.isHidden = true
 
@@ -380,7 +378,6 @@ final class CalendarDayInspectorView: NSView {
             timelineDivider.bottomAnchor.constraint(equalTo: timelineSection.bottomAnchor)
         ])
 
-        // Lower 2-column detail area: Artists (left) | Tracks (right).
         statusBanner.font = FontSupport.system(size: 11, weight: .regular)
         statusBanner.textColor = Theme.textTertiary
         statusBanner.maximumNumberOfLines = 1
@@ -1282,7 +1279,6 @@ final class CalendarDayInspectorView: NSView {
     }
 }
 
-// MARK: - Cluster Filter Chip
 
 private final class ClusterChipButton: NSControl {
     private let onClick: () -> Void
@@ -1364,7 +1360,6 @@ private final class ClusterChipButton: NSControl {
     }
 }
 
-// MARK: - Compact Drawer Rows
 
 private final class InspectorArtistRow: NSControl {
     private let artistIndex: Int?

@@ -1,6 +1,5 @@
 import Foundation
 
-// MARK: - Loader (absolute path, schemaVersion 1, no bundled data)
 
 enum ListeningDataLoader {
     enum LoadError: LocalizedError, Equatable {
@@ -212,7 +211,6 @@ enum ListeningDataLoader {
     }
 }
 
-// MARK: - Snapshot value types
 
 struct DashboardSnapshot: Sendable {
     let endDateISO: String
@@ -221,7 +219,6 @@ struct DashboardSnapshot: Sendable {
     let dayCount: Int
     let dateSpanLabel: String
     let range: TimeRange
-    /// Selected custom window length in days when `range == .custom`.
     let customDayCount: Int?
     let selectedArtist: String?
     let selectedArtistIndex: Int?
@@ -261,7 +258,6 @@ struct DashboardSnapshot: Sendable {
     let topGenreName: String
 }
 
-// MARK: - Store
 
 final class DashboardStore: @unchecked Sendable {
     static let maxVisibleArtists = 10
@@ -612,7 +608,6 @@ final class DashboardStore: @unchecked Sendable {
         selectedRange == .days30 && selectedArtistIndex == nil && customDayCount == nil
     }
 
-    /// Maximum custom window supported by the available history.
     var maxCustomRangeDays: Int { max(1, allTimeDayCount) }
 
     static func clampCustomDays(_ days: Int, maxDays: Int) -> Int {
@@ -643,8 +638,6 @@ final class DashboardStore: @unchecked Sendable {
         return true
     }
 
-    /// Selects a custom last-N-days window anchored at the snapshot end date.
-    /// Values are clamped to 1...maxCustomRangeDays.
     @discardableResult
     func setCustomRange(days: Int) -> Bool {
         let clamped = Self.clampCustomDays(days, maxDays: maxCustomRangeDays)
@@ -715,8 +708,6 @@ final class DashboardStore: @unchecked Sendable {
         return total
     }
 
-    /// Entries for one calendar day. `entries` is sorted oldest -> newest
-    /// (daysAgo descending), so each day is a contiguous slice.
     func entries(forDaysAgo target: Int) -> ArraySlice<IndexedEntry> {
         var lo = 0
         var hi = entries.count
@@ -734,8 +725,6 @@ final class DashboardStore: @unchecked Sendable {
         return entries[start..<lo]
     }
 
-    /// Entries whose calendar day falls inside `days` (absolute day numbers).
-    /// Entries are sorted by daysAgo descending, so this is a contiguous slice.
     func entries(inDays days: ClosedRange<Int>) -> ArraySlice<IndexedEntry> {
         let minDaysAgo = endDayNumber - days.upperBound
         let maxDaysAgo = endDayNumber - days.lowerBound
@@ -759,7 +748,6 @@ final class DashboardStore: @unchecked Sendable {
         FormatSupport.roundedMinutes(milliseconds: computeTotalMilliseconds(for: range))
     }
 
-    /// Per-day totals keyed by civil dayNumber inside `range`, optionally filtered to one artist.
     func dailyTotals(in range: ClosedRange<Int>, artistIndex: Int?) -> [Int: Int64] {
         var totals: [Int: Int64] = [:]
         for entry in entries where entry.daysAgo >= 0 {

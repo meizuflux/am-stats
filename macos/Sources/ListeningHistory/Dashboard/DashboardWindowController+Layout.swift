@@ -1,7 +1,6 @@
 import AppKit
 
 extension DashboardWindowController {
-    // MARK: - Error UI
 
     func buildErrorUI(message: String) {
         guard let content = window?.contentView else { return }
@@ -76,7 +75,6 @@ extension DashboardWindowController {
         for row in genreRowViews { row.suspendHover = false }
     }
 
-    // MARK: - Editorial Shell Construction
 
     func buildDashboardUI() {
         guard let content = window?.contentView else { return }
@@ -161,7 +159,6 @@ extension DashboardWindowController {
             mainAreaContainer.bottomAnchor.constraint(equalTo: detailContainer.bottomAnchor)
         ])
 
-        // Single Overview scroll surface
         scrollView.hasHorizontalScroller = false
         scrollView.horizontalScrollElasticity = .none
         scrollView.verticalScrollElasticity = .none
@@ -234,7 +231,6 @@ extension DashboardWindowController {
         ])
         musicDetailCoordinator.attach(hostView: musicDetailHost, covers: covers)
 
-        // Home vertical document flow (borderless, editorial rhythm)
         scrollDocument.translatesAutoresizingMaskIntoConstraints = false
         scrollView.documentView = scrollDocument
 

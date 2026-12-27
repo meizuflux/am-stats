@@ -1,8 +1,5 @@
 import Foundation
 
-/// Controller-owned navigation state for drilled periods and the Overview
-/// context restored on return. `DashboardStore` remains authoritative for the
-/// active period, range, and artist selection.
 struct PeriodNavigationState: Equatable {
     struct OverviewContext: Equatable {
         var range: TimeRange = .days30
@@ -34,7 +31,6 @@ struct PeriodNavigationState: Equatable {
         overviewContext.customDays = range == .custom ? customDays : nil
     }
 
-    /// Clears drill state while keeping Overview's restoration context.
     @discardableResult
     mutating func clearDrill() -> Bool {
         let hadDrill = drilledParentPeriod != nil || drilledFromOverview
@@ -55,7 +51,6 @@ struct PeriodNavigationState: Equatable {
         drilledParentPeriod = nil
     }
 
-    /// Preserves an existing year parent or resolves the target year lazily.
     mutating func recordMonthDrill(
         existingYearPeriod: ListeningPeriod?,
         targetYear: Int,
@@ -68,7 +63,6 @@ struct PeriodNavigationState: Equatable {
         }
     }
 
-    /// Consumes the next back destination, if any.
     @discardableResult
     mutating func stepBack() -> BackDestination? {
         if let parent = drilledParentPeriod {

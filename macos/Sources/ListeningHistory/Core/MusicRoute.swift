@@ -1,6 +1,5 @@
 import Foundation
 
-// MARK: - Detail route identity
 
 /// A destination in the shared all-history detail browser.
 ///
@@ -21,16 +20,11 @@ enum MusicRoute: Hashable, Sendable {
         return .artist(name: display)
     }
 
-    /// An album credit as observed in day detail: the credited artist is known,
-    /// even when it is missing (`nil`).
     static func creditedAlbum(title: String?, artist: String?) -> MusicRoute? {
         guard let display = MusicIdentity.display(title) else { return nil }
         return .album(title: display, artist: MusicIdentity.display(artist), artistIsKnown: true)
     }
 
-    /// An album reference that only carries a title (Replay rankings, etc.).
-    /// Resolution offers a candidate picker when several credited artists have
-    /// an observed album with this title.
     static func titleOnlyAlbum(_ title: String?) -> MusicRoute? {
         guard let display = MusicIdentity.display(title) else { return nil }
         return .album(title: display, artist: nil, artistIsKnown: false)
@@ -70,7 +64,6 @@ enum MusicDetailKind: String, Equatable, Sendable {
     }
 }
 
-// MARK: - Navigation origin
 
 /// State captured from the source view when a detail page opens. The detail
 /// flow shows all recorded history; returning restores the source's active

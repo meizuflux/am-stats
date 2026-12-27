@@ -1,6 +1,5 @@
 import Foundation
 
-// MARK: - Archive (amstats.metrics.topography, schemaVersion 1)
 
 struct TopographyYearSlice: Codable, Sendable, Equatable {
     let monthHour: [[Int64]]

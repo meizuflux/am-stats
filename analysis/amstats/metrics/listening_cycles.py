@@ -247,9 +247,6 @@ class ReturnOpportunity:
     prior_burst: bool
 
 
-# ---------------------------------------------------------------------------
-# Basic helpers
-# ---------------------------------------------------------------------------
 
 
 def _epoch_ms(value: date) -> int:
@@ -342,7 +339,6 @@ def _percentile(values: Sequence[float], q: float) -> float | None:
 
 
 def adjust_pvalues(p_values: Sequence[float | None], method: str = "bh") -> tuple[float | None, ...]:
-    """Benjamini-Hochberg (bh) or Benjamini-Yekutieli (by); None preserved."""
     if method not in ("bh", "by"):
         raise ValueError("method must be 'bh' or 'by'")
     indexed: list[tuple[float, int]] = []
@@ -375,7 +371,6 @@ def adjust_pvalues(p_values: Sequence[float | None], method: str = "bh") -> tupl
 
 
 class Activity:
-    """Observed listener activity spells and window coverage query."""
 
     def __init__(self, timestamps: Iterable[int], gap_ms: int) -> None:
         self.timestamps = sorted(set(int(t) for t in timestamps))
@@ -423,9 +418,6 @@ class Activity:
         return self.covers(a, b) and self.active_between(a, b, strict_start=strict_start)
 
 
-# ---------------------------------------------------------------------------
-# Play and activity construction
-# ---------------------------------------------------------------------------
 
 
 def build_activity(events: Iterable[Any], space_gap_days: int) -> Activity:
@@ -439,7 +431,6 @@ def build_activity(events: Iterable[Any], space_gap_days: int) -> Activity:
 
 
 def build_plays(events: Iterable[Any]) -> list[PlayRec]:
-    """Reconstruct conservative plays and attach local calendar fields."""
     plays = sessions.reconstruct(events)
     result: list[PlayRec] = []
     for play in plays:
@@ -542,19 +533,9 @@ def _cutoff_ms(events: Iterable[Any]) -> tuple[int, date]:
     return _cutoff_from_dates(dates)
 
 
-# ---------------------------------------------------------------------------
-# Discovery, bursts, habits, fatigue, rediscovery
-# ---------------------------------------------------------------------------
 
 
 def burst_indices(plays: Sequence[PlayRec], cfg: ListeningConfig, burst_min_plays: int | None = None) -> tuple[set[int], list[int]]:
-    """Return burst-participating play indices and sizes of maximal burst runs.
-
-    A play participates when some 24 h (``cfg.burst_hours``) window anchored at
-    that play or an earlier one contains at least ``minimum`` plays. Overlapping
-    qualifying windows are scanned independently so chained repeats are not
-    skipped; contiguous marked plays form one burst episode for ``sizes``.
-    """
     minimum = cfg.burst_min_plays if burst_min_plays is None else burst_min_plays
     window = cfg.burst_hours * HOUR_MS
     marked: set[int] = set()
@@ -903,7 +884,6 @@ def stratified_effect(
     if effect is None or not inference:
         return result
 
-    # Track-cluster bootstrap: resample whole tracks with replacement.
     rng = random.Random(seed)
     track_ids = sorted(track_contrib)
     n_tracks = len(track_ids)
@@ -938,7 +918,6 @@ def stratified_effect(
         result["ci_low"] = round(float(_percentile(boot_effects, alpha / 2.0)), 6)
         result["ci_high"] = round(float(_percentile(boot_effects, 1.0 - alpha / 2.0)), 6)
 
-    # Within-stratum permutation of treatment labels (included observed strata).
     included = [key for key in accum if 1 in accum[key] and 0 in accum[key] and accum[key][0][0] >= cfg.min_comparison_cell]
     if included and len(included) >= (cfg.min_strata if min_strata is None else min_strata):
         rng_perm = random.Random(seed + 7919)
@@ -1223,9 +1202,6 @@ def _replicated(half_result: dict[str, Any]) -> bool:
     return usable > 0
 
 
-# ---------------------------------------------------------------------------
-# Population summary and full analysis
-# ---------------------------------------------------------------------------
 
 
 def _track_examples(
@@ -1555,7 +1531,6 @@ def analyze_events(
                 subset = filter_plays(all_plays, cfg, mode="autoplay_off", min_duration_ms=threshold)
                 pop = summarize_population(subset, activity, cfg, cutoff_ms, inference=False, replication=False)
             sensitivity["duration_thresholds"][str(threshold)] = _sensitivity_digest(pop)
-        # Spell gaps recompute activity.
         for gap_days in sorted(set(cfg.spell_gap_grid) | {cfg.spell_gap_days}):
             if gap_days == cfg.spell_gap_days:
                 pop = primary
@@ -1572,7 +1547,6 @@ def analyze_events(
         attr_subset = filter_plays(all_plays, cfg, mode="autoplay_off", require_known_attribution=True)
         attr_pop = summarize_population(attr_subset, activity, cfg, cutoff_ms, inference=False, replication=False) if attr_subset else {}
         sensitivity["known_attribution_only"] = {"known_genre_artist": _sensitivity_digest(attr_pop)}
-        # Mode strata.
         for mode in MODE_NAMES:
             subset = filter_plays(all_plays, cfg, mode=mode)
             pop_mode = summarize_population(subset, activity, cfg, cutoff_ms, inference=False, replication=False) if subset else {}
@@ -1587,7 +1561,6 @@ def analyze_events(
                 fatigue = estimate_fatigue(episodes, cfg, kind="matched", inference=False)
                 pop = {"plays": len(primary_plays), "tracks": len(tracks), "boss": bstats,
                        "fatigue": {"matched": fatigue}, "bursts_override": bstats}
-                # digest handles bursts_override separately below
             if minimum == cfg.burst_min_plays:
                 sensitivity["burst_min_plays"][str(minimum)] = _sensitivity_digest(primary)
             else:
@@ -1682,9 +1655,6 @@ def _sensitivity_digest(pop: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-# ---------------------------------------------------------------------------
-# Rendering and CLI
-# ---------------------------------------------------------------------------
 
 
 def _fmt_ci(effect: Mapping[str, Any], digits: int = 3) -> str:

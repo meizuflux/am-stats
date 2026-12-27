@@ -1,7 +1,6 @@
 import AppKit
 import SwiftUI
 
-// MARK: - Shared Home Layout & Hover Tracking Helpers
 
 enum HomeLayout {
     static let metricsHeight: CGFloat = 78
@@ -20,8 +19,6 @@ enum HomeLayout {
 
 @MainActor
 enum HomeHoverTracker {
-    /// Ensures an enter/exit tracking area is installed and returns whether the pointer is
-    /// currently inside the view's visible clipped rect after scroll/layout.
     static func refresh(
         on view: NSView,
         replacing existing: inout NSTrackingArea?,
@@ -40,7 +37,6 @@ enum HomeHoverTracker {
     }
 }
 
-// MARK: - Compact Flat Home Metrics Row (~78pt, no bordered cards)
 
 @MainActor
 private final class HomeMetricsModel: ObservableObject {

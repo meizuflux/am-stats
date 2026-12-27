@@ -1,7 +1,6 @@
 import AppKit
 import SwiftUI
 
-/// Borderless button that shows a pointing-hand cursor when enabled and visible.
 final class HomeLinkButton: NSButton {
     override func resetCursorRects() {
         if isEnabled && !isHidden {

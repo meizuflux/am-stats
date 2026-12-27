@@ -18,7 +18,6 @@ from scipy.sparse.linalg import eigsh
 
 
 def _sessions(train: Iterable[object]) -> list[list[str]]:
-    """Normalize flat Listen rows or nested session sequences to track lists."""
     rows = list(train)
     if not rows:
         return []
@@ -110,7 +109,6 @@ class _Base:
 
 
 class PPMISVD(_Base):
-    """Positive-PMI item embeddings via seeded truncated SVD."""
 
     def __init__(
         self,
@@ -232,7 +230,6 @@ class PPMISVD(_Base):
         return scored
 
     def neighbors(self, track: str, *, k: int = 10) -> list[str]:
-        """Cosine neighborhood of a training track, excluding itself."""
         if k <= 0 or not self.vocabulary:
             return []
         index = self._index.get(track)
@@ -270,7 +267,6 @@ class PPMISVD(_Base):
 
 
 class EASE(_Base):
-    """Closed-form EASE item-item ranker with a capped dense solve."""
 
     MAX_DENSE = 1500
 
@@ -316,7 +312,6 @@ class EASE(_Base):
         self._rows = {t: weights[i].copy() for t, i in self._index.items()}
 
     def lookup(self, track: str) -> np.ndarray | None:
-        """Item-item weight row aligned with ``vocabulary``; None if unfitted."""
         if track not in self._rows or self._selected_positions is None:
             return None
         row = np.zeros(len(self.vocabulary), dtype=np.float64)

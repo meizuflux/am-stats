@@ -3,7 +3,6 @@ import Combine
 import SwiftUI
 private typealias P = LibraryInsightsPresentation
 
-// MARK: - State
 @MainActor
 final class LibraryInsightsStore: ObservableObject {
     @Published var insights: LibraryInsights?
@@ -23,14 +22,12 @@ final class LibraryInsightsStore: ObservableObject {
     func setGrowth(metric: LibraryGrowthMetric, range: LibraryGrowthRange) { setGrowthMetric(metric); setGrowthRange(range) }
 }
 
-// MARK: - Hosting
 /// Reports intrinsic height only so wrapping SwiftUI content never inflates the document width.
 final class LibraryHostingView<Content: View>: NSHostingView<Content> {
     override var intrinsicContentSize: NSSize {
         NSSize(width: NSView.noIntrinsicMetric, height: super.intrinsicContentSize.height)
     }
 }
-// MARK: - SwiftUI page
 @MainActor
 private struct LibraryInsightsPage: View {
     @ObservedObject var store: LibraryInsightsStore
@@ -356,7 +353,6 @@ private struct LibraryInsightsPage: View {
     }
 }
 
-// MARK: - Library section view
 @MainActor
 final class LibraryInsightsView: NSView {
     let sourcePath: String?

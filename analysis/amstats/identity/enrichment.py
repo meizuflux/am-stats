@@ -156,7 +156,6 @@ def normalize_loose_punct(value: Any) -> str:
 
 
 def split_artist_title(description: str | None) -> tuple[str, str] | None:
-    """Conservatively split 'Artist - Title' only when ' - ' appears once."""
     if not description:
         return None
     text = library.clean_display(description)
@@ -236,9 +235,6 @@ def _extract_canonical_genres(raw_genres: Any) -> list[str]:
     return result
 
 
-# ---------------------------------------------------------------------------
-# Local Persistent Cache
-# ---------------------------------------------------------------------------
 
 
 class EnrichmentCache:
@@ -351,9 +347,7 @@ class EnrichmentCache:
         }
 
 
-# ---------------------------------------------------------------------------
 # Daily Track ID Linker & Collision Detection
-# ---------------------------------------------------------------------------
 
 
 def build_daily_track_id_index(daily_csv_path: Path) -> DailyTrackIndex:
@@ -473,10 +467,6 @@ def link_event_to_catalog_id(
     daily_index: DailyTrackIndex,
     include_date_hour_dur: bool = False,
 ) -> tuple[DailyTrackLink | None, str]:
-    """Conservatively link a Play Activity row to a numeric Daily Track ID.
-
-    Returns (DailyTrackLink or None, reason).
-    """
     song_norm = library.normalize_text(song_name)
     if song_norm:
         link = daily_index.by_date_title_dur.get((utc_date, song_norm, duration_ms))
@@ -544,9 +534,7 @@ def validate_catalog_song_response(
     return True, "ok", normalized
 
 
-# ---------------------------------------------------------------------------
 # Provider Clients (strictly opt-in; credentials from env only)
-# ---------------------------------------------------------------------------
 
 
 def credential_status() -> dict[str, bool]:
@@ -644,10 +632,6 @@ class AppleMusicCatalogClient:
         *,
         max_batches: int | None = None,
     ) -> tuple[dict[str, int], set[str]]:
-        """Batch-fetch catalog songs by numeric ID, populating cache safely.
-
-        Returns (aggregate_counts, live_fetched_ids_set).
-        """
         counts: Counter[str] = Counter()
         live_ids: set[str] = set()
         valid_unique = sorted({cid.strip() for cid in catalog_ids if is_valid_catalog_id(cid)})
@@ -1062,15 +1046,11 @@ class LastFmClient:
         )
 
 
-# ---------------------------------------------------------------------------
-# Overlay Pipeline (Offline-First)
-# ---------------------------------------------------------------------------
 
 
 def classify_export_states(
     match_status: str, match_reason: str, base_genre: str | None
 ) -> tuple[str, str]:
-    """Return independent (exportMatchState, exportGenreState) from local export only."""
     if match_status == "unique":
         export_match = "unique_match"
         export_genre = "present" if base_genre is not None else "missing_on_matched_track"

@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Synthetic-fixture tests for the unified import pipeline and failsafes."""
 
 from __future__ import annotations
 

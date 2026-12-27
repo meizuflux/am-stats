@@ -72,7 +72,6 @@ def hash_key(kind: str, parts: list[str]) -> str:
 
 
 def collect_catalog_ids(input_path: str | os.PathLike[str]) -> list[str]:
-    """Collect unique numeric catalog IDs from the local Library Tracks zip."""
     activity = library.locate_activity_dir(input_path)
     tracks = library.load_json_zip(activity / library.TRACKS_ZIP)
     if not isinstance(tracks, list):
@@ -126,7 +125,6 @@ def validate_artwork_url(url: Any) -> str | None:
 
 
 def select_artwork_url(item: dict[str, Any], prefer_large: bool = True) -> str | None:
-    """Pick artworkUrl100 then artworkUrl60; optionally request 600x600bb art."""
     for key in ("artworkUrl100", "artworkUrl60"):
         candidate = validate_artwork_url(item.get(key))
         if candidate is None:

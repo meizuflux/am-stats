@@ -1,6 +1,5 @@
 import Foundation
 
-// MARK: - Shared file-stamped handoff cache
 
 /// File identity stamp used to invalidate sibling handoff caches when a file is
 /// replaced, truncated, or removed. Includes the inode so atomic replacement
@@ -22,8 +21,6 @@ struct HandoffFileStamp: Equatable, Sendable {
     }
 }
 
-/// Outcome of reading, decoding, validating, and preparing a sibling handoff
-/// off-actor. Only `.loaded` populates the cache.
 enum HandoffLoadOutcome<Value: Sendable>: Sendable {
     case loaded(Value)
     case missing
@@ -31,19 +28,11 @@ enum HandoffLoadOutcome<Value: Sendable>: Sendable {
     case cancelled
 }
 
-/// How a cache reacts when the file stamp changes while a load is in flight.
 enum HandoffStampChangePolicy: Sendable {
-    /// Retry up to `limit` times when the stamp changes, and clear/return
-    /// `.missing` if the file disappears before the post-load stamp check.
     case retry(limit: Int)
-    /// Return the loaded result without caching it (no retry).
     case discard
 }
 
-/// Single-entry, file-stamped async cache shared by the sibling handoff
-/// loaders (`songs.json`, `statistics.json`, and the artwork catalog index).
-/// Heavy file I/O and preparation run in a detached task; actor isolation
-/// serializes cache access and cancellation propagates to the detached work.
 actor FileStampedLoadCache<Value: Sendable> {
     private var cachedStamp: HandoffFileStamp?
     private var cachedValue: Value?

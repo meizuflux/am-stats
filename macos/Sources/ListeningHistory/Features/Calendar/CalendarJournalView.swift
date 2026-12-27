@@ -1,13 +1,10 @@
 import AppKit
 import QuartzCore
 
-/// Transparent document spacer that gives `NSScrollView` the exact physical
-/// height of the virtualized calendar journal without allocating offscreen layers.
 private final class CalendarJournalDocumentSpacer: NSView {
     override var isFlipped: Bool { true }
 }
 
-/// Pinned sticky month header bar floating inside the journal viewport.
 private final class CalendarStickyMonthHeader: NSView {
     private let bgLayer = LayerSurfaceView()
     private let titleLabel = NSTextField(labelWithString: "")
@@ -103,8 +100,6 @@ private func applyFloatingPillShadow(
     }
 }
 
-/// Floating glass year selector pill (`2026 ⌄`) positioned above the right-hand month wheel.
-/// Displays the currently visible year and opens a clean menu of active years on click.
 @MainActor
 private final class CalendarYearPillView: NSControl {
     var onSelectYear: ((Int) -> Void)?
@@ -262,9 +257,6 @@ private final class CalendarYearPillView: NSControl {
     }
 }
 
-/// One slot inside the fixed-center infinite month wheel.
-/// Continuously interpolates brightness and subtle emphasis from exact subpixel distance to the center box,
-/// and smoothly highlights / restores on pointer hover.
 @MainActor
 private final class CalendarMonthWheelSlot: NSControl {
     private static let centerFont = FontSupport.system(size: 11.2, weight: .semibold)
@@ -340,7 +332,6 @@ private final class CalendarMonthWheelSlot: NSControl {
         }
         setAccessibilitySelected(isCenterSlot)
 
-        // Smooth continuous visual falloff from exact distance to the fixed center box.
         let d = max(0, continuousDistance)
         let targetFont: NSFont
         if d < 0.45 {
@@ -354,7 +345,6 @@ private final class CalendarMonthWheelSlot: NSControl {
             label.font = targetFont
         }
 
-        // Smooth exponential brightness curve: 1.0 at center, gracefully tapering to ~0.22 at slot 6.
         let activeAlpha = max(0.16, min(1.0, exp(-d * 0.24)))
         let emptyAlpha = max(0.10, min(1.0, 0.10 + 0.90 * exp(-d * 0.62) * (d < 0.5 ? 1.0 : 0.48)))
         baseTextAlpha = hasListening ? activeAlpha : (d < 0.45 ? 0.96 : emptyAlpha)
@@ -464,9 +454,6 @@ private final class CalendarMonthWheelSlot: NSControl {
     }
 }
 
-/// Fixed-center 12-month infinite wheel driven by a display-synced spring (`CADisplayLink`).
-/// The target is always a discrete integer month (zero intermediate resting states), while the
-/// month track rolls smoothly with continuous subpixel opacity/scale and soft top/bottom edge fade.
 @MainActor
 private final class CalendarMonthWheelView: NSView {
     static let visibleTopRadius = 5     // 5 above + center + 6 below = 12 visible months
@@ -744,7 +731,6 @@ final class CalendarJournalView: NSView {
     static let floatingControlClearance: CGFloat = 16
     static let yearPillHeight: CGFloat = 30
 
-    // Public callbacks wired by DashboardWindowController
     var onSelectYear: ((Int) -> Void)?
     var onSelectMonth: ((Int, Int) -> Void)?
     var onSelectDay: ((String) -> Void)?
@@ -765,7 +751,6 @@ final class CalendarJournalView: NSView {
     private let filterChip = FilterChipButton()
     private let filterChipBand = LayerSurfaceView()
 
-    // Right-hand floating navigation stack: [ 2026 ⌄ ] above fixed-center 12-month infinite wheel + bottom-right legend
     private let rightDockStack = NSStackView()
     private let yearPill = CalendarYearPillView()
     private let monthWheel = CalendarMonthWheelView()
@@ -784,7 +769,6 @@ final class CalendarJournalView: NSView {
     private let legendStack = NSStackView()
     private var legendSwatches: [NSView] = []
 
-    // Display-synced smooth scroll animation (clicking a month on the wheel or switching years)
     nonisolated(unsafe) private var scrollDisplayLink: CADisplayLink?
     private var scrollAnimStartY: CGFloat = 0
     private var scrollAnimTargetY: CGFloat = 0
@@ -793,7 +777,6 @@ final class CalendarJournalView: NSView {
     private var isProgrammaticScroll = false
     private var pendingYearCommitAfterScroll: Int?
 
-    // Layout constraints for resizable bottom-docked day drawer
     private var inspectorHeightConstraint: NSLayoutConstraint?
     private var preferredInspectorHeight: CGFloat = CalendarDayInspectorView.defaultHeight
     private var viewportBottomToContainer: NSLayoutConstraint?
@@ -806,7 +789,6 @@ final class CalendarJournalView: NSView {
     private var lastViewportSize: CGSize = .zero
     nonisolated(unsafe) private var accessibilityDisplayObserver: NSObjectProtocol?
 
-    // State
     private struct DatasetCacheKey: Equatable {
         let years: [Int]
         let validRange: ClosedRange<Int>
@@ -823,7 +805,6 @@ final class CalendarJournalView: NSView {
     private var activeMonthIndexValue: Int?
     private var inspectorDragGrabOffsetY: CGFloat = 6
 
-    // Diagnostics / test hooks
     var stickyHeaderMonthTitle: String? {
         stickyHeader.isHidden ? nil : stickyHeader.displayedTitle
     }
@@ -1098,7 +1079,6 @@ final class CalendarJournalView: NSView {
             super.scrollWheel(with: event)
             return
         }
-        // Scrolling anywhere over the calendar or right-hand wheel rolls the infinite calendar smoothly.
         scrollView.scrollWheel(with: event)
     }
 
@@ -1122,7 +1102,6 @@ final class CalendarJournalView: NSView {
         rightDockStack.addArrangedSubview(yearPill)
         rightDockStack.addArrangedSubview(monthWheel)
 
-        // Compact floating bottom-right intensity legend pill synced to Theme.calendarLegendColors.
         floatingLegendPill.translatesAutoresizingMaskIntoConstraints = false
         floatingLegendPill.wantsLayer = true
         applyFloatingPillShadow(to: floatingLegendPill, backdrop: legendBackdrop, opacity: 0.22, radius: 10, offsetY: -2)
@@ -1171,7 +1150,6 @@ final class CalendarJournalView: NSView {
         ])
     }
 
-    // MARK: - Configuration
 
     func configure(
         years: [Int],
@@ -1275,7 +1253,6 @@ final class CalendarJournalView: NSView {
         }
     }
 
-    /// Bottom day drawer can only open when a day is selected; passing `true` with no selected day is ignored.
     func setInspectorOpen(_ open: Bool) {
         let resolvedOpen = open && (selectedDayISO != nil)
         guard isInspectorOpen != resolvedOpen else { return }
@@ -1320,7 +1297,6 @@ final class CalendarJournalView: NSView {
     }
 
     func scrollToYear(_ year: Int, animated: Bool = false) {
-        // In the reverse-time journal, jump to the top (most recent) month of the requested year.
         if let firstMonthOfYear = dataset.months.first(where: { $0.year == year }) {
             scrollToMonth(year: year, month: firstMonthOfYear.month, animated: animated)
         }
@@ -1373,7 +1349,6 @@ final class CalendarJournalView: NSView {
     private func stepScrollAnimation(at now: TimeInterval) {
         let elapsed = max(0, now - scrollAnimStartTime)
         let progress = min(1.0, elapsed / max(0.001, scrollAnimDuration))
-        // Silky quartic ease-out: immediate responsive launch with feather-soft deceleration into place.
         let inv = 1.0 - progress
         let eased = 1.0 - inv * inv * inv * inv
         let nextY = scrollAnimStartY + (scrollAnimTargetY - scrollAnimStartY) * CGFloat(eased)
@@ -1563,7 +1538,6 @@ final class CalendarJournalView: NSView {
         let scrollY = scrollView.contentView.bounds.origin.y
         let viewportH = max(1, scrollView.contentView.bounds.height)
 
-        // Update fixed-center infinite month wheel and top year pill from current scroll position.
         if let idx = metalView.layoutModel.activeMonthIndex(forScrollY: scrollY, viewportHeight: viewportH),
            dataset.months.indices.contains(idx) {
             activeMonthIndexValue = idx
@@ -1617,7 +1591,6 @@ final class CalendarJournalView: NSView {
         refreshAppearance()
     }
 
-    // MARK: - Actions
 
     @objc private func scrollBoundsDidChange(_ notification: Notification) {
         guard !isProgrammaticScroll else { return }

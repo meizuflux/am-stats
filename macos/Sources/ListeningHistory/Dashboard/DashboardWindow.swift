@@ -1,6 +1,5 @@
 import AppKit
 
-// MARK: - Direct window key equivalents
 
 enum DashboardShortcutCommand: Equatable {
     case range(TimeRange)
@@ -9,7 +8,6 @@ enum DashboardShortcutCommand: Equatable {
 }
 
 enum DashboardShortcuts {
-    /// Pure resolver shared by the window's direct key-equivalent handler and tests.
     static func resolve(keyEquivalent: String, modifiers: NSEvent.ModifierFlags) -> DashboardShortcutCommand? {
         let relevant = modifiers.intersection([.command, .option, .control, .shift])
         if relevant == .command {
@@ -42,7 +40,6 @@ final class DashboardWindow: NSWindow {
     weak var dashboardScrollView: NSScrollView?
     weak var topBar: UnifiedTopBarView?
 
-    // The dashboard has one vertical scrolling surface on Home.
     override func sendEvent(_ event: NSEvent) {
         if event.type == .scrollWheel,
            let scroll = dashboardScrollView,
@@ -81,7 +78,7 @@ final class DashboardWindow: NSWindow {
     }
 
     override func keyDown(with event: NSEvent) {
-        if event.keyCode == 53, onEscapePressed?() == true { // Escape
+        if event.keyCode == 53, onEscapePressed?() == true {
             return
         }
         super.keyDown(with: event)

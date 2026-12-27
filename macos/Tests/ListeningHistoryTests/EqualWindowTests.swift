@@ -139,7 +139,6 @@ final class EqualWindowTests: XCTestCase {
             scope: .equalDays(3),
             endingOn: date("2024-01-06"),
             observations: [
-                // Earliest available history starts inside the prior window.
                 observed("2024-01-02", 1000),
                 observed("2024-01-03", 1000),
                 observed("2024-01-04", 1000),

@@ -96,7 +96,6 @@ struct GlassSurfaceGroup<Content: View>: View {
 }
 
 extension View {
-    /// Places a policy-aware glass/solid surface behind this view.
     func amGlassSurface(
         cornerRadius: CGFloat,
         tint: Color? = nil,
@@ -120,7 +119,6 @@ extension View {
     }
 }
 
-// MARK: - Shared SwiftUI glass button style
 
 enum GlassButtonVariant {
     case neutral
@@ -128,8 +126,6 @@ enum GlassButtonVariant {
     case destructive
 }
 
-/// Solid button chrome used when Reduce Transparency, Increase Contrast, or
-/// `AM_STATS_DISABLE_GLASS` disables native Liquid Glass.
 private struct GlassButtonSolidStyle: ButtonStyle {
     var variant: GlassButtonVariant = .neutral
     var compact: Bool = false

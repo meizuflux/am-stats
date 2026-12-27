@@ -181,7 +181,6 @@ final class CoverLibrary {
         return nil
     }
 
-    /// Validates an explicit numeric catalog ID or falls back to the injected catalog index.
     func resolveCatalogID(id: String?, title: String?, artist: String?) async -> String? {
         if let direct = AppleArtworkFetcher.validatedCatalogID(id) {
             return direct
@@ -194,9 +193,6 @@ final class CoverLibrary {
 
     static let maxCatalogIDCandidates = 12
 
-    /// Validated, ordered catalog IDs to try for one artwork request. The direct
-    /// ID wins; if its lookup misses, the next-best songs for the same title or
-    /// artist are tried before falling back to the monogram.
     func resolveCatalogIDs(id: String?, title: String?, artist: String?) async -> [String] {
         var ids: [String] = []
         var seen = Set<String>()
@@ -231,7 +227,6 @@ final class CoverLibrary {
         return await fetcher.image(forCatalogID: catalogID, allowNetwork: true, priority: priority)
     }
 
-    /// Fetches the first candidate catalog ID that resolves to artwork.
     func fetchRemoteImage(id: String?, title: String?, artist: String?, priority: Int = Int.max / 2) async -> NSImage? {
         let catalogIDs = await resolveCatalogIDs(id: id, title: title, artist: artist)
         for catalogID in catalogIDs {
@@ -286,8 +281,6 @@ final class AlbumArtView: NSView {
         }
     }
 
-    /// Displays a custom local playlist cover (extracted from Music.app) when present,
-    /// falling back to the representative song's album cover and finally the playlist monogram.
     func displayPlaylist(
         using library: CoverLibrary?,
         playlistTitle: String,
@@ -488,9 +481,6 @@ final class AlbumArtView: NSView {
         artwork = remote
     }
 
-    /// True only when this view has non-zero bounds, belongs to a window (visible
-    /// when required), has no hidden or fully transparent ancestor, and is not
-    /// clipped away by any enclosing scroll clip view or clipping ancestor.
     func isDisplayedInViewport(requireVisibleWindow: Bool = true) -> Bool {
         guard bounds.width > 0.5, bounds.height > 0.5,
               !isHidden, alphaValue > 0.01,
@@ -586,7 +576,6 @@ final class AlbumArtView: NSView {
         case square
     }
 
-    /// Local copy of the drawn image. Assigning the same image instance is a no-op.
     var artwork: NSImage? {
         didSet {
             guard artwork !== oldValue else { return }
@@ -595,7 +584,6 @@ final class AlbumArtView: NSView {
         }
     }
 
-    /// Optional 1-2 character monogram shown when `artwork` is nil.
     var monogram: String {
         get { _monogram }
         set {
@@ -751,7 +739,6 @@ final class AlbumArtView: NSView {
         }
         context.restoreGraphicsState()
 
-        // Hairline edge keeps dark artwork crisp against dark surfaces.
         let edgeAlpha: CGFloat = cornerStyle == .circular ? 0.14 : 0.11
         NSColor.white.withAlphaComponent(edgeAlpha).setStroke()
         let border = cornerPath(in: bounds.insetBy(dx: 0.5, dy: 0.5))

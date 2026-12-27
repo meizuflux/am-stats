@@ -38,8 +38,6 @@ enum DayDetailDatabaseReader {
         }
     }
 
-    /// Loads every day-detail row for all-history detail indexes. Returns nil
-    /// when the database has no `day_detail` table.
     static func readAll(at url: URL) throws -> DayDetailArchive? {
         try withConnection(at: url) { connection in
             let tables = try tables(in: connection)
@@ -95,7 +93,6 @@ enum DayDetailDatabaseReader {
         }
     }
 
-    // MARK: - Private
 
     private static func withConnection<T>(
         at url: URL,

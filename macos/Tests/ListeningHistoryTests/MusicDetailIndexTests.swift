@@ -140,7 +140,6 @@ enum MusicDetailTestSupport {
 }
 
 final class MusicDetailIndexTests: XCTestCase {
-    // MARK: Confirmed recording grouping
 
     func testConfirmedRecordingGroupsResolveAnyMemberIDWithMergedMonthsAndMetadata() throws {
         let store = MusicDetailTestSupport.store([
@@ -315,7 +314,6 @@ final class MusicDetailIndexTests: XCTestCase {
         XCTAssertEqual(track.plays.value, 9)
     }
 
-    // MARK: Artist identity, credited time and genres
 
     func testArtistPageUsesCreditedPlayActivityGenresAndExactArtistMatching() {
         let store = MusicDetailTestSupport.store([
@@ -373,7 +371,6 @@ final class MusicDetailIndexTests: XCTestCase {
         XCTAssertEqual(page.daysStatus, .available)
     }
 
-    // MARK: Sources stay separate (no double counting)
 
     func testPlayActivityDailyTracksAndDayDetailAreNeverAddedTogether() {
         let store = MusicDetailTestSupport.store([
@@ -413,14 +410,12 @@ final class MusicDetailIndexTests: XCTestCase {
         XCTAssertEqual(album.plays.state, .partial)
         XCTAssertEqual(album.tracks.first?.observedMilliseconds, 1_000)
 
-        // None of the displayed totals are sums across sources.
         XCTAssertNotEqual(song.record?.totalMilliseconds, 9_000 + 1_200 + 1_000)
         XCTAssertTrue(MusicDetailIndex.scopeNote.contains("never added together"))
         XCTAssertTrue(song.notes.joined(separator: " ").contains("not added to Daily Tracks totals"))
         XCTAssertTrue(artist.notes.joined(separator: " ").contains("not added together"))
     }
 
-    // MARK: Song identity resolution and collisions
 
     func testSongResolutionPrefersIDThenUniqueTitleArtistThenUniqueTitle() {
         let store = MusicDetailTestSupport.store([])
@@ -440,7 +435,6 @@ final class MusicDetailIndexTests: XCTestCase {
 
         // Exact ID wins even when title/artist disagree.
         XCTAssertEqual(resolvedID(.song(id: "opaque-a", title: "Wrong", artist: "Wrong")), "opaque-a")
-        // Unique title + artist.
         XCTAssertEqual(resolvedID(.song(id: nil, title: "same title", artist: "artist a")), "opaque-a")
         XCTAssertEqual(resolvedID(.song(id: nil, title: "Same Title", artist: "Artist B")), "opaque-b")
         // Unique title when artist is absent.
@@ -481,7 +475,6 @@ final class MusicDetailIndexTests: XCTestCase {
         XCTAssertNil(MusicRoute.songLink(id: nil, title: nil, artist: "Artist A"))
     }
 
-    // MARK: Album identity, collisions, editions and counters
 
     func testAlbumIdentityKeepsCreditedArtistsDistinctAndMergesSameArtistEditions() throws {
         let store = MusicDetailTestSupport.store([])
@@ -595,7 +588,6 @@ final class MusicDetailIndexTests: XCTestCase {
         XCTAssertNil(MusicRoute.titleOnlyAlbum(nil))
     }
 
-    // MARK: Observed song pages and partial pages
 
     func testSongObservedContextAndPartialSongWhenSongsFileIsMissing() throws {
         let store = MusicDetailTestSupport.store([
@@ -678,7 +670,6 @@ final class MusicDetailIndexTests: XCTestCase {
         XCTAssertTrue(artistPage.notes.joined(separator: " ").contains("could not be read"))
     }
 
-    // MARK: Empty vs unavailable and label guards
 
     func testEmptyAndUnavailableStatesRemainDistinct() {
         let store = MusicDetailTestSupport.store([
@@ -750,7 +741,6 @@ final class MusicDetailIndexTests: XCTestCase {
         XCTAssertNil(MusicRoute.songLink(id: nil, title: " ", artist: nil))
     }
 
-    // MARK: Loader cache, snapshot replacement and cancellation
 
     func testLoaderBuildsOncePerSnapshotAndInvalidatesOnFileReplacement() async throws {
         let dir = MusicDetailTestSupport.temporaryDirectory()
@@ -787,7 +777,6 @@ final class MusicDetailIndexTests: XCTestCase {
         XCTAssertEqual(decodesAfterFirst, 1)
         XCTAssertEqual(cachedAfterFirst, 1)
 
-        // Identical snapshot reuses the cached index.
         let second = await cache.load(store: store, beside: snapshot.dashboardPath)
         guard case .loaded(let secondIndex) = second else {
             return XCTFail("Expected cached index")
@@ -815,7 +804,6 @@ final class MusicDetailIndexTests: XCTestCase {
         let decodesAfterReplacement = await cache.decodeStartCount()
         XCTAssertEqual(decodesAfterReplacement, 2)
 
-        // Replacing days.json is also noticed.
         let replacedDays = MusicDetailTestSupport.days([
             (MusicDetailTestSupport.dayISO(0), [
                 MusicDetailTestSupport.dayRow(title: "Second Version", album: "Replacement Album", artist: "Artist A", ms: 200, plays: 1, skips: 0)
@@ -869,7 +857,6 @@ final class MusicDetailIndexTests: XCTestCase {
         XCTAssertEqual(cancelledCacheEntries, 0)
     }
 
-    // MARK: Duration conservation
 
     func testObservedSongDurationConservationIncludesMissingAlbumMilliseconds() {
         let days = MusicDetailTestSupport.days([
@@ -965,7 +952,6 @@ final class MusicDetailIndexTests: XCTestCase {
         XCTAssertEqual(albumA.skips.state, .complete)
     }
 
-    // MARK: Focused review regressions
 
     func testUncreditedAlbumTracksResolveOnlyUncreditedSongs() throws {
         let songs = MusicDetailTestSupport.songs([
@@ -1003,7 +989,6 @@ final class MusicDetailIndexTests: XCTestCase {
             candidateCount: 2
         ))
 
-        // Credited album tracks still resolve against that credited artist.
         guard case .album(let credited) = index.page(for: .album(title: "Credited Album", artist: "Artist A", artistIsKnown: true)) else {
             return XCTFail("Expected credited album")
         }

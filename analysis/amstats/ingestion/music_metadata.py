@@ -38,7 +38,7 @@ FIELDS = (
 
 
 class MusicMetadataError(ValueError):
-    """Invalid snapshot input; messages contain no snapshot values."""
+    pass
 
 
 @dataclass(frozen=True)
@@ -62,7 +62,6 @@ class SnapshotTrack:
 
 
 class MusicLibraryIndex:
-    """Immutable lookup table with aggregate-only diagnostics."""
 
     def __init__(
         self,
@@ -191,7 +190,6 @@ def _validate_duration(value: Any) -> int | None:
 
 
 def load(path: str | Path, *, duration_tolerance_ms: int = 0) -> MusicLibraryIndex:
-    """Load and validate a local music-library snapshot v1."""
     if type(duration_tolerance_ms) is not int or not 0 <= duration_tolerance_ms <= 1000:
         raise MusicMetadataError("Duration tolerance must be 0 to 1000 milliseconds")
     source = Path(path)

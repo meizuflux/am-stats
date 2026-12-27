@@ -176,7 +176,6 @@ def _extract(
 
 
 def write_replay(connection: Any, report: Mapping[str, Any]) -> None:
-    """Replace the Replay tables on ``connection`` from a replay report mapping."""
     metadata, periods, daily, artists, songs, albums, genres = _extract(report)
     for statement in _DDL:
         connection.execute(statement)

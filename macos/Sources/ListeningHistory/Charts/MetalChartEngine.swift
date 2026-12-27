@@ -2,7 +2,6 @@ import Foundation
 import Metal
 import simd
 
-// MARK: - Physical Calendar Journal GPU structs (matching ChartShaders.metal)
 
 struct CalendarDayFlags {
     static let inRange: UInt32     = 1 << 0
@@ -24,26 +23,26 @@ struct CalendarUniforms {
     var timeSeconds: Float
     var reducedMotion: Float
     var _pad: Float = 0
-    var ramp0: SIMD4<Float>        // rgb + stop position in w
+    var ramp0: SIMD4<Float>
     var ramp1: SIMD4<Float>
     var ramp2: SIMD4<Float>
     var ramp3: SIMD4<Float>
     var ramp4: SIMD4<Float>
-    var emptyWeekday: SIMD4<Float> // rgb + alpha
-    var emptyWeekend: SIMD4<Float> // rgb + alpha
+    var emptyWeekday: SIMD4<Float>
+    var emptyWeekend: SIMD4<Float>
 }
 
 struct CalendarDayInstance {
-    var rect: SIMD4<Float>    // x, y, width, height in document-space logical points
-    var metrics: SIMD4<Float> // x = rawIntensity, y = logPercentile, z = cornerRadius, w = flags
-    var colors: SIMD4<Float>  // xyz = accent RGB, w = hoverBlend
-    var extra: SIMD4<Float>   // x = selectionBlend, y = shimmerAmount, z = gapHatchPhase, w = seed
+    var rect: SIMD4<Float>
+    var metrics: SIMD4<Float>
+    var colors: SIMD4<Float>
+    var extra: SIMD4<Float>
 }
 
 struct CalendarGapInstance {
-    var rect: SIMD4<Float>    // x, y, width, height in document-space logical points
-    var color: SIMD4<Float>   // straight sRGB RGBA
-    var params: SIMD4<Float>  // x = tickSpacing, y = tickWidth, z = cornerRadius, w = softEdgeFade
+    var rect: SIMD4<Float>
+    var color: SIMD4<Float>
+    var params: SIMD4<Float>
 }
 
 struct CalendarStreakUniforms {

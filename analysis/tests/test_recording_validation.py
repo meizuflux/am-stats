@@ -513,7 +513,6 @@ class RecordingValidationTests(unittest.TestCase):
         self.assertLess(report["overall"]["accuracy"], 1.0)
         self.assertIsNotNone(report["overall"]["resolution_precision"])
 
-        # A non-corroborated confirmed key is a contract violation on its own.
         bad_isrc_fixture = copy.deepcopy(base_fixture)
         bad_isrc_fixture["cases"] = [bad_isrc_fixture["cases"][0]]
         bad_isrc_fixture["cases"][0]["expected"]["recording_key_isrc"] = "USAAA2600002"

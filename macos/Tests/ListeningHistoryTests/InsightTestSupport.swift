@@ -75,8 +75,6 @@ enum InsightTestSupport {
     }
 }
 
-/// Shared synthetic chart bucket used across chart test suites.
-/// Pass `tooltipLabel` to override the default `"Synthetic <key>"` tooltip.
 func bucket(_ key: String, _ milliseconds: Int64, tooltipLabel: String? = nil) -> ChartBucket {
     ChartBucket(
         key: key,

@@ -1,4 +1,3 @@
-"""Shared stdlib-only helpers for formatting, dates, quantiles, and folder discovery."""
 
 from __future__ import annotations
 
@@ -32,7 +31,6 @@ def normalize_country(value: str, *, error_cls: type[Exception] = ValueError) ->
 
 
 def date_from_local_ms(local_ms: int) -> date:
-    """Convert shifted local-epoch milliseconds to a calendar ``date``."""
     return _EPOCH_DATE + timedelta(days=local_ms // _DAY_MS)
 
 
@@ -42,7 +40,6 @@ def quantile(
     *,
     empty: float = float("nan"),
 ) -> float:
-    """Linear-interpolated quantile over a pre-sorted sequence."""
     size = len(sorted_values)
     if size == 0:
         return empty
@@ -60,14 +57,12 @@ def quantile(
 
 
 def pct_ratio(part: int | float, total: int | float, digits: int = 6) -> float:
-    """Return ``100 * part / total`` rounded to ``digits``, or ``0.0`` when ``total`` is zero."""
     if not total:
         return 0.0
     return round((part / total) * 100.0, digits)
 
 
 def fmt_int(value: int | float | None, *, missing: str = "-") -> str:
-    """Format an integer (rounding floats) with thousands separators."""
     if value is None:
         return missing
     return f"{int(round(value)):,}"
@@ -81,7 +76,6 @@ def fmt_num(
     inf: str = "inf",
     non_finite: str | None = None,
 ) -> str:
-    """Format a floating-point number safely with explicit missing/non-finite labels."""
     if value is None:
         return missing
     num = float(value)
@@ -99,7 +93,6 @@ def fmt_pct(
     scale: float = 100.0,
     missing: str = "n/a",
 ) -> str:
-    """Format a ratio (default ``scale=100.0``) or already-scaled percentage."""
     if value is None or isinstance(value, bool):
         return missing
     num = float(value)
@@ -115,7 +108,6 @@ def fmt_pct_ratio(
     digits: int = 2,
     commas: bool = False,
 ) -> str:
-    """Format ``part / total`` as a percentage string, returning zero when ``total`` is zero."""
     if not total:
         return f"{0.0:.{digits}f}%"
     pct = (part / total) * 100.0
@@ -131,7 +123,6 @@ def locate_activity_dir(
     error_cls: type[Exception] = FileNotFoundError,
     missing_message: str = "Could not locate an Apple Music Activity folder",
 ) -> Path:
-    """Locate a directory containing all ``required_files`` recursively."""
     root = Path(input_path)
     if not root.exists():
         raise error_cls("Input path does not exist")

@@ -42,7 +42,6 @@ class Model(Protocol):
 
 
 class RepeatFirst:
-    """Baseline that repeats the prefix track when it belongs to train catalog."""
 
     def __init__(self) -> None:
         self._train_tracks: list[str] = []
@@ -188,7 +187,6 @@ def split_listens(listens: Iterable[Listen]) -> SplitResult:
 
 
 def build_queries(heldout: Iterable[Listen]) -> list[Query]:
-    """One query per eligible session: prefix is first play, target second."""
     by_session: dict[int, list[Listen]] = defaultdict(list)
     for item in heldout:
         by_session[item.session].append(item)
@@ -367,12 +365,6 @@ def _evaluate_ranker(
 def _fit_events_for_split(
     split: SplitResult, split_name: str
 ) -> tuple[list[Listen], int, int]:
-    """Return fitting events plus purged crossing-session/overlap counts.
-
-    Validation keeps the train-only protocol. The explicit final test split
-    refits on train+validation after purging events whose session crosses into
-    test or whose time interval overlaps test (the boundary purge).
-    """
     if split_name == "validation":
         return list(split.train), 0, 0
     heldout = list(split.test)

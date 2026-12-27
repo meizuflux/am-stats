@@ -1,7 +1,6 @@
 import DuckDB
 import Foundation
 
-/// Typed projection for period selection. Other era evidence stays in its own tables.
 enum EraPeriodReader {
     typealias Report = ListeningPeriod.EraReport
 

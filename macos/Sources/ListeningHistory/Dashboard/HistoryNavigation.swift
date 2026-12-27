@@ -1,7 +1,6 @@
 import AppKit
 import QuartzCore
 
-/// Borderless native sidebar destination button supporting expanded and icon-only states.
 final class SidebarItemButton: NSButton {
     let section: HistorySection
     private let iconView = NSImageView()
@@ -23,7 +22,6 @@ final class SidebarItemButton: NSButton {
         didSet { updateLayoutMode() }
     }
 
-    /// Animatable alpha for smooth text reveal/hide during sidebar width transitions.
     var captionAlpha: CGFloat {
         get { captionLabel.alphaValue }
         set {
@@ -235,7 +233,6 @@ final class SidebarItemButton: NSButton {
     }
 }
 
-/// Borderless sidebar footer action button with hover feedback and no enclosing capsule.
 final class SidebarFooterButton: NSButton {
     private let iconView = NSImageView()
     private let captionLabel = NSTextField(labelWithString: "")
@@ -417,7 +414,6 @@ final class SidebarFooterButton: NSButton {
     }
 }
 
-/// Pure summary data for the quiet archive count block pinned above Settings.
 struct SidebarArchiveSummary: Equatable, Sendable {
     private static let integerFormatter: NumberFormatter = {
         let formatter = NumberFormatter()
@@ -473,7 +469,6 @@ struct SidebarArchiveSummary: Equatable, Sendable {
     }
 }
 
-/// Static, quiet listening-history counts pinned above the sidebar footer.
 final class SidebarArchiveSummaryView: NSView {
     private(set) var summary: SidebarArchiveSummary
     private var heightConstraint: NSLayoutConstraint?
@@ -559,7 +554,6 @@ final class SidebarArchiveSummaryView: NSView {
     }
 }
 
-/// Collapsible native sidebar with pinned header, scrolling destinations, and pinned footer.
 final class HistoryNavigation: NSView {
     static let expandedWidth: CGFloat = 168
     static let collapsedWidth: CGFloat = 56
@@ -605,7 +599,6 @@ final class HistoryNavigation: NSView {
     var onSection: ((HistorySection) -> Void)?
     var onSettings: (() -> Void)?
     var onSidebarCollapsedChanged: ((Bool) -> Void)?
-    /// Test hook: production follows the system Reduce Motion setting.
     var reduceMotionOverride: Bool?
     private let sidebarSettler = MotionSettler()
 
@@ -663,7 +656,6 @@ final class HistoryNavigation: NSView {
             button.translatesAutoresizingMaskIntoConstraints = false
         }
 
-        // Scrolling middle destination list
         navScrollView.hasHorizontalScroller = false
         navScrollView.hasVerticalScroller = true
         navScrollView.autohidesScrollers = true

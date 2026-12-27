@@ -18,7 +18,7 @@ def inputs():
             continue
         try:
             stat = path.stat()
-        except FileNotFoundError:  # editor replaced the file during a scan
+        except FileNotFoundError:
             continue
         result[path] = (stat.st_mtime_ns, stat.st_size, stat.st_ino)
     return result

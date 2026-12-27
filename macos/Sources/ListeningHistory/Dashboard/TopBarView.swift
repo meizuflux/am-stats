@@ -273,7 +273,6 @@ final class UnifiedTopBarView: NSObject, NSToolbarDelegate {
         searchField.selectText(nil)
     }
 
-    // MARK: - NSToolbarDelegate
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
         [Self.leftItemID, .flexibleSpace, Self.titleItemID, .flexibleSpace, Self.rightItemID]

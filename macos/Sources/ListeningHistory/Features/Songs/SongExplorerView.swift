@@ -1,6 +1,5 @@
 import AppKit
 
-// MARK: - Adaptive body
 
 final class SongExplorerBodyView: NSView {
     let listContainer: NSView
@@ -112,9 +111,6 @@ final class SongExplorerBodyView: NSView {
     }
 }
 
-/// Table subclass that also reports clicks on an already-selected row so the
-/// compact Song Explorer can reveal its detail card without waiting for a
-/// selection change.
 final class SongExplorerTableView: NSTableView {
     var onActivate: (() -> Void)?
 
@@ -145,7 +141,6 @@ final class SongExplorerTableView: NSTableView {
     }
 }
 
-// MARK: - Song explorer
 
 final class SongExplorerView: AppSurfaceView, NSSearchFieldDelegate, NSTableViewDataSource, NSTableViewDelegate {
     private(set) var archive: SongsArchive?
@@ -228,8 +223,6 @@ final class SongExplorerView: AppSurfaceView, NSSearchFieldDelegate, NSTableView
         }
     }
 
-    /// Preferred non-blocking initializer: displays a calm loading state while
-    /// `songs.json` is read, validated, indexed, and pre-sorted off the main actor.
     init(prepared: SongExplorerPreparedData?, sourcePath: String?, loadAsync: Bool = false, browser: Bool = false) {
         self.sourcePath = sourcePath
         self.prepared = prepared
@@ -263,7 +256,6 @@ final class SongExplorerView: AppSurfaceView, NSSearchFieldDelegate, NSTableView
 
     required init?(coder: NSCoder) { fatalError() }
 
-    /// Cancels any in-flight background load (for example when switching sections).
     func cancelLoading() {
         loadGeneration += 1
         loadTask?.cancel()
@@ -340,7 +332,6 @@ final class SongExplorerView: AppSurfaceView, NSSearchFieldDelegate, NSTableView
         }
     }
 
-    /// Applies an already-prepared song explorer bundle instantaneously on main.
     func applyPrepared(_ data: SongExplorerPreparedData) {
         cancelLoading()
         loadingStateView.removeFromSuperview()
@@ -442,7 +433,6 @@ final class SongExplorerView: AppSurfaceView, NSSearchFieldDelegate, NSTableView
         loadingSpinner.startAnimation(nil)
     }
 
-    // MARK: Construction
 
     private func configureHeader() {
         countLabel.font = Typography.system(bodyView.browser ? 12 : 11.5, .medium)
@@ -499,8 +489,6 @@ final class SongExplorerView: AppSurfaceView, NSSearchFieldDelegate, NSTableView
         if bodyView.browser, selectedSongID == id { listTable.onActivate?() }
     }
 
-    /// Selects a song by id from the active search results (clearing a search
-    /// that hides it), scrolls it into view, and updates the detail pane.
     func selectSong(id: String) {
         guard hasBuiltContent, let index,
               let target = index.song(matchingID: id) else { return }
@@ -899,7 +887,6 @@ final class SongExplorerView: AppSurfaceView, NSSearchFieldDelegate, NSTableView
         ])
     }
 
-    // MARK: Filtering and selection
 
     func setSearchQuery(_ value: String) {
         if searchField.stringValue != value {
@@ -1041,7 +1028,6 @@ final class SongExplorerView: AppSurfaceView, NSSearchFieldDelegate, NSTableView
         }
     }
 
-    // MARK: NSTableView
 
     func numberOfRows(in tableView: NSTableView) -> Int {
         if tableView === listTable { return displayedSongs.count }
@@ -1093,10 +1079,6 @@ final class SongExplorerView: AppSurfaceView, NSSearchFieldDelegate, NSTableView
         revealSelectedDetailIfNeeded(animated: true)
     }
 
-    /// When the responsive body is in stacked compact mode, selecting a song
-    /// reveals its detail card by scrolling the enclosing Statistics scroll
-    /// view just enough to bring the card into view. No-op in wide split mode
-    /// and when the card is already fully visible.
     func revealSelectedDetailIfNeeded(animated: Bool = true) {
         guard bodyView.isCompact, detailView.song != nil else { return }
         layoutSubtreeIfNeeded()
@@ -1142,7 +1124,6 @@ final class SongExplorerView: AppSurfaceView, NSSearchFieldDelegate, NSTableView
         }
     }
 
-    // MARK: Adaptivity
 
     private var lastTableFitWidth: CGFloat = -1
 

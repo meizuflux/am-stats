@@ -1,6 +1,5 @@
 import Foundation
 
-// MARK: - Private sibling statistics handoff
 
 /// Optional statistics handoff at `statistics.json` beside `listening.duckdb`
 /// or a legacy `dashboard.json` fixture. Aggregates come from Daily Tracks
@@ -66,8 +65,6 @@ struct StatisticsArchive: Codable, Sendable, Equatable {
         return normalized(raw)
     }
 
-    /// Validates the v1 contract and keeps the top 100 ranks per list,
-    /// ordered by plays, then milliseconds, then name.
     static func normalized(_ archive: Self) -> Self? {
         if archive.isNormalized { return archive }
         guard archive.schemaVersion == 1,
@@ -135,7 +132,6 @@ struct StatisticsArchive: Codable, Sendable, Equatable {
             rank.plays >= 0 && rank.skips >= 0 && rank.milliseconds >= 0
     }
 
-    /// Baseline ranking used when trimming each list to the top 100.
     static func rankOrder(_ lhs: StatisticsRank, _ rhs: StatisticsRank) -> Bool {
         if lhs.plays != rhs.plays { return lhs.plays > rhs.plays }
         if lhs.milliseconds != rhs.milliseconds { return lhs.milliseconds > rhs.milliseconds }
@@ -150,7 +146,7 @@ struct StatisticsArchive: Codable, Sendable, Equatable {
 }
 
 struct StatisticsPeriod: Codable, Sendable, Equatable {
-    let key: String // "all", "YYYY" or "YYYY-MM"
+    let key: String
     let firstDay: String
     let lastDay: String
     let plays: Int

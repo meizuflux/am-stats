@@ -97,8 +97,6 @@ struct HomeDatabaseRequest: Hashable, Sendable {
         var priorLabel: String?
         var priorSuffix: String?
 
-        // Explicit calendar selections retain calendar-aligned comparisons.
-        // Arbitrary periods and custom windows compare equal elapsed days.
         if let period = effectivePeriod, period.kind != .era, s.range != .custom,
            period.days == startDay...endDay, store.period != nil || s.range != .allTime {
             switch period.kind {
@@ -175,7 +173,6 @@ struct HomeMatchedDelta: Equatable, Sendable {
     let priorLabel: String
 }
 
-/// Later Home phases that stream in after the current summary is published.
 enum HomeDatabaseLoadStage: Hashable, Sendable {
     case prior
     case matchedSongs
@@ -348,7 +345,6 @@ enum HomeDatabaseLoader {
     private static let stageHookLock = NSLock()
     nonisolated(unsafe) private static var stageHook: (@Sendable (HomeDatabaseLoadStage) -> Void)?
 
-    /// Test hook invoked on the background loader before each deferred phase.
     static func setStageHook(_ hook: (@Sendable (HomeDatabaseLoadStage) -> Void)?) {
         stageHookLock.lock()
         stageHook = hook
@@ -431,8 +427,6 @@ enum HomeDatabaseLoader {
         return HomeDatabaseLoadProgress(updates: updates, completion: completion)
     }
 
-    /// Loads current immediately, emits each completed deferred phase, and
-    /// returns the fully merged state. Synchronous callers get the final state.
     private static func loadStateStreaming(
         url: URL,
         request: HomeDatabaseRequest,

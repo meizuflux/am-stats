@@ -79,7 +79,6 @@ extension SongBehaviorOutlierCategory {
     }
 }
 
-// MARK: - Heatmap data
 
 enum SongBehaviorHeatmapMode: String, CaseIterable, Sendable {
     case plays = "Plays"
@@ -194,10 +193,7 @@ struct SongBehaviorHeatmap: Equatable, Sendable {
     }
 }
 
-// MARK: - Small custom controls
 
-/// Interactive heatmap: draws year × month cells with numeric labels and
-/// action-driven hover text (no timers, display links, or idle animation).
 final class SongBehaviorHeatmapView: NSView {
     private(set) var heatmap: SongBehaviorHeatmap?
     private(set) var mode: SongBehaviorHeatmapMode = .plays
@@ -377,8 +373,6 @@ final class SongBehaviorHeatmapView: NSView {
     }
 }
 
-/// Text-only mode selector for the heatmap (Plays / Skips / Replays) with
-/// underline selection; no stock segmented control chrome.
 final class SongBehaviorModeControl: NSControl {
     var onChange: ((SongBehaviorHeatmapMode) -> Void)?
     private(set) var selectedMode: SongBehaviorHeatmapMode = .plays

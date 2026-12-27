@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Structure, laziness, wrapper, and boundary tests for ``analysis/amstats``."""
 
 from __future__ import annotations
 

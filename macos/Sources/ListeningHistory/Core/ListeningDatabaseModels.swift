@@ -116,9 +116,7 @@ struct ListeningRankItem: Equatable, Sendable {
 
 struct ListeningDayActivity: Equatable, Sendable {
     let date: String
-    /// nil means no Play Activity coverage for this day; 0 means covered with no time.
     let milliseconds: Int64?
-    /// nil means no Daily Tracks coverage for this day; 0 means covered with no plays.
     let plays: Int64?
 }
 
@@ -132,7 +130,6 @@ struct ListeningMonthSummary: Equatable, Sendable {
     let monthKey: String
     /// Calendar days in the month (28...31), including uncovered outside days.
     let dayCount: Int
-    /// Days in the month inside the Play Activity coverage window.
     let coveredDayCount: Int
     let activeDays: Int
     let totalMilliseconds: Int64?
@@ -149,8 +146,6 @@ struct ListeningMonthSummary: Equatable, Sendable {
     var peakDayMilliseconds: Int64 { peakMilliseconds }
 }
 
-/// One inclusive day in a range for the scrolling calendar journal. Optional
-/// metrics keep missing coverage distinct from a covered zero.
 struct ListeningDaySummary: Equatable, Sendable {
     let iso: String
     let milliseconds: Int64?
@@ -190,7 +185,6 @@ struct ListeningDayDetail: Equatable, Sendable {
 }
 
 struct ListeningHeatmap: Equatable, Sendable {
-    /// 7 rows (Monday...Sunday) x 24 local-hour columns. nil when activity coverage is absent.
     let values: [[Int64?]]
     let coverage: ListeningMetricCoverage
 
@@ -211,9 +205,7 @@ struct ListeningSummary: Equatable, Sendable {
     let coverage: ListeningDatabaseCoverage
     let activityCoverage: ListeningMetricCoverage
     let dailyTracksCoverage: ListeningMetricCoverage
-    /// nil means missing activity coverage for the requested range; 0 means covered zero.
     let durationMilliseconds: Int64?
-    /// nil means missing Daily Tracks coverage for the requested range; 0 means covered zero.
     let plays: Int64?
     let distinctArtists: Int?
     let distinctSongs: Int?

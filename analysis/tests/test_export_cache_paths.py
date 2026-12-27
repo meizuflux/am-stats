@@ -297,7 +297,6 @@ class ExportCacheGenerationPathsTests(unittest.TestCase):
         gen_b = self._snapshot_output("gen-b")
         gen_c = self._snapshot_output("gen-c")
 
-        # Statistics: --weekdays is content-affecting and not merged with plain.
         stats_plain = gen_a / "statistics.json"
         stats_weekdays = gen_b / "statistics.json"
         stats_weekdays_cached = gen_c / "statistics.json"
@@ -337,7 +336,6 @@ class ExportCacheGenerationPathsTests(unittest.TestCase):
         )
         self.assertEqual(len(self._entries("statistics_export")), 2)
 
-        # Eras: --strict-baseline is content-affecting and not merged with normal.
         normal_prefix = gen_a / "eras"
         strict_prefix = gen_b / "eras"
         strict_prefix_cached = gen_c / "eras"

@@ -29,7 +29,6 @@ final class SessionStateTests: XCTestCase {
         return (AppSettings(defaults: defaults), defaults, suite)
     }
 
-    // MARK: - Store round-trip
 
     func testPersistenceRoundTripInIsolatedSuite() {
         let (store, defaults, suite) = makeStore()
@@ -92,7 +91,6 @@ final class SessionStateTests: XCTestCase {
         XCTAssertEqual(loaded.sidebarCollapsed, true)
     }
 
-    // MARK: - Frame clamping
 
     func testFrameClampDefaultsWhenMissingOrTooSmall() {
         let screen = NSRect(x: 0, y: 0, width: 1440, height: 900)
@@ -175,7 +173,6 @@ final class SessionStateTests: XCTestCase {
         XCTAssertEqual(onSecondary, NSRect(x: 1600, y: 80, width: 1000, height: 700))
     }
 
-    // MARK: - Controller integration
 
     @MainActor
     func testControllerRestoresSectionRangeSidebarAndFrame() throws {
@@ -244,7 +241,6 @@ final class SessionStateTests: XCTestCase {
         defer { settingsDefaults.removePersistentDomain(forName: settingsSuite) }
         settings.startWithSidebarCollapsed = true
 
-        // Fresh user falls back to the Settings preference.
         let (freshStore, freshDefaults, freshSuite) = makeStore("fresh")
         defer { freshDefaults.removePersistentDomain(forName: freshSuite) }
         let fresh = DashboardWindowController(
@@ -255,7 +251,6 @@ final class SessionStateTests: XCTestCase {
         defer { fresh.window?.close() }
         XCTAssertTrue(fresh.navigation.isSidebarCollapsed)
 
-        // A saved session state wins, including an explicitly expanded sidebar.
         let (savedStore, savedDefaults, savedSuite) = makeStore("saved")
         defer { savedDefaults.removePersistentDomain(forName: savedSuite) }
         savedStore.save(SessionState(

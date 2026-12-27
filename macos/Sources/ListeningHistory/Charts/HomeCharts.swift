@@ -1,6 +1,5 @@
 import AppKit
 
-// MARK: - Listening Activity Line + Area Chart (Native AppKit, Zero Scroll)
 
 @MainActor
 final class HomeActivityChartView: NSView {
@@ -171,7 +170,6 @@ final class HomeActivityChartView: NSView {
         needsDisplay = true
     }
 
-    // MARK: - Geometry
 
     private func plotRect() -> NSRect {
         let top = headerHeight + plotInsets.top
@@ -197,7 +195,6 @@ final class HomeActivityChartView: NSView {
         return presentation.bucketIndex(atX: point.x - plot.minX)
     }
 
-    // MARK: - Interaction
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
@@ -306,7 +303,7 @@ final class HomeActivityChartView: NSView {
         let count = series.buckets.count
         guard count > 0 else { super.keyDown(with: event); return }
         switch event.keyCode {
-        case 123: // Left
+        case 123:
             isKeyboardFocused = true
             hoveredIndex = nil
             let current = activeIndex ?? count - 1
@@ -314,7 +311,7 @@ final class HomeActivityChartView: NSView {
             announceActiveBucket()
             syncTooltip()
             needsDisplay = true
-        case 124: // Right
+        case 124:
             isKeyboardFocused = true
             hoveredIndex = nil
             let current = activeIndex ?? 0
@@ -322,25 +319,25 @@ final class HomeActivityChartView: NSView {
             announceActiveBucket()
             syncTooltip()
             needsDisplay = true
-        case 115: // Home
+        case 115:
             isKeyboardFocused = true
             hoveredIndex = nil
             activeIndex = 0
             announceActiveBucket()
             syncTooltip()
             needsDisplay = true
-        case 119: // End
+        case 119:
             isKeyboardFocused = true
             hoveredIndex = nil
             activeIndex = count - 1
             announceActiveBucket()
             syncTooltip()
             needsDisplay = true
-        case 36, 49: // Return / Space
+        case 36, 49:
             if let activeIndex, series.buckets.indices.contains(activeIndex) {
                 onSelectBucket?(series.buckets[activeIndex])
             }
-        case 53: // Escape
+        case 53:
             activeIndex = nil
             hoveredIndex = nil
             syncTooltip()
@@ -382,7 +379,6 @@ final class HomeActivityChartView: NSView {
         )
     }
 
-    // MARK: - Drawing
 
     override func draw(_ dirtyRect: NSRect) {
         guard bounds.width > 80, bounds.height > 80,
@@ -478,7 +474,6 @@ final class HomeActivityChartView: NSView {
             ctx.restoreGState()
         }
 
-        // Thin straight-segment line.
         ctx.saveGState()
         ctx.setStrokeColor(accentCG)
         ctx.setLineWidth(1.75)
@@ -504,7 +499,6 @@ final class HomeActivityChartView: NSView {
         }
         ctx.restoreGState()
 
-        // Localized brighter red curve around the inspected point, feathered within ~26pt.
         if let active = inspected, series.buckets.indices.contains(active), !series.buckets[active].isGap,
            let seg = segments.first(where: { $0.contains(where: { $0.index == active }) }), seg.count >= 2 {
             let activeX = xPosition(for: active, in: plot)
@@ -554,7 +548,6 @@ final class HomeActivityChartView: NSView {
             ctx.restoreGState()
         }
 
-        // Small points on observed buckets (ringed with canvas center like reference).
         let showAllPoints = series.buckets.count <= 62
         let canvasCG = resolvedCGColor(Theme.canvas)
         for seg in segments {
@@ -572,7 +565,6 @@ final class HomeActivityChartView: NSView {
             }
         }
 
-        // 4pt red dot with subtle halo for the inspected bucket.
         if let idx = inspected, series.buckets.indices.contains(idx) {
             let bucket = series.buckets[idx]
             let x = xPosition(for: idx, in: plot), y = bucket.isGap ? plot.maxY : yPosition(for: bucket.minutes, in: plot)
@@ -631,7 +623,6 @@ final class HomeActivityChartView: NSView {
             .foregroundColor: Theme.textTertiary
         ]
 
-        // Horizontal gridlines & Y ticks
         let upper = series.yAxisMaxMinutes
         let step = max(series.yAxisStepMinutes, 1)
         var value: Double = 0
@@ -709,7 +700,6 @@ final class HomeActivityChartView: NSView {
     }
 }
 
-// MARK: - When You Listen Heatmap (Mon–Sun × 24 Local Hours)
 
 @MainActor
 final class HomeHeatmapView: NSView {
@@ -876,7 +866,6 @@ final class HomeHeatmapView: NSView {
         apply(availability: next, subtitle: nextSubtitle, partial: false)
     }
 
-    /// Archive weekday×hour grids only describe all-time or calendar period scopes.
     private func archiveGridIsApplicable(period: ListeningPeriod?, snapshot: DashboardSnapshot) -> Bool {
         if let period { return period.kind != .era }
         return snapshot.range == .allTime
@@ -1034,7 +1023,6 @@ final class HomeHeatmapView: NSView {
         return value > 0 ? FormatSupport.formatDuration(milliseconds: value) : "No listening"
     }
 
-    // MARK: - Interaction
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
@@ -1122,12 +1110,12 @@ final class HomeHeatmapView: NSView {
         guard case .available = availability else { super.keyDown(with: event); return }
         let cur = focusedCell ?? peakCell() ?? (0, 0)
         switch event.keyCode {
-        case 123: focusedCell = (cur.day, max(0, cur.hour - 1)) // Left
-        case 124: focusedCell = (cur.day, min(23, cur.hour + 1)) // Right
-        case 126: focusedCell = (max(0, cur.day - 1), cur.hour) // Up
-        case 125: focusedCell = (min(6, cur.day + 1), cur.hour) // Down
-        case 115: focusedCell = (cur.day, 0) // Home
-        case 119: focusedCell = (cur.day, 23) // End
+        case 123: focusedCell = (cur.day, max(0, cur.hour - 1))
+        case 124: focusedCell = (cur.day, min(23, cur.hour + 1))
+        case 126: focusedCell = (max(0, cur.day - 1), cur.hour)
+        case 125: focusedCell = (min(6, cur.day + 1), cur.hour)
+        case 115: focusedCell = (cur.day, 0)
+        case 119: focusedCell = (cur.day, 23)
         case 53:
             focusedCell = nil
             hoveredCell = nil
@@ -1190,7 +1178,6 @@ final class HomeHeatmapView: NSView {
         ]
     }
 
-    // MARK: - Drawing
 
     override func draw(_ dirtyRect: NSRect) {
         guard bounds.width > 100, bounds.height > 80 else { return }
@@ -1198,7 +1185,6 @@ final class HomeHeatmapView: NSView {
         let grid = gridRect()
         let active = hoveredCell ?? (isKeyboardFocused ? focusedCell : nil)
 
-        // Weekday labels (subtly highlight active row during hover/focus).
         for day in 0..<7 {
             let isActiveDay = active?.day == day
             let dayAttrs: [NSAttributedString.Key: Any] = [
@@ -1214,7 +1200,6 @@ final class HomeHeatmapView: NSView {
             )
         }
 
-        // Sparse hour labels (highlight active column tick during hover/focus).
         let showEverySix = bounds.width < 340
         let ticks = showEverySix ? [0, 6, 12, 18] : hourTickIndices
         let nearestTick: Int? = active.flatMap { cell in
@@ -1310,7 +1295,6 @@ final class HomeHeatmapView: NSView {
             drawOverlayMessage(reason, in: grid, offsetY: showAction ? -14 : 0)
 
         case .loading:
-            // The obsidian shimmer well child view owns the loading grid.
             break
         }
     }
@@ -1366,8 +1350,6 @@ final class HomeHeatmapView: NSView {
                 }
             }
 
-            // Compact intensity legend opposite the subtitle, using aligned CalendarJournalView geometry
-            // and the exact ramp colors rendered in the heatmap cells below.
             if bounds.width >= 300 {
                 let legendAttrs: [NSAttributedString.Key: Any] = [
                     .font: FontSupport.system(size: 9, weight: .medium),
@@ -1407,7 +1389,6 @@ final class HomeHeatmapView: NSView {
     }
 }
 
-// MARK: - Aligned 56 / 44 Split Container (~215pt high, stacks on narrow windows)
 
 @MainActor
 final class HomeChartsPairView: NSView {
@@ -1442,8 +1423,6 @@ final class HomeChartsPairView: NSView {
         let hours = heatmap.openingPoints.map { convert($0, from: heatmap) }
         guard !activity.isEmpty || !hours.isEmpty else { return }
 
-        // Evenly sample visible, covered marks. The two halves of the wave
-        // peel away toward the activity line and heatmap respectively.
         let count = ImportFlowView.particleCount
         var targets: [SIMD2<Float>] = []
         let leftPoints = activity.isEmpty ? hours : activity
@@ -1520,7 +1499,6 @@ final class HomeChartsPairView: NSView {
             heatmap.bottomAnchor.constraint(equalTo: bottomAnchor),
             heatmap.heightAnchor.constraint(equalToConstant: Self.chartHeight),
 
-            // 56 / 44 split of inner width (excluding 24pt gutter).
             activityChart.widthAnchor.constraint(equalTo: heatmap.widthAnchor, multiplier: 56.0 / 44.0)
         ]
 

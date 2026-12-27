@@ -110,7 +110,6 @@ def build_rows() -> list[dict[str, str]]:
     return [
         # Row 0: ignored non-PLAY_END event still consumes a source ordinal.
         make_row(**{"Event Type": "PLAY_START", "Song Name": "Alpha"}),
-        # Row 1: known exact track, crossfade false.
         make_row(),
         # Row 2: ambiguous key, artist-consistent recovery, genre conflict -> null.
         make_row(
@@ -168,7 +167,6 @@ def build_rows() -> list[dict[str, str]]:
                 "Auto Play": "AUTO_ON_CONTENT_UNSUPPORTED",
             }
         ),
-        # Row 6: >24h scrub, over media duration, known track.
         make_row(
             **{
                 "Event Start Timestamp": "2025-01-05T00:00:00Z",
@@ -198,7 +196,6 @@ def build_rows() -> list[dict[str, str]]:
         ),
         # Row 15: ignored non-AUDIO PLAY_END.
         make_row(**{"Media Type": "VIDEO", "Play Duration Milliseconds": "600"}),
-        # Row 16: unexpected flag value remains None and audited as other.
         make_row(
             **{
                 "Event Start Timestamp": "2025-01-06T00:00:00Z",

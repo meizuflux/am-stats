@@ -376,7 +376,6 @@ def build_songs(
     daily_tracks_df: Any | None = None,
     daily_rows: Iterable[Mapping[str, Any]] | None = None,
 ) -> tuple[dict[str, Any], dict[str, int]]:
-    """Build the compact v1 songs payload and aggregate-only coverage stats."""
     rows, stats = _read_rows(
         input_path,
         daily_tracks_df=daily_tracks_df,
@@ -511,7 +510,6 @@ def _identity_source_paths(input_path: str | os.PathLike[str]) -> list[Path]:
 
 
 def _load_enrich_songs() -> Any | None:
-    """Import the optional identity worker API; tolerate its absence only."""
     try:
         from amstats.identity.song_catalog import enrich_songs
     except ModuleNotFoundError as exc:
@@ -528,7 +526,6 @@ def enrich_song_report(
     input_path: str | os.PathLike[str],
     report: Mapping[str, Any],
 ) -> bool:
-    """Mutate report songs in place with optional recording metadata."""
     songs = report.get("songs")
     if not isinstance(songs, list) or not songs:
         return True

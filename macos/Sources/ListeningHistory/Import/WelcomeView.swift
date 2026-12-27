@@ -1,7 +1,6 @@
 import AppKit
 import SwiftUI
 
-// MARK: - Onboarding palette (dark-only, compatibility aliases)
 
 /// Compatibility aliases for tests; production code uses `Theme` tokens directly.
 enum OnboardingPalette {
@@ -13,7 +12,6 @@ enum OnboardingPalette {
     static let failureText = Theme.onboardingFailureText
 }
 
-// MARK: - Recent sources
 
 enum RecentSourceKind: String, Codable, Sendable {
     case exportFolder
@@ -86,7 +84,6 @@ final class RecentSourcesStore {
     }
 }
 
-// MARK: - Welcome view
 
 @MainActor final class WelcomeStore: ObservableObject {
     @Published var state: WelcomeView.State = .idle
@@ -163,7 +160,6 @@ final class RecentSourcesStore {
         applyStateAppearance()
     }
 
-    // MARK: State
 
     func setState(_ newState: State) {
         store.state = newState
@@ -195,7 +191,6 @@ final class RecentSourcesStore {
         }
     }
 
-    // MARK: Actions
 
     @objc private func chooseExport() {
         guard dropZone.isEnabled else { return }
@@ -333,7 +328,6 @@ final class RecentSourcesStore {
     }
 }
 
-// MARK: - SwiftUI content
 
 @MainActor private struct WelcomeAppKitView<V: NSView>: NSViewRepresentable {
     let view: V

@@ -1,10 +1,6 @@
 import AppKit
 
-// MARK: - Range segmented/pill control
 
-/// Custom-drawn `NSSegmentedControl` replacement for the Overview range pills.
-/// Keeps the `NSSegmentedControl` API (`selectedSegment`, target/action) while
-/// rendering a dark inset track with an iris selected segment and custom focus ring.
 final class UtilityRangeControl: NSSegmentedControl {
     let labels: [String]
     var segmentAccessibilityLabels: [String]
@@ -125,7 +121,6 @@ final class UtilityRangeControl: NSSegmentedControl {
         return nil
     }
 
-    /// Selects a segment, optionally firing the control's target/action.
     func selectSegment(_ index: Int, postAction: Bool) {
         guard labels.indices.contains(index) else { return }
         let changed = selectedSegment != index
@@ -241,13 +236,13 @@ final class UtilityRangeControl: NSSegmentedControl {
         let count = labels.count
         guard count > 0 else { return }
         switch event.keyCode {
-        case 123: // left
+        case 123:
             selectSegment(max(0, selectedSegment - 1), postAction: true)
-        case 124: // right
+        case 124:
             selectSegment(min(count - 1, selectedSegment + 1), postAction: true)
-        case 115: // home
+        case 115:
             selectSegment(0, postAction: true)
-        case 119: // end
+        case 119:
             selectSegment(count - 1, postAction: true)
         default:
             super.keyDown(with: event)
@@ -348,7 +343,6 @@ final class UtilityRangeControl: NSSegmentedControl {
         ).fill()
     }
 
-    // MARK: Accessibility
 
     override func accessibilityChildren() -> [Any]? {
         (0..<labels.count).map { index -> NSAccessibilityElement in
@@ -371,7 +365,6 @@ final class UtilityRangeControl: NSSegmentedControl {
 
 }
 
-// MARK: - Custom range popover
 
 enum CustomRangePreset: Int, CaseIterable {
     case days14 = 14
@@ -401,7 +394,6 @@ final class CustomRangePanelView: NSView {
     }
 }
 
-/// Dark popover editor for a custom last-N-days Overview range.
 final class CustomRangePopoverController: NSViewController, NSTextFieldDelegate {
     let maxDays: Int
     let initialDays: Int
@@ -606,8 +598,6 @@ final class CustomRangePopoverController: NSViewController, NSTextFieldDelegate 
         return true
     }
 
-    /// Validates the current text, updates the hint and Apply availability,
-    /// and returns the clamped day count when valid.
     @discardableResult
     func validateInput() -> Int? {
         let rawText = daysField.stringValue

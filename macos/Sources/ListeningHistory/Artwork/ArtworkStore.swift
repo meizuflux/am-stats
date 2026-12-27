@@ -3,7 +3,6 @@ import CryptoKit
 import Foundation
 import ImageIO
 
-// MARK: - Manifest model
 
 /// Mirrors the schemaVersion 1 manifest written by MusicLibraryBridge.
 /// Entries contain hashed keys and content-hash file names only; no raw
@@ -71,7 +70,6 @@ enum ArtworkStoreError: Error, Equatable {
     case invalidArtworkFile
 }
 
-// MARK: - Key hashing (matches MusicLibraryBridgeCore/ArtworkManifest.swift)
 
 enum ArtworkKeyHasher {
     static let versionPrefix = "artwork-key-v1"
@@ -177,7 +175,6 @@ final class PlaylistArtworkStore: @unchecked Sendable {
     }
 }
 
-// MARK: - Bounded thread-safe LRU cache
 
 final class BoundedImageCache: @unchecked Sendable {
     private let lock = NSLock()
@@ -241,7 +238,6 @@ final class BoundedImageCache: @unchecked Sendable {
     }
 }
 
-// MARK: - ArtworkStore
 
 /// Local-first artwork lookup and image loader for one private manifest.
 ///
@@ -258,7 +254,6 @@ final class ArtworkStore: @unchecked Sendable {
     private let cache: BoundedImageCache
     private let dataLoader: @Sendable (URL) throws -> Data
 
-    /// Returns the shared artwork directory beside a dashboard snapshot (independent of generation UUID).
     static func artworkRootURL(beside snapshotURL: URL) -> URL {
         let directory = snapshotURL.deletingLastPathComponent()
         let root = SnapshotResolver.isGeneration(directory)
@@ -266,17 +261,14 @@ final class ArtworkStore: @unchecked Sendable {
         return root.appendingPathComponent("artwork", isDirectory: true)
     }
 
-    /// Returns the manifest location beside a dashboard snapshot.
     static func manifestURL(beside snapshotURL: URL) -> URL {
         artworkRootURL(beside: snapshotURL).appendingPathComponent("manifest.json", isDirectory: false)
     }
 
-    /// Loads a store beside `dashboard.json`; returns `nil` when absent or invalid.
     static func load(beside snapshotURL: URL) -> ArtworkStore? {
         load(manifestURL: manifestURL(beside: snapshotURL))
     }
 
-    /// Loads off the calling context for dashboard startup.
     static func loadAsync(beside snapshotURL: URL) async -> ArtworkStore? {
         let url = manifestURL(beside: snapshotURL)
         return await Task.detached(priority: .utility) {
@@ -284,7 +276,6 @@ final class ArtworkStore: @unchecked Sendable {
         }.value
     }
 
-    /// Loads and validates a manifest; returns `nil` for missing/invalid input.
     static func load(
         manifestURL: URL,
         cacheEntryLimit: Int = defaultCacheEntryLimit,
@@ -308,7 +299,6 @@ final class ArtworkStore: @unchecked Sendable {
         }
     }
 
-    /// Strict initializer used by tests and callers that want an explicit error.
     init(
         manifest: ArtworkManifest,
         manifestURL: URL,
@@ -345,7 +335,6 @@ final class ArtworkStore: @unchecked Sendable {
         return true
     }
 
-    // MARK: Lookup
 
     func entry(album: String?, artist: String?) -> ArtworkEntry? {
         guard let key = ArtworkKeyHasher.albumArtist(album: album, artist: artist) else { return nil }
@@ -368,7 +357,6 @@ final class ArtworkStore: @unchecked Sendable {
     var entryCount: Int { entriesByID.count }
     var cachedImageCount: Int { cache.count() }
 
-    // MARK: Image loading
 
     private func fileURL(for entry: ArtworkEntry) -> URL? {
         guard Self.isSafeRelativePath(entry.file) else { return nil }
@@ -406,8 +394,6 @@ final class ArtworkStore: @unchecked Sendable {
         return image
     }
 
-    /// Clamped cache cost for an entry. Manifest dimensions and byte sizes are
-    /// unvalidated input, so use checked math and clamp negatives to zero.
     static func pixelCost(for entry: ArtworkEntry) -> Int {
         let width = max(0, entry.width)
         let height = max(0, entry.height)
@@ -446,7 +432,6 @@ final class ArtworkStore: @unchecked Sendable {
     }
 }
 
-// MARK: - App-wide artwork cache inspection
 
 enum ArtworkCacheBucket: String, CaseIterable, Identifiable, Sendable {
     case local
@@ -610,10 +595,6 @@ final class AppArtworkCache: @unchecked Sendable {
         }
     }
 
-    /// One-time copy of hashed remote images from the old per-data-dir artwork
-    /// cache into the app-wide cache. Skips hidden/negative metadata and existing
-    /// destination files; a marker at the cache root prevents repeat copies even
-    /// after the user clears the cache buckets.
     @discardableResult
     func migrateLegacyRemoteCache(from legacyDirectory: URL) -> Int {
         Self.legacyRemoteMigrationLock.lock()
@@ -670,7 +651,6 @@ final class AppArtworkCache: @unchecked Sendable {
         return copied
     }
 
-    /// Removes all contents inside one known bucket directory. Throws ArtworkCacheError.clearFailed on failure.
     func clearBucket(_ bucket: ArtworkCacheBucket) throws {
         let bucketURL = directoryURL(for: bucket)
         var isDirectory: ObjCBool = false

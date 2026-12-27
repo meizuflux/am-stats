@@ -1,8 +1,5 @@
 import AppKit
 
-/// Dedicated two-column editorial page view for Song Detail routes.
-/// Composes the shared `SongBehaviorSectionView` and `SongMonthlyTableView`
-/// directly — without `SongDetailView` mode flags or hidden test-proxy buttons.
 final class SongDetailPageView: NSView {
     let topBar = NSView()
     let backButton = HomeLinkButton(title: "Back", target: nil, action: nil)
@@ -16,7 +13,6 @@ final class SongDetailPageView: NSView {
     let mainStack = NSStackView()
     let inspectorStack = NSStackView()
 
-    // Full song record editorial layout (composes shared subcomponents directly).
     let recordContentView = NSStackView()
     let cover = AlbumArtView(cornerStyle: .rounded(radius: 8))
     let titleLabel = NSTextField(labelWithString: "")
@@ -104,10 +100,8 @@ final class SongDetailPageView: NSView {
         return dayOnlyTitle.stringValue
     }
 
-    // MARK: Build
 
     private func buildLayout() {
-        // Minimal top bar: ‹ Back left, Close right (sidebar mode).
         backButton.isBordered = false
         backButton.font = FontSupport.system(size: 12.5, weight: .medium)
         backButton.contentTintColor = Theme.raspberryDeep
@@ -352,7 +346,6 @@ final class SongDetailPageView: NSView {
         ])
     }
 
-    // MARK: Render & Reset
 
     func reset() {
         for view in inspectorStack.arrangedSubviews {
@@ -531,7 +524,6 @@ final class SongDetailPageView: NSView {
             }
         }
 
-        // Right inspector sidebar: Listening calendar (always expanded), Appears on, View in Songs button.
         if let observed, !observed.dailyTime.isEmpty {
             let calendar = SongListeningCalendar(
                 dailyTime: observed.dailyTime,
@@ -644,7 +636,6 @@ final class SongDetailPageView: NSView {
         MusicDetailUI.refreshBentoAppearance(in: self)
     }
 
-    // MARK: Private helpers
 
     private func makeNavigationButton(
         title: String,
@@ -704,9 +695,6 @@ final class SongDetailPageView: NSView {
     }
 }
 
-/// Responsive two-column editorial container for Song Detail:
-/// wide (>= 860 pt) places the flexible main column beside a 292 pt inspector;
-/// narrow (< 860 pt) stacks the inspector cleanly below with a horizontal hairline.
 final class SongPageColumnsView: NSView {
     private var mainView: NSView?
     private var inspectorView: NSView?

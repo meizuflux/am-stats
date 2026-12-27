@@ -1,6 +1,5 @@
 import Foundation
 
-// MARK: - Presentation
 
 enum LibraryGrowthMetric: Int, CaseIterable, Sendable {
     case tracks = 0

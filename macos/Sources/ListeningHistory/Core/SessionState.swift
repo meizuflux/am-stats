@@ -37,8 +37,6 @@ struct SessionState: Codable, Equatable {
         }
     }
 
-    /// Identifies a Years/Eras period by kind and day bounds only, so no
-    /// user-visible listening labels need to be persisted or logged.
     struct Period: Codable, Equatable {
         var kind: String
         var lowerDay: Int
@@ -104,8 +102,6 @@ struct SessionState: Codable, Equatable {
     }
 }
 
-/// UserDefaults-backed persistence for `SessionState`, injectable with an
-/// isolated suite for tests.
 struct SessionStateStore {
     static let storageKey = "amstats.sessionState"
 
@@ -152,9 +148,6 @@ struct SessionStateStore {
     }
 }
 
-/// Pure window-frame validation and clamping shared by production restore and
-/// tests. Invalid, tiny, or fully offscreen frames fall back to the default
-/// 1140×854 size centered on the primary visible screen.
 enum SessionFrameClamp {
     static let defaultSize = CGSize(width: 1140, height: 854)
     static let minimumSize = CGSize(width: 900, height: 660)

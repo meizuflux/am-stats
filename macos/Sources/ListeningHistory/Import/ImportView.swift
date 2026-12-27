@@ -2,7 +2,6 @@ import AppKit
 import QuartzCore
 import SwiftUI
 
-// MARK: - Glass status pill
 
 @MainActor
 private final class ImportStatusPill: NSView {
@@ -53,7 +52,6 @@ private final class ImportStatusPill: NSView {
     }
 }
 
-// MARK: - Crimson capsule progress bar
 
 @MainActor
 final class CrimsonProgressBar: NSView {
@@ -130,7 +128,6 @@ final class CrimsonProgressBar: NSView {
     }
 }
 
-// MARK: - Ambient refractive backdrop for Ready Liquid Glass card
 
 @MainActor
 private final class ReadyAmbientBackdropView: NSView {
@@ -204,7 +201,6 @@ private final class ReadyAmbientBackdropView: NSView {
     }
 }
 
-// MARK: - Big interactive Liquid Glass capsule CTA
 
 private struct ImportHeroGlassButtonView: View {
     let title: String
@@ -331,7 +327,6 @@ final class LiquidGlassHeroButton: NSView {
     }
 }
 
-// MARK: - Glass action button bridge
 
 private struct ImportGlassButtonView: View {
     let title: String
@@ -476,7 +471,6 @@ final class ImportGlassButton: NSView {
     }
 }
 
-// MARK: - Import view
 
 @MainActor
 final class ImportView: NSView {
@@ -736,7 +730,6 @@ final class ImportView: NSView {
         summaryStack.isHidden = true
         summaryStack.setAccessibilityIdentifier("import.summary")
 
-        // Error details
         errorBox.wantsLayer = true
         errorBox.layer?.cornerRadius = 12
         errorBox.layer?.cornerCurve = .continuous
@@ -766,7 +759,6 @@ final class ImportView: NSView {
             errorDetailsLabel.bottomAnchor.constraint(equalTo: errorBox.bottomAnchor, constant: -12)
         ])
 
-        // Action buttons
         cancelButton.onPress = { [weak self] in self?.onCancel?() }
         cancelButton.setAccessibilityIdentifier("import.cancel")
 
@@ -904,7 +896,6 @@ final class ImportView: NSView {
         apply(.idle)
     }
 
-    // MARK: - Protocol v1 Event Handling
 
     func apply(event: ImportProgressEvent) {
         switch event.type {
@@ -1050,7 +1041,6 @@ final class ImportView: NSView {
         }
     }
 
-    // MARK: - State transitions
 
     func apply(_ newState: State) {
         state = newState
@@ -1173,12 +1163,10 @@ final class ImportView: NSView {
         syncPresentationLayout()
     }
 
-    /// Called as each pipeline step starts.
     func setStep(_ progress: ImportProgress) {
         apply(.running(stepIndex: progress.index, total: progress.total, stepTitle: progress.stepTitle))
     }
 
-    // MARK: - Helpers
 
     private func inferredPhase(stepIndex: Int, total: Int) -> ImportPhase {
         guard total > 0 else { return .prepare }
@@ -1313,8 +1301,6 @@ final class ImportView: NSView {
         integerFormatter.string(from: NSNumber(value: value)) ?? "\(value)"
     }
 
-    /// Synchronizes visibility, glass backing, and layout slots across active import,
-    /// solo sculpted Liquid Glass Ready card, and error/cancelled modes.
     private func syncPresentationLayout() {
         let isReady: Bool = {
             if case .succeeded = state { return true }

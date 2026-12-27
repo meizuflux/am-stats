@@ -76,7 +76,6 @@ def build_month_boundary_export(root: Path, *, daily: bool = True) -> Path:
         "Media Duration In Milliseconds", "Song Name", "Album Name", "Item Type",
     ]
     rows = [
-        # 2024-02-01 03:00 UTC with -04:00 => local 2024-01-31 23:00.
         {
             "Event Type": "PLAY_END", "Media Type": "AUDIO",
             "Event Start Timestamp": "2024-02-01T03:00:00Z",
@@ -86,7 +85,6 @@ def build_month_boundary_export(root: Path, *, daily: bool = True) -> Path:
             "Song Name": "Alpha Song", "Album Name": "Album One",
             "Item Type": "ITUNES_STORE_CONTENT",
         },
-        # 2024-01-31 23:30 UTC with +01:00 => local 2024-02-01 00:30.
         {
             "Event Type": "PLAY_END", "Media Type": "AUDIO",
             "Event Start Timestamp": "2024-01-31T23:30:00Z",
@@ -96,7 +94,6 @@ def build_month_boundary_export(root: Path, *, daily: bool = True) -> Path:
             "Song Name": " alpha   song ", "Album Name": " ALBUM ONE ",
             "Item Type": "ITUNES_STORE_CONTENT",
         },
-        # Local 2024-02-01 12:00, unresolved metadata remains unassigned.
         {
             "Event Type": "PLAY_END", "Media Type": "AUDIO",
             "Event Start Timestamp": "2024-02-01T12:00:00Z",
@@ -687,7 +684,6 @@ class DuckDBSnapshotTests(unittest.TestCase):
                     ("2024-02-04", 5, "Artist E", "Zeta Song", 6000, None),
                 ],
             )
-            # Existing column-list queries and aggregates remain unchanged.
             legacy = con.execute(
                 "SELECT local_date, artist_name, song_title, duration_ms "
                 "FROM activity_duration ORDER BY local_date, local_hour"
@@ -953,7 +949,6 @@ class DuckDBSnapshotTests(unittest.TestCase):
         finally:
             con.close()
 
-        # finish_writes() followed by close() seals the same connection.
         destination2 = self.root / "deferred_finish" / "listening.duckdb"
         builder = duckdb_snapshot.SnapshotDatabase(destination2, defer_close=True)
         builder.add_event(

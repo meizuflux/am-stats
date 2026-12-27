@@ -293,7 +293,6 @@ _MISSING = object()
 def _prepare_provided_activity_rows(
     rows: Any,
 ) -> tuple[list[str], Iterable[Any]]:
-    """Accept pre-parsed rows as header+rows, dict rows, or a header/rows mapping."""
     if isinstance(rows, Mapping):
         header_raw = rows.get("header")
         if header_raw is None:
@@ -745,15 +744,6 @@ def load_album_metadata(
     activity_rows: Any = None,
     file_hashes: Any = None,
 ) -> list[dict[str, Any]]:
-    """Extract optional album-container artist metadata (read-only).
-
-    Only ``ALBUM`` containers with a single ``Artist - Album`` description
-    delimiter are extracted; the raw ``Artists`` field is retained so the
-    resolver can reject multi-artist/compilation-shaped containers. All fields
-    are cleaned, deduplicated, and malformed optional input degrades to ``[]``.
-    Optional pre-parsed ``tracks``/``activity_rows``/``file_hashes`` are
-    accepted for shared-pipeline callers.
-    """
     root_path = Path(root)
     if not root_path.is_dir():
         raise RecordingSourcesError("Export root is not a readable directory")
@@ -927,7 +917,6 @@ def load_supplemental(
     music_path: str | os.PathLike[str] | None = None,
     itunes_cache: str | os.PathLike[str] | None = None,
 ) -> list[dict[str, Any]]:
-    """Extract candidates from optional trusted local supplemental metadata."""
     candidates: list[dict[str, Any]] = []
     if music_path is not None:
         candidates.extend(_load_music_snapshot(Path(music_path)))

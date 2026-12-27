@@ -366,7 +366,6 @@ def _extract_gaps(ranges: list[tuple[Any, ...]]) -> list[tuple[Any, ...]]:
             ))
     return gaps
 def write_eras(connection: Any, report: Mapping[str, Any]) -> None:
-    """Replace the complete era tables on ``connection`` from a report mapping."""
     rows = _extract(report)
     for table in _TABLE_ORDER:
         connection.execute(_DDL[table])

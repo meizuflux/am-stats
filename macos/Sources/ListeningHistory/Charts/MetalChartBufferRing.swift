@@ -36,8 +36,6 @@ final class MetalChartBufferRing {
         slots.reduce(0) { $0 + ($1 == nil ? 0 : 1) }
     }
 
-    /// Returns a free slot index with at least `minimumLength` bytes, or nil when
-    /// request is invalid, allocation fails, or all slots are still in flight.
     func acquire(minimumLength: Int) -> Int? {
         guard minimumLength > 0 else { return nil }
         let signaled = completionEvent.signaledValue
@@ -71,8 +69,6 @@ final class MetalChartBufferRing {
         return slots[index]?.buffer
     }
 
-    /// Marks a slot as GPU-owned until `commandBuffer` completes. Returns false
-    /// for invalid, unallocated, or already in-flight slots.
     @discardableResult
     func bindCompletion(to commandBuffer: MTLCommandBuffer, slot index: Int) -> Bool {
         guard slots.indices.contains(index),

@@ -3,7 +3,6 @@ import SwiftUI
 
 private typealias P = LibraryInsightsPresentation
 
-// MARK: - Missing / invalid state
 @MainActor
 final class LibraryMissingStateView: MissingStateHostView {
     nonisolated static let libraryCommand = LibraryInsightsPresentation.missingCommand
@@ -21,7 +20,6 @@ final class LibraryMissingStateView: MissingStateHostView {
     required init?(coder: NSCoder) { fatalError() }
 }
 
-// MARK: - Shared SwiftUI primitives
 func libraryFont(_ font: NSFont) -> Font { Font(font as CTFont) }
 extension View {
     func libraryText(_ font: NSFont, _ color: NSColor) -> some View {
@@ -87,7 +85,6 @@ struct LibraryHairline: View {
     }
 }
 
-// MARK: - Pill selector
 struct LibraryPillSelector: View {
     let titles: [String]; let selection: Binding<Int>; let accessibilityLabel: String; let tooltip: String
     var body: some View {
@@ -115,7 +112,6 @@ struct LibraryPillSelector: View {
     }
 }
 
-// MARK: - Bars and charts
 struct LibraryBar: View {
     let fraction: Double; var color: NSColor = Theme.raspberry
     var body: some View {
@@ -267,7 +263,6 @@ struct LibraryActivityChartRow: View {
         .accessibilityElement(children: .ignore).accessibilityLabel(summary).help(Text(verbatim: summary))
     }
 }
-// MARK: - Rows
 struct LibraryArtistRow: View {
     let rank: Int; let name: String; let milliseconds: Int; let maxMilliseconds: Int
     let onOpen: () -> Void

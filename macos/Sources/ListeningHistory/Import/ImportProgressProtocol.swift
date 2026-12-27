@@ -1,12 +1,10 @@
 import Foundation
 
-// MARK: - Shared Import Progress JSONL Protocol (v1)
 //
 // Transport: `--progress-jsonl <path|->` (one compact UTF-8 JSON object per line, flushed immediately).
 // Privacy invariant: Counts, durations, ISO dates, and fixed enum IDs ONLY.
 // Never emit artist names, song titles, album names, playlist titles, raw file paths, or catalog IDs.
 
-/// The six user-facing phases of the Liquid Glass import experience.
 enum ImportPhase: String, Codable, CaseIterable, Equatable, Sendable {
     case select
     case prepare
@@ -15,7 +13,6 @@ enum ImportPhase: String, Codable, CaseIterable, Equatable, Sendable {
     case build
     case ready
 
-    /// Zero-based phase index (`0` for `select` through `5` for `ready`).
     var index: Int {
         switch self {
         case .select: return 0
@@ -27,7 +24,6 @@ enum ImportPhase: String, Codable, CaseIterable, Equatable, Sendable {
         }
     }
 
-    /// Short label shown in the 6-stage horizontal stepper.
     var title: String {
         switch self {
         case .select: return "Select"
@@ -44,7 +40,6 @@ enum ImportPhase: String, Codable, CaseIterable, Equatable, Sendable {
         Float(index)
     }
 
-    /// Default headline shown when entering this phase without a custom event headline.
     var defaultHeadline: String {
         switch self {
         case .select: return "Explore your listening history"
@@ -56,7 +51,6 @@ enum ImportPhase: String, Codable, CaseIterable, Equatable, Sendable {
         }
     }
 
-    /// Default secondary detail copy shown when entering this phase.
     var defaultDetail: String {
         switch self {
         case .select: return "Drop an Apple Music export folder or .zip archive."
@@ -255,7 +249,6 @@ struct ImportProgressEvent: Codable, Equatable, Sendable {
     let type: ImportEventType
     let tsMs: Int
 
-    // plan
     let mode: String?
     let phases: [ImportPhase]?
     let stages: [ImportStageSpec]?
@@ -268,13 +261,11 @@ struct ImportProgressEvent: Codable, Equatable, Sendable {
     let headline: String?
     let detail: String?
 
-    // progress
     let fraction: Double?
     let overallFraction: Double?
     let metric: ImportMetric?
     let cached: Bool?
 
-    // stage
     let durationMs: Int?
     let reasonCode: ImportReasonCode?
 
@@ -282,7 +273,6 @@ struct ImportProgressEvent: Codable, Equatable, Sendable {
     let level: ImportLogLevel?
     let message: String?
 
-    // complete
     let summary: ImportSummary?
 
     // error
@@ -444,7 +434,6 @@ struct ImportProgressEvent: Codable, Equatable, Sendable {
         try container.encodeIfPresent(recoverable, forKey: .recoverable)
     }
 
-    // MARK: - Event factories
 
     static func plan(
         tsMs: Int = 0,
@@ -551,9 +540,7 @@ struct ImportProgressEvent: Codable, Equatable, Sendable {
         )
     }
 
-    // MARK: - JSONL coding
 
-    /// Encodes this event as a single compact UTF-8 JSON line without a trailing newline.
     func encodedLine() throws -> String {
         let encoder = JSONEncoder()
         let data = try encoder.encode(self)

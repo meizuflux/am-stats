@@ -22,21 +22,18 @@ public enum ArtworkKey {
         return digest.map { String(format: "%02x", $0) }.joined()
     }
 
-    /// Returns a hashed key for normalized album + artist. Requires a non-empty album.
     public static func albumArtist(album: String?, artist: String?) -> String? {
         let normalizedAlbum = normalize(album ?? "")
         guard !normalizedAlbum.isEmpty else { return nil }
         return hash(kind: "albumArtist", parts: [normalizedAlbum, normalize(artist ?? "")])
     }
 
-    /// Returns a hashed key for normalized title + artist. Requires a non-empty title.
     public static func titleArtist(title: String?, artist: String?) -> String? {
         let normalizedTitle = normalize(title ?? "")
         guard !normalizedTitle.isEmpty else { return nil }
         return hash(kind: "titleArtist", parts: [normalizedTitle, normalize(artist ?? "")])
     }
 
-    /// Returns a hashed key for a catalog identifier.
     public static func catalogID(_ identifier: String?) -> String? {
         let normalized = normalize(identifier ?? "")
         guard !normalized.isEmpty else { return nil }

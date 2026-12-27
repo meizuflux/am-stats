@@ -1,6 +1,5 @@
 import AppKit
 
-// MARK: - Genre Legend Row (calm inline swatch + hairline bar)
 
 final class GenreRowView: NSView {
     private var genre: GenreStat?

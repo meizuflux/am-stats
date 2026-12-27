@@ -2,7 +2,6 @@ import AppKit
 
 /// Shared AppKit UI primitives built on `Theme`, `FontSupport`, and layout helpers.
 
-/// Canonical rounded surface used by cards and empty states.
 class AppSurfaceView: NSView {
     var cornerRadius: CGFloat = 16
     var fillColor: NSColor = Theme.surface { didSet { apply() } }
@@ -53,7 +52,6 @@ class AppSurfaceView: NSView {
     }
 }
 
-/// Small capsule label for kinds, partial periods and comparisons.
 final class InsightBadgeLabel: NSView {
     private let label = NSTextField(labelWithString: "")
     private let horizontalInset: CGFloat
@@ -118,7 +116,6 @@ final class InsightBadgeLabel: NSView {
     }
 }
 
-/// Layer-backed rounded button with primary, secondary and quiet styles.
 final class InsightActionButton: NSButton {
     enum Style {
         case primary

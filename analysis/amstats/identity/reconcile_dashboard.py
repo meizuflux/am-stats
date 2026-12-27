@@ -25,7 +25,6 @@ DEFAULT_REPORT = "analysis/local/reconciliation/dashboard-report.json"
 def default_row_sort_key(
     item: tuple[tuple[str, str | None, str | None], int],
 ) -> tuple[str, bool, str, bool, str]:
-    """Sort grouped rows exactly like dashboard.py (date, artist, genre, nulls last)."""
     (date_iso, artist, genre), _ms = item
     return (
         date_iso,

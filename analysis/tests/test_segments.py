@@ -108,7 +108,6 @@ class IntervalHelpersTest(unittest.TestCase):
         hour = segments.HOUR_MS
         minute = 60_000
         base = segments.utc_datetime_to_ms(segments.datetime(2025, 1, 1, 0, 0, 0))
-        # Ending exactly on an hour boundary stays in the starting hour.
         self.assertEqual(segments.split_local_hour_chunks(base, hour, 0), [(0, hour)])
         self.assertEqual(
             segments.split_local_hour_chunks(base, hour, 3600), [(1, hour)]
@@ -118,7 +117,6 @@ class IntervalHelpersTest(unittest.TestCase):
         self.assertEqual(
             segments.split_local_hour_chunks(start_23, hour, 0), [(23, hour)]
         )
-        # Crossing local midnight splits according to half-open hour buckets.
         start_2230 = base + 22 * hour + 30 * minute
         self.assertEqual(
             segments.split_local_hour_chunks(start_2230, 2 * hour, 0),
@@ -130,7 +128,6 @@ class IntervalHelpersTest(unittest.TestCase):
             segments.split_local_hour_chunks(utc_1830, hour, 5 * 3600 + 1800),
             [(0, hour)],
         )
-        # Negative offsets and an event crossing local midnight.
         start_utc_0300 = base + 3 * hour
         self.assertEqual(
             segments.split_local_hour_chunks(start_utc_0300, 2 * hour, -5 * 3600),
@@ -261,12 +258,10 @@ class AnalyzeSyntheticTest(unittest.TestCase):
         self.assertEqual(overall["recorded_ms"], 95_100_000)
         self.assertEqual(overall["union_ms"], 94_200_000)
         self.assertEqual(overall["overlap_ms"], 900_000)
-        # Touching r1/r3 merge into one global block; r2/r4 are inside it.
         self.assertEqual(overall["gap_count"], 1)
         self.assertEqual(overall["gap_max_ms"], 168_600_000)
         self.assertEqual(overall["gaps_over_24h"], 1)
 
-        # Per-device aliases hide raw identifiers; devB has more recorded time.
         aliases = {d["alias"]: d for d in result["devices"]}
         self.assertEqual(len(aliases), 2)
         self.assertEqual(aliases["D01"]["recorded_ms"], 90_600_000)
@@ -317,7 +312,6 @@ class AnalyzeSyntheticTest(unittest.TestCase):
         for hour in range(3, 24):
             self.assertEqual(sve["split_hour_ms"][hour], 3_600_000)
         self.assertEqual(sum(sve["split_hour_ms"]), 95_100_000)
-        # Excluding the single 25 h event leaves the four short events.
         self.assertEqual(sum(sve["trimmed_start_hour_ms"]), 5_100_000)
         self.assertEqual(sum(sve["trimmed_end_hour_ms"]), 5_100_000)
         self.assertEqual(sum(sve["trimmed_split_hour_ms"]), 5_100_000)

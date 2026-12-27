@@ -195,8 +195,6 @@ class StitchRulesTest(unittest.TestCase):
 
 class SessionizationConservationTest(unittest.TestCase):
     def test_window_sensitivity_counts(self) -> None:
-        # Four plays starting 0, 10, 40, 110 min with 1 min duration:
-        # inactivity gaps 9, 29, 69 min.
         events = []
         for index, start_min in enumerate((0, 10, 40, 110), start=1):
             events.append(
@@ -310,13 +308,10 @@ class DiagnosticsAndCliTest(unittest.TestCase):
     def fixture(self):
         day = 86_400_000
         return [
-            # pause stitch
             ev(1, 0, 120_000, end_reason="PAUSE"),
             ev(2, 130_000, 60_000, end_reason="NATURAL_END_OF_TRACK"),
-            # scrub stitch
             ev(3, 1 * day, 10_000, track="T2", end_reason="SCRUB_BEGIN"),
             ev(4, 1 * day + 15_000, 10_000, track="T2", end_reason="NATURAL_END"),
-            # crossfade blocked
             ev(
                 5,
                 2 * day,
@@ -326,10 +321,8 @@ class DiagnosticsAndCliTest(unittest.TestCase):
                 crossfade=True,
             ),
             ev(6, 2 * day + 65_000, 60_000, track="T3", end_reason="NATURAL_END"),
-            # over-24h blocked
             ev(7, 3 * day, day + 1, track="T4", end_reason="PAUSE"),
             ev(8, 3 * day + day + 2, 10_000, track="T4", end_reason="NATURAL_END"),
-            # long gap starts new session
             ev(9, 10 * day, 60_000, track="T5", end_reason="NATURAL_END"),
         ]
 

@@ -12,8 +12,6 @@ struct SnapshotDataControls: Sendable {
         fileprivate let sourcePath: String
     }
 
-    // Record the opened file while aliases are still resolvable. An import's
-    // current pointer is independent of which snapshot file the user opened.
     struct OpenDashboard {
         private let path: String
 

@@ -4,7 +4,6 @@ import XCTest
 @testable import ListeningHistory
 
 final class ImportUIExperienceTests: XCTestCase {
-    // MARK: - ImportProgressProtocol (v1 JSONL)
 
     func testProgressProtocolRoundTripForAllSevenEventTypes() throws {
         let events: [ImportProgressEvent] = [
@@ -110,7 +109,6 @@ final class ImportUIExperienceTests: XCTestCase {
         }
     }
 
-    // MARK: - MockImportDriver
 
     @MainActor
     func testMockDriverScenariosEncodeDecodeAndRespectMonotonicTimestamps() throws {
@@ -151,12 +149,8 @@ final class ImportUIExperienceTests: XCTestCase {
         XCTAssertTrue(cachedEvents.contains { $0.type == .progress && $0.cached == true })
     }
 
-    // MARK: - ImportStepperView
 
-    // MARK: - ImportFlowView + Metal Shader
 
-    // MARK: - ImportView consuming v1 JSONL events
 
-    // MARK: - WelcomeView .zip acceptance + Select stepper
 
 }

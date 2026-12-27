@@ -1,6 +1,5 @@
 import Foundation
 
-// MARK: - Day detail models and database snapshot
 
 /// Per-day title-level rows from `listening.duckdb` (`day_detail` plus
 /// `day_play_coverage`). Missing fields stay `nil` and are never coerced to
@@ -44,8 +43,6 @@ struct DayDetailRow: Codable, Sendable, Equatable {
     let genre: String?
     let reason: String?
     let milliseconds: Int64
-    /// Optional Daily Tracks exact-counter enrichment. `nil` means no
-    /// unambiguous match for that date/song (not zero plays).
     let plays: Int?
     let skips: Int?
     let playSource: String?

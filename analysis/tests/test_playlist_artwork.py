@@ -92,7 +92,6 @@ class PlaylistArtworkTests(unittest.TestCase):
             saved_path = out / f"{playlist_artwork.playlist_artwork_key('Custom One')}.png"
             self.assertTrue(saved_path.is_file())
             self.assertEqual(stat.S_IMODE(saved_path.stat().st_mode), 0o600)
-            # Temp files are cleaned up.
             self.assertEqual([p.name for p in out.iterdir()], [saved_path.name])
 
             # Second run skips already-cached cover.

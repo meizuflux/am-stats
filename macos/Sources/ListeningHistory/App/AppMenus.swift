@@ -1,6 +1,5 @@
 import AppKit
 
-// MARK: - Pure menu / help content
 
 enum MenuContent {
     static let appName = "Listening History"
@@ -99,18 +98,15 @@ struct SectionMenuSpec {
         .library: "9"
     ]
 
-    /// Single ordered list matching the sidebar destinations.
     static let all: [SectionMenuSpec] = HistorySection.sidebarOrder.map {
         SectionMenuSpec(section: $0, keyEquivalent: shortcutBySection[$0] ?? "")
     }
 
-    /// Deep destinations kept reachable via Go menu and existing shortcuts.
     static let secondary: [SectionMenuSpec] = [
         SectionMenuSpec(section: .statistics, keyEquivalent: shortcutBySection[.statistics] ?? "")
     ]
 }
 
-// MARK: - Main menu builder
 
 struct MainMenuBuildResult {
     let mainMenu: NSMenu
@@ -146,7 +142,6 @@ enum MainMenuBuilder {
         let appName = MenuContent.appName
         let mainMenu = NSMenu()
 
-        // App menu
         let appMenuItem = NSMenuItem(title: appName, action: nil, keyEquivalent: "")
         let appMenu = NSMenu(title: appName)
         let aboutItem = makeItem("About \(appName)", action: #selector(AppDelegate.showAbout(_:)), target: target)
@@ -168,7 +163,6 @@ enum MainMenuBuilder {
         appMenuItem.submenu = appMenu
         mainMenu.addItem(appMenuItem)
 
-        // File menu
         let fileMenuItem = NSMenuItem(title: "File", action: nil, keyEquivalent: "")
         let fileMenu = NSMenu(title: "File")
         fileMenu.addItem(makeItem("Import Export Folder…", action: #selector(AppDelegate.importExportFolder(_:)), key: "i", target: target))
@@ -213,7 +207,6 @@ enum MainMenuBuilder {
         rangeMenuItem.submenu = rangeMenu
         mainMenu.addItem(rangeMenuItem)
 
-        // View menu
         let viewMenuItem = NSMenuItem(title: "View", action: nil, keyEquivalent: "")
         let viewMenu = NSMenu(title: "View")
         viewMenu.addItem(makeItem("Toggle Sidebar", action: #selector(AppDelegate.toggleSidebar), key: "\\", target: target))
@@ -262,7 +255,6 @@ enum MainMenuBuilder {
         goMenuItem.submenu = goMenu
         mainMenu.addItem(goMenuItem)
 
-        // Window menu
         let windowMenuItem = NSMenuItem(title: "Window", action: nil, keyEquivalent: "")
         let windowMenu = NSMenu(title: "Window")
         windowMenu.addItem(makeItem("Minimize", action: #selector(NSWindow.performMiniaturize(_:)), key: "m"))
@@ -272,7 +264,6 @@ enum MainMenuBuilder {
         windowMenuItem.submenu = windowMenu
         mainMenu.addItem(windowMenuItem)
 
-        // Help menu
         let helpMenuItem = NSMenuItem(title: "Help", action: nil, keyEquivalent: "")
         let helpMenu = NSMenu(title: "Help")
         helpMenu.addItem(makeItem("\(appName) Help", action: #selector(AppDelegate.showQuickStart(_:)), target: target))

@@ -133,7 +133,6 @@ final class BundledRuntimeResolverTests: XCTestCase {
         XCTAssertEqual(resolved?.pythonExecutable, symlink.standardizedFileURL)
     }
 
-    // MARK: - Helpers
 
     @discardableResult
     private func createFile(at relativePath: String, executable: Bool) throws -> URL {

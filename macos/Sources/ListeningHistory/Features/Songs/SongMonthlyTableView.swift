@@ -1,8 +1,5 @@
 import AppKit
 
-/// Shared month-by-month plays, skips, and listening-time table used by both
-/// the Songs Explorer inspector card (`SongDetailView`) and the two-column
-/// editorial Song Detail page (`SongDetailPageView`).
 final class SongMonthlyTableView: NSView, NSTableViewDataSource, NSTableViewDelegate {
     let monthsTitleLabel = NSTextField(labelWithString: "MONTH BY MONTH")
     let monthsEmptyLabel = NSTextField(wrappingLabelWithString: "No monthly plays recorded for this song.")
@@ -120,8 +117,6 @@ final class SongMonthlyTableView: NSView, NSTableViewDataSource, NSTableViewDele
 
     required init?(coder: NSCoder) { fatalError() }
 
-    /// Updates displayed monthly rows for `song`. Returns `true` when the
-    /// multi-month table (2+ months) is active.
     @discardableResult
     func update(song: SongRecord?, peakEntry: SongMonth? = nil) -> Bool {
         guard let song else {
@@ -306,8 +301,6 @@ final class SongMonthlyTableView: NSView, NSTableViewDataSource, NSTableViewDele
     }
 }
 
-/// Compact chronological bar chart for a song's monthly play history.
-/// Shows peak at rest and exact plays · skips · duration on hover.
 final class SongMonthlySparkChartView: NSView {
     private var months: [SongMonth] = []
     private var peakMonthKey: String?
@@ -373,7 +366,6 @@ final class SongMonthlySparkChartView: NSView {
         guard !months.isEmpty, bounds.width > 40, bounds.height > 40 else { return }
         let area = barArea()
 
-        // Top readout: hovered month, or Peak month at rest.
         let readoutText: String
         let readoutColor: NSColor
         if let idx = hoveredIndex, months.indices.contains(idx) {
@@ -397,11 +389,9 @@ final class SongMonthlySparkChartView: NSView {
             (readoutText as NSString).draw(at: NSPoint(x: 0, y: 0), withAttributes: attrs)
         }
 
-        // Baseline.
         Theme.hairline.setFill()
         NSRect(x: area.minX, y: area.maxY, width: area.width, height: 1).fill()
 
-        // Chronological bars.
         let maxPlays = max(1, months.map(\.plays).max() ?? 1)
         let slotWidth = area.width / CGFloat(months.count)
         let gap = min(5, max(2, slotWidth * 0.22))

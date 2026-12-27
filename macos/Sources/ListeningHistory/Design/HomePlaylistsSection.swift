@@ -1,7 +1,6 @@
 import AppKit
 import SwiftUI
 
-/// Flat Top Playlists column displayed beside Genres on Home.
 @MainActor
 final class HomePlaylistsView: NSStackView {
     var onSeeAll: (() -> Void)? {

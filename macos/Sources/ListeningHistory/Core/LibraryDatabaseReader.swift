@@ -1,8 +1,6 @@
 import DuckDB
 import Foundation
 
-/// Projection of the normalized Library tables into the same typed contract
-/// used by Home and Library. Only fixed SQL identifiers appear in these queries.
 struct LibraryDatabaseReader {
     private let connection: Connection
     private static let invalid = ListeningDatabaseError.invalidDatabase

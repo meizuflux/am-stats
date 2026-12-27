@@ -14,7 +14,6 @@ struct SnapshotValidationError: LocalizedError {
     var errorDescription: String? { message }
 }
 
-/// Resolves a pointer once, then reads the pinned generation without publishing or repairing it.
 enum SnapshotResolver {
     private typealias Manifest = SnapshotFormat.Manifest
     private static let databaseFileName = ListeningDatabaseLocation.fileName
@@ -126,7 +125,6 @@ enum SnapshotResolver {
         return directory.appendingPathComponent(databaseFileName)
     }
 
-    /// Returns the report URL only when the generation manifest lists it.
     static func verifiedTopography(in directory: URL) -> URL? {
         guard let manifest = try? validatedManifest(in: directory, matching: nil),
               manifest.reports["topography"] != nil else { return nil }

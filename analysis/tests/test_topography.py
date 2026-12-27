@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Focused tests for topography AUDIO PLAY_END eligibility and aggregates."""
 
 from __future__ import annotations
 
@@ -53,14 +52,11 @@ def write_rows(path: Path, rows: list[dict[str, str]]) -> None:
 
 def mixed_activity_rows() -> list[dict[str, str]]:
     return [
-        # Monday 12:00 local, iPhone.
         make_row(duration="60000", device_type="IPHONE"),
-        # Tuesday 03:00 UTC offset -4h -> Monday 23:00 local, Mac.
         make_row(
             start="2024-01-02T03:00:00Z", offset="-14400",
             duration="42000", device_type="MACINTOSH",
         ),
-        # Tuesday 12:00 local, Web source.
         make_row(start="2024-01-02T12:00:00Z", duration="30000", source_type="WEB_APP"),
         # Lyric, video and non-PLAY_END rows are never eligible.
         make_row(
@@ -75,7 +71,6 @@ def mixed_activity_rows() -> list[dict[str, str]]:
             event="PLAY_START", start="2030-01-03T03:00:00Z",
             duration="777777", device_type="IPAD",
         ),
-        # Eligible AUDIO PLAY_END rows still require positive duration and date.
         make_row(start="2031-01-01T00:00:00Z", duration="0", device_type="IPHONE"),
         make_row(start="2031-01-01T00:00:00Z", duration="abc", device_type="IPHONE"),
         make_row(start="", duration="5000", device_type="IPHONE"),

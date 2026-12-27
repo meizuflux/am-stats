@@ -58,7 +58,6 @@ class ImportIndexTests(unittest.TestCase):
             rows = list(reader)
         self.assertEqual(rows[0], ("PLAY_END", "AUDIO", "1000"))
         self.assertEqual(len(rows), len(ROWS))
-        # 1000 + 3000 (3e3) + 250 (spaces) + 5000 = 9250
         self.assertEqual(import_index.scan_import_index(path), (4, 9250))
         self.assertEqual(
             import_index.scan_import_index(path),

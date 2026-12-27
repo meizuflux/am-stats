@@ -87,7 +87,6 @@ class WeeklyProfileError(Exception):
 
 @dataclass(frozen=True)
 class PlayRecord:
-    """One reconstructed play projected to the fields needed for weekly summaries."""
 
     week_start: str
     local_date: str
@@ -102,7 +101,6 @@ class PlayRecord:
 
 
 def local_monday(utc_ms: int, offset_s: int) -> date:
-    """Local calendar date from UTC ms + recorded offset, mapped to Monday."""
     local = common.date_from_local_ms(utc_ms + offset_s * 1000)
     return local - timedelta(days=local.weekday())
 
@@ -335,7 +333,6 @@ def _distribution(values: Sequence[float]) -> dict[str, float]:
 
 
 def _sample_counts(rng: random.Random, population: Sequence[str], k: int) -> dict[str, int]:
-    """Exact Counter(rng.sample(list(population), k)) without copies/draw overhead."""
     n = len(population)
     if k == n:
         return Counter(population)
@@ -381,7 +378,6 @@ def _turnover_stats(
     seed: int,
     key: str,
 ) -> dict[str, Any]:
-    """Equal-size without-replacement subsampling turnover for one label axis."""
     n = min(len(previous_labels), len(current_labels))
     rng = random.Random(f"{seed}:{key}")
     tv_values: list[float] = []
@@ -755,7 +751,6 @@ def build_profile(
     seed: int = DEFAULT_SEED,
     include_over_24h_sensitivity: bool = True,
 ) -> dict[str, Any]:
-    """Build the weekly descriptive profile from duck-typed events/plays."""
     if isinstance(min_support, bool) or not isinstance(min_support, int) or min_support < 1:
         raise WeeklyProfileError("min_support must be a positive integer")
     if isinstance(replicates, bool) or not isinstance(replicates, int) or replicates < 1:

@@ -2,9 +2,7 @@ import AppKit
 import Combine
 import SwiftUI
 
-// MARK: - Browse entry models
 
-/// One artist row for `ArtistsBrowseView`; optional fields mean "not covered".
 struct MusicArtistBrowseEntry: Equatable, Sendable {
     let name: String
     let searchKey: String
@@ -29,7 +27,6 @@ struct MusicArtistBrowseEntry: Equatable, Sendable {
     var route: MusicRoute { .artist(name: name) }
 }
 
-/// One observed album row for `AlbumsBrowseView`; title and artist stay distinct.
 struct MusicAlbumBrowseEntry: Equatable, Sendable {
     let title: String
     let artist: String?
@@ -93,7 +90,6 @@ enum AlbumBrowseSort: Int, CaseIterable, Sendable {
     }
 }
 
-// MARK: - Shared formatting and cache
 
 private enum MusicBrowseFormat {
     static func count(_ value: Int, singular: String, plural: String? = nil) -> String {
@@ -107,7 +103,6 @@ private enum MusicBrowseFormat {
 
 private let browsePageSize = 100
 
-/// Caches filtered and sorted rows; recomputes only when inputs change.
 @MainActor
 final class BrowseStore<Item: Equatable & Identifiable>: ObservableObject {
     @Published var previewOnly = false
@@ -157,7 +152,6 @@ final class BrowseStore<Item: Equatable & Identifiable>: ObservableObject {
     }
 }
 
-// MARK: - SwiftUI browse chrome
 
 struct MusicBrowseRowModel {
     let route: MusicRoute
@@ -510,7 +504,6 @@ private struct MusicBrowseRowView: View {
     }
 }
 
-// MARK: - Album art bridge
 
 @MainActor
 private struct BrowseCoverView: NSViewRepresentable {
@@ -541,7 +534,6 @@ private struct BrowseCoverView: NSViewRepresentable {
     }
 }
 
-// MARK: - Shared hosting NSView
 
 class MusicBrowseHostView<Item: MusicBrowseModel>: NSView {
     let store: BrowseStore<Item>
@@ -583,9 +575,7 @@ class MusicBrowseHostView<Item: MusicBrowseModel>: NSView {
     }
 }
 
-// MARK: - Artists browser
 
-/// First-class, searchable and sortable artist browser over `MusicDetailIndex`.
 final class ArtistsBrowseView: MusicBrowseHostView<MusicArtistBrowseEntry> {
     var onOpenArtist: ((MusicRoute) -> Void)? {
         didSet { onOpenRoute = onOpenArtist }
@@ -655,9 +645,7 @@ extension MusicArtistBrowseEntry: MusicBrowseModel {
     }
 }
 
-// MARK: - Albums browser
 
-/// First-class, searchable and sortable album browser over `MusicDetailIndex`.
 final class AlbumsBrowseView: MusicBrowseHostView<MusicAlbumBrowseEntry> {
     var onOpenAlbum: ((MusicRoute) -> Void)? {
         didSet { onOpenRoute = onOpenAlbum }

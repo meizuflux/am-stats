@@ -57,8 +57,6 @@ extension DashboardWindowController {
         }
     }
 
-    /// Snapshots the current dashboard UI state. Returns nil before the
-    /// dashboard UI exists (for example an error-only window).
     func currentSessionState() -> SessionState? {
         guard didBuildDashboard else { return nil }
         if currentSection == .overview, store.period == nil {
@@ -90,8 +88,6 @@ extension DashboardWindowController {
         return state
     }
 
-    /// Writes the current UI state immediately. Called on termination,
-    /// deactivation, section/range/sidebar changes, and window close.
     func saveSessionState(frameOnly: Bool = false) {
         session.save(
             frameOnly: frameOnly,

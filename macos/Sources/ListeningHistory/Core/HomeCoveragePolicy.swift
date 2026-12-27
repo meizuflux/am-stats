@@ -85,7 +85,6 @@ struct HomeCoveragePolicy: Equatable, Sendable {
               let c = CivilDate.parseISO(request.startDate), let d = CivilDate.parseISO(request.endDate),
               b.dayNumber < c.dayNumber else { return false }
         if b.dayNumber - a.dayNumber == d.dayNumber - c.dayNumber { return true }
-        // Calendar months and years can have different numbers of days.
         guard a.day == 1, c.day == 1, a.year == b.year, c.year == d.year else { return false }
         let months = (c.year - a.year) * 12 + c.month - a.month
         if months == 1 { return a.month == b.month && c.month == d.month }

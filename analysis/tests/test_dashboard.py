@@ -204,7 +204,6 @@ def build_fixture(root: Path) -> tuple[Path, list[dict[str, str]]]:
         make_row(start="2031-01-01T00:00:00Z", duration="abc"),
         make_row(start="2031-01-01T00:00:00Z", duration="NaN"),
         make_row(start="2031-01-01T00:00:00Z", duration=""),
-        # Included duration anomalies: over 24h / over 7d / over media duration.
         make_row(
             start="2024-01-02T12:00:00Z",
             duration="86400001",
@@ -217,7 +216,6 @@ def build_fixture(root: Path) -> tuple[Path, list[dict[str, str]]]:
             song="Week Long",
             album="Unknown Album",
         ),
-        # Non-AUDIO and non-PLAY_END rows are outside the handoff baseline.
         make_row(
             start="2032-01-01T00:00:00Z",
             media="VIDEO",
@@ -1500,8 +1498,8 @@ class DashboardLast30DaysBoundaryTests(unittest.TestCase):
             write_json_zip(activity_dir / library.PLAYLISTS_ZIP, [])
             rows = [
                 ("2024-01-16T12:00:00Z", "11000"),  # older than the 30-day window
-                ("2024-01-17T12:00:00Z", "13000"),  # exact inclusive start
-                ("2024-02-15T12:00:00Z", "17000"),  # exact inclusive end / max date
+                ("2024-01-17T12:00:00Z", "13000"),
+                ("2024-02-15T12:00:00Z", "17000"),
             ]
             write_rows(
                 activity_dir / library.PLAY_ACTIVITY_CSV,

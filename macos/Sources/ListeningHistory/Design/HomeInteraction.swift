@@ -30,7 +30,6 @@ enum HomeInteractionMetrics {
     static let activityTooltipClearance: CGFloat = 8
 }
 
-/// Pure placement for floating glass tooltips; coordinates match flipped chart views.
 enum HomeTooltipPlacement {
     static func frame(anchor: CGPoint, size: CGSize, bounds: CGRect, gap: CGFloat = 8, preferAbove: Bool = true) -> CGRect {
         let minX = bounds.minX + 2
@@ -42,8 +41,6 @@ enum HomeTooltipPlacement {
         return CGRect(x: x, y: y, width: size.width, height: size.height)
     }
 
-    /// Places a tooltip at least `clearance` from the hovered cell/pointer.
-    /// Prefers above, then below, then beside, and only clamps the parallel axis.
     static func frame(cell: CGRect, pointer: CGPoint, size: CGSize, bounds: CGRect, clearance: CGFloat = 16) -> CGRect {
         let keepOut = cell.insetBy(dx: -clearance, dy: -clearance)
         let pad: CGFloat = 2
@@ -139,7 +136,6 @@ enum HomeInteraction {
     }
 }
 
-/// Native glass tooltip shared by the Home activity plot and heatmap.
 @MainActor
 final class HomeGlassTooltipView: NSView {
     private let glass: LiquidGlassSurfaceView
@@ -247,7 +243,6 @@ final class HomeGlassTooltipView: NSView {
     func hide() { isHidden = true }
 }
 
-/// Hairline 3% white edge glint clipped to rounded, circular, or square artwork.
 @MainActor
 final class HomeArtworkSheenView: NSView {
     private var cornerStyle: AlbumArtView.CornerStyle = .rounded(radius: 6)

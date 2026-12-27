@@ -322,7 +322,6 @@ def _duration_compatible(
 
 
 class Resolver:
-    """Indexed conservative resolver over candidate dictionaries."""
 
     def __init__(
         self,
@@ -448,7 +447,6 @@ class Resolver:
     def __len__(self) -> int:
         return len(self._candidates)
 
-    # -- result helpers -------------------------------------------------
 
     @staticmethod
     def _result(
@@ -970,7 +968,6 @@ class Resolver:
             evidence=evidence,
         )
 
-    # -- conservative album/history metadata tier ----------------------
 
     @staticmethod
     def _choose_counted(counter: Counter[str]) -> str:
@@ -1117,7 +1114,6 @@ class Resolver:
         title: str,
         album: str,
     ) -> tuple[str | None, str | None]:
-        """Conservatively fill a missing genre from unanimous trusted evidence."""
         n_artist = normalize_text(artist)
         n_title = normalize_text(title)
         n_album = normalize_album(album)
@@ -1227,7 +1223,6 @@ class Resolver:
             evidence=evidence,
         )
 
-    # -- public API -----------------------------------------------------
 
     def resolve(
         self,

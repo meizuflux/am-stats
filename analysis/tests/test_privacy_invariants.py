@@ -63,7 +63,6 @@ class PrivateIOTests(unittest.TestCase):
             private_io.write_text_atomic(target, "new\n")
             self.assertEqual(target.read_text(encoding="utf-8"), "new\n")
             self.assertEqual(_mode(target), 0o600)
-            # Pre-existing shared parent outside analysis/local is untouched.
             self.assertEqual(_mode(directory), 0o755)
             self.assertEqual([p.name for p in directory.iterdir()], ["report.md"])
 

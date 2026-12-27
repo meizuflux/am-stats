@@ -70,7 +70,7 @@ _FINGERPRINT_MODULES = (
 
 
 class CacheError(Exception):
-    """Internal cache validation/IO failure; callers fall back to the source."""
+    pass
 
 
 def _enabled_env() -> bool:
@@ -108,7 +108,6 @@ def _file_stat(path: Path) -> tuple[int, int]:
 
 
 def source_fingerprint(activity_dir: Path) -> str:
-    """Stat fingerprint of every input consumed to derive the Event table."""
     digest = hashlib.sha256()
     digest.update(f"event-cache-source-v{CACHE_SCHEMA_VERSION}\x00".encode())
     required = (
@@ -247,7 +246,6 @@ def load_events(
     use_cache: bool = True,
     refresh: bool = False,
 ) -> list[Any]:
-    """Return exact Event records, using the validated cache when available."""
     if not use_cache or not _enabled_env():
         return events_module.load_events(Path(root))
     path = resolve_cache_path(cache_path)
@@ -283,7 +281,6 @@ def load_events(
         if after_fp == source_fp:
             _write_cache(path, events, source_fp=source_fp, code_fp=code_fp)
     except Exception:
-        # Cache writes are best-effort; source results remain authoritative.
         pass
     return events
 

@@ -9,7 +9,6 @@ struct LibraryExtendedInsights: Codable, Equatable, Sendable {
     let health: Health
     let devices: Devices
 
-    // MARK: - Growth
 
     struct Growth: Codable, Equatable, Sendable {
         struct MonthPoint: Codable, Equatable, Sendable {
@@ -48,7 +47,6 @@ struct LibraryExtendedInsights: Codable, Equatable, Sendable {
         let genreStreamgraph: Streamgraph
     }
 
-    // MARK: - Composition
 
     struct Composition: Codable, Equatable, Sendable {
         struct GenreItem: Codable, Equatable, Sendable {
@@ -131,7 +129,6 @@ struct LibraryExtendedInsights: Codable, Equatable, Sendable {
         let flags: Flags
     }
 
-    // MARK: - Playlist ecosystem
 
     struct PlaylistEcosystem: Codable, Equatable, Sendable {
         struct OverlapBucket: Codable, Equatable, Sendable {
@@ -216,7 +213,6 @@ struct LibraryExtendedInsights: Codable, Equatable, Sendable {
         let collaborations: Collaborations
     }
 
-    // MARK: - Health
 
     struct Health: Codable, Equatable, Sendable {
         struct PlayBucket: Codable, Equatable, Sendable {
@@ -270,7 +266,6 @@ struct LibraryExtendedInsights: Codable, Equatable, Sendable {
         let favoritesCumulativeByMonth: [FavoriteMonth]
     }
 
-    // MARK: - Devices
 
     struct Devices: Codable, Equatable, Sendable {
         struct ModelItem: Codable, Equatable, Sendable {

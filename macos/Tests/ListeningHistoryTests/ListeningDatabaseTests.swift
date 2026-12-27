@@ -100,11 +100,9 @@ final class ListeningDatabaseTests: XCTestCase {
         XCTAssertEqual(summary.distinctArtists, 6)
         XCTAssertEqual(summary.distinctSongs, 6)
 
-        // Top five songs by Daily Tracks plays, independent from duration.
         XCTAssertEqual(summary.topSongs.map(\.title), ["Epsilon", "Gamma", "Alpha Song", "Beta Song", "Delta"])
         XCTAssertEqual(summary.topSongs.map(\.plays), [7, 6, 5, 4, 2])
         XCTAssertEqual(summary.topSongs.map(\.milliseconds), [30_000, 50_000, 90_000, 120_000, 40_000])
-        // Top five artists by listening duration.
         XCTAssertEqual(summary.topArtists.map(\.title), ["Sample B", "Artist A", "Sample C", "Sample D", "Sample E"])
         XCTAssertEqual(summary.topArtists.map(\.milliseconds), [120_000, 90_000, 50_000, 40_000, 30_000])
         XCTAssertEqual(summary.topArtists.map(\.plays), [4, 5, 6, 2, 7])
@@ -114,7 +112,6 @@ final class ListeningDatabaseTests: XCTestCase {
             ListeningDayActivity(date: "2024-02-01", milliseconds: 270_000, plays: 22)
         ])
 
-        // 2024-01-31 was Wednesday (row 2), 2024-02-01 Thursday (row 3).
         XCTAssertEqual(summary.heatmap.coverage, .full)
         XCTAssertEqual(summary.heatmap.values.count, 7)
         XCTAssertTrue(summary.heatmap.values.allSatisfy { $0.count == 24 })
@@ -385,7 +382,6 @@ final class ListeningDatabaseTests: XCTestCase {
         XCTAssertTrue(data.songsAvailable)
         XCTAssertTrue(data.listeningHelp.contains("Compared to prior 2d"))
 
-        // Equal lengths alone are insufficient. Jan 31 belongs to the current window.
         let overlap = HomeDatabaseRequest(
             sourcePath: request.sourcePath, startDate: request.startDate, endDate: request.endDate,
             priorStartDate: "2024-01-30", priorEndDate: "2024-01-31",
@@ -677,7 +673,6 @@ final class ListeningDatabaseTests: XCTestCase {
         XCTAssertEqual(songs.delta.direction, .up)
     }
 
-    // MARK: - Calendar journal query API
 
     func testMonthSummariesTrackCoverageCountsPeakAndDailyCounters() throws {
         let dir = try makeTempDirectory("calendar-months")
@@ -712,7 +707,7 @@ final class ListeningDatabaseTests: XCTestCase {
         XCTAssertEqual(january.dailyTracksCoverage, .partial)
 
         let february = months[1]
-        XCTAssertEqual(february.dayCount, 29) // leap year
+        XCTAssertEqual(february.dayCount, 29)
         XCTAssertEqual(february.coveredDayCount, 1)
         XCTAssertEqual(february.activeDays, 1)
         XCTAssertEqual(february.totalMilliseconds, 270_000)

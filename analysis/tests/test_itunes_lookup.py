@@ -171,7 +171,6 @@ class TestSanitizeAndCache(unittest.TestCase):
             self.assertEqual(entry["lookupMethod"], "itunes_lookup_batch_id")
             self.assertEqual(entry["fetchedAt"], "2023-11-14T22:13:20Z")
             self.assertEqual(entry["ttlSeconds"], itunes_lookup.OK_TTL_SECONDS)
-            # TTL expiry
             clock.now += itunes_lookup.OK_TTL_SECONDS + 1
             cache2 = itunes_lookup.ItunesLookupCache(path, clock=clock.time)
             cache2.load()

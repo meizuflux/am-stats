@@ -2,10 +2,7 @@ import DuckDB
 import Foundation
 
 extension ListeningDatabase {
-    // MARK: - Calendar journal queries
 
-    /// Inclusive calendar-month summaries for every month in `yearRange`.
-    /// Missing months are still returned with `.none` coverage and nil totals.
     static func monthSummaries(
         at url: URL,
         yearRange: ClosedRange<Int>
@@ -36,8 +33,6 @@ extension ListeningDatabase {
         try monthSummaries(at: url, yearRange: yearRange)
     }
 
-    /// Inclusive per-day summaries for the scrolling journal. Every day in
-    /// `[startISO, endISO]` is returned; uncovered days keep nil metrics.
     static func dayRangeSummaries(
         at url: URL,
         startISO: String,
@@ -104,8 +99,6 @@ extension ListeningDatabase {
         try dayRangeSummaries(at: url, startISO: startISO, endISO: endISO)
     }
 
-    /// Top tracks/artists plus exact counters for one day. `plays`/`skips` and
-    /// ranked play fields stay nil unless Daily Tracks covers that day.
     static func dayDetail(
         at url: URL,
         iso: String

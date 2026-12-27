@@ -218,7 +218,6 @@ class DemoError(Exception):
     """Expected user-facing demo error without private values."""
 
 
-# ---------------------------------------------------------------------------
 # Filesystem safety and deterministic output helpers
 
 
@@ -299,7 +298,6 @@ def _utc_text(local_dt: datetime, offset_seconds: int) -> str:
 
 
 def _offset_for_day(day: date) -> int:
-    # A plausible US-style DST rhythm: EST in winter, EDT in summer.
     return -14400 if 3 <= day.month <= 11 else -18000
 
 
@@ -307,8 +305,6 @@ def _epoch_ms(local_dt: datetime, offset_seconds: int) -> int:
     return int(calendar.timegm(local_dt.timetuple()) * 1000) - offset_seconds * 1000
 
 
-# ---------------------------------------------------------------------------
-# Fictional catalog construction
 
 
 def _build_library(rng: random.Random) -> dict[str, Any]:
@@ -476,7 +472,6 @@ def _build_library(rng: random.Random) -> dict[str, Any]:
             playable=False,
         )
 
-    # Phantom catalog songs played but absent from the current library snapshot.
     phantoms: list[dict[str, Any]] = []
     phantom_specs = [
         ("Unfiled Transmission One", "Unfiled Broadcasts"),
@@ -506,7 +501,6 @@ def _build_library(rng: random.Random) -> dict[str, Any]:
             }
         )
 
-    # Library/iCloud addition dates spanning several years for library_insights.
     base_time = datetime(2021, 3, 1, 9, 0, 0)
     for track in tracks:
         if track["content_type"] != "Song":
@@ -543,8 +537,6 @@ def _build_library(rng: random.Random) -> dict[str, Any]:
     }
 
 
-# ---------------------------------------------------------------------------
-# Playlists (generated before listening so sessions can anchor to them)
 
 
 def _build_playlists(
@@ -651,8 +643,6 @@ def _build_playlists(
     return playlists, playlist_tracks
 
 
-# ---------------------------------------------------------------------------
-# Listening history generation
 
 
 def _era_index(day: date) -> int:
@@ -751,9 +741,9 @@ def _generate_plays(
             sessions = 1
             if scale == "demo":
                 if rng.random() < 0.42:
-                    sessions += 1  # morning commute
+                    sessions += 1
                 if rng.random() < 0.32:
-                    sessions += 1  # second evening session
+                    sessions += 1
         else:
             roll = rng.random()
             sessions = 1 if roll < 0.25 else (2 if roll < 0.92 else 3)
@@ -800,7 +790,6 @@ def _generate_plays(
                     for t in anchor_pool
                 ]
             elif anchor_kind == "genre":
-                # Pick a genre represented by era artists, then draw their tracks.
                 artist_indices, artist_weights = weighted_artists(era)
                 artist_idx = rng.choices(artist_indices, weights=artist_weights)[0]
                 genre = artists[artist_idx]["genre"]
@@ -919,8 +908,6 @@ def _generate_plays(
     return plays, {"start_day": start_day, "end_day": end_day, "candidate_days": len(days)}
 
 
-# ---------------------------------------------------------------------------
-# Extras / dirtiness rows
 
 
 def _make_extra_rows(
@@ -987,7 +974,6 @@ def _make_extra_rows(
         device=DEVICES[1],
     )
 
-    # Pause and scrub segments spread across the years.
     pause_dates = [
         datetime(2022, 2, 12, 20, 10, 0),
         datetime(2022, 8, 4, 19, 32, 0),
@@ -1070,7 +1056,6 @@ def _make_extra_rows(
             artist_override="",
         )
 
-    # Blank-metadata rows.
     for i in range(2):
         moment = datetime(2024, 2, 20, 23, 50, 0) + timedelta(days=i * 120)
         track = base[i]
@@ -1084,7 +1069,6 @@ def _make_extra_rows(
             artist_override="",
         )
 
-    # Non-AUDIO rows.
     for i in range(2):
         moment = datetime(2023, 8, 12, 14, 20, 0) + timedelta(days=i * 270)
         track = base[(i * 7 + 2) % len(base)]
@@ -1111,8 +1095,6 @@ def _make_extra_rows(
     return extras
 
 
-# ---------------------------------------------------------------------------
-# Row writers
 
 
 def _play_activity_row(
@@ -1351,7 +1333,6 @@ def _build_daily_rows(
                 "Track Description": RADIO_LABELS[i % len(RADIO_LABELS)],
             }
         )
-    # Two non-AUDIO rows.
     for i, base in enumerate(catalog["base_tracks"][:2]):
         rows.append(
             {
@@ -1450,7 +1431,6 @@ def _build_activity(
     tracks = [t for t in catalog["tracks"] if t["content_type"] == "Song" and t["added"]]
     sorted_tracks = sorted(tracks, key=lambda t: t["added"])
     transaction_id = 910000
-    # Historical addItems batches across years.
     for i in range(0, min(len(sorted_tracks), 240), 6):
         batch = sorted_tracks[i : i + 6]
         moment = max(t["added"] for t in batch)
@@ -1498,7 +1478,6 @@ def _build_activity(
             }
         )
         transaction_id += 1
-    # Playlist update transactions.
     for playlist in playlists:
         items = playlist.get("Playlist Item Identifiers")
         if not items:
@@ -1557,8 +1536,6 @@ def _build_albums_artists(catalog: dict[str, Any]) -> tuple[list[dict[str, Any]]
     return list(albums.values()), artists
 
 
-# ---------------------------------------------------------------------------
-# Generation entry point
 
 
 def generate_export(
@@ -1568,7 +1545,6 @@ def generate_export(
     scale: str = "demo",
     clean: bool = False,
 ) -> dict[str, Any]:
-    """Write the full synthetic export under ``output_dir`` and return counts."""
     if scale not in ("demo", "small"):
         raise DemoError("scale must be 'demo' or 'small'")
     output_dir = validate_output_path(output_dir, "output directory")
@@ -1607,7 +1583,6 @@ def generate_export(
     play_rows, play_counts = _build_play_rows(plays, extras)
     daily_rows, daily_counts = _build_daily_rows(rng, plays, catalog)
 
-    # JSON archives.
     track_rows = [_library_track_row(track) for track in catalog["tracks"]]
     imported_tracks, import_playlists = _build_imports(catalog)
     albums, artists = _build_albums_artists(catalog)
@@ -1672,8 +1647,6 @@ def generate_export(
     }
 
 
-# ---------------------------------------------------------------------------
-# Pipeline execution
 
 
 def _ml_available() -> bool:
@@ -1801,8 +1774,6 @@ def run_pipeline(
     return results
 
 
-# ---------------------------------------------------------------------------
-# Aggregate output summaries
 
 
 def _safe_json(path: Path) -> Any:
@@ -1860,8 +1831,6 @@ def summarize_outputs(data_dir: Path) -> dict[str, Any]:
     return summary
 
 
-# ---------------------------------------------------------------------------
-# CLI
 
 
 def build_parser() -> argparse.ArgumentParser:

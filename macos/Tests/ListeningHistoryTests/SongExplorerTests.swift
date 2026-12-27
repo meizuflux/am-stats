@@ -35,7 +35,6 @@ enum SongTestSupport {
         SongMonth(month: month, plays: plays, skips: skips, milliseconds: ms)
     }
 
-    /// 150 songs so search must reach beyond the top 100 ranks.
     static func archive(count: Int = 150) -> SongsArchive {
         var songs: [SongRecord] = []
         for i in 0..<count {
@@ -52,7 +51,6 @@ enum SongTestSupport {
             }
             songs.append(song("song-\(number)", "Track \(number)", artist: artist, months: months))
         }
-        // Unique searchable entry with diacritics beyond position 100.
         songs[145] = song(
             "song-145", "Café Beyond", artist: "Hidden Ensemble",
             months: [month("2024-01", plays: 7, skips: 2, ms: 1_234_000)]
@@ -505,7 +503,6 @@ final class SongExplorerViewTests: XCTestCase {
         let explorer = view.explorer
         XCTAssertNil(explorer.selectedSongID)
 
-        // Exact identity wins even alongside a search query.
         view.select(songID: "song-145", query: "hidden ensemble")
         XCTAssertEqual(explorer.query, "hidden ensemble")
         XCTAssertEqual(explorer.displayedSongs.map(\.id), ["song-145"])
@@ -679,7 +676,6 @@ final class SongExplorerViewTests: XCTestCase {
         cancelledTask.cancel()
         let cancelled = await cancelledTask.value
         if case .cancelled = cancelled {
-            // Expected fast cancellation.
         }
     }
 
@@ -707,7 +703,6 @@ final class SongExplorerViewTests: XCTestCase {
 }
 
 
-/// Exercises the embedded split explorer independently of the Songs destination.
 final class EmbeddedSongExplorerHost: NSView {
     let scrollView = NSScrollView()
     let document = FlippedView()

@@ -1,7 +1,6 @@
 import DuckDB
 import Foundation
 
-/// Only the small display result is cached with a Home request.
 struct HomeGenreBreakdown: Equatable, Sendable {
     let items: [GenreStat]
     let totalMilliseconds: Int64
@@ -29,7 +28,6 @@ enum HomeDashboardReader {
     }
 
     private struct GenreKey: Hashable {
-        /// nil is the explicit Unknown genre bucket; non-nil is a trimmed label.
         let name: String?
     }
 
@@ -110,8 +108,6 @@ enum HomeDashboardReader {
         return makeBreakdown(accumulators: Array(accumulators.values), totalMilliseconds: expected)
     }
 
-    /// Shared pure grouping logic matching `DashboardStore`'s genre breakdown:
-    /// filtered totals drive shares, while window totals preserve all rows.
     private static func makeBreakdown(
         accumulators: [GenreAccumulator], totalMilliseconds expected: Int64
     ) -> HomeGenreBreakdown {

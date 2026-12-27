@@ -143,7 +143,6 @@ def _extract(
 
 
 def write_songs(connection: Any, report: Mapping[str, Any]) -> None:
-    """Replace the Songs tables on ``connection`` from a ``songs.json`` mapping."""
     metadata, catalog, monthly = _extract(report)
     for statement in _DDL:
         connection.execute(statement)

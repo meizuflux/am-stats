@@ -35,8 +35,6 @@ final class SongsView: NSView {
         explorer.cancelLoading()
     }
 
-    /// Navigates the embedded explorer to an exact song ID, falling back to a
-    /// search query when the ID is nil or absent from `songs.json`.
     func select(songID: String? = nil, query: String? = nil) {
         explorer.select(songID: songID, query: query)
     }
@@ -59,8 +57,6 @@ final class SongsView: NSView {
         metadataDot.isHidden = !(hasCount && hasSource)
     }
 
-    /// Opens the selected SongRecord's all-history route, recording the Songs
-    /// destination's selection, query, sort and scroll as the Back origin.
     func openSelectedSongHistory(_ song: SongRecord? = nil) {
         guard let selectedID = explorer.selectedSongID,
               let record = song ?? explorer.displayedSongs.first(where: { $0.id == selectedID }),

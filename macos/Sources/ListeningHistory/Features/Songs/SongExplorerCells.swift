@@ -1,8 +1,6 @@
 import AppKit
 
-// MARK: - Table cells
 
-/// All visible rows use the same denominator for the active search and sort.
 private final class SongComparisonView: NSView {
     var fraction: CGFloat = 0 { didSet { needsDisplay = true } }
 

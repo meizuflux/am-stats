@@ -72,7 +72,6 @@ class RecencyTests(unittest.TestCase):
         ]
         ranker = Recency(half_life_ms=DAY_MS)
         ranker.fit(train)
-        # 32 plays seven half-lives old outweigh one mid-age play.
         self.assertEqual(ranker.recommend([], k=3), ["fresh", "old", "mid"])
 
     def test_reference_is_training_only_and_ties(self) -> None:

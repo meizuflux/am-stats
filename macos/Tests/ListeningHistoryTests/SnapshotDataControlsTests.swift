@@ -234,7 +234,6 @@ final class SnapshotDataControlsTests: XCTestCase {
         XCTAssertEqual(try controls.verifiedURL(item).standardizedFileURL.path, dir.standardizedFileURL.path)
         XCTAssertEqual(try SnapshotGeneration.current(in: root).standardizedFileURL.path, dashboard.standardizedFileURL.path)
 
-        // Extra/debug sibling files in a generation folder are tolerated.
         try Data("{}".utf8).write(to: dir.appendingPathComponent("dashboard-report.json"))
         try Data("unrelated".utf8).write(to: dir.appendingPathComponent("eras.md"))
         try Data("debug".utf8).write(to: dir.appendingPathComponent("debug-note.txt"))

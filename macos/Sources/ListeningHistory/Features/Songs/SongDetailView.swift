@@ -1,10 +1,6 @@
 import AppKit
 
-// MARK: - Detail card (Songs Explorer)
 
-/// Inspector card displayed beside the Songs Explorer table. Composes
-/// `SongMonthlyTableView` and `SongBehaviorSectionView` with a collapsible
-/// listening-patterns disclosure and an optional "View all history" action.
 final class SongDetailView: AppSurfaceView {
     let cover = AlbumArtView(cornerStyle: .rounded(radius: 8))
     var covers: CoverLibrary?
@@ -253,7 +249,6 @@ final class SongDetailView: AppSurfaceView {
         let monthCount = song.monthsNewestFirst.count
         summaryLabel.stringValue = "\(song.totalPlays) \(song.totalPlays == 1 ? "play" : "plays") · \(song.totalSkips) \(song.totalSkips == 1 ? "skip" : "skips") · \(duration) · \(monthCount) \(monthCount == 1 ? "month" : "months")"
 
-        // Subtle rediscovery highlights derived strictly from recorded monthly rows.
         if let peak = peakEntry, peak.plays > 0 {
             peakChip.text = "Peak \(SongsPresentation.monthTitle(peak.month)) · \(peak.plays) \(peak.plays == 1 ? "play" : "plays")"
             peakChip.isHidden = false

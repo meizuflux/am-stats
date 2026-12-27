@@ -1,4 +1,3 @@
-"""App handoff snapshots, Replay, insights, library insights, eras, and recovery reports."""
 
 from __future__ import annotations
 

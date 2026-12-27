@@ -198,7 +198,7 @@ def _insert_rows(
 
 
 class _DailyFallback(Exception):
-    """Signal that the stdlib csv parser must handle this unusual file."""
+    pass
 
 
 def _daily_unavailable(
@@ -223,7 +223,6 @@ def _daily_unavailable(
 
 
 def _clean_text_expr(value: pl.Expr) -> pl.Expr:
-    """Vectorized equivalent of ``library.clean_display`` for one string column."""
     return (
         value.fill_null("")
         .str.replace_all(r"[\s\u001c-\u001f]+", " ")
@@ -277,14 +276,6 @@ def load_daily_tracks_records(
     batch_size: int = POLARS_BATCH_SIZE,
     daily_tracks_df: Any | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any], dict[str, Any]]:
-    """Normalize Daily Tracks rows and group them with Polars by stable keys.
-
-    Returns ``(records, stats, coverage)``.  Reading, whitespace cleanup,
-    date/counter validation, splitting, grouping and ambiguity exclusion are
-    vectorized with Polars expressions.  Malformed or unusual CSV shapes fall
-    back to the stdlib ``csv.DictReader`` parser for exact failsafe parity.
-    An already-loaded Polars ``daily_tracks_df`` skips re-reading the CSV.
-    """
     from amstats.reports import dashboard as dashboard_report
 
     stats: dict[str, Any] = {
@@ -727,7 +718,6 @@ def _home_period_rows(
     activity_span: tuple[dt.date, dt.date] | None,
     daily_span: tuple[dt.date, dt.date] | None,
 ) -> list[tuple[str, bool, bool]]:
-    """Period definitions for summary: all, covered years, covered months."""
 
     def covered(
         span: tuple[dt.date, dt.date] | None,
@@ -1365,7 +1355,6 @@ class SnapshotDatabase:
 
     @property
     def normalized_buffer(self) -> list[tuple[Any, ...]]:
-        """Mutable raw-event buffer shared with the in-process reconciler."""
         return self._pending_normalized
 
     def _canonical_date(self, date_iso: Any) -> str:
@@ -1394,7 +1383,6 @@ class SnapshotDatabase:
         duration_ms: Any,
         album_title: Any = None,
     ) -> None:
-        """Buffer a positional event from the in-process reconciler."""
         if self._closed:
             raise RuntimeError("Snapshot database is already closed")
         if self._writes_finished:
@@ -1417,7 +1405,6 @@ class SnapshotDatabase:
             self._flush_events()
 
     def add_event(self, event: dict[str, Any]) -> None:
-        """Buffer one normalized Play Activity event with final attribution."""
         if self._closed:
             raise RuntimeError("Snapshot database is already closed")
         if self._writes_finished:
@@ -1735,7 +1722,6 @@ class SnapshotDatabase:
     def _coverage_spans(
         self,
     ) -> tuple[tuple[dt.date, dt.date] | None, tuple[dt.date, dt.date] | None]:
-        """Return validated activity and Daily Tracks coverage spans."""
         activity_span = _coverage_span(self._activity_start, self._activity_end)
         stats = self._daily_stats or {}
         coverage = self._daily_coverage or {}
@@ -1819,7 +1805,6 @@ class SnapshotDatabase:
             os.close(descriptor)
 
     def flush(self) -> Any:
-        """Alias for ``finish_writes()`` returning the live connection."""
         return self.finish_writes()
 
     def seal(self) -> None:
@@ -1827,11 +1812,9 @@ class SnapshotDatabase:
         self._seal()
 
     def finalize(self) -> None:
-        """Alias for ``seal()`` after same-connection staged writes."""
         self._seal()
 
     def checkpoint_and_close(self) -> None:
-        """Alias for ``seal()`` used by staged connection handoff callers."""
         self._seal()
 
     def close(self) -> None:
@@ -1876,7 +1859,6 @@ class SnapshotDatabase:
         return self.destination
 
     def abort(self) -> None:
-        """Close/remove an unpublished temporary database."""
         connection = self._connection
         self._connection = None
         if connection is not None:

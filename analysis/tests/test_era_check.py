@@ -158,7 +158,6 @@ class RarefactionTest(unittest.TestCase):
 
 class PlayFactsTest(unittest.TestCase):
     def test_local_offset_iso_week_and_mode_masks(self) -> None:
-        # UTC Sunday 2024-01-07 23:00 + offset 2h => local Monday 2024-01-08.
         utc_ms = int(
             era_check._local_datetime(0, 0).replace(
                 year=2024, month=1, day=7, hour=23, minute=0
@@ -350,7 +349,6 @@ class ScanSyntheticTest(unittest.TestCase):
 
     def test_cross_width_search_keeps_boundary_in_same_coverage_run(self) -> None:
         facts = []
-        # Run 1: 11 weeks of A, then 1 week of B (strong width-1 boundary).
         for idx in range(12):
             if idx < 11:
                 facts.extend(fact_week(idx, {"A": 50}, {"GA": 50}))

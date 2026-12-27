@@ -140,7 +140,6 @@ class DemoFullExportTests(unittest.TestCase):
         self.assertGreater(len(transitions), 0)
         long_plays = [row for row in self.play_rows if row["Media Type"] == "AUDIO" and row["Event Type"] == "PLAY_END" and row["Play Duration Milliseconds"].isdigit() and int(row["Play Duration Milliseconds"]) > 86_400_000]
         self.assertEqual(len(long_plays), 1)
-        # Positive audio PLAY_END durations and realistic UTC timestamps/offsets.
         positive = [
             row
             for row in self.play_rows
@@ -191,7 +190,6 @@ class DemoFullExportTests(unittest.TestCase):
         self.assertLess(max(dates), dt.date(2025, 4, 1))
         for start, end in demo.ERA_GAPS:
             self.assertFalse(any(start <= day <= end for day in dates))
-        # Long consecutive-day listening streak.
         unique_days = sorted(set(dates))
         best = streak = 1
         for prev, cur in zip(unique_days, unique_days[1:]):
@@ -428,7 +426,6 @@ class DemoSmallPipelineTests(unittest.TestCase):
             self.assertEqual(all_stats["milliseconds"], expected_ms)
             # Song explorer monthly sums conserve the same filtered total.
             self.assertEqual(song_ms, expected_ms)
-            # Replay year totals agree with statistics year totals.
             stat_years = {p["key"]: p for p in statistics["periods"] if len(p["key"]) == 4}
             replay_years = {p["key"]: p for p in replay["periods"] if len(p["key"]) == 4}
             self.assertEqual(set(stat_years), set(replay_years))
@@ -449,7 +446,6 @@ class DemoSmallPipelineTests(unittest.TestCase):
             (data_dir).mkdir()
             (data_dir / "stale.txt").write_text("old", encoding="utf-8")
             demo.generate_export(export_dir, seed=7, scale="small", clean=True)
-            # Unmarked data dir is refused by pipeline until --clean is used at CLI level.
             with self.assertRaises(demo.DemoError):
                 demo.run_pipeline(export_dir, data_dir, skip_discovery=True)
             self.assertTrue((data_dir / "stale.txt").is_file())

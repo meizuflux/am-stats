@@ -98,7 +98,6 @@ final class DayDetailTests: XCTestCase {
         )!
     }
 
-    // MARK: - Model validation
 
     func testDayDetailArchiveValidationPreservesMissingTitles() throws {
         let valid = """
@@ -130,7 +129,6 @@ final class DayDetailTests: XCTestCase {
         }
     }
 
-    // MARK: - Database-backed drilldown, filter preservation, hover independence, Escape
 
     @MainActor
     func testDailyBarSelectionHoverIndependenceFilterAndEscape() throws {
@@ -208,7 +206,6 @@ final class DayDetailTests: XCTestCase {
         XCTAssertNil(inspector.selectedDayISO)
     }
 
-    // MARK: - Out-of-range dates never select
 
     @MainActor
     func testMonthlyBarsNeverMapToDayDetail() throws {
@@ -228,7 +225,6 @@ final class DayDetailTests: XCTestCase {
         XCTAssertNil(controller.calendarJournalView.inspectorView.selectedDayISO)
     }
 
-    // MARK: - Lazy async database day query
 
     @MainActor
     private func waitForDayDetailSource(
@@ -287,7 +283,6 @@ final class DayDetailTests: XCTestCase {
         let afterWarm = await cache.decodeStartCount()
         XCTAssertEqual(afterWarm, 1)
 
-        // Rapid change to another day discards the earlier selection cleanly.
         XCTAssertTrue(controller.selectDay("2024-10-29"))
         await waitForDayDetailSource(.daysFile, controller: controller)
         XCTAssertEqual(inspector.summary?.isoDay, "2024-10-29")

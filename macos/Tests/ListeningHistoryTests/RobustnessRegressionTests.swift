@@ -32,7 +32,6 @@ final class RobustnessRegressionTests: XCTestCase {
         return try encoder.encode(value)
     }
 
-    // MARK: - P0-1 Dashboard Int64 overflow
 
     func testDashboardOverflowRejectedWithCleanErrorAndSingleMaxRowLoads() throws {
         let dir = try makeTempDir("dash-overflow")
@@ -84,7 +83,6 @@ final class RobustnessRegressionTests: XCTestCase {
         XCTAssertEqual(single.snapshot.dailySeries.count, 1)
     }
 
-    // MARK: - P0-2 songs.json decoder overflow
 
     func testSongsOverflowDecodeReturnsNilInsteadOfTrapping() throws {
         let playOverflow = """
@@ -128,7 +126,6 @@ final class RobustnessRegressionTests: XCTestCase {
         XCTAssertNotNil(SongsArchive.decode(Data(valid.utf8)))
     }
 
-    // MARK: - P0-3 days.json Day Detail overflow
 
     func testDayDetailOverflowRejectedByArchiveAndDegradesInBuilder() throws {
         let dir = try makeTempDir("day-overflow")
@@ -172,7 +169,6 @@ final class RobustnessRegressionTests: XCTestCase {
         ))
     }
 
-    // MARK: - P0-4 Extreme date span / year bounds
 
     func testExtremeDateSpanRejectedCleanlyAndDirectStoreStaysBounded() throws {
         XCTAssertNil(CivilDate.parseISO("0000-01-01"))
@@ -229,7 +225,6 @@ final class RobustnessRegressionTests: XCTestCase {
         XCTAssertLessThan(CFAbsoluteTimeGetCurrent() - hugeStart, 2.0)
     }
 
-    // MARK: - P1-6 Rows after endDate
 
     func testFutureRowsAfterEndDateRejectedWhileSparseRowsBeforeEndDateWork() throws {
         let dir = try makeTempDir("future-rows")
@@ -272,7 +267,6 @@ final class RobustnessRegressionTests: XCTestCase {
         XCTAssertEqual(store.computeTotalMilliseconds(for: .allTime), 61000)
     }
 
-    // MARK: - P2-2 Sibling validation
 
     func testStatisticsThroughCompatibilityAndCachePrepared() async throws {
         let dir = try makeTempDir("stats-through")

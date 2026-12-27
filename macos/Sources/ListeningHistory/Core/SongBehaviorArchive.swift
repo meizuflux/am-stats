@@ -1,10 +1,6 @@
 import Foundation
 
-// MARK: - Sibling song_behavior.json handoff
 
-/// Per-song playback behavior at `analysis/local/song_behavior.json` beside
-/// `dashboard.json`. Linked to `songs.json` records by exact song id. Optional
-/// fields are honest: `nil` means the source did not cover that signal.
 struct SongBehaviorArchive: Codable, Sendable, Equatable {
     let schemaVersion: Int
     let through: String

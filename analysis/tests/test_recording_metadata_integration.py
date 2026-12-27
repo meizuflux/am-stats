@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Synthetic tests for recording metadata wiring across songs, DB, and pipeline."""
 
 from __future__ import annotations
 
@@ -451,7 +450,6 @@ class PipelineMetadataIntegrationTests(unittest.TestCase):
             ):
                 rc, warm = self.run_pipeline("warm")
             self.assertEqual(rc, 0)
-            # Warm cache reuses the already enriched songs payload.
             self.assertEqual(len(fake.calls), 1)
 
         for output in (cold, warm):

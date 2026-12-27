@@ -1,8 +1,5 @@
 import AppKit
 
-/// Custom dark-only tab selector for the Settings window. Replaces the stock
-/// preference toolbar with iris/graphite pills whose entire icon + label frame
-/// is the hit target, with hover, pressed, selection and focus-ring states.
 final class SettingsTabButton: NSButton {
     let section: SettingsSection
     private(set) var isHovered = false
@@ -53,7 +50,6 @@ final class SettingsTabButton: NSButton {
         NSNumber(value: isSelectedTab ? 1 : 0)
     }
 
-    // MARK: Geometry
 
     private var labelFont: NSFont {
         Typography.system(12.5, isSelectedTab ? .semibold : .medium)
@@ -90,7 +86,6 @@ final class SettingsTabButton: NSButton {
         return NSRect(x: x + 16 + iconLabelGap, y: (bounds.height - size.height) / 2, width: size.width, height: size.height)
     }
 
-    // MARK: Drawing
 
     override func draw(_ dirtyRect: NSRect) {
         let pillRect = bounds.insetBy(dx: 0.75, dy: 0.75)
@@ -156,7 +151,6 @@ final class SettingsTabButton: NSButton {
         label.draw(in: labelRect, withAttributes: attrs)
     }
 
-    // MARK: Hover / focus / press
 
     override var acceptsFirstResponder: Bool { true }
 
@@ -203,11 +197,11 @@ final class SettingsTabButton: NSButton {
 
     override func keyDown(with event: NSEvent) {
         switch event.keyCode {
-        case 123: // Left arrow
+        case 123:
             onMoveSelection?(-1)
-        case 124: // Right arrow
+        case 124:
             onMoveSelection?(1)
-        case 36, 49: // Return, Space
+        case 36, 49:
             performClick(nil)
         default:
             super.keyDown(with: event)

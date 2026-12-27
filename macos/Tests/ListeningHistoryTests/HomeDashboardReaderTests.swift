@@ -257,11 +257,11 @@ final class HomeDashboardReaderTests: XCTestCase {
         let rollupURL = try buildDB(name: "rollup.duckdb", withRollups: true)
 
         let queries: [ListeningQuery] = [
-            ListeningQuery(startDate: "2023-12-20", endDate: "2024-03-10"), // all
-            ListeningQuery(startDate: "2024-01-01", endDate: "2024-12-31"), // year
-            ListeningQuery(startDate: "2024-01-01", endDate: "2024-01-31"), // full month
-            ListeningQuery(startDate: "2024-02-01", endDate: "2024-02-29"), // full leap month
-            ListeningQuery(startDate: "2024-03-01", endDate: "2024-03-10"), // trailing partial month
+            ListeningQuery(startDate: "2023-12-20", endDate: "2024-03-10"),
+            ListeningQuery(startDate: "2024-01-01", endDate: "2024-12-31"),
+            ListeningQuery(startDate: "2024-01-01", endDate: "2024-01-31"),
+            ListeningQuery(startDate: "2024-02-01", endDate: "2024-02-29"),
+            ListeningQuery(startDate: "2024-03-01", endDate: "2024-03-10"),
             ListeningQuery(startDate: "2024-02-01", endDate: "2024-02-15"), // arbitrary range fallback
             ListeningQuery(startDate: "2023-12-20", endDate: "2024-03-10", artist: "Alpha") // artist filter fallback
         ]
@@ -271,7 +271,6 @@ final class HomeDashboardReaderTests: XCTestCase {
             XCTAssertEqual(rolled, live, "Mismatch for \(query)")
         }
 
-        // Verify supported period keys.
         let coverage = ListeningDatabaseCoverage(
             activityStartDate: "2023-12-20",
             activityEndDate: "2024-03-10",

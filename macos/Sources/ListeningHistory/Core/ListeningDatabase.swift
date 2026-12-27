@@ -4,8 +4,6 @@ import Foundation
 enum ListeningDatabase {
     static let schemaVersion = 1
 
-    /// Canonical artist key matching exporter `normalize_text` (NFC/case folding
-    /// plus whitespace collapse); punctuation, diacritics, width preserved.
     static func canonicalArtistKey(_ raw: String?) -> String {
         guard let raw, !raw.isEmpty else { return "" }
         let folded = raw.unicodeScalars.allSatisfy(\.isASCII)
@@ -26,7 +24,6 @@ enum ListeningDatabase {
         }
     }
 
-    /// Read-only handle scoped to one coordinated load over a single connection.
     struct Session: Sendable {
         fileprivate let connection: Connection
         fileprivate let metadata: [String: String]
@@ -58,9 +55,6 @@ enum ListeningDatabase {
             }
         }
 
-        /// Aggregates window genre totals directly in SQL, grouped by raw genre
-        /// and artist so the caller can fold only canonical artist aliases while
-        /// retaining every row for window shares.
         func genreArtistTotals(
             startDate: String,
             endDate: String
@@ -119,7 +113,6 @@ enum ListeningDatabase {
             }
         }
 
-        /// Keep the whole window for the denominator of each filtered genre.
         func dashboardRows(startDate: String, endDate: String) throws -> [DashboardRow]? {
             let range = ListeningQuery(startDate: startDate, endDate: endDate)
             try ListeningDatabase.validateRange(range)
@@ -138,9 +131,6 @@ enum ListeningDatabase {
             }
         }
 
-        /// Aggregated dashboard rows for the store bootstrap, restricted to the
-        /// Play Activity archive boundaries when metadata provides them. Uses
-        /// the same cached read-only handle as Home and Calendar queries.
         func dashboardRows() throws -> [DashboardRow] {
             do {
                 let columnRows = try connection.query("""
@@ -212,9 +202,6 @@ enum ListeningDatabase {
         try ReadOnlyDatabaseHandleCache.shared.acquireDatabase(for: url)
     }
 
-    /// Reuses the cached read-only handle for the current snapshot file and
-    /// opens a fresh connection scoped to `body`. The connection and its
-    /// session are released when `body` returns or throws.
     static func withReadOnlySession<T>(at url: URL, _ body: (Session) throws -> T) throws -> T {
         let session: Session
         do {
@@ -264,7 +251,6 @@ enum ListeningDatabase {
         }.value
     }
 
-    /// Returns the distinct song count from `activity_duration` for an inclusive date range.
     static func distinctSongsCount(at url: URL, query: ListeningQuery) throws -> Int {
         try validateRange(query)
         return try withReadOnlySession(at: url) { try $0.distinctSongsCount(query: query) }

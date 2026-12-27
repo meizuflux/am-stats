@@ -180,7 +180,6 @@ class ExportCacheCoverageTests(unittest.TestCase):
         self.assertEqual(len(self._entries("song_behavior")), 1)
         self.assertEqual(stat.S_IMODE(out_b.stat().st_mode), 0o600)
 
-        # An explicit --play-activity option is part of the key and is reusable.
         play_activity = (
             self.base_export / "Apple Music Activity" / PLAY_ACTIVITY_CSV
         )
@@ -606,8 +605,6 @@ class ExportCacheCoverageTests(unittest.TestCase):
             if component != "discovery":
                 self.assertEqual(out_b.read_bytes(), out_a.read_bytes())
             else:
-                # Fresh SVD fits on this vocabulary can vary slightly; the
-                # contract here is that disabling the cache recomputes.
                 self.assertEqual(
                     json.loads(out_b.read_text(encoding="utf-8"))["schemaVersion"],
                     1,

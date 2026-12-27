@@ -118,7 +118,6 @@ class ArtworkFallbackTests(unittest.TestCase):
         self.assertEqual(len(calls["json"]), 1)
         self.assertEqual(len(calls["bytes"]), 1)
         self.assertIn("/600x600bb.png", calls["bytes"][0])
-        # Throttle applies between the lookup request and the artwork download.
         self.assertEqual(len(calls["sleep"]), 1)
         self.assertGreater(calls["sleep"][0], 3.0)
         self.assertLess(calls["sleep"][0], 3.3)

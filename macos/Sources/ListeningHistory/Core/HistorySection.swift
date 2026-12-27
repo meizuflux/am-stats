@@ -18,7 +18,6 @@ enum HistorySection: Int, CaseIterable, Sendable {
         let sections: [HistorySection]
     }
 
-    /// Single ordered destination list shared by the sidebar and Go menu.
     static let sidebarGroups: [SidebarGroup] = [
         SidebarGroup(title: "History", sections: [.overview, .years, .eras]),
         SidebarGroup(title: "Library", sections: [.songs, .artists, .albums, .library]),
@@ -31,7 +30,6 @@ enum HistorySection: Int, CaseIterable, Sendable {
         .overview, .years, .eras, .insights, .replay, .statistics, .songs, .discovery, .library, .artists, .albums
     ]
 
-    /// Routes not shown directly in the sidebar highlight their parent destination.
     var sidebarParent: HistorySection {
         switch self {
         case .statistics: return .insights
@@ -39,8 +37,6 @@ enum HistorySection: Int, CaseIterable, Sendable {
         }
     }
 
-    /// Unavailable destinations kept visible as dimmed WIP entries for now
-    /// while their views are still in development.
     var isWorkInProgress: Bool {
         switch self {
         case .eras, .discovery, .insights, .replay, .statistics: return true

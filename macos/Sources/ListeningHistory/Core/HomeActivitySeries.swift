@@ -1,6 +1,5 @@
 import Foundation
 
-// MARK: - Home Activity Series Model
 
 enum HomeActivityGranularity: String, Sendable, Equatable {
     case day
@@ -27,7 +26,6 @@ struct HomeActivityBucket: Sendable, Equatable {
     let shortLabel: String
     let tooltipLabel: String
     let milliseconds: Int64
-    /// Trustworthy Daily Tracks plays for the full bucket, or nil when any day lacks coverage.
     let plays: Int64?
     let topArtist: String?
     let isGap: Bool
@@ -389,8 +387,6 @@ enum HomeActivitySeriesBuilder {
         }
     }
 
-    /// Chooses clean sparse ticks matching human duration scales (minutes for
-    /// shorter scales, hours for longer weekly/monthly/yearly totals).
     static func niceYAxis(maxMinutes: Double) -> (upper: Double, step: Double, usesHours: Bool) {
         if maxMinutes <= 300 {
             let raw = max(maxMinutes * 1.12, 20)

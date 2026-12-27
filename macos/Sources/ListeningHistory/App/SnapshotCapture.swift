@@ -163,7 +163,6 @@ enum SnapshotCapture {
             try snap("overview", at: size, section: .overview)
         }
 
-        // Collapsed sidebar at the minimum window size.
         try snap("overview-collapsed", at: NSSize(width: 900, height: 660), section: .overview, collapsed: true)
 
         let sections: [(HistorySection, String)] = [
@@ -176,7 +175,6 @@ enum SnapshotCapture {
             }
         }
 
-        // Dedicated Songs destination.
         controller.selectSection(.songs)
         for size in sizes {
             controller.setCaptureSidebarCollapsed(size.width <= 708)
@@ -189,7 +187,6 @@ enum SnapshotCapture {
             }
         }
 
-        // Overview day drilldown with persistent bar selection.
         controller.selectSection(.overview)
         if controller.selectCaptureDay() {
             for size in sizes {

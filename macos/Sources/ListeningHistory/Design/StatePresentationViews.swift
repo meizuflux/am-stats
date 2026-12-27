@@ -3,14 +3,11 @@ import SwiftUI
 
 /// Shared visual grammar for empty, missing-data, corrupt, error and loading states.
 enum StatePresentation {
-    // Card surface grammar
     static let cardRadius: CGFloat = 20, cardBorderWidth: CGFloat = 0.5, cardShadowOpacity: Float = 0.04
     static let cardPreferredWidth: CGFloat = 480, cardMaxWidth: CGFloat = 520
     static let cardHorizontalMargin: CGFloat = 32, cardVerticalMargin: CGFloat = 24, cardPadding: CGFloat = 28
     static let stackSpacing: CGFloat = 12, commandSpacing: CGFloat = 16
-    // Icon grammar
     static let iconWellSize: CGFloat = 44, iconWellRadius: CGFloat = 12, iconPointSize: CGFloat = 20
-    // Command / path block grammar
     static let commandHeight: CGFloat = 44, commandRadius: CGFloat = 12, commandInset: CGFloat = 14, commandCopyInset: CGFloat = 10
     static let privacyBadge = "LOCAL · PRIVATE"
     // Shared dark tokens (resolved from existing palette)
@@ -219,7 +216,6 @@ final class StatePanelView: NSView {
     }
 }
 
-// MARK: - SwiftUI card content
 @MainActor private struct StateHostedView<V: NSView>: NSViewRepresentable {
     let view: V
     func makeNSView(context: Context) -> V { view }
@@ -319,15 +315,12 @@ final class StatePanelView: NSView {
     }
 }
 
-// MARK: - Obsidian `.loading` shimmer wells
 
-/// One rounded skeleton shape inside an obsidian loading well, in top-left coordinates.
 struct ObsidianLoadingShape: Equatable, Sendable {
     let frame: CGRect
     let cornerRadius: CGFloat
 }
 
-/// Skeleton geometry shared by Home loading states. Pure layout so it can be tested.
 enum ObsidianLoadingPattern: Equatable, Sendable {
     case heatmapGrid
     case activityChart
@@ -573,7 +566,6 @@ final class ObsidianLoadingWellView: NSView {
 
     @objc private func environmentDidChange() { syncShimmer() }
 
-    /// Starts or stops the loading shimmer. Owners must only pass `true` for genuine loading.
     func setLoading(_ loading: Bool) {
         guard isLoading != loading else { return }
         isLoading = loading
@@ -657,7 +649,6 @@ final class ObsidianLoadingWellView: NSView {
     var shapesForTesting: [ObsidianLoadingShape] { pattern.shapes(in: bounds.size) }
 }
 
-/// Base wrapper shared by section missing/invalid handoff views.
 @MainActor
 class MissingStateHostView: NSView {
     let titleText: String

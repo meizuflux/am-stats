@@ -1,8 +1,5 @@
 import AppKit
 
-/// Shared playback-behavior summary, mode selector, monthly heatmap, and hover
-/// caption section composed by both `SongDetailView` (collapsible inside the
-/// Songs Explorer card) and `SongDetailPageView` (expanded on All Time).
 final class SongBehaviorSectionView: NSView {
     let summaryLabel = NSTextField(labelWithString: "")
     let captionLabel = NSTextField(labelWithString: "")
@@ -96,8 +93,6 @@ final class SongBehaviorSectionView: NSView {
         behaviorLegendText = ""
     }
 
-    /// Renders a neutral loading message while `song_behavior.json` is being
-    /// decoded off the main actor.
     func showLoading() {
         behaviorHeatmap = nil
         behaviorSummaryText = ""

@@ -188,7 +188,6 @@ private func posixPermissions(_ url: URL) throws -> Int {
     #expect(try posixPermissions(output) & 0o777 == 0o700)
     #expect(try posixPermissions(images) & 0o777 == 0o755)
 
-    // Export also hardens pre-existing output and images directories.
     _ = try ArtworkExporter.export(items: [], to: output)
     #expect(try posixPermissions(output) & 0o777 == 0o700)
     #expect(try posixPermissions(images) & 0o777 == 0o700)

@@ -47,7 +47,6 @@ _SCHEMA = (
     ("library_devices_month_counts", "month_position INTEGER NOT NULL, model_position INTEGER NOT NULL, model VARCHAR NOT NULL, count BIGINT NOT NULL, PRIMARY KEY (month_position, model_position)"),
 )
 def write_specs(connection: Any, specs: list[tuple[str, str, list[tuple[Any, ...]]]]) -> None:
-    """Create/replace each ``(name, columns_ddl, rows)`` table and insert rows."""
     for name, columns, rows in specs:
         connection.execute(f"CREATE OR REPLACE TABLE {name} ({columns})")
         if rows:
@@ -271,6 +270,5 @@ def _extract(extended: Mapping[str, Any] | None) -> dict[str, list[tuple[Any, ..
                 )
     return rows
 def write_extended(connection: Any, extended: Mapping[str, Any] | None) -> None:
-    """Replace all extended-section tables on ``connection`` from ``extended``."""
     rows = _extract(extended)
     write_specs(connection, [(name, columns, rows[name]) for name, columns in _SCHEMA])

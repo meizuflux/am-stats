@@ -1,6 +1,5 @@
 import Foundation
 
-// MARK: - Contract
 
 struct LibraryCountByYear: Codable, Equatable, Sendable {
     let year: String
@@ -290,7 +289,6 @@ struct LibraryInsights: Codable, Equatable, Sendable {
         !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
-    // MARK: Required-key validation (rejects partial documents)
 
     private static let rootKeys = [
         "schemaVersion", "throughDate", "summary", "additions", "playlists",

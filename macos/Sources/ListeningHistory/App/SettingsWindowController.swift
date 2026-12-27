@@ -1,7 +1,6 @@
 import AppKit
 import SwiftUI
 
-// MARK: - Sections
 
 enum SettingsSection: String, CaseIterable, Identifiable, Sendable {
     case general
@@ -42,7 +41,6 @@ struct SettingsActions {
     var prefetchTopCovers: @MainActor () -> Void = {}
 }
 
-// MARK: - Liquid Glass SwiftUI helpers
 
 private struct SettingsGlassCard<Content: View>: View {
     let title: String?
@@ -598,7 +596,6 @@ private struct SettingsKeyValueRow: View {
     }
 }
 
-// MARK: - Full-window Liquid Glass backdrop
 
 @MainActor
 private final class SettingsWindowBackdropView: NSView {
@@ -630,7 +627,6 @@ private final class SettingsWindowBackdropView: NSView {
     }
 }
 
-// MARK: - SwiftUI content
 
 private struct AlwaysVisibleScrollerConfigurator: NSViewRepresentable {
     final class ProbeView: NSView {
@@ -1317,7 +1313,6 @@ private struct SettingsPathRow: View {
     }
 }
 
-// MARK: - Window controller
 
 @MainActor
 final class SettingsWindowController: NSWindowController {
@@ -1548,7 +1543,6 @@ final class SettingsWindowController: NSWindowController {
         )
     }
 
-    // MARK: Sections
 
     func selectSection(_ section: SettingsSection) {
         selectedSection = section
@@ -1561,7 +1555,6 @@ final class SettingsWindowController: NSWindowController {
         }
     }
 
-    // MARK: Artwork cache
 
     func showArtworkCacheInspector() {
         artworkCacheModel.isInspectorPresented = true
@@ -1577,7 +1570,6 @@ final class SettingsWindowController: NSWindowController {
         }
     }
 
-    // MARK: Actions
     func revealSnapshotInFinder() {
         guard let snapshotPath = store.sourcePath,
               SettingsDataInspector.snapshotExists(for: snapshotPath) else { return }

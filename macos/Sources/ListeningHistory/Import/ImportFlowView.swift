@@ -137,8 +137,6 @@ private final class ImportFlowFallbackView: NSView {
     }
 }
 
-/// Shared particle renderer for welcome, import and the dashboard opening.
-/// Visual accompaniment only; adjacent status labels own progress and accessibility.
 @MainActor
 final class ImportFlowView: NSView, MTKViewDelegate {
     private var canvas: MTKView?
@@ -303,7 +301,6 @@ final class ImportFlowView: NSView, MTKViewDelegate {
         syncPlayback()
     }
 
-    /// Returns the exact uniform payload corresponding to the view's current state.
     func currentUniformsForTesting() -> ImportHeroUniforms {
         let elapsedTime: Float = (running && !effectiveReduceMotion) ? Float(max(0, CACurrentMediaTime() - start)) : 0
         let intensity: Float = running ? (isFailed ? 0.58 : 1.0) : 0.88
@@ -319,7 +316,6 @@ final class ImportFlowView: NSView, MTKViewDelegate {
         )
     }
 
-    /// Renders one offscreen GPU frame of the import hero shader and returns the premultiplied RGBA `CGImage`.
     func renderOffscreenCGImage(
         size: CGSize,
         timeOverride: Float? = nil,
@@ -378,7 +374,6 @@ final class ImportFlowView: NSView, MTKViewDelegate {
             from: MTLRegionMake2D(0, 0, width, height),
             mipmapLevel: 0
         )
-        // Swap BGRA -> RGBA (premultipliedLast)
         for i in stride(from: 0, to: bytes.count, by: 4) {
             let b = bytes[i]
             bytes[i] = bytes[i + 2]
@@ -400,7 +395,6 @@ final class ImportFlowView: NSView, MTKViewDelegate {
         )
     }
 
-    /// Executes one offscreen GPU render pass of the import hero shader without requiring a window.
     func renderOffscreen(size: CGSize) -> Bool {
         renderOffscreenCGImage(size: size) != nil
     }
@@ -482,7 +476,6 @@ final class ImportFlowView: NSView, MTKViewDelegate {
         }
     }
 
-    // MARK: - MTKViewDelegate
 
     private func drawHero(_ encoder: MTLRenderCommandEncoder, phase: Float) {
         if destinations.isEmpty {
@@ -494,7 +487,6 @@ final class ImportFlowView: NSView, MTKViewDelegate {
                 encoder.setVertexBytes(bytes.baseAddress!, length: bytes.count, index: 1)
             }
         }
-        // The import also draws two scrolling grid pages and a trail per particle.
         let extras = phase >= 0.5 && destinations.isEmpty ? 2 * 8 * 6 + Self.particleCount : 0
         encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4,
                                instanceCount: extras + Self.particleCount)

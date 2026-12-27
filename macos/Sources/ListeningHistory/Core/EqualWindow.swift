@@ -64,9 +64,7 @@ struct EqualWindow: Equatable, Sendable {
     }
 
     enum Scope: Equatable, Sendable {
-        /// Two adjacent windows of `equalDays` local calendar days each.
         case equalDays(Int)
-        /// The current observation window with no prior baseline.
         case allTime
 
         /// Maps dashboard ranges to equal windows. `.custom` uses the same
@@ -83,8 +81,6 @@ struct EqualWindow: Equatable, Sendable {
             }
         }
 
-        /// Resolves store state after refusing period drilldowns, and clamps
-        /// custom windows to the available history like the store snapshot.
         init?(store: DashboardStore) {
             guard store.period == nil else { return nil }
             guard let scope = store.selectedRange == .custom
@@ -123,10 +119,8 @@ struct EqualWindow: Equatable, Sendable {
         var startDayNumber: Int { days[0].dayNumber }
         var endDayNumber: Int { days[days.count - 1].dayNumber }
 
-        /// Every slot has a value, though one may still be partial.
         var isFullyObserved: Bool { unobservedDayCount == 0 }
 
-        /// Every slot has a complete, non-partial observation.
         var isComplete: Bool { unobservedDayCount == 0 && !containsPartialObservation }
 
         /// A partial day before the final day cannot be a trailing cutoff.
@@ -139,14 +133,9 @@ struct EqualWindow: Equatable, Sendable {
         let currentMilliseconds: Int64
         let priorMilliseconds: Int64
         let deltaMilliseconds: Int64
-        /// Fractional change (`delta / prior`); `nil` when prior is zero.
         let fractionalChange: Double?
-        /// Percentage change; `nil` when prior is zero.
         let percentChange: Double?
-        /// `current / prior`; `nil` when prior is zero.
         let ratio: Double?
-        /// The latest observation day may be partial even while both windows
-        /// contain the same number of fully observed local days.
         let currentIsPartial: Bool
 
         var hasZeroDenominator: Bool { priorMilliseconds == 0 }
@@ -154,13 +143,9 @@ struct EqualWindow: Equatable, Sendable {
 
     enum SuppressionReason: Equatable, Sendable {
         case allTime
-        /// The left/prior window has unobserved (missing/truncated) days.
         case unobservedPrior
-        /// The left/prior window is fully observed but has partial days.
         case partialPrior
-        /// The current window has an unobserved gap, so its total is unknown.
         case unobservedCurrent
-        /// The current window has a partial day before its trailing day.
         case partialCurrent
     }
 

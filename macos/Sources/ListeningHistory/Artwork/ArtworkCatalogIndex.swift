@@ -187,9 +187,6 @@ struct ArtworkCatalogIndex: Sendable {
         return result
     }
 
-    /// Artist-only lookup chooses the most played song for that artist;
-    /// title-only lookup succeeds only when the title uniquely identifies one
-    /// song; with both fields, both must match exactly after normalization.
     func resolve(title: String?, artist: String?) -> SongRecord? {
         let titleKey = Self.normalized(title)
         let artistKey = Self.normalized(artist)

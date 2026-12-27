@@ -1,7 +1,6 @@
 import CryptoKit
 import Foundation
 
-/// On-disk contract shared by readers and the import publisher.
 enum SnapshotFormat {
     struct Pointer: Codable {
         let id: UUID

@@ -1,8 +1,5 @@
 import AppKit
 
-/// Dedicated page view for Artist, Album, Candidate Picker, and Unavailable
-/// routes inside `MusicDetailView`. Renders the hero card, KPI strip, notes,
-/// scope footer, and bento section cards.
 final class ArtistAlbumDetailPageView: NSStackView {
     let heroCard = AppSurfaceView()
     let heroWash = HeroAmbientWashView(cornerRadius: 15)
@@ -56,7 +53,6 @@ final class ArtistAlbumDetailPageView: NSStackView {
         fatalError("init(coder:) has not been implemented")
     }
 
-    // MARK: Build
 
     private func buildLayout() {
         backButton.isBordered = false
@@ -265,7 +261,6 @@ final class ArtistAlbumDetailPageView: NSStackView {
         }
     }
 
-    // MARK: Reset & scope
 
     func reset() {
         for view in actionRow.arrangedSubviews {
@@ -328,7 +323,6 @@ final class ArtistAlbumDetailPageView: NSStackView {
         MusicDetailUI.refreshBentoAppearance(in: self)
     }
 
-    // MARK: Render artist
 
     func renderArtist(_ page: MusicArtistPage, covers: CoverLibrary?, canGoBack: Bool) {
         reset()
@@ -520,7 +514,6 @@ final class ArtistAlbumDetailPageView: NSStackView {
         setAccessibilityLabel("Artist detail for \(page.name)")
     }
 
-    // MARK: Render album
 
     func renderAlbum(_ page: MusicAlbumPage, covers: CoverLibrary?, canGoBack: Bool) {
         reset()
@@ -679,7 +672,6 @@ final class ArtistAlbumDetailPageView: NSStackView {
         setAccessibilityLabel("Album detail for \(page.title) by \(artistText)")
     }
 
-    // MARK: Render candidate pickers
 
     func renderSongChoices(
         title: String,
@@ -800,7 +792,6 @@ final class ArtistAlbumDetailPageView: NSStackView {
         setAccessibilityLabel("Multiple albums match \(title)")
     }
 
-    // MARK: Render unavailable
 
     func renderUnavailable(_ page: MusicUnavailablePage, canGoBack: Bool) {
         reset()
@@ -824,7 +815,6 @@ final class ArtistAlbumDetailPageView: NSStackView {
         }
     }
 
-    // MARK: Optimistic previews
 
     func renderArtistPreview(name: String, scope: MusicDetailScope, covers: CoverLibrary?) {
         reset()
@@ -848,7 +838,6 @@ final class ArtistAlbumDetailPageView: NSStackView {
         scopeBox.isHidden = true
     }
 
-    // MARK: Private helpers
 
     private func setEyebrow(_ text: String) {
         let attributed = NSMutableAttributedString()

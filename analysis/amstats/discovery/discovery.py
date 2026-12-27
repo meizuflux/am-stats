@@ -169,7 +169,6 @@ def _neighbor_payload(
     *,
     neighbors: int,
 ) -> list[dict[str, Any]]:
-    """Compute positive cosine neighbors only among included IDs."""
     # Count a session once even if either recording was on repeat. Intersect
     # only the exported pairs, keeping storage linear in observed memberships.
     sessions: dict[str, set[int]] = {key: set() for key in included_ids}
@@ -238,7 +237,6 @@ def build_payload(
     max_tracks: int = DEFAULT_MAX_TRACKS,
     seed: int = DEFAULT_SEED,
 ) -> tuple[dict[str, Any], dict[str, int]]:
-    """Build the discovery v1 payload and aggregate-only summary."""
     _validate_options(
         neighbors=neighbors,
         dimensions=dimensions,

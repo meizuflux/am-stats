@@ -41,8 +41,6 @@ final class DashboardPreloadCoordinator {
         topography?.cancel()
     }
 
-    // Capture supplies its own library and Songs data. The visual assets
-    // still load independently, as they do during normal navigation.
     func cancelBackgroundLoad() {
         background?.cancel()
         background = nil

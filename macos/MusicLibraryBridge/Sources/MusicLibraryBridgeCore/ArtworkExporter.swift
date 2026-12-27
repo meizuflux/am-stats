@@ -13,7 +13,6 @@ public struct ArtworkSourceItem: Equatable, Sendable {
     public let imageData: Data
     /// Short, privacy-safe label such as "music-library" or "embedded-file".
     public let source: String
-    /// Detected or reported source format label, e.g. "jpeg" or "png".
     public let sourceFormat: String
 
     public init(
@@ -138,7 +137,6 @@ public enum ArtworkExporter {
         return "unknown"
     }
 
-    /// Downscales to fit within `maxPixel` on the longest side and encodes JPEG.
     public static func makeThumbnail(
         from data: Data,
         maxPixel: Int = defaultMaxPixel,

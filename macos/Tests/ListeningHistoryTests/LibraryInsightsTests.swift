@@ -273,7 +273,6 @@ enum LibraryInsightsTestSupport {
     }
 }
 
-// MARK: - Model and decoding tests
 
 final class LibraryInsightsModelTests: XCTestCase {
     func testLoadsValidFixtureBesideDashboardAndDecodesAllSections() throws {
@@ -472,7 +471,6 @@ final class LibraryInsightsModelTests: XCTestCase {
     }
 }
 
-// MARK: - Presentation helper tests
 
 final class LibraryInsightsPresentationTests: XCTestCase {
     func testIntegerDurationShareDateAndLabelHelpers() {
@@ -637,5 +635,4 @@ final class LibraryInsightsPresentationTests: XCTestCase {
     }
 }
 
-// MARK: - View tests
 

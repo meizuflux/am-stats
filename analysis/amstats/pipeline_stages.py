@@ -175,7 +175,7 @@ STAGE_INDEX: dict[str, int] = {stage.id: index for index, stage in enumerate(STA
 
 
 class UnknownStageError(ValueError):
-    """Raised when an explicit --enable-stage id is not in the registry."""
+    pass
 
 
 def enabled_stage_ids(

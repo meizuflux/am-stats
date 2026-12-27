@@ -32,7 +32,6 @@ _DIGEST_CACHE: dict[
 
 
 def file_stat_signature(path: str | os.PathLike[str]) -> tuple[int, int, int, int, int]:
-    """Return the metadata tuple that identifies one observed file content."""
     status = os.stat(path)
     return (
         int(status.st_dev),
@@ -44,7 +43,6 @@ def file_stat_signature(path: str | os.PathLike[str]) -> tuple[int, int, int, in
 
 
 def clear_digest_cache() -> None:
-    """Drop memoized file digests (useful for diagnostics and tests)."""
     with _DIGEST_CACHE_LOCK:
         _DIGEST_CACHE.clear()
 

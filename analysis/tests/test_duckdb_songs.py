@@ -71,7 +71,6 @@ class DuckDbSongsTests(unittest.TestCase):
         return self.con.execute(sql).fetchall()
 
     def counts(self):
-        """Count rows in each Songs table."""
         return tuple(
             self.rows(f"SELECT COUNT(*) FROM {table}")[0][0]
             for table in ("songs_metadata", "songs_catalog", "songs_monthly")

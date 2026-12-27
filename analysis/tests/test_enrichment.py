@@ -26,7 +26,6 @@ from amstats.ingestion import library  # noqa: E402
 
 
 class FakeHttp:
-    """Scriptable fake HTTP transport recording URLs and headers safely."""
 
     def __init__(self, responses: list[tuple[int, dict[str, str], str]]) -> None:
         self._responses = list(responses)
@@ -84,7 +83,6 @@ def _write_synthetic_export(root: Path) -> Path:
         "Item Type",
     ]
     play_rows = [
-        # Baseline known
         ["PLAY_END", "AUDIO", "2026-10-20T12:00:00Z", "0", "180000", "180000", "Known Song", "Known Album", "ITUNES_STORE_CONTENT"],
         # Unknown, links cleanly via (UTC date, title, dur) -> 2222222222
         ["PLAY_END", "AUDIO", "2026-10-20T13:00:00Z", "0", "200000", "200000", "Mystery Song", "Mystery Album", "ITUNES_STORE_CONTENT"],
@@ -171,7 +169,6 @@ class TestValidationHelpers(unittest.TestCase):
         assert norm2 is not None
         self.assertIsNone(norm2["genre"])
 
-        # Title collision
         self.assertEqual(
             enrichment.validate_catalog_song_response(
                 {"name": "Completely Different", "artistName": "Art", "durationInMillis": 100000},
@@ -180,7 +177,6 @@ class TestValidationHelpers(unittest.TestCase):
             )[:2],
             (False, "title_collision"),
         )
-        # Daily tracks artist conflict
         self.assertEqual(
             enrichment.validate_catalog_song_response(
                 {"name": "Track", "artistName": "Wrong Artist", "durationInMillis": 100000},
@@ -190,7 +186,6 @@ class TestValidationHelpers(unittest.TestCase):
             )[:2],
             (False, "artist_conflict_with_daily_tracks"),
         )
-        # Duration mismatch
         self.assertEqual(
             enrichment.validate_catalog_song_response(
                 {"name": "Track", "artistName": "Art", "durationInMillis": 300000},
@@ -465,7 +460,7 @@ class TestEndToEndOverlay(unittest.TestCase):
                                             "artistName": "Colliding Artist",
                                             "albumName": "Other Album",
                                             "genreNames": ["Jazz"],
-                                            "durationInMillis": 999999,  # triggers duration_mismatch!
+                                            "durationInMillis": 999999,
                                         },
                                     },
                                 ]
@@ -490,7 +485,6 @@ class TestEndToEndOverlay(unittest.TestCase):
             self.assertEqual(report_on["allTime"]["recoveredGenreMs"], 200000)
             self.assertEqual(report_on["collisionRejections"]["duration_mismatch"]["events"], 1)
 
-            # Check provenance, independent state dimensions, and non-mutation of baseline fields.
             enriched_rows = [r for r in payload_on["rows"] if r["enrichmentStatus"] == "enriched_apple_music"]
             self.assertEqual(len(enriched_rows), 1)
             self.assertIsNone(enriched_rows[0]["baselineArtist"])

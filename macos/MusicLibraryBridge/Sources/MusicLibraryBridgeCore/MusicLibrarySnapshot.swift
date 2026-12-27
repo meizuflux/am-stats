@@ -32,7 +32,6 @@ public struct MusicLibrarySnapshot: Equatable, Sendable, Codable {
     }
 }
 
-/// One library track. Every key is always present in JSON; unavailable values are `null`.
 public struct MusicTrack: Equatable, Sendable, Codable {
     public let title: String
     public let album: String?

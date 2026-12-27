@@ -193,7 +193,6 @@ final class FeatureDatabaseCutoverTests: XCTestCase {
             XCTFail("Expected missing for database without songs tables, got \(missingPrepared)")
         }
 
-        // Optional WIP behavior JSON still resolves beside a database URL.
         let behavior = SongBehaviorArchive.decode(Data("""
             {"schemaVersion":1,"through":"2024-03-15","songs":[]}
             """.utf8))

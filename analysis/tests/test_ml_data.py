@@ -73,7 +73,6 @@ class MlDataSelectionTest(unittest.TestCase):
         self.assertEqual(source_times, sorted(source_times))
 
     def test_reconstructed_play_over_24h_is_excluded(self) -> None:
-        # Two 13 h continuation segments stitch into one play over 24 h.
         segment_ms = 13 * 3_600_000
         events = [
             ev(1, 0, segment_ms, end_reason="PAUSE"),

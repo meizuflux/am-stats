@@ -1,6 +1,5 @@
 import Foundation
 
-// MARK: - Snapshot JSON handoff
 
 /// Shared handoff at `analysis/local/dashboard.json`:
 /// schemaVersion == 1, endDate is the latest included local day (YYYY-MM-DD),
@@ -33,11 +32,8 @@ enum TimeRange: Int, CaseIterable, Sendable {
     case days30 = 30
     case days90 = 90
     case allTime = 0
-    /// Custom relative range (last N days). The day count lives on the store/snapshot.
     case custom = -1
 
-    /// Presets offered in settings and menu/shortcut mapping. Custom is selected
-    /// only through the Overview range editor.
     static var allCases: [TimeRange] { [.days7, .days30, .days90, .allTime] }
 
     var isAllTime: Bool { self == .allTime }
@@ -130,8 +126,6 @@ enum ChartGranularity: String, Sendable {
     var noun: String { rawValue }
 }
 
-/// One chart slot. Daily ranges have one bucket per day; long All Time spans
-/// aggregate calendar months or years while preserving exact milliseconds.
 struct ChartBucket: Sendable, Equatable {
     let key: String
     let isoStart: String
@@ -214,8 +208,6 @@ struct CivilDate: Sendable, Equatable, Hashable {
         "Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"
     ]
 
-    /// Howard Hinnant's proleptic Gregorian days-since-Unix-epoch algorithm.
-    /// Zero allocations, timezone-independent.
     var dayNumber: Int {
         let y = year - (month <= 2 ? 1 : 0)
         let era = (y >= 0 ? y : y - 399) / 400
@@ -405,14 +397,11 @@ enum HandoffContract {
         return throughDay.dayNumber <= expectedDay.dayNumber
     }
 
-    /// True when a sibling handoff file exists beside a `dashboard.json`
-    /// snapshot, letting views distinguish "not found" from "unreadable".
     static func siblingExists(_ fileName: String, beside path: String?) -> Bool {
         guard let sibling = ListeningDatabaseLocation.siblingURL(named: fileName, beside: path) else { return false }
         return FileManager.default.fileExists(atPath: sibling.path)
     }
 
-    /// Rejects NUL and other ASCII control characters in user-facing text fields.
     static func isCleanText(_ value: String) -> Bool {
         value.unicodeScalars.allSatisfy { scalar in
             let v = scalar.value
@@ -431,7 +420,6 @@ enum FormatSupport {
         return formatter
     }()
 
-    /// Rounds aggregated milliseconds to whole minutes exactly once.
     static func roundedMinutes(milliseconds: Int64) -> Int {
         guard milliseconds > 0 else { return 0 }
         return Int((Double(milliseconds) / 60_000.0).rounded())
@@ -494,8 +482,6 @@ enum FormatSupport {
         return URL(fileURLWithPath: path).lastPathComponent == "dashboard.json"
     }
 
-    /// Builds the shared provenance summary, e.g.
-    /// `Source · statistics.json beside dashboard.json · through Mar 15, 2024 · 3 periods`.
     static func sourceSummary(
         files: String,
         besideDashboard: Bool,
@@ -515,7 +501,6 @@ enum FormatSupport {
         value.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: nil)
     }
 
-    /// Formats a `"YYYY-MM"` key as `"Mon YYYY"` (returns the input unchanged if malformed).
     static func monthLabel(_ key: String) -> String {
         let parts = key.split(separator: "-", omittingEmptySubsequences: false)
         guard parts.count == 2, let month = Int(parts[1]), (1...12).contains(month) else { return key }

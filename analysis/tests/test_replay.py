@@ -337,7 +337,6 @@ class ReplaySyntheticTests(unittest.TestCase):
                     timestamp="2024-03-05T12:00:00Z",
                 )
             )
-        # Local time conversion moves this segment from Feb 29 to March 1.
         expected_albums["Local Date Album"] = 70000
         play.append(
             play_row(
@@ -396,7 +395,6 @@ class ReplaySyntheticTests(unittest.TestCase):
             daily_row(track_id="song-1", date="2024-03-01", description="Artist - Mar Song"),
         ]
         play = [
-            # March rows for Album A across all context labels.
             play_row(duration="1000", album="Album A", context="ALBUM"),
             play_row(duration="2000", album="Album A", context="  album  "),
             play_row(duration="4000", album="Album A", context="Playlist"),
@@ -404,7 +402,6 @@ class ReplaySyntheticTests(unittest.TestCase):
             play_row(duration="16000", album="Album A", context=""),
             play_row(duration="32000", album="Album A", context="unknown"),
             play_row(duration="64000", album="Album A", context=" Up Next "),
-            # Local date conversion moves this segment from Feb 29 to Mar 1.
             play_row(
                 duration="128000",
                 album="Album A",
@@ -414,7 +411,6 @@ class ReplaySyntheticTests(unittest.TestCase):
             ),
             # Album B appears only in a non-album context: known absence is 0.
             play_row(duration="512000", album="Album B", context="Playlist"),
-            # February segment for Album C.
             play_row(
                 duration="256000",
                 album="Album C",

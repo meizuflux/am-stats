@@ -50,7 +50,6 @@ def _item_type(segment: Any) -> str:
 
 
 def _validate_conservation(source: list[Any], plays: list[Any]) -> dict[str, int]:
-    """Verify reconstruction preserves every source row and duration once."""
     source_rows = sorted(int(event.row) for event in source)
     consumed_rows = sorted(
         int(segment.row) for play in plays for segment in play.segments
@@ -110,14 +109,6 @@ def load_with_source(
     refresh_cache: bool = False,
     cache_path: str | os.PathLike[str] | None = None,
 ) -> tuple[list[Listen], list[int], dict[str, Any]]:
-    """Load eligible listens, source activity timestamps, and diagnostics.
-
-    Source activity timestamps are the start and end milliseconds of every
-    validated event segment and are used only for export-coverage accounting.
-    Only the exact unfiltered ``events.Event`` records may be cached; session
-    reconstruction, eligibility filtering, and any ML fitting happen fresh on
-    every call.
-    """
     root_path = Path(root)
     source = event_cache.load_events(
         root_path,
@@ -202,7 +193,6 @@ def load(
     refresh_cache: bool = False,
     cache_path: str | os.PathLike[str] | None = None,
 ) -> list[Listen]:
-    """Return eligible reconstructed listens sorted chronologically."""
     listens, _source_times, _diagnostics = load_with_source(
         Path(root),
         use_cache=use_cache,
@@ -213,7 +203,6 @@ def load(
 
 
 def selection_notes() -> list[str]:
-    """Human-readable fixed selection contract for reports."""
     return [
         "Source is events.load_events: validated AUDIO PLAY_END segments with positive integer recorded duration.",
         "Plays are reconstructed with sessions.reconstruct defaults: 30 min session gap, 30 s stitch, pause/scrub/suspension continuation only.",

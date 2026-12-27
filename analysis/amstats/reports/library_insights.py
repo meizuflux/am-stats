@@ -102,11 +102,9 @@ KNOWN_TRANSACTION_TYPES = frozenset(
 
 
 class InsightsError(Exception):
-    """Safe, aggregate-only CLI error."""
+    pass
 
 
-# ---------------------------------------------------------------------------
-# Generic parsing helpers
 
 
 def parse_datetime(value: Any) -> dt.datetime | None:
@@ -242,12 +240,9 @@ def list_len(value: Any) -> int:
     return 0
 
 
-# ---------------------------------------------------------------------------
-# Export discovery and safe readers
 
 
 def locate_export(input_path: str | os.PathLike[str]) -> Path:
-    """Locate an export directory tolerating partial or empty exports."""
     root = Path(input_path)
     if not root.exists():
         raise InsightsError("Input path does not exist")
@@ -276,7 +271,6 @@ def locate_export(input_path: str | os.PathLike[str]) -> Path:
 
 
 def load_json_zip_or_file(path: Path, label: str, limitations: list[str]) -> list[dict[str, Any]]:
-    """Load a JSON array from a zip (or sibling .json); empty on failure."""
     try:
         if path.is_file():
             data = library.load_json_zip(path)
@@ -330,8 +324,6 @@ def load_favorites(path: Path, limitations: list[str]) -> list[dict[str, Any]]:
         return []
 
 
-# ---------------------------------------------------------------------------
-# Section builders
 
 
 def build_additions(
@@ -705,7 +697,6 @@ def build_activity(
 def _parse_local_event_start(
     timestamp_raw: str | None, offset_raw: str | None
 ) -> dt.datetime | None:
-    """Match dashboard.py inclusion rules for local event timestamps."""
     local_dt, status = dashboard.parse_local_event_start(timestamp_raw, offset_raw)
     return local_dt if status == "ok" else None
 
@@ -1621,7 +1612,6 @@ def build_listening(
     *,
     summary: Mapping[str, Any] | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Build listening totals from a (shared) single-pass Play Activity summary."""
     empty_listening = {
         "inLibraryMs": 0,
         "notInLibraryMs": 0,
@@ -1723,8 +1713,6 @@ def build_listening(
     return listening, meta
 
 
-# ---------------------------------------------------------------------------
-# Main analysis assembly
 
 
 def build_insights(
@@ -1888,8 +1876,6 @@ def build_insights(
     }
 
 
-# ---------------------------------------------------------------------------
-# Output and CLI
 
 
 write_json_atomic = private_io.write_json_atomic
@@ -1944,7 +1930,6 @@ def format_summary(payload: dict[str, Any], output_path: str | os.PathLike[str])
 
 
 def _cache_input_path(export_dir: Path, name: str) -> Path:
-    """Return the file build_insights actually reads for a known export name."""
     path = export_dir / name
     if name.endswith(".zip") and not path.is_file():
         sibling = path.with_name(path.name[:-4])
@@ -2103,7 +2088,6 @@ def run_pipeline_stage(
     precomputed_digests: Any | None = None,
     write_json: bool = True,
 ) -> dict[str, Any]:
-    """Run the Library insights stage with shared rows and cache reuse."""
     from amstats.storage import export_cache
 
     destination = Path(output_path)

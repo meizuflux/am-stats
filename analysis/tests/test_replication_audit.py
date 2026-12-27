@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Synthetic tests for the independent replication audit."""
 
 from __future__ import annotations
 

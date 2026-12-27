@@ -1,6 +1,5 @@
 import Foundation
 
-// MARK: - Index
 
 /// Read-only, all-history projection of the local handoffs used by artist, album
 /// and song detail pages.
@@ -21,8 +20,6 @@ struct MusicDetailIndex: Sendable {
     let dashboardEndDateISO: String?
     let songsThroughISO: String?
     let daysThroughISO: String?
-    /// Observed day-detail time whose rows have no album credit, including rows
-    /// that also lack a title and therefore appear on no album or song page.
     let missingAlbumMilliseconds: Int64
 
     static let scopeNote = "Detail pages cover all recorded history, not the current Overview filter. Play Activity, Daily Tracks and day-detail totals come from different sources and are never added together."
@@ -163,7 +160,6 @@ struct MusicDetailIndex: Sendable {
             self.daysThroughISO = nil
         }
 
-        // MARK: Dashboard Play Activity artists and genres
 
         // Repeated identity strings across songs and day-detail rows are folded
         // once per raw value. Empty string is a safe sentinel because display
@@ -288,7 +284,6 @@ struct MusicDetailIndex: Sendable {
             )
         }
 
-        // MARK: Songs
 
         // Raw archive rows remain distinct inputs; only confirmed recording
         // groups supplied by `groupedByRecording` become detail rows. Every
@@ -317,7 +312,6 @@ struct MusicDetailIndex: Sendable {
             }
         }
 
-        // MARK: Day detail observed rows and album groups
 
         var builtAlbums: [AlbumKey: AlbumAccumulator] = [:]
         var builtAlbumRows: [AlbumKey: [ScopedAlbumRow]] = [:]
@@ -487,7 +481,6 @@ struct MusicDetailIndex: Sendable {
         }
     }
 
-    // MARK: Coverage summary
 
     var scopeLabel: String {
         var parts = ["All-history scope"]
@@ -513,7 +506,6 @@ struct MusicDetailIndex: Sendable {
         return parts.joined(separator: " · ")
     }
 
-    // MARK: Browse inventory
 
     /// Artist rows for `ArtistsBrowseView`. Each source contributes only its own
     /// fields and is `nil` when unavailable; sources are never added together.
@@ -528,7 +520,6 @@ struct MusicDetailIndex: Sendable {
         precomputedAlbumBrowseEntries
     }
 
-    // MARK: Route factories (nil when a label is missing)
 
     func route(forArtist name: String?) -> MusicRoute? {
         MusicRoute.artistLink(name)
@@ -550,7 +541,6 @@ struct MusicDetailIndex: Sendable {
         MusicRoute.songLink(id: id, title: title, artist: artist)
     }
 
-    // MARK: Page resolution
 
     func page(
         for route: MusicRoute,
@@ -829,7 +819,6 @@ struct MusicDetailIndex: Sendable {
         )
     }
 
-    // MARK: Artist
 
     private func resolveArtist(_ name: String?) -> MusicDetailPage {
         guard let query = MusicIdentity.display(name),
@@ -921,7 +910,6 @@ struct MusicDetailIndex: Sendable {
         return (left.artistDisplay ?? "") < (right.artistDisplay ?? "")
     }
 
-    // MARK: Album
 
     private func resolveAlbum(title: String?, artist: String?, artistIsKnown: Bool) -> MusicDetailPage {
         guard let titleDisplay = MusicIdentity.display(title),
@@ -1115,7 +1103,6 @@ struct MusicDetailIndex: Sendable {
         }
     }
 
-    // MARK: Song
 
     private enum SongMatch {
         case none
@@ -1446,7 +1433,6 @@ struct MusicDetailIndex: Sendable {
         )
     }
 
-    // MARK: Helpers
 
     static func throughCompatible(_ through: String?, dashboardEndDateISO: String?) -> Bool {
         guard let through, !through.isEmpty else { return true }

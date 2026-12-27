@@ -63,7 +63,6 @@ extension DashboardWindowController {
         return MusicDetailScope(kind: .dayRange(startISO: start, endISO: end), label: label)
     }
 
-    /// Opens a detail route in the inspector sidebar scoped to the active period.
     func openMusicDetail(_ route: MusicRoute, origin: MusicOriginState? = nil) {
         musicDetailCoordinator.open(route, origin: origin)
     }
@@ -76,14 +75,10 @@ extension DashboardWindowController {
         musicDetailCoordinator.openSong(id: id, title: title, artist: artist)
     }
 
-    /// Closes the detail overlay and returns to the untouched source view.
     func dismissMusicDetail(restoreFocus: Bool = true) {
         musicDetailCoordinator.dismiss(restoreFocus: restoreFocus)
     }
 
-    /// Jumps from a detail page's explicit Songs action to the Songs section,
-    /// preserving exact song identity or falling back to a search query once
-    /// the explorer has finished loading its archive.
     func openSongs(with action: MusicSongsAction) {
         dismissMusicDetail(restoreFocus: false)
         pendingSongsAction = action

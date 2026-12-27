@@ -54,7 +54,6 @@ def make_event(row: int, when_ms: int, *, track: str | None, duration_ms: int = 
 
 
 def clock_events(start: date, end: date, row_start: int = 0) -> tuple[list[FakeEvent], int]:
-    """Substantial-below activity clock every 6h: keeps observed spells continuous."""
     events: list[FakeEvent] = []
     row = row_start
     t = utc_ms(start, 0, 0)
@@ -73,7 +72,6 @@ def event_time(week_index: int, offset_hours: float) -> int:
 
 def build_fatigue_events(*, seed: int = 7, tracks: int = 70, weeks: int = 12,
                          effect_early: float = 0.0, effect_late: float = 0.0) -> list[FakeEvent]:
-    """Markov weekly plays; burst label alters next-week count when planted."""
     rng = random.Random(seed)
     clock, row = clock_events(BASE_MONDAY - timedelta(days=3), BASE_MONDAY + timedelta(days=7 * (weeks + 2)))
     events = list(clock)
@@ -109,7 +107,6 @@ def build_fatigue_events(*, seed: int = 7, tracks: int = 70, weeks: int = 12,
 
 
 def build_rediscovery_events(*, seed: int = 11, n_per_arm: int = 35) -> list[FakeEvent]:
-    """Tracks with observed dormancy windows; burst origins return more often."""
     rng = random.Random(seed)
     # Timeline: 200 days continuous clock, all origins in days 5..70, observation to day 200.
     start = date(2025, 1, 6)
@@ -267,13 +264,11 @@ class GapsAndCensoringTests(unittest.TestCase):
         self.assertEqual(len(activity.gaps_ms), 1)
         self.assertGreater(activity.gaps_ms[0], 30 * DAY_MS)
 
-        # Track plays in week 1 (next week crosses gap) and week 11 (inside second spell).
         p1 = lc.PlayRec("trk_gap", utc_ms(start + timedelta(days=1), 12, 0), 70_000, False, False, False,
                         start + timedelta(days=1), utc_ms(start), "2025Q1", "2025-02")
         p2 = lc.PlayRec("trk_gap", utc_ms(start + timedelta(days=73), 12, 0), 70_000, False, False, False,
                         start + timedelta(days=73), utc_ms(start + timedelta(days=70)), "2025Q1", "2025-03")
         episodes, stats = lc.weekly_episodes({"trk_gap": [p1, p2]}, activity, lc.ListeningConfig())
-        # Week of p1 has next week unobserved across the gap; week of p2 has previous week unobserved.
         self.assertEqual(episodes, [])
         self.assertGreater(stats["skipped_unobserved_window"], 0)
 
@@ -361,7 +356,6 @@ class RediscoveryTests(unittest.TestCase):
         self.assertGreater(assoc["ci_low"], 0.0)
         self.assertGreater(assoc["p_value"], 0.0)
         self.assertIn("by_quarter", ret["return_rate"])
-        # Chronological replication effect is evaluated in both halves.
         rep = report["primary"]["chronological_replication"]["rediscovery_return_after_burst"]
         self.assertIn("early", rep)
         self.assertIn("late", rep)

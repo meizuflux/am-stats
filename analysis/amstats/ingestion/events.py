@@ -95,7 +95,6 @@ class EventsError(Exception):
 
 @dataclass(frozen=True)
 class Event:
-    """One validated qualifying segment (frozen shared interface)."""
 
     row: int
     start_ms: int
@@ -119,7 +118,6 @@ def _hash_key(prefix: str, value: str) -> str:
 
 
 def device_key(raw: str | None) -> str | None:
-    """Opaque key for an exact trimmed Device Identifier; blank -> None."""
     text = (raw or "").strip()
     if not text:
         return None
@@ -127,7 +125,6 @@ def device_key(raw: str | None) -> str | None:
 
 
 def track_key(song: str | None, album: str | None) -> str | None:
-    """Opaque key for exact normalized Song Name + Album Name; blank -> None."""
     song_key = library.normalize_text(song)
     album_key = library.normalize_text(album)
     if not song_key or not album_key:
@@ -136,7 +133,6 @@ def track_key(song: str | None, album: str | None) -> str | None:
 
 
 def parse_flag(raw: str | None, on_value: str, off_value: str) -> bool | None:
-    """Map only exact ON/OFF enum values to bool; everything else stays None."""
     text = library.clean_display(raw).upper()
     if text == on_value:
         return True
@@ -146,7 +142,6 @@ def parse_flag(raw: str | None, on_value: str, off_value: str) -> bool | None:
 
 
 def flag_category(raw: str | None, on_value: str, off_value: str) -> str:
-    """Aggregate-only audit category for a flag cell."""
     text = library.clean_display(raw).upper()
     if text == on_value:
         return "on"
@@ -160,13 +155,11 @@ def flag_category(raw: str | None, on_value: str, off_value: str) -> str:
 
 
 def context_label(raw: str | None) -> str | None:
-    """Playback Container Type as cleaned categorical context; blank -> None."""
     text = library.clean_display(raw)
     return text or None
 
 
 def item_type_label(raw: str | None) -> str | None:
-    """Playback Item Type classification; missing/blank -> None explicitly."""
     text = library.clean_display(raw)
     return text or None
 
@@ -187,11 +180,6 @@ def _resolve_enriched(
     title_key: str | None = None,
     album_key: str | None = None,
 ) -> tuple[str | None, str | None, str, str, str | None, str | None]:
-    """Mirror dashboard.py enrich-mode attribution for one qualifying row.
-
-    Returns (artist, genre, artist_provenance, genre_provenance,
-    baseline_artist, baseline_genre).
-    """
     if title_key is None:
         title_key = library.normalize_text(song)
     if album_key is None:
@@ -272,7 +260,6 @@ def _resolve_enriched(
 def load_events_with_report(
     root: str | os.PathLike[str] = DEFAULT_INPUT,
 ) -> tuple[list[Event], dict[str, Any]]:
-    """Stream the export and return (events sorted by start_ms,row, report)."""
     try:
         activity_dir = dashboard.locate_activity_dir(root)
     except dashboard.DashboardError as exc:
@@ -728,7 +715,6 @@ def load_events_with_report(
 
 
 def load_events(root: Path) -> list[Event]:
-    """Load validated common segments sorted by start_ms then row."""
     events, _report = load_events_with_report(root)
     return events
 

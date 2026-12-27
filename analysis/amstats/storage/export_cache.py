@@ -61,12 +61,10 @@ def _record_hit(hit: bool) -> None:
 
 
 def clear_last_hit() -> None:
-    """Reset per-stage cache hit tracking (used by the unified pipeline)."""
     _record_hit(None)
 
 
 def consume_last_hit() -> bool | None:
-    """Return and clear whether the most recent cache lookup hit."""
     global _last_cache_hit
     result = _last_cache_hit
     _last_cache_hit = None
@@ -205,7 +203,6 @@ def compute_key(
     modules: Iterable[Any],
     precomputed_digests: Mapping[Path, tuple[int, str]] | None = None,
 ) -> str:
-    """Stable cache key hash for one component invocation."""
     if not _COMPONENT_RE.match(component):
         raise CacheError("Invalid cache component name")
     digest = hashlib.sha256()
@@ -401,7 +398,6 @@ def load_cached(
     *,
     root: str | os.PathLike[str] | None = None,
 ) -> dict[str, bytes] | None:
-    """Return validated output bytes for a cache entry, or None on any miss."""
     _record_hit(False)
     if not cache_enabled() or refresh_requested():
         return None

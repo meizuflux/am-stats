@@ -1,6 +1,5 @@
 import Foundation
 
-// MARK: - Sibling song history handoff
 
 /// Monthly per-song history stored in `listening.duckdb` (or in a standalone
 /// legacy `songs.json` fixture beside `dashboard.json` outside managed
@@ -87,10 +86,6 @@ struct SongsArchive: Codable, Sendable, Equatable {
         return normalized(raw)
     }
 
-    /// Validates the v1 contract: unique non-empty clean song ids and titles,
-    /// clean artists, an ISO `through` date, valid `YYYY-MM` months on or
-    /// before `through`, non-negative monthly counts, and safe totals. Months
-    /// are ordered chronologically.
     static func normalized(_ archive: Self, checkCancellation: Bool = false) -> Self? {
         if archive.isNormalized { return archive }
         guard archive.schemaVersion == 1,
@@ -173,8 +168,6 @@ struct SongsArchive: Codable, Sendable, Equatable {
         return Self(schemaVersion: 1, through: archive.through, songs: songs, isNormalized: true)
     }
 
-    /// Equivalent to `!value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-    /// && HandoffContract.isCleanText(value)`, without allocating a trimmed copy.
     private static func isNonBlankCleanText(_ value: String) -> Bool {
         var hasContent = false
         var isASCII = true
@@ -192,7 +185,6 @@ struct SongsArchive: Codable, Sendable, Equatable {
         return value.unicodeScalars.contains { !CharacterSet.whitespacesAndNewlines.contains($0) }
     }
 
-    /// Equivalent to `HandoffContract.isCleanText(value)`.
     private static func isCleanText(_ value: String) -> Bool {
         !value.utf8.contains { $0 < 0x20 || $0 == 0x7F }
     }

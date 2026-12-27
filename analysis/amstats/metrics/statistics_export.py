@@ -139,7 +139,6 @@ def parse_day(raw: Any) -> date | None:
 
 
 def split_description(raw: Any) -> tuple[str, str] | None:
-    """Return (artist, song) only for one unambiguous ' - ' separator."""
     text = library.clean_display(raw)
     if text.count(" - ") != 1:
         return None
@@ -215,11 +214,6 @@ def _add_counter(store: dict[str, dict[str, int]], name: str, row: IncludedRow) 
 def build_statistics(
     input_path: str | os.PathLike[str], *, include_weekdays: bool = False
 ) -> tuple[dict[str, Any], dict[str, int]]:
-    """Build the v1 statistics archive and an aggregate-only coverage report.
-
-    When ``include_weekdays`` is true, each period gains the optional
-    zero-filled Monday-to-Sunday ``weekdays`` breakdown documented above.
-    """
     csv_path = find_daily_tracks_csv(input_path)
     stats: dict[str, int] = defaultdict(
         int,

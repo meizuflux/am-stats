@@ -1,7 +1,6 @@
 import AppKit
 import Foundation
 
-// MARK: - Log + Percentile Intensity Scale
 
 struct CalendarIntensityMetrics: Sendable, Equatable {
     let rawIntensity: Float     // ms / maxMs (0..1)
@@ -50,12 +49,9 @@ struct CalendarIntensityScale: Sendable, Equatable {
             return CalendarIntensityMetrics(rawIntensity: 0, logPercentile: 0, isPeakDay: false)
         }
         let raw = Float(min(1.0, max(0.0, Double(milliseconds) / Double(maxMilliseconds))))
-        // Power-scaled magnitude against p95 keeps typical listening days in calm deep burgundy
-        // while reserving the top vivid coral stops for genuinely exceptional days.
         let ratioVsP95 = min(1.0, max(0.0, Double(milliseconds) / Double(p95Milliseconds)))
         let magNorm = pow(ratioVsP95, 0.82)
 
-        // Binary search for percentile rank among active days.
         var low = 0
         var high = sortedActive.count
         while low < high {
@@ -73,7 +69,6 @@ struct CalendarIntensityScale: Sendable, Equatable {
     }
 }
 
-// MARK: - Domain Model
 
 struct CalendarJournalDay: Sendable, Equatable {
     let date: CivilDate
@@ -105,7 +100,6 @@ struct CalendarJournalMonth: Sendable, Equatable, Identifiable {
     let peakDayISO: String?
     let peakMilliseconds: Int64
     let days: [CalendarJournalDay]
-    /// 0-based row indices (within this month's calendar grid) where every in-range day is part of a multi-week quiet stretch.
     let quietWeekRows: [Int]
 
     var id: Int { year * 100 + month }
@@ -387,8 +381,6 @@ struct CalendarJournalDataset: Sendable, Equatable {
         months.firstIndex { $0.year == year && $0.month == month }
     }
 
-    /// Finds the nearest in-range active day (`milliseconds > 0`) strictly before (`direction < 0`)
-    /// or strictly after (`direction > 0`) `iso` within the displayed dataset.
     func adjacentActiveDayISO(from iso: String, direction: Int) -> String? {
         guard direction != 0, let origin = CivilDate.parseISO(iso)?.dayNumber else { return nil }
         var bestDayNumber: Int?
@@ -411,7 +403,6 @@ struct CalendarJournalDataset: Sendable, Equatable {
         return bestISO
     }
 
-    /// Computes total milliseconds per year inside `validRange` for selector bars and zero-usage filtering.
     static func yearTotals(
         from dailyTotals: [Int: Int64],
         years: [Int],
@@ -429,12 +420,11 @@ struct CalendarJournalDataset: Sendable, Equatable {
     }
 }
 
-// MARK: - Pure Virtualized Layout Calculator
 
 struct CalendarMonthLayout: Sendable, Equatable {
     let monthIndex: Int
-    let frame: CGRect         // full month section rect in document coordinates
-    let headerFrame: CGRect   // title/summary header rect
+    let frame: CGRect
+    let headerFrame: CGRect
     let weekdayFrame: CGRect  // M T W T F S S row rect (.zero when collapsed empty)
     let gridFrame: CGRect     // day cell matrix rect (.zero when collapsed empty)
     let cellSize: CGSize
@@ -575,7 +565,6 @@ struct CalendarJournalLayout: Sendable, Equatable {
         )
     }
 
-    /// Returns indices of months overlapping `[scrollY - overscan, scrollY + viewportHeight + overscan]`.
     func visibleMonthIndices(scrollY: CGFloat, viewportHeight: CGFloat, overscan: CGFloat = 140) -> Range<Int> {
         guard !monthLayouts.isEmpty else { return 0..<0 }
         let minY = scrollY - overscan
@@ -594,7 +583,6 @@ struct CalendarJournalLayout: Sendable, Equatable {
         let yOffset: CGFloat // 0 when pinned flush at top, negative when pushed upward by next month
     }
 
-    /// Resolves which month header is pinned at the top of the journal viewport.
     func stickyHeader(forScrollY scrollY: CGFloat) -> StickyHeaderState? {
         guard !monthLayouts.isEmpty, scrollY > 4 else { return nil }
         var activeIdx: Int?
@@ -621,7 +609,6 @@ struct CalendarJournalLayout: Sendable, Equatable {
         return StickyHeaderState(monthIndex: activeIdx, yOffset: pushY)
     }
 
-    /// Resolves the discrete index into `dataset.months` that best represents the viewport at `scrollY`.
     func activeMonthIndex(forScrollY scrollY: CGFloat, viewportHeight: CGFloat) -> Int? {
         guard !monthLayouts.isEmpty else { return nil }
         let maxScrollY = max(0, contentHeight - max(1, viewportHeight))
@@ -682,7 +669,6 @@ struct CalendarJournalLayout: Sendable, Equatable {
     }
 }
 
-// MARK: - Interaction-Only Scroll Velocity Decay Tracker
 
 struct CalendarVelocityTracker: Sendable, Equatable {
     static let restThreshold: Float = 0.004
@@ -712,7 +698,6 @@ struct CalendarVelocityTracker: Sendable, Equatable {
         }
     }
 
-    /// Exponentially decays velocity toward zero. Returns `true` while still moving.
     @discardableResult
     mutating func decay(dt: TimeInterval) -> Bool {
         guard isActive else {

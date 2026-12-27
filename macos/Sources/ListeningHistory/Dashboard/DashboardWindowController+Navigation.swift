@@ -263,9 +263,6 @@ extension DashboardWindowController {
         saveSessionState()
     }
 
-    /// Clears a selected day first, then steps back from a drilled month or an
-    /// Overview year. Escape, the period back button and the calendar all share
-    /// this ordered back stack.
     @discardableResult
     func stepBack() -> Bool {
         let expandedRankings: (kind: HomeRankingKind, query: String)?
@@ -296,7 +293,6 @@ extension DashboardWindowController {
         }
     }
 
-    /// Returns true when an active drilled period was left.
     @discardableResult
     func stepBackFromDrilledPeriod() -> Bool {
         let previous = currentDateDestination

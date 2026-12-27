@@ -1,4 +1,3 @@
-"""Synthetic tests for PPMISVD and EASE track rankers (no export data)."""
 
 from __future__ import annotations
 
@@ -41,8 +40,6 @@ def planted_sessions() -> list[list[str]]:
     rng = random.Random(7)
     noise = [f"n{i}" for i in range(12)]
     sessions: list[list[str]] = []
-    # a and b share a dense affinity; noise tracks fill probability mass so
-    # their co-occurrence exceeds chance under PPMI.
     for _ in range(24):
         sessions.append(["a", "b"])
     for i in range(6):
@@ -155,7 +152,6 @@ class PPMISVDTests(unittest.TestCase):
         neighbors = ranker.neighbors("a", k=2)
         self.assertNotIn("a", neighbors)
         self.assertIn("b", neighbors)
-        # reverse direction is symmetric
         self.assertIn("a", ranker.recommend([listen("b", 0)], k=2))
 
     def test_unknown_alongside_known_prefix(self) -> None:

@@ -17,8 +17,6 @@ extension DashboardWindowController {
         navigation.select(.years, preferredYear: store.period?.startYear)
     }
 
-    /// Selects a day by ISO date (or clears selection when nil) inside the
-    /// Calendar journal and updates the docked Day Inspector drawer.
     @discardableResult
     func selectDay(_ isoDay: String?) -> Bool {
         guard let isoDay else {
@@ -113,7 +111,6 @@ extension DashboardWindowController {
         )
     }
 
-    /// Loads sibling `days.json` synchronously on demand (used by headless verification captures).
     func loadDayDetailArchiveSynchronouslyIfPresent() {
         usesSynchronousDayArchive = true
         dayDetailArchive = DayDetailArchive.load(beside: store.sourcePath)

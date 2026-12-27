@@ -77,7 +77,6 @@ def make_week(
                     week.track_weights[track] = max(0, w)
                     week.track_counts[track] = max(0, c)
                     week.track_artist[track] = artist
-    # Genres are either explicit or derived from the mapping.
     gmap = genre_map or {}
     gshares: dict[str, float] = defaultdict(float)
     if genre_shares is not None:
@@ -125,7 +124,6 @@ def planted_weekly(n_weeks=48, boundary=24, start=MONDAY):
 
 
 def synthetic_export(weeks: int = 48, per_week: int = 16, duration_ms: int = 120_000):
-    """Flat standalone segments over weekly buckets with a planted artist shift."""
     base = 1_736_121_600_000  # 2025-01-06T00:00:00Z (Monday)
     segments = []
     row = 0
@@ -158,7 +156,6 @@ def synthetic_export(weeks: int = 48, per_week: int = 16, duration_ms: int = 120
 
 
 def compact_report_from_run(run, cfg):
-    """Wrap a primary run in enough report structure for markdown rendering tests."""
     return {
         "validation": {
             "expected_segments": 10,
@@ -249,12 +246,10 @@ class ValidationAndExtractionTests(unittest.TestCase):
         self.assertEqual(records[0].duration_ms, 150_000)
         self.assertEqual(records[0].artist, "A")
         self.assertEqual(records[0].genre, "G")
-        # Local timestamp with offset +1 h determines the local ISO week.
         local_date = eras._local_date(base, 3600)
         self.assertEqual(records[0].week_start, eras.iso_week_start(local_date))
         self.assertEqual(records[0].week_start.weekday(), 0)
 
-        # Local date helper respects recorded positive and negative offsets.
         self.assertEqual(
             eras._local_date(0, 0), date(1970, 1, 1)
         )
@@ -599,7 +594,6 @@ class ValidationAndExtractionTests(unittest.TestCase):
                 ), mock.patch.object(
                     eras.event_cache, "load_events", return_value=events
                 ):
-                    # Normal mode warm run and cache write.
                     stdout = io.StringIO()
                     with contextlib.redirect_stdout(stdout):
                         rc = eras.main(argv)
@@ -684,17 +678,13 @@ class HellingerAndDpTests(unittest.TestCase):
     def test_select_blocks_splits_gaps_and_suppresses_short_blocks(self) -> None:
         cfg = small_config()
         weeks = []
-        # 8 supported weeks.
         for i in range(8):
             weeks.append(make_week(MONDAY + timedelta(days=7 * i), {"A": 1.0}))
-        # One sparse week below duration support sits in the gap.
         weeks.append(
             make_week(MONDAY + timedelta(days=7 * 8), {"A": 1.0}, plays=3, duration_ms=600_000)
         )
-        # Short block of 2 supported weeks (suppressed).
         for i in range(9, 11):
             weeks.append(make_week(MONDAY + timedelta(days=7 * i), {"A": 1.0}))
-        # Gap, then exactly 6 supported weeks (analyzed).
         for i in range(15, 21):
             weeks.append(make_week(MONDAY + timedelta(days=7 * i), {"A": 1.0}))
         selection = eras.select_blocks(weeks, cfg)
@@ -858,7 +848,6 @@ class PlantedAndNullTests(unittest.TestCase):
             {t["side"] for t in rising["ArtistC"]["representative_tracks"]},
             {"current", "prior"},
         )
-        # Era metrics and uncertainty exist and intervals bracket observed values.
         era = block["eras"][0]
         self.assertIn("uncertainty", era)
         self.assertIsNotNone(era["artist_concentration"]["hhi_known"])
@@ -868,7 +857,6 @@ class PlantedAndNullTests(unittest.TestCase):
         # Later era has drivers vs prior; first has none.
         self.assertIsNone(block["eras"][0]["drivers_vs_prior"])
         self.assertIsNotNone(block["eras"][1]["drivers_vs_prior"])
-        # Markdown report keeps names but replaces raw track keys with pseudonyms.
         report = compact_report_from_run(run, cfg)
         md = eras.render_markdown(report)
         self.assertIn("Listening eras", md)
@@ -927,7 +915,6 @@ class PlantedAndNullTests(unittest.TestCase):
         weeks.append(
             make_week(MONDAY + timedelta(days=7 * 42), {"A": 1.0}, plays=2, duration_ms=60_000)
         )
-        # Long gap then a second 12-week block with a different dominant artist.
         for j in range(12):
             weeks.append(
                 make_week(MONDAY + timedelta(days=7 * (52 + j)), {"A": 0.2, "B": 0.8})

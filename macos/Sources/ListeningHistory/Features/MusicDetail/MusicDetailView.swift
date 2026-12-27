@@ -59,7 +59,6 @@ final class MusicDetailView: NSView {
         }
     }
 
-    // Active-page convenience accessors — always point to real, visible controls.
     var backButton: NSButton { isShowingSongPage ? songPageView.backButton : entityPageView.backButton }
     var navigationButtons: [MusicLinkButton] { isShowingSongPage ? songPageView.navigationButtons : entityPageView.navigationButtons }
     var candidateButtons: [MusicLinkButton] { isShowingSongPage ? [] : entityPageView.candidateButtons }
@@ -104,7 +103,6 @@ final class MusicDetailView: NSView {
         behaviorLoadTask?.cancel()
     }
 
-    // MARK: Shell setup
 
     private func buildShell() {
         wantsLayer = true
@@ -213,7 +211,6 @@ final class MusicDetailView: NSView {
         entityPageView.isSidebarMode = isSidebarMode
     }
 
-    // MARK: Public display API
 
     func show(
         index: MusicDetailIndex,
@@ -348,10 +345,7 @@ final class MusicDetailView: NSView {
         needsLayout = true
     }
 
-    // MARK: Async song behavior loading
 
-    /// Cancels an in-flight `song_behavior.json` load. If the load had not yet
-    /// completed, resets the stamp latch so reopening the song page retries.
     func cancelPendingBehaviorLoad() {
         let hadInFlight = behaviorLoadTask != nil
         behaviorLoadGeneration &+= 1
@@ -419,7 +413,6 @@ final class MusicDetailView: NSView {
         }
     }
 
-    // MARK: Appearance & keyboard
 
     func refreshAppearance() {
         setLayerBackground(Theme.canvas)

@@ -62,12 +62,6 @@ def locate_play_activity(input_path: str | os.PathLike[str]) -> Path:
 
 
 class ProjectedCsvReader:
-    """Streaming CSV reader yielding only projected columns as tuples.
-
-    The header is read and validated on entry. Duplicate header names and
-    missing required/projected columns are rejected. Every data row must have
-    exactly the header width; errors identify only the row number and widths.
-    """
 
     def __init__(
         self,
@@ -154,7 +148,6 @@ class ProjectedCsvReader:
 
 
 def parse_positive_integer_ms(raw: str) -> int | None:
-    """Return positive integral milliseconds or None, matching library.py."""
     text = str(raw).strip()
     if not text:
         return None
@@ -173,7 +166,6 @@ def parse_positive_integer_ms(raw: str) -> int | None:
 
 
 def scan_import_index(path: str | os.PathLike[str]) -> tuple[int, int]:
-    """Return (qualifying_count, total_ms) using ProjectedCsvReader."""
     count = 0
     total_ms = 0
     with ProjectedCsvReader(path, PROJECTED_COLUMNS) as reader:
@@ -192,7 +184,6 @@ def scan_import_index(path: str | os.PathLike[str]) -> tuple[int, int]:
 
 
 def scan_dict_reader(path: str | os.PathLike[str]) -> tuple[int, int]:
-    """Reference baseline using csv.DictReader over every column."""
     count = 0
     total_ms = 0
     with open(path, "r", encoding="utf-8-sig", newline="") as handle:

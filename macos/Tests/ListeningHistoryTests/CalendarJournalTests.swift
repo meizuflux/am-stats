@@ -12,7 +12,6 @@ final class CalendarJournalTests: XCTestCase {
         XCTAssertNil(lookup["Another Band"])
     }
 
-    // MARK: - Intensity Scale (Log + Percentile)
 
     func testIntensityScaleHandlesEmptySingleAndSkewedDistributions() {
         let empty = CalendarIntensityScale.build(from: [:])
@@ -26,7 +25,6 @@ final class CalendarJournalTests: XCTestCase {
         XCTAssertEqual(singleMetrics.logPercentile, 1.0, accuracy: 0.001)
         XCTAssertTrue(singleMetrics.isPeakDay)
 
-        // Skewed distribution: 29 modest days (5m..45m) + 1 marathon day (10h).
         var totals: [Int: Int64] = [:]
         for i in 0..<29 {
             totals[i] = Int64(300_000 + i * 80_000)
@@ -45,13 +43,11 @@ final class CalendarJournalTests: XCTestCase {
         XCTAssertTrue(marathon.isPeakDay)
     }
 
-    // MARK: - Quiet Stretches & Dataset Construction
 
     func testDatasetComputesLeapYearQuietStretchesAndQuietWeekRows() {
         let start = CivilDate(year: 2024, month: 1, day: 1).dayNumber
         let end = CivilDate(year: 2024, month: 12, day: 31).dayNumber
         var totals: [Int: Int64] = [:]
-        // Listening on Jan 1–5 and Feb 1–5 -> 26-day quiet stretch (Jan 6–31).
         for d in 1...5 {
             totals[CivilDate(year: 2024, month: 1, day: d).dayNumber] = 1_800_000
             totals[CivilDate(year: 2024, month: 2, day: d).dayNumber] = 2_400_000
@@ -81,7 +77,6 @@ final class CalendarJournalTests: XCTestCase {
         XCTAssertEqual(dataset.months[0].activeDays, 5)
     }
 
-    // MARK: - Virtualized Layout & Sticky Header
 
     func testJournalLayoutVirtualizationAndStickyHeaderPush() {
         let start = CivilDate(year: 2024, month: 1, day: 1).dayNumber
@@ -117,7 +112,6 @@ final class CalendarJournalTests: XCTestCase {
         XCTAssertEqual(hit?.day.iso, "2024-01-01")
     }
 
-    // MARK: - Interaction-Only Scroll Velocity Decay
 
     func testVelocityTrackerClampsAndDecaysToExactZero() {
         var tracker = CalendarVelocityTracker()
@@ -138,9 +132,7 @@ final class CalendarJournalTests: XCTestCase {
         XCTAssertEqual(tracker.velocity, 0)
     }
 
-    // MARK: - Metal Pipelines & Zero Idle Loops
 
-    // MARK: - Journal View Integration (Sticky Header, Wheel, Docked Drawer)
 
     func testMultiYearDatasetFindsAdjacentActiveDaysAcrossYears() {
         let start = CivilDate(year: 2024, month: 1, day: 1).dayNumber

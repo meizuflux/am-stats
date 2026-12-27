@@ -153,7 +153,6 @@ extension DashboardWindowController {
         saveSessionState()
     }
 
-    // MARK: - Overview context preservation
 
     func captureOverviewContextIfNeeded() {
         guard !session.isRestoring, currentSection == .overview else { return }
@@ -189,7 +188,6 @@ extension DashboardWindowController {
         periodNavigation.captureOverview(range: store.selectedRange, customDays: store.customDayCount, artistIndex: store.selectedArtistIndex)
     }
 
-    // MARK: - Unified top bar helpers
 
     func populateTopBarDateMenu(_ button: NSPopUpButton) {
         let menu = button.menu ?? NSMenu()

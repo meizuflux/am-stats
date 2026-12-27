@@ -20,7 +20,6 @@ def insert_report_on_connection(
     report: Mapping[str, Any],
     writer: Callable[[Any, Mapping[str, Any]], None],
 ) -> None:
-    """Write one report on an already-open, caller-owned snapshot connection."""
     validate_snapshot(connection)
     writer(connection, report)
 
@@ -31,7 +30,6 @@ def insert_reports(
         tuple[Mapping[str, Any], Callable[[Any, Mapping[str, Any]], None]]
     ],
 ) -> None:
-    """Stage multiple reports in one caller-owned transaction on ``connection``."""
     connection.begin()
     try:
         for report, writer in items:

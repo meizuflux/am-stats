@@ -6,16 +6,11 @@ import QuartzCore
 /// Tokens are plain values so pure chart models can reference them without
 /// touching AppKit. AppKit-facing helpers live in the `@MainActor` extension.
 enum Motion {
-    /// Visual feedback for a direct press, hover, or immediate control change.
     static let micro: TimeInterval = 0.12
-    /// Small content handoff (filter, search, detail refresh).
     static let quick: TimeInterval = 0.16
-    /// Standard section/state transition.
     static let standard: TimeInterval = 0.20
-    /// Deliberate moment (sidebar collapse, larger reveals).
     static let emphasis: TimeInterval = 0.30
 
-    /// Chart data transitions settle slightly slower than control feedback.
     static let chartDuration: TimeInterval = 0.28
     static let chartStaggerFraction: Double = 0.22
 
@@ -33,18 +28,15 @@ enum Motion {
         case emphasis
     }
 
-    /// Resolves Reduce Motion from an optional test override plus the system value.
     static func resolveReduceMotion(override: Bool?, systemEnabled: Bool) -> Bool {
         override ?? systemEnabled
     }
 
-    /// Clamped linear progress for a time-driven transition.
     static func progress(elapsed: TimeInterval, duration: TimeInterval) -> Double {
         guard duration > 0 else { return 1 }
         return min(max(elapsed / duration, 0), 1)
     }
 
-    /// Optional numeric interpolation for lightweight count-ups and chart transitions.
     static func interpolate(_ from: Double, _ to: Double, progress: Double) -> Double {
         let clamped = min(max(progress, 0), 1)
         if clamped >= 1 { return to }
@@ -52,7 +44,6 @@ enum Motion {
         return from + (to - from) * clamped
     }
 
-    /// Decelerating cubic curve shared by native-feeling motion and chart models.
     static func easeOutCubic(_ value: Double) -> Double {
         let inverse = 1 - min(max(value, 0), 1)
         return 1 - inverse * inverse * inverse
@@ -82,7 +73,6 @@ extension Motion {
         }
     }
 
-    /// Clears any in-flight layer transition and guarantees a fully visible view.
     static func settle(_ view: NSView?) {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -93,10 +83,6 @@ extension Motion {
         CATransaction.commit()
     }
 
-    /// Subtle interruptible opacity pulse for content handoffs.
-    ///
-    /// The view's model alpha stays at 1 and the animation is purely additive:
-    /// interrupting or reducing motion always leaves exact final state visible.
     @discardableResult
     static func pulse(
         _ view: NSView?,
@@ -145,7 +131,6 @@ extension Motion {
         return true
     }
 
-    /// Crisp press feedback for custom controls. Scales about the view center.
     static func pressFeedback(_ view: NSView, pressed: Bool, reduceMotion: Bool? = nil) {
         if view.layer == nil { view.wantsLayer = true }
         guard let layer = view.layer else { return }
@@ -226,7 +211,6 @@ final class MotionSettler {
         })
     }
 
-    /// Immediately settles any in-flight animation to its exact final state.
     func settle() {
         generation &+= 1
         isAnimating = false

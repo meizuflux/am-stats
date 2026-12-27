@@ -13,7 +13,6 @@ struct ListeningDatabaseFileIdentity: Hashable, Sendable {
     let inode: UInt64
 }
 
-/// Validated read-only database handle plus the metadata read when it was opened.
 struct ReadOnlyDatabaseHandle: Sendable {
     let identity: ListeningDatabaseFileIdentity
     let database: Database
@@ -252,8 +251,6 @@ extension ListeningDatabase {
             coverage: coverage)
     }
 
-    /// Clears the cached read-only handle, closing it once no active session
-    /// connection retains the database.
     static func invalidateReadOnlyCache() {
         ReadOnlyDatabaseHandleCache.shared.invalidate()
     }

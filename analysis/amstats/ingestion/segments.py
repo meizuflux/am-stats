@@ -50,7 +50,6 @@ class SegmentError(Exception):
 
 
 def utc_datetime_to_ms(dt: datetime) -> int:
-    """Convert a naive UTC datetime to integer Unix milliseconds."""
     delta = dt - EPOCH_NAIVE
     return (
         delta.days * DAY_MS
@@ -68,18 +67,12 @@ def valid_duration_ms(raw: str | None) -> int | None:
 
 
 def make_interval(start_ms: int, duration_ms: int) -> tuple[int, int] | None:
-    """Build a half-open [start, end) interval; invalid durations return None."""
     if duration_ms <= 0:
         return None
     return (start_ms, start_ms + duration_ms)
 
 
 def merge_intervals(intervals: Iterable[tuple[int, int]]) -> list[tuple[int, int]]:
-    """Merge overlapping and touching half-open intervals.
-
-    Touching intervals [a, b) and [b, c) merge into [a, c) without creating
-    overlap time. Non-positive intervals are ignored.
-    """
     ordered = sorted(
         (start, end) for start, end in intervals if end > start
     )
@@ -95,23 +88,19 @@ def merge_intervals(intervals: Iterable[tuple[int, int]]) -> list[tuple[int, int
 
 
 def union_ms(intervals: Iterable[tuple[int, int]]) -> int:
-    """Total covered time of the union of half-open intervals."""
     return sum(end - start for start, end in merge_intervals(intervals))
 
 
 def recorded_ms(intervals: Iterable[tuple[int, int]]) -> int:
-    """Sum of individual interval lengths, before any union."""
     return sum(end - start for start, end in intervals if end > start)
 
 
 def overlap_ms(intervals: Iterable[tuple[int, int]]) -> int:
-    """Sum of lengths double-counted by overlapping intervals."""
     materialized = [(s, e) for s, e in intervals if e > s]
     return recorded_ms(materialized) - union_ms(materialized)
 
 
 def coverage_gaps(merged: Iterable[tuple[int, int]]) -> list[int]:
-    """Positive uncovered gaps between consecutive merged intervals."""
     ordered = list(merged)
     return [
         ordered[i][0] - ordered[i - 1][1]
@@ -133,18 +122,12 @@ def summarize_gaps(gaps: Iterable[int]) -> dict[str, int]:
 
 
 def local_hour_from_ms(utc_ms: int, offset_seconds: int) -> int:
-    """Local hour using the recorded fixed UTC offset (0-23)."""
     return ((utc_ms + offset_seconds * 1000) // HOUR_MS) % 24
 
 
 def split_local_hour_chunks(
     start_ms: int, duration_ms: int, offset_seconds: int
 ) -> list[tuple[int, int]]:
-    """Split a half-open interval across fixed-offset local hour buckets.
-
-    Returns (local_hour, milliseconds) chunks. Duration is conserved exactly;
-    an end on a boundary belongs to the next half-open interval, not the previous.
-    """
     if duration_ms <= 0:
         return []
     pos = start_ms + offset_seconds * 1000
@@ -183,7 +166,6 @@ def summarize_intervals(intervals: list[tuple[int, int]]) -> dict[str, int]:
 
 
 def analyze_csv(csv_path: str | os.PathLike[str]) -> dict[str, Any]:
-    """Stream the CSV and return aggregate segment quality diagnostics."""
     path = Path(csv_path)
     if not path.is_file():
         raise SegmentError(f"CSV file does not exist: {path}")
@@ -294,7 +276,6 @@ def analyze_csv(csv_path: str | os.PathLike[str]) -> dict[str, Any]:
             reason = (row.get("End Reason Type") or "").strip() or "(blank)"
             crossfade = is_crossfade_marked(row)
 
-            # Compare recorded Event End Timestamp with the modeled interval end.
             end_status, event_end_dt = history.parse_utc_timestamp(
                 row.get("Event End Timestamp")
             )
@@ -402,7 +383,6 @@ def analyze_csv(csv_path: str | os.PathLike[str]) -> dict[str, Any]:
     if split_trimmed_total != trimmed_recorded_ms:
         raise SegmentError("Trimmed hourly splitting did not conserve recorded duration")
 
-    # Sensitivity of union/overlap to the flagged anomalies.
     sensitivity: dict[str, dict[str, int]] = {}
     for label, predicate in (
         ("all_events", lambda e: True),

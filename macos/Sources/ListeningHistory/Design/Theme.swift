@@ -1,17 +1,14 @@
 import AppKit
 import simd
 
-// MARK: - Dark appearance resolution
 
 extension NSAppearance {
-    /// True for dark appearances, including high-contrast variants.
     var isDarkAppearance: Bool {
         bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
     }
 }
 
 extension NSView {
-    /// Resolves a color against this view's effective appearance for layers.
     func resolvedCGColor(_ color: NSColor) -> CGColor {
         var resolved = color.cgColor
         effectiveAppearance.performAsCurrentDrawingAppearance {
@@ -64,7 +61,6 @@ enum DarkAppearance {
 }
 
 enum Theme {
-    // Editorial calm surfaces (dark graphite)
     static let canvas = NSColor(hex: 0x141416)
     static let sidebar = NSColor(hex: 0x111113)
     static let sidebarHover = NSColor(hex: 0x1E1E22)
@@ -84,7 +80,6 @@ enum Theme {
     static let successText = NSColor(hex: 0x7BD69F)
     static let successFill = NSColor(hex: 0x1C3226)
 
-    // Shell materials and control surfaces
     static let sidebarGlassTint = NSColor(hex: 0x101012, alpha: 0.72)
     static let settingsShellTint = canvas.withAlphaComponent(0.68)
     static let sidebarGlassSelected = NSColor(hex: 0xFA3857, alpha: 0.14)
@@ -97,34 +92,28 @@ enum Theme {
     static let inactiveSurface = NSColor(hex: 0x2A2A2D)
     static let focusRing = NSColor.keyboardFocusIndicatorColor
 
-    // Ink colors
     static let textPrimary = NSColor(hex: 0xF5F5F7)
     static let textSecondary = NSColor(hex: 0xA1A1A6)
     static let textTertiary = NSColor(hex: 0x96969C)
 
-    // Refined warm music-red accent system
     static let raspberry = NSColor(hex: 0xFA3857)
-    /// Accent ink for text/icons on dark surfaces.
     static let raspberryDeep = NSColor(hex: 0xFF899C)
-    /// Deeper fill used for gradients placed behind white glyphs.
     static let raspberryDeepFill = NSColor(hex: 0xC11F3A)
-    /// Brighter highlight for charts and soft accent fills.
     static let raspberrySoft = NSColor(hex: 0xFF627B)
     static let raspberryTint = NSColor(hex: 0x3A2229)
     static let raspberryBorder = NSColor(hex: 0x7F2C3E)
 
-    // Harmonized muted-editorial genre palette.
     private static let genrePaletteDark: [UInt32] = [
-        0x96A86B, // Olive Grove
-        0x6C8FE8, // Cobalt Slate
-        0x4FB3AE, // Mineral Teal
-        0xE08A70, // Warm Clay
-        0x7F9DB0, // Steel Blue
-        0x62B37F, // Moss Green
-        0xD9AE5C, // Antique Ochre
-        0xD07297, // Dusk Berry
-        0x6BA6CF, // Harbor Blue
-        0xB58C9A  // Dusty Rose
+        0x96A86B,
+        0x6C8FE8,
+        0x4FB3AE,
+        0xE08A70,
+        0x7F9DB0,
+        0x62B37F,
+        0xD9AE5C,
+        0xD07297,
+        0x6BA6CF,
+        0xB58C9A
     ]
     static let otherGenreHex: UInt32 = 0x5A5A5F
     static let unknownGenreHex: UInt32 = 0x8F8F94
@@ -189,7 +178,6 @@ enum Theme {
         return SIMD4<Float>(r, g, b, alpha)
     }
 
-    /// Resolves a `NSColor` into sRGB SIMD components.
     static func simdColor(_ color: NSColor, appearance: NSAppearance? = nil, alpha: Float? = nil) -> SIMD4<Float> {
         var resolved = color.usingColorSpace(.sRGB) ?? color
         if let appearance {
@@ -241,7 +229,6 @@ enum Theme {
     static let onboardingSuccessText = NSColor(hex: 0x6FD69A)
     static let onboardingFailureText = NSColor(hex: 0xFF8A7A)
 
-    // Calendar journal heat ramp (deeper burgundy for normal days, vivid coral for exceptional peaks; white ink throughout)
     static let calendarEmptyCell = NSColor(hex: 0x1E1E23)
     static let calendarEmptyWeekendCell = NSColor(hex: 0x1A1A1F)
     static let calendarHeatRampStops: [(Float, NSColor)] = [
