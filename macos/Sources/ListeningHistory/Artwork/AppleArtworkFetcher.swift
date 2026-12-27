@@ -6,7 +6,7 @@ import Foundation
 
 enum ArtworkPrivacyCopy {
     static let toggleTitle = "Fetch missing artwork from Apple"
-    static let disclosure = "When on, displayed items missing local art send only their numeric Apple Music catalog ID to Apple (itunes.apple.com) and download covers from Apple’s CDN (mzstatic.com). Never runs during imports, tests, headless runs, or captures. Turn off anytime in Settings."
+    static let disclosure = "When on, displayed items missing local art send only their numeric Apple Music catalog ID to Apple (itunes.apple.com) and download covers from Apple’s CDN (mzstatic.com). Never runs during imports, tests, headless runs, or captures."
     static let shortDisclosure = "When on, only numeric Apple Music catalog IDs for displayed items missing local art are sent to Apple (itunes.apple.com) for covers (mzstatic.com)."
 }
 

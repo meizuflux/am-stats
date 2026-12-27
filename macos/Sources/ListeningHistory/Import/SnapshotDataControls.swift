@@ -270,4 +270,53 @@ struct SnapshotDataControls: Sendable {
             SnapshotGeneration.invalidateValidationCache()
         }
     }
+
+    func moveAllToTrash(_ items: [Item], trash: (URL) throws -> Void = {
+        try FileManager.default.trashItem(at: $0, resultingItemURL: nil)
+    }) throws {
+        guard !items.isEmpty else { return }
+        guard items.allSatisfy(\.removable) else { throw Failure.unsafe }
+        // Deduplicate while preserving order so the same generation is never trashed twice.
+        var seen = Set<UUID>()
+        let unique = items.filter { seen.insert($0.id).inserted }
+        try Self.exclusive(root) {
+            // Verify every target up front so a stale or unsafe entry aborts before anything is trashed.
+            let state = try context()
+            var targets: [(Item, URL)] = []
+            targets.reserveCapacity(unique.count)
+            for item in unique {
+                guard try inspect(item.id, state: state) == item else { throw Failure.unsafe }
+                targets.append((item, directory(item.id)))
+            }
+            // Remove inactive snapshots first so current.json stays intact if an early trash fails.
+            let inactive = targets.filter { !$0.0.active }
+            let active = targets.filter(\.0.active)
+            var trashedAny = false
+            defer {
+                if trashedAny {
+                    SnapshotGeneration.invalidateValidationCache()
+                }
+            }
+            for (_, url) in inactive {
+                try trash(url)
+                trashedAny = true
+            }
+            for (_, url) in active {
+                let saved = root.appendingPathComponent(".current-\(UUID().uuidString).json")
+                guard renamex_np(pointer.path, saved.path, UInt32(RENAME_EXCL)) == 0 else {
+                    throw Failure.unsafe
+                }
+                do {
+                    try trash(url)
+                    trashedAny = true
+                } catch {
+                    if renamex_np(saved.path, pointer.path, UInt32(RENAME_EXCL)) != 0 {
+                        throw Failure.rollback
+                    }
+                    throw error
+                }
+                _ = unlink(saved.path)
+            }
+        }
+    }
 }
