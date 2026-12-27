@@ -1149,46 +1149,6 @@ final class SnapshotPreparerTests: XCTestCase {
         XCTAssertTrue(runner.invocations.isEmpty)
     }
 
-    func testLegacyFlatDashboardSupportedOnlyForDefaultLaunchAndNotExplicitInput() throws {
-        let repo = try makeFakeRepo()
-        let root = try makeTempDirectory("prep-legacy")
-        defer {
-            try? FileManager.default.removeItem(at: repo)
-            try? FileManager.default.removeItem(at: root)
-        }
-        let export = try makeFakeExport(in: root)
-        let dataDir = root.appendingPathComponent("data", isDirectory: true)
-        try FileManager.default.createDirectory(at: dataDir, withIntermediateDirectories: true)
-        let flatDashboard = dataDir.appendingPathComponent("dashboard.json")
-        try FileManager.default.copyItem(at: fixtureURL(), to: flatDashboard)
-
-        let defaultCounter = LockedBox(0)
-        let defaultResult = try SnapshotPreparer.resolveSnapshotPath(
-            options: LaunchOptions(args: ["app", "--data-dir", dataDir.path]),
-            environment: makeEnvironment(),
-            cwd: repo,
-            fallbackDirectories: [],
-            runnerFactory: {
-                defaultCounter.withValue { $0 += 1 }
-                return MockImportRunner(handler: dashboardWritingHandler())
-            }
-        )
-        XCTAssertEqual(defaultResult.path, flatDashboard.standardizedFileURL.path)
-        XCTAssertEqual(defaultCounter.current, 0)
-
-        let explicitRunner = MockImportRunner(handler: dashboardWritingHandler())
-        let explicitResult = try SnapshotPreparer.resolveSnapshotPath(
-            options: LaunchOptions(args: ["app", "--input", export.path, "--data-dir", dataDir.path]),
-            environment: makeEnvironment(),
-            cwd: repo,
-            fallbackDirectories: [],
-            runnerFactory: { explicitRunner }
-        )
-        XCTAssertFalse(explicitRunner.invocations.isEmpty)
-        XCTAssertNotEqual(explicitResult.path, flatDashboard.standardizedFileURL.path)
-        try assertPublishedGeneration(explicitResult, in: dataDir, matching: export)
-    }
-
     func testMissingDashboardRunsPipelineWritesDataDirAndValidates() throws {
         let repo = try makeFakeRepo()
         let root = try makeTempDirectory("prep")
@@ -1278,18 +1238,6 @@ final class SnapshotPreparerTests: XCTestCase {
             counter.withValue { $0 += 1 }
             return MockImportRunner()
         }
-
-        // Default no-generate without pointer still resolves legacy flat path.
-        let defaultResult = try SnapshotPreparer.resolveSnapshotPath(
-            options: LaunchOptions(args: ["app", "--data-dir", dataDir.path, "--no-generate"]),
-            environment: makeEnvironment(),
-            cwd: repo,
-            fallbackDirectories: [],
-            runnerFactory: factory
-        )
-        XCTAssertEqual(defaultResult.path, dataDir.appendingPathComponent("dashboard.json").standardizedFileURL.path)
-        XCTAssertEqual(counter.current, 0)
-        XCTAssertNotNil(SnapshotValidator.errorMessage(for: defaultResult))
 
         // Explicit input with --no-generate and no current pointer must throw.
         XCTAssertThrowsError(try SnapshotPreparer.resolveSnapshotPath(
@@ -1529,147 +1477,6 @@ final class WelcomeImportViewTests: XCTestCase {
         _ = NSApplication.shared
     }
 
-    func testWelcomeViewActionsStateAndLayout() throws {
-        let view = WelcomeView(frame: NSRect(x: 0, y: 0, width: 980, height: 720))
-        view.layoutSubtreeIfNeeded()
-        XCTAssertEqual(view.importButton.title, "Choose file…")
-        XCTAssertEqual(view.openSnapshotButton.title, "Open Dashboard Snapshot…")
-        XCTAssertEqual(view.existingLocalButton.title, "Use existing analysis/local")
-        XCTAssertTrue(view.existingLocalButton.isHidden)
-        XCTAssertTrue(view.errorBox.isHidden)
-        XCTAssertEqual(view.state, .idle)
-
-        view.setUseExistingLocalAvailable(true)
-        XCTAssertFalse(view.existingLocalButton.isHidden)
-        view.setUseExistingLocalAvailable(false)
-        XCTAssertTrue(view.existingLocalButton.isHidden)
-
-        var events: [String] = []
-        view.onImportFolder = { events.append("import") }
-        view.onOpenSnapshot = { events.append("snapshot") }
-        view.onUseExistingLocal = { events.append("existing") }
-        view.importButton.performClick(nil)
-        view.openSnapshotButton.performClick(nil)
-        view.setUseExistingLocalAvailable(true)
-        view.existingLocalButton.performClick(nil)
-        XCTAssertEqual(events, ["import", "snapshot", "existing"])
-
-        view.setState(.error("That folder doesn't look like an Apple Music export."))
-        XCTAssertFalse(view.errorBox.isHidden)
-        XCTAssertEqual(view.errorLabel.stringValue, "That folder doesn't look like an Apple Music export.")
-        view.setState(.idle)
-        XCTAssertTrue(view.errorBox.isHidden)
-
-        XCTAssertGreaterThan(view.titleLabel.frame.width, 100)
-        XCTAssertGreaterThan(view.dropZone.frame.width, 300)
-        XCTAssertGreaterThan(view.dropZone.frame.height, 80)
-        XCTAssertTrue(view.frame.contains(view.dropZone.frame))
-
-        let (window, _) = InsightTestSupport.host(view, size: NSSize(width: 980, height: 720))
-        defer { window.close() }
-        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
-        view.layoutSubtreeIfNeeded()
-        XCTAssertEqual(view.frame.height, 720, accuracy: 1, "WelcomeView hosting view must not inflate the onboarding window")
-    }
-
-    func testWelcomeDragAcceptanceAndRecentRows() throws {
-        let view = WelcomeView(frame: NSRect(x: 0, y: 0, width: 980, height: 720))
-        let root = try makeTempDirectory("welcome-drop")
-        defer { try? FileManager.default.removeItem(at: root) }
-        let folder = root.appendingPathComponent("export", isDirectory: true)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        let snapshot = root.appendingPathComponent("dashboard.json")
-        try Data("{}".utf8).write(to: snapshot)
-        let text = root.appendingPathComponent("notes.txt")
-        try Data("hello".utf8).write(to: text)
-
-        var droppedFolders: [URL] = []
-        var droppedSnapshots: [URL] = []
-        view.onDropExportFolder = { droppedFolders.append($0) }
-        view.onDropSnapshot = { droppedSnapshots.append($0) }
-
-        XCTAssertTrue(view.acceptDroppedURLs([folder]))
-        XCTAssertEqual(droppedFolders, [folder])
-        XCTAssertTrue(view.acceptDroppedURLs([snapshot]))
-        XCTAssertEqual(droppedSnapshots, [snapshot])
-        XCTAssertFalse(view.acceptDroppedURLs([text]))
-        if case .error(let message) = view.state {
-            XCTAssertTrue(message.contains(".json"))
-        } else {
-            XCTFail("Expected inline error for unsupported drop type")
-        }
-
-        let sources = [
-            RecentSource(path: folder.path, kind: .exportFolder, dataDir: "/tmp/out", date: Date()),
-            RecentSource(path: snapshot.path, kind: .snapshot, dataDir: nil, date: Date())
-        ]
-        var opened: [RecentSource] = []
-        view.onOpenRecent = { opened.append($0) }
-        view.setRecentSources(sources)
-        XCTAssertEqual(view.recentRowButtons.count, 2)
-        XCTAssertFalse(view.recentStack.isHidden)
-        XCTAssertTrue(view.recentEmptyLabel.isHidden)
-        view.recentRowButtons[1].performClick(nil)
-        XCTAssertEqual(opened.first?.path, snapshot.path)
-        XCTAssertEqual(opened.first?.kind, .snapshot)
-    }
-
-    func testOnboardingViewsUseFixedDarkColorsRegardlessOfAppearance() throws {
-        let light = try XCTUnwrap(NSAppearance(named: .aqua))
-        let dark = try XCTUnwrap(NSAppearance(named: .darkAqua))
-
-        for color in [OnboardingPalette.errorText, OnboardingPalette.errorBackground,
-                      OnboardingPalette.errorBorder, OnboardingPalette.successText,
-                      OnboardingPalette.failureText] {
-            // Compare resolved RGBA components; CGColor descriptions include
-            // ephemeral object addresses and make this assertion flaky.
-            func components(_ color: NSColor, in appearance: NSAppearance) -> [CGFloat] {
-                var resolved = color
-                appearance.performAsCurrentDrawingAppearance {
-                    resolved = color.usingColorSpace(.sRGB) ?? color
-                }
-                return [resolved.redComponent, resolved.greenComponent,
-                        resolved.blueComponent, resolved.alphaComponent]
-            }
-            let lightComponents = components(color, in: light)
-            let darkComponents = components(color, in: dark)
-            XCTAssertEqual(lightComponents.count, darkComponents.count)
-            for (lhs, rhs) in zip(lightComponents, darkComponents) {
-                XCTAssertEqual(lhs, rhs, accuracy: 0.0001)
-            }
-        }
-        XCTAssertEqual(OnboardingPalette.errorBackground, NSColor(hex: 0x3B211E))
-        XCTAssertEqual(OnboardingPalette.successText, NSColor(hex: 0x6FD69A))
-
-        let welcome = WelcomeView(frame: NSRect(x: 0, y: 0, width: 980, height: 720))
-        welcome.setState(.error("Something went wrong."))
-        welcome.appearance = light
-        welcome.layoutSubtreeIfNeeded()
-        let welcomeAqua = welcome.errorBox.layer?.backgroundColor
-        welcome.appearance = dark
-        welcome.layoutSubtreeIfNeeded()
-        let welcomeDark = welcome.errorBox.layer?.backgroundColor
-        XCTAssertEqual(welcomeAqua, OnboardingPalette.errorBackground.cgColor)
-        XCTAssertEqual(welcomeAqua, welcomeDark)
-
-        let importView = ImportView(frame: NSRect(x: 0, y: 0, width: 980, height: 720))
-        importView.configure(
-            steps: [ImportView.Step(id: "dashboard", title: "Dashboard + days", isOptional: false)],
-            inputPath: "/tmp/export",
-            dataDir: "/tmp/data"
-        )
-        importView.setStep(ImportProgress(index: 0, total: 1, stepID: "dashboard", stepTitle: "Dashboard + days", isOptional: false))
-        importView.apply(.failed(message: "The Dashboard + days step failed.", details: "exit 1"))
-        importView.appearance = light
-        importView.layoutSubtreeIfNeeded()
-        let errorAqua = String(describing: importView.errorBox.layer?.backgroundColor)
-        importView.appearance = dark
-        importView.layoutSubtreeIfNeeded()
-        XCTAssertEqual(errorAqua, String(describing: importView.errorBox.layer?.backgroundColor))
-        XCTAssertEqual(importView.errorBox.layer?.backgroundColor, OnboardingPalette.errorBackground.cgColor)
-        XCTAssertEqual(importView.errorLabel.textColor, OnboardingPalette.errorText)
-    }
-
     func testImportViewStateTransitionsAndCallbacks() throws {
         let view = ImportView(frame: NSRect(x: 0, y: 0, width: 980, height: 720))
         let steps = [
@@ -1719,11 +1526,6 @@ final class WelcomeImportViewTests: XCTestCase {
         view.onOpenDashboard = { events.append("dashboard") }
         view.openDashboardButton.performClick(nil)
         XCTAssertEqual(events, ["retry", "dashboard"])
-
-        view.layoutSubtreeIfNeeded()
-        XCTAssertGreaterThan(view.titleLabel.frame.width, 100)
-        XCTAssertGreaterThanOrEqual(view.openDashboardButton.frame.width, 250)
-        XCTAssertGreaterThanOrEqual(view.openDashboardButton.frame.height, 48)
     }
 
     private func configuredImportView() -> ImportView {

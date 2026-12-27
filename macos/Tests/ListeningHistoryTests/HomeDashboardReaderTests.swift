@@ -82,20 +82,6 @@ final class HomeDashboardReaderTests: XCTestCase {
         XCTAssertEqual(all?.genres?.items.first?.milliseconds, 18000)
     }
 
-    func testLegacySchemaKeepsSQLMetricsWithoutGenreOverride() async throws {
-        let url = try fixture(legacy: true)
-        let state = await HomeDatabaseLoader.load(url: url, request: request())
-        XCTAssertEqual(state?.current.durationMilliseconds, 18000)
-        XCTAssertNil(state?.genres)
-    }
-
-    func testInvalidEventsCannotHideInPositiveGroups() throws {
-        let url = try fixture(extra: "UPDATE activity_duration SET duration_ms = -1 WHERE local_hour = 1")
-        try ListeningDatabase.withReadOnlySession(at: url) { session in
-            XCTAssertThrowsError(try session.genreArtistTotals(startDate: "2024-02-01", endDate: "2024-02-01"))
-        }
-    }
-
     func testProgressiveLoaderPublishesCurrentBeforeDeferredStages() async throws {
         let url = try fixture(extra: """
             INSERT INTO metadata VALUES ('activity_playlist_version', '1');

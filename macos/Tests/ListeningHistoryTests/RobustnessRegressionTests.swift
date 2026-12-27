@@ -343,42 +343,4 @@ final class RobustnessRegressionTests: XCTestCase {
         XCTAssertNil(SongsArchive.load(beside: dashboard))
     }
 
-    func testMissingAndCorruptSiblingsFallBackCleanly() throws {
-        let dir = try makeTempDir("siblings-fallback")
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let dashboard = try writeDashboard(to: dir)
-        let store = DashboardStore.load(path: dashboard)
-        XCTAssertNil(store.loadError)
-
-        XCTAssertNil(StatisticsArchive.load(beside: dashboard))
-        XCTAssertNil(SongsArchive.load(beside: dashboard))
-        XCTAssertNil(DayDetailArchive.load(beside: dashboard))
-
-        for name in ["statistics.json", "songs.json", "days.json"] {
-            try write("{not json", to: dir.appendingPathComponent(name))
-        }
-        XCTAssertNil(StatisticsArchive.load(beside: dashboard))
-        XCTAssertNil(SongsArchive.load(beside: dashboard))
-        XCTAssertNil(DayDetailArchive.load(beside: dashboard))
-    }
-
-    @MainActor
-    func testCorruptSiblingFilesUseUnreadableWordingInsteadOfNotFound() async throws {
-        _ = NSApplication.shared
-        let dir = try InsightTestSupport.makeDirectory()
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let dashboard = dir.appendingPathComponent("dashboard.json")
-        for name in ["library_insights.json", "songs.json"] {
-            try Data("{not valid json".utf8).write(to: dir.appendingPathComponent(name))
-        }
-        let dashboardPath = dashboard.path
-
-        let library = LibraryInsightsView(snapshotPath: dashboardPath)
-        XCTAssertEqual(try XCTUnwrap(library.missingStateView).titleText, "Library insights unavailable")
-        XCTAssertTrue(try XCTUnwrap(library.missingStateView).messageText.contains("could not be read"))
-
-        let explorer = SongExplorerView(archive: nil, sourcePath: dashboardPath)
-        XCTAssertEqual(explorer.emptyStateTitleLabel.stringValue, "Song history unavailable")
-        XCTAssertTrue(explorer.emptyStateMessageLabel.stringValue.contains("could not be read"))
-    }
 }

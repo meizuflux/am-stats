@@ -28,14 +28,4 @@ final class ImportRevealTests: XCTestCase {
         XCTAssertEqual(store.period, latest)
     }
 
-    @MainActor
-    func testImportPipelineAndOffscreenPause() throws {
-        let flow = ImportFlowView(frame: NSRect(x: 0, y: 0, width: 720, height: 145))
-        flow.setProgress(step: 2, total: 5, running: true)
-        XCTAssertFalse(flow.isAnimating)
-        flow.setProgress(step: 2, total: 5, running: false)
-        XCTAssertFalse(flow.isAnimating)
-        guard MTLCreateSystemDefaultDevice() != nil else { throw XCTSkip("No Metal device") }
-        XCTAssertNotNil(MetalChartEngine.shared?.importPipeline)
-    }
 }

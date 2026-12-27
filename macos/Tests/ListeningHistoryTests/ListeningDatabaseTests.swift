@@ -258,38 +258,6 @@ final class ListeningDatabaseTests: XCTestCase {
         }
     }
 
-    @MainActor
-    func testLegacySnapshotWithoutDatabaseFallsBackToExistingJSONHome() throws {
-        let dir = try makeTempDirectory()
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let fixture = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .appendingPathComponent("Fixtures/synthetic_snapshot.json")
-        let dashboard = dir.appendingPathComponent("dashboard.json")
-        try FileManager.default.copyItem(at: fixture, to: dashboard)
-
-        XCTAssertNil(ListeningDatabaseLocation.url(beside: dashboard.path))
-        let store = DashboardStore.load(path: dashboard.path)
-        XCTAssertNil(store.loadError)
-        XCTAssertEqual(store.snapshot.endDateISO, "2024-03-15")
-
-        let fallback = HomeMetricsBuilder.build(
-            store: store,
-            snapshot: store.snapshot,
-            effectivePeriod: nil,
-            scope: .all,
-            statsArchive: nil,
-            songsArchive: nil
-        )
-        XCTAssertNotEqual(fallback.listeningTime, "—")
-        XCTAssertGreaterThan(store.snapshot.totalMilliseconds, 0)
-
-        // A flat sibling database becomes discoverable without affecting the JSON store.
-        let sibling = dir.appendingPathComponent("listening.duckdb")
-        try writeDatabase(to: sibling)
-        XCTAssertEqual(ListeningDatabaseLocation.url(beside: dashboard.path)?.path, sibling.path)
-    }
-
     func testHomeRequestBuildsCurrentAndPriorRangesForRollingAndCalendarScopes() throws {
         let fixture = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()

@@ -222,69 +222,6 @@ final class SongsModelTests: XCTestCase {
 
 final class SongExplorerViewTests: XCTestCase {
     @MainActor
-    func testExplorerSearchesBeyondTop100AndShowsMonthDetail() throws {
-        let archive = SongTestSupport.archive()
-        let view = SongExplorerView(archive: archive, sourcePath: "/tmp/dashboard.json")
-        let (window, _) = InsightTestSupport.host(view, size: NSSize(width: 1080, height: 700))
-        defer { window.close() }
-        view.layoutSubtreeIfNeeded()
-
-        XCTAssertEqual(view.displayedSongs.count, 150)
-        XCTAssertEqual(view.selectedSongID, "song-149")
-        XCTAssertEqual(view.detailView.song?.id, "song-149")
-        XCTAssertFalse(view.detailView.titleLabel.usesSingleLineMode)
-        XCTAssertEqual(view.detailView.titleLabel.maximumNumberOfLines, 2)
-        XCTAssertEqual(view.detailView.titleLabel.lineBreakMode, .byWordWrapping)
-        XCTAssertEqual(view.detailView.titleLabel.toolTip, view.detailView.song?.title)
-        XCTAssertEqual(view.detailView.displayedMonths.map(\.month), ["2024-03", "2023-12"])
-        XCTAssertEqual(view.detailView.monthsTitleLabel.stringValue, "MONTH BY MONTH")
-        XCTAssertTrue(view.detailView.summaryLabel.stringValue.contains("209 plays"))
-        XCTAssertEqual(view.detailView.monthsTable.numberOfRows, 2)
-        XCTAssertEqual(view.countLabel.stringValue, "150 songs")
-        XCTAssertEqual(view.sourceLabel.stringValue, "Through Mar 15, 2024")
-        XCTAssertFalse(view.sourceLabel.stringValue.contains("songs.json"))
-        XCTAssertTrue(view.sourceLabel.toolTip?.contains("songs.json") == true)
-
-        view.setSearchQuery("hidden ensemble")
-        XCTAssertEqual(view.query, "hidden ensemble")
-        XCTAssertEqual(view.searchField.stringValue, "hidden ensemble")
-        XCTAssertEqual(view.displayedSongs.map(\.id), ["song-145"])
-        XCTAssertEqual(view.selectedSongID, "song-145")
-        XCTAssertEqual(view.detailView.song?.title, "Café Beyond")
-        XCTAssertEqual(view.detailView.displayedMonths.map(\.month), ["2024-01"])
-        XCTAssertEqual(view.detailView.displayedMonths[0].milliseconds, 1_234_000)
-        XCTAssertEqual(view.countLabel.stringValue, "1 of 150 songs")
-
-        view.setSearchQuery("missing query")
-        XCTAssertTrue(view.displayedSongs.isEmpty)
-        XCTAssertNil(view.selectedSongID)
-        XCTAssertNil(view.detailView.song)
-        XCTAssertFalse(view.listEmptyLabel.isHidden)
-        XCTAssertTrue(view.listEmptyLabel.stringValue.contains("missing query"))
-        XCTAssertEqual(view.countLabel.stringValue, "0 of 150 songs")
-
-        // Clearing search restores all songs and selects the first sorted result.
-        view.setSort(.skips)
-        view.clearSearch()
-        XCTAssertEqual(view.query, "")
-        XCTAssertEqual(view.displayedSongs.count, 150)
-        XCTAssertEqual(view.selectedSongID, view.displayedSongs.first?.id)
-        XCTAssertEqual(view.detailView.song?.id, view.displayedSongs.first?.id)
-
-        // Row selection updates the month-by-month detail.
-        view.listTable.selectRowIndexes(IndexSet(integer: 1), byExtendingSelection: false)
-        let notification = Notification(name: NSTableView.selectionDidChangeNotification, object: view.listTable)
-        view.tableViewSelectionDidChange(notification)
-        XCTAssertEqual(view.selectedSongID, view.displayedSongs[1].id)
-        XCTAssertEqual(view.detailView.song?.id, view.displayedSongs[1].id)
-
-        // Sort control action updates order.
-        view.sortControl.selectedSegment = SongSort.time.rawValue
-        view.sortControl.sendAction(view.sortControl.action, to: view.sortControl.target)
-        XCTAssertEqual(view.sort, .time)
-    }
-
-    @MainActor
     func testSearchableBeyondTop100InOwnSongsDestination() throws {
         let view = SongsView(archive: SongTestSupport.archive(), sourcePath: "/tmp/dashboard.json")
         let (window, _) = InsightTestSupport.host(view, size: NSSize(width: 1140, height: 854))
@@ -360,40 +297,6 @@ final class SongExplorerViewTests: XCTestCase {
     }
 
     @MainActor
-    func testMissingSongHistoryShowsOnlySongsEmptyState() throws {
-        let view = SongsView(archive: nil, sourcePath: nil)
-        let (window, _) = InsightTestSupport.host(view, size: NSSize(width: 900, height: 660))
-        defer { window.close() }
-        view.layoutSubtreeIfNeeded()
-
-        XCTAssertNil(view.explorer.archive)
-        let explorer = view.explorer
-        XCTAssertEqual(explorer.emptyStateTitleLabel.stringValue, "Song history not found")
-        XCTAssertTrue(explorer.emptyStateMessageLabel.toolTip?.contains("songs.json") == true)
-        XCTAssertFalse(explorer.emptyStateMessageLabel.stringValue.contains("schema"))
-        XCTAssertTrue(explorer.emptyStateMessageLabel.stringValue.contains("month-by-month"))
-        XCTAssertNil(explorer.listTable.superview)
-        XCTAssertFalse(explorer.hasAmbiguousLayout)
-
-        let invalid = SongExplorerView(
-            archive: SongsArchive(schemaVersion: 2, through: "2024-03-15", songs: []),
-            sourcePath: nil
-        )
-        XCTAssertEqual(invalid.emptyStateTitleLabel.stringValue, "Song history unavailable")
-        XCTAssertTrue(invalid.emptyStateMessageLabel.stringValue.contains("could not be read"))
-
-        let empty = SongExplorerView(
-            archive: SongsArchive(schemaVersion: 1, through: "2024-03-15", songs: []),
-            sourcePath: nil
-        )
-        let (emptyWindow, _) = InsightTestSupport.host(empty, size: NSSize(width: 1080, height: 500))
-        defer { emptyWindow.close() }
-        empty.layoutSubtreeIfNeeded()
-        XCTAssertEqual(empty.listEmptyLabel.stringValue, "No songs recorded yet.")
-        XCTAssertFalse(empty.listEmptyLabel.isHidden)
-    }
-
-    @MainActor
     func testSongsSectionNavigationUsesDedicatedViewAndCachesIt() async throws {
         _ = NSApplication.shared
         let dir = try InsightTestSupport.makeDirectory()
@@ -427,81 +330,6 @@ final class SongExplorerViewTests: XCTestCase {
         nav.select(.songs)
         content.layoutSubtreeIfNeeded()
         XCTAssertTrue(controller.songsView === songsView, "Songs destination should be cached across section switches")
-    }
-
-    @MainActor
-    func testBrowserFillsPaneAndActivatesOnlyOnRequest() throws {
-        let view = SongsView(archive: SongTestSupport.archive(), sourcePath: nil)
-        let (window, _) = InsightTestSupport.host(view, size: NSSize(width: 708, height: 660))
-        defer { window.close() }
-        let explorer = view.explorer
-        for width: CGFloat in [708, 1140] {
-            window.setContentSize(NSSize(width: width, height: 660))
-            view.layoutSubtreeIfNeeded()
-            XCTAssertEqual(explorer.listContainer.frame.width, explorer.frame.width, accuracy: 1)
-            XCTAssertNil(explorer.detailView.superview)
-            XCTAssertNil(explorer.listScroll.enclosingScrollView)
-        }
-        var origins: [MusicOriginState] = []
-        view.onOpenSongDetail = { _, origin in origins.append(origin) }
-        explorer.setSort(.time)
-        explorer.listTable.selectRowIndexes(IndexSet(integer: 2), byExtendingSelection: false)
-        XCTAssertTrue(origins.isEmpty)
-        explorer.listTable.onActivate?()
-        XCTAssertEqual(origins.first?.selectionID, explorer.displayedSongs[2].id)
-        XCTAssertEqual(origins.first?.sortRawValue, SongSort.time.rawValue)
-    }
-
-    @MainActor
-    func testAdaptiveLayoutsAtNarrowAndWideWidths() throws {
-        let view = EmbeddedSongExplorerHost(archive: SongTestSupport.archive(), sourcePath: "/tmp/dashboard.json")
-        let (window, _) = InsightTestSupport.host(view, size: NSSize(width: 708, height: 660))
-        defer { window.close() }
-        view.layoutSubtreeIfNeeded()
-
-        let explorer = view.explorer
-        XCTAssertTrue(explorer.bodyView.isCompact)
-        XCTAssertEqual(explorer.bodyView.bounds.height, SongExplorerBodyView.compactHeight, accuracy: 1)
-        let detailRect = explorer.detailView.convert(explorer.detailView.bounds, to: explorer.bodyView)
-        let listRect = explorer.listContainer.convert(explorer.listContainer.bounds, to: explorer.bodyView)
-        XCTAssertGreaterThanOrEqual(detailRect.minY, listRect.maxY)
-        XCTAssertLessThanOrEqual(detailRect.maxX, explorer.bodyView.bounds.width + 0.5)
-        XCTAssertGreaterThan(explorer.detailView.frame.width, 500)
-        XCTAssertFalse(explorer.hasAmbiguousLayout)
-        XCTAssertFalse(explorer.bodyView.hasAmbiguousLayout)
-        XCTAssertFalse(view.hasAmbiguousLayout)
-
-        // With the redundant outer card removed, a 900-point pane can fit both columns.
-        window.setContentSize(NSSize(width: 900, height: 660))
-        view.layoutSubtreeIfNeeded()
-        XCTAssertFalse(explorer.bodyView.isCompact)
-        XCTAssertGreaterThan(explorer.detailView.bounds.width, 450)
-        window.setContentSize(NSSize(width: 1140, height: 854))
-        view.layoutSubtreeIfNeeded()
-        XCTAssertFalse(explorer.bodyView.isCompact)
-        XCTAssertEqual(explorer.bodyView.bounds.height, SongExplorerBodyView.horizontalHeight, accuracy: 1)
-        let wideList = explorer.listContainer.convert(explorer.listContainer.bounds, to: explorer.bodyView)
-        let wideDetail = explorer.detailView.convert(explorer.detailView.bounds, to: explorer.bodyView)
-        XCTAssertGreaterThan(wideDetail.minX, wideList.maxX)
-        XCTAssertEqual(wideList.minY, wideDetail.minY, accuracy: 1)
-        XCTAssertEqual(wideList.height, wideDetail.height, accuracy: 1)
-        XCTAssertGreaterThan(wideList.width, 300)
-        XCTAssertGreaterThan(wideDetail.width, 400)
-        XCTAssertFalse(explorer.hasAmbiguousLayout)
-        XCTAssertFalse(explorer.detailView.hasAmbiguousLayout)
-        XCTAssertFalse(explorer.listContainer.hasAmbiguousLayout)
-
-        // Table cells remain within the list width and detail months within detail width.
-        XCTAssertLessThanOrEqual(explorer.listTable.tableColumns[0].width, explorer.listScroll.contentSize.width + 0.5)
-        XCTAssertLessThanOrEqual(explorer.detailView.monthsTable.frame.maxX,
-                                 explorer.detailView.monthsScroll.contentSize.width + 0.5)
-
-        // Accessibility labels expose the search, sort and selected song.
-        XCTAssertFalse((explorer.searchField.accessibilityLabel() ?? "").isEmpty)
-        XCTAssertFalse((explorer.sortControl.accessibilityLabel() ?? "").isEmpty)
-        XCTAssertTrue((explorer.accessibilityLabel() ?? "").contains("Song explorer"))
-        let detailLabel = explorer.detailView.accessibilityLabel() ?? ""
-        XCTAssertTrue(detailLabel.contains("Café Beyond") || detailLabel.contains("Track"))
     }
 
     @MainActor

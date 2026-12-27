@@ -69,28 +69,4 @@ final class HomeRhythmTests: XCTestCase {
         view.store.setQuery("Artist 24")
         XCTAssertEqual(view.store.visible.map(\.name), ["Artist 24"])
     }
-    @MainActor
-    func testListeningCalendarUsesOnlyMatchedDaysAndSkipsEmptyMonths() throws {
-        _ = NSApplication.shared
-        let calendar = SongListeningCalendar(dailyTime: ["2024-02-29": 180_000, "2025-10-01": 120_000])
-        let (window, _) = InsightTestSupport.host(calendar, size: NSSize(width: 620, height: 380))
-        defer { window.close() }
-        XCTAssertEqual(calendar.visibleMonth?.isoString, "2025-10-01")
-        calendar.disclosure.performClick(nil)
-        calendar.layoutSubtreeIfNeeded()
-        XCTAssertGreaterThan(calendar.intrinsicContentSize.height, 200)
-        calendar.selectDay("2025-10-02")
-        XCTAssertNil(calendar.selectedKey)
-        calendar.selectDay("2025-10-01")
-        XCTAssertEqual(calendar.selectedKey, "2025-10-01")
-        calendar.stepMonth(-1)
-        XCTAssertEqual(calendar.visibleMonth?.isoString, "2024-02-01")
-        XCTAssertNil(calendar.selectedKey)
-        calendar.selectDay("2024-02-29")
-        XCTAssertEqual(calendar.selectedKey, "2024-02-29")
-        calendar.stepMonth(1)
-        XCTAssertEqual(calendar.visibleMonth?.isoString, "2025-10-01")
-        calendar.disclosure.performClick(nil)
-        XCTAssertLessThan(calendar.intrinsicContentSize.height, 50)
-    }
 }

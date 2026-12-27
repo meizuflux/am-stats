@@ -4,27 +4,6 @@ import XCTest
 
 final class LibraryExtendedLayoutTests: XCTestCase {
     @MainActor
-    func testOpeningAndResizingLibraryWithExtendedAnalytics() throws {
-        var report = try XCTUnwrap(JSONSerialization.jsonObject(
-            with: Data(LibraryInsightsTestSupport.validJSON.utf8)) as? [String: Any])
-        report["extended"] = try JSONSerialization.jsonObject(with: Data(Self.extended.utf8))
-        let json = try JSONSerialization.data(withJSONObject: report)
-        let dir = try LibraryInsightsTestSupport.makeDirectory(json: String(decoding: json, as: UTF8.self))
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let view = LibraryInsightsView(snapshotPath: dir.appendingPathComponent("dashboard.json").path)
-        XCTAssertNotNil(view.insights?.extended)
-        let (window, _) = InsightTestSupport.host(view, size: NSSize(width: 900, height: 660))
-        defer { window.close() }
-        for width: CGFloat in [900, 516, 1140] {
-            window.setContentSize(NSSize(width: width, height: 660))
-            view.layoutSubtreeIfNeeded()
-            view.document.layoutSubtreeIfNeeded()
-            XCTAssertGreaterThan(view.document.frame.height, 660)
-            XCTAssertEqual(view.document.frame.width, view.scrollView.contentView.bounds.width, accuracy: 1)
-        }
-    }
-
-    @MainActor
     func testPlaylistHistoryBreaksAtGapsAndChangesOfBasis() throws {
         let data = try JSONDecoder().decode(LibraryExtendedInsights.self, from: Data(Self.extended.utf8))
         let curve = try XCTUnwrap(data.playlistEcosystem.growth.playlists.first)

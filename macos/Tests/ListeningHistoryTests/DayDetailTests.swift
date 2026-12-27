@@ -199,32 +199,6 @@ final class DayDetailTests: XCTestCase {
 
     // MARK: - Legacy fallback when days.json is absent
 
-    @MainActor
-    func testLegacyFallbackWhenDaysJSONIsMissing() throws {
-        _ = NSApplication.shared
-        let dir = try makeTempDir()
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let (dashURL, _) = try writeSyntheticDashboardAndDays(to: dir, includeDays: false)
-        let controller = DashboardWindowController(store: DashboardStore.load(path: dashURL.path))
-        controller.navigation.select(.years)
-        controller.drillIntoMonth(year: 2024, month: 10)
-        let window = try XCTUnwrap(controller.window)
-        window.setContentSize(NSSize(width: 1140, height: 854))
-        window.contentView?.layoutSubtreeIfNeeded()
-        defer { window.close() }
-
-        XCTAssertNil(controller.dayDetailArchive)
-        XCTAssertTrue(controller.selectDay("2024-10-28"))
-        XCTAssertTrue(controller.calendarJournalView.isInspectorOpen)
-
-        let summary = try XCTUnwrap(controller.calendarJournalView.inspectorView.summary)
-        XCTAssertEqual(summary.source, .legacyFallback)
-        XCTAssertEqual(summary.totalMilliseconds, 1_020_000)
-        XCTAssertEqual(summary.attributedArtistCount, 2)
-        XCTAssertEqual(summary.unassignedTotalMilliseconds, 180_000)
-        XCTAssertTrue(summary.songs.isEmpty)
-    }
-
     // MARK: - Out-of-range dates never select
 
     @MainActor

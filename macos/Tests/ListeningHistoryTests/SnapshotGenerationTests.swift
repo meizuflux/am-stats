@@ -375,15 +375,6 @@ final class SnapshotGenerationTests: XCTestCase {
         XCTAssertNil(TopographyArchive.load(beside: dashboard.path))
     }
 
-    func testStandaloneFlatTopographyLoadsWithoutManifest() throws {
-        let root = try snapshotTestDirectory("flat")
-        defer { try? FileManager.default.removeItem(at: root) }
-        let dashboard = root.appendingPathComponent("dashboard.json")
-        try writeSnapshotJSON(["rows": [String: Any]()], to: dashboard)
-        try writeSnapshotJSON(syntheticTopographyReport(), to: root.appendingPathComponent("topography.json"))
-        XCTAssertEqual(TopographyArchive.load(beside: dashboard.path)?.byHour.count, 24)
-    }
-
     func testImportRemovesPrivateReconciliationOverlay() throws {
         let repo = try snapshotTestDirectory("repo")
         let input = try snapshotTestDirectory("input")

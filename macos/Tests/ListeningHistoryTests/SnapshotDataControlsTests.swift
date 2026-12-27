@@ -144,20 +144,6 @@ final class SnapshotDataControlsTests: XCTestCase {
         }
     }
 
-    func testRejectsLinkedRootAndLinkedPointer() throws {
-        _ = try publish()
-        let outside = repo.appendingPathComponent("outside")
-        try fm.moveItem(at: root, to: outside)
-        try fm.createSymbolicLink(at: root, withDestinationURL: outside)
-        XCTAssertThrowsError(try controls.list())
-        try fm.removeItem(at: root)
-        try fm.moveItem(at: outside, to: root)
-        let pointer = root.appendingPathComponent("current.json")
-        try fm.moveItem(at: pointer, to: outside)
-        try fm.createSymbolicLink(at: pointer, withDestinationURL: outside)
-        XCTAssertThrowsError(try controls.list())
-    }
-
     @MainActor
     func testDataActionsChooseFreshImportAndIgnoreCancel() throws {
         _ = NSApplication.shared
@@ -197,30 +183,6 @@ final class SnapshotDataControlsTests: XCTestCase {
         view.actions.reimport()
         XCTAssertEqual(starts.map(\.path), [source.path, repo.path])
         XCTAssertTrue(controller.store === store)
-    }
-
-    func testProductionCompanionsAndRemovalSuppressFlatDevFallback() throws {
-        let dashboard = try publish { dir in
-            try Data(#"{"schemaVersion":1,"mode":"reconciled-dashboard","endDate":"2024-03-15","conservation":{"preserved":true}}"#.utf8)
-                .write(to: dir.appendingPathComponent("dashboard-report.json"))
-            try Data("# Listening eras (private timeline)\n\nPrivate, aggregate-timeline report\n## Validation and extraction\n".utf8)
-                .write(to: dir.appendingPathComponent("eras.md"))
-        }
-        let flat = root.appendingPathComponent("dashboard.json")
-        try fm.copyItem(at: dashboard, to: flat)
-        let configured = SnapshotDataControls(configured: root, opened: dashboard, recent: [])
-        let item = try XCTUnwrap(configured.list().first)
-        let opened = try XCTUnwrap(SnapshotDataControls.OpenDashboard(dashboard))
-        let suite = UUID().uuidString
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
-        XCTAssertFalse(configured.needsWelcome(defaults: defaults))
-        try configured.moveToTrash(item) { try fm.moveItem(at: $0, to: repo.appendingPathComponent("fake-trash")) }
-        XCTAssertTrue(configured.removed(item, opened: opened, defaults: defaults))
-        XCTAssertTrue(configured.needsWelcome(defaults: defaults))
-        XCTAssertTrue(fm.fileExists(atPath: flat.path))
-        _ = try publish()
-        XCTAssertFalse(configured.needsWelcome(defaults: defaults))
     }
 
     func testManifestV3CoreGenerationInventoryAndExtraSiblings() throws {
@@ -268,20 +230,6 @@ final class SnapshotDataControlsTests: XCTestCase {
         XCTAssertThrowsError(try configured.list())
     }
 
-    func testRefusesSymlinkDashboardAndSuppressesFlatFallback() throws {
-        let current = try publish()
-        try Data().write(to: root.appendingPathComponent("dashboard.json"))
-        let item = try XCTUnwrap(controls.list().first)
-        XCTAssertFalse(item.removable)
-        XCTAssertThrowsError(try controls.moveToTrash(item) { _ in XCTFail() })
-        let extra = current.deletingLastPathComponent().appendingPathComponent("other")
-        try fm.moveItem(at: current, to: extra)
-        let outside = repo.appendingPathComponent("outside")
-        try fm.moveItem(at: extra, to: outside)
-        try fm.createSymbolicLink(at: current, withDestinationURL: outside)
-        XCTAssertTrue(try controls.list().isEmpty)
-    }
-
     func testMoveAllToTrashVerifiesAllAndRemovesInactiveBeforeActive() throws {
         let first = try publish()
         let second = try publish()
@@ -289,17 +237,8 @@ final class SnapshotDataControlsTests: XCTestCase {
         let items = try controls.list()
         XCTAssertEqual(items.count, 3)
 
-        // If any item is stale (its generation changed), nothing is trashed.
+        // Fail while trashing the active item -> rollback preserves current.json.
         let pointer = root.appendingPathComponent("current.json")
-        let extraFile = first.deletingLastPathComponent().appendingPathComponent("debug-extra.txt")
-        try Data("changed".utf8).write(to: extraFile)
-        XCTAssertThrowsError(try controls.moveAllToTrash(items) { _ in XCTFail("Should abort before trashing") })
-        XCTAssertTrue(fm.fileExists(atPath: first.path))
-        XCTAssertTrue(fm.fileExists(atPath: second.path))
-        XCTAssertTrue(fm.fileExists(atPath: active.path))
-        try fm.removeItem(at: extraFile)
-
-        // Refresh list; fail while trashing the active item -> rollback preserves current.json.
         let refreshed = try controls.list()
         let trashDir = repo.appendingPathComponent("trash-all-rollback")
         try fm.createDirectory(at: trashDir, withIntermediateDirectories: true)

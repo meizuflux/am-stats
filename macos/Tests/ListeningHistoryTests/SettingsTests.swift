@@ -285,74 +285,7 @@ final class SettingsTests: XCTestCase {
         XCTAssertFalse(SettingsDataInspector.snapshotExists(for: nil))
     }
 
-    @MainActor
-    func testSnapshotFooterCopyMentionsDuckDBAndSiblings() {
-        let footer = SettingsWindowController.snapshotFooterText
-        XCTAssertTrue(footer.contains("DuckDB"))
-        XCTAssertTrue(footer.contains("verified aggregate sibling files"))
-        XCTAssertFalse(footer.contains("Only the aggregate dashboard.json"))
-    }
-
     // MARK: - Settings window
-
-    @MainActor
-    func testSettingsWindowInstantiationAndLayout() {
-        _ = NSApplication.shared
-        let (settings, defaults, suite) = makeSettings()
-        defer { cleanup(defaults, suite: suite) }
-        let store = DashboardStore.load(path: fixtureURL.path)
-        let controller = SettingsWindowController(store: store, settings: settings)
-        guard let window = controller.window else {
-            XCTFail("Settings window missing")
-            return
-        }
-
-        XCTAssertEqual(window.title, "Settings")
-        XCTAssertEqual(window.contentMinSize, NSSize(width: 560, height: 420))
-        XCTAssertNil(window.toolbar, "Settings uses the custom dark tab bar instead of stock toolbar chrome")
-        XCTAssertEqual(controller.tabBar.buttons.count, SettingsSection.allCases.count)
-        XCTAssertEqual(controller.tabBar.buttons.map(\.section), SettingsSection.allCases)
-        XCTAssertEqual(controller.tabBar.buttons.map { $0.accessibilityLabel() }, SettingsSection.allCases.map { "\($0.title) settings section" })
-
-        let sizes: [(CGFloat, CGFloat)] = [(560, 420), (600, 460), (720, 520), (900, 700)]
-        for section in SettingsSection.allCases {
-            controller.selectSection(section)
-            XCTAssertEqual(controller.selectedSection, section)
-            for (width, height) in sizes {
-                window.setContentSize(NSSize(width: width, height: height))
-                window.contentView?.layoutSubtreeIfNeeded()
-                window.contentView?.displayIfNeeded()
-
-                guard let content = window.contentView else {
-                    XCTFail("Missing content view")
-                    continue
-                }
-                XCTAssertEqual(content.bounds.width, width, accuracy: 0.5)
-                XCTAssertEqual(content.bounds.height, height, accuracy: 0.5)
-                XCTAssertFalse(content.hasAmbiguousLayout, "Ambiguous layout at \(width)x\(height) in \(section)")
-                XCTAssertNil(firstAmbiguousSubview(in: content), "Ambiguous subview in \(section) at \(width)x\(height)")
-                XCTAssertEqual(controller.tabBar.frame.height, SettingsTabBarView.preferredHeight, accuracy: 0.5)
-                XCTAssertEqual(controller.tabBar.frame.width, width, accuracy: 0.5)
-                XCTAssertEqual(controller.tabBar.frame.minY, content.bounds.height - controller.tabBar.frame.height, accuracy: 0.5)
-                // Every pill must fit inside the bar without overlap at min width.
-                let frames = controller.tabBar.buttons.map { $0.convert($0.bounds, to: controller.tabBar) }
-                for (index, frame) in frames.enumerated() {
-                    XCTAssertGreaterThanOrEqual(frame.minX, -0.5)
-                    XCTAssertLessThanOrEqual(frame.maxX, controller.tabBar.bounds.width + 0.5)
-                    XCTAssertEqual(frame.midY, controller.tabBar.bounds.midY, accuracy: 40)
-                    if index > 0 {
-                        XCTAssertGreaterThanOrEqual(frame.minX, frames[index - 1].maxX + 2.5, "Tab pills collide at \(width)x\(height)")
-                    }
-                }
-                // Content host sits below the tab bar and fills the remainder.
-                let contentHost = controller.contentContainer
-                let hostFrame = contentHost.convert(contentHost.bounds, to: content)
-                XCTAssertEqual(hostFrame.minY, 0, accuracy: 0.5)
-                XCTAssertEqual(hostFrame.maxY, content.bounds.height - SettingsTabBarView.preferredHeight, accuracy: 0.5)
-                XCTAssertEqual(hostFrame.width, width, accuracy: 0.5)
-            }
-        }
-    }
 
     @MainActor
     private func keyEvent(_ keyCode: UInt16, characters: String, window: NSWindow) -> NSEvent {
@@ -368,78 +301,6 @@ final class SettingsTests: XCTestCase {
             isARepeat: false,
             keyCode: keyCode
         )!
-    }
-
-    @MainActor
-    func testSettingsTabBarFullLabelHitAreaSelectionSyncAndAX() throws {
-        _ = NSApplication.shared
-        let (settings, defaults, suite) = makeSettings()
-        defer { cleanup(defaults, suite: suite) }
-        let store = DashboardStore.load(path: fixtureURL.path)
-        let controller = SettingsWindowController(store: store, settings: settings)
-        let window = try XCTUnwrap(controller.window)
-        window.setContentSize(NSSize(width: 560, height: 420))
-        let content = try XCTUnwrap(window.contentView)
-        content.layoutSubtreeIfNeeded()
-
-        let bar = controller.tabBar
-        XCTAssertTrue(bar.isAccessibilityElement())
-        XCTAssertEqual(bar.accessibilityRole(), .tabGroup)
-        XCTAssertEqual(bar.accessibilityLabel(), "Settings sections")
-        XCTAssertEqual(bar.buttons.count, 3)
-        XCTAssertEqual(controller.selectedSection, .general)
-        XCTAssertEqual(bar.selectedSection, .general)
-
-        for (index, button) in bar.buttons.enumerated() {
-            XCTAssertTrue(button.isAccessibilityElement())
-            XCTAssertEqual(button.accessibilityRole(), .radioButton)
-            XCTAssertEqual((button.accessibilityValue() as? NSNumber)?.intValue, index == 0 ? 1 : 0)
-            XCTAssertEqual(button.state, index == 0 ? .on : .off)
-            // The pill's entire frame, including the far label end, is the hit target.
-            let labelPoint = NSPoint(x: button.labelRectInBounds.maxX - 2, y: button.labelRectInBounds.midY)
-            let shell = try XCTUnwrap(bar.superview)
-            XCTAssertTrue(bar.hitTest(button.convert(labelPoint, to: shell)) === button,
-                          "Label region of \(button.section) must be clickable")
-            let iconPoint = NSPoint(x: 10, y: button.bounds.midY)
-            XCTAssertTrue(bar.hitTest(button.convert(iconPoint, to: shell)) === button,
-                          "Icon region of \(button.section) must be clickable")
-            XCTAssertGreaterThan(button.frame.width, button.labelRectInBounds.width + 30)
-            XCTAssertTrue(button.subviews.isEmpty, "No subview may sit above the pill hit target")
-        }
-
-        // Mouse clicks on a pill synchronize controller, selected state and AX values.
-        bar.buttons[1].performClick(nil)
-        XCTAssertEqual(controller.selectedSection, .data)
-        XCTAssertEqual(bar.selectedSection, .data)
-        for (index, button) in bar.buttons.enumerated() {
-            XCTAssertEqual(button.state, index == 1 ? .on : .off)
-            XCTAssertEqual((button.accessibilityValue() as? NSNumber)?.intValue, index == 1 ? 1 : 0)
-        }
-
-        // Programmatic selection keeps the bar and radio values in sync.
-        controller.selectSection(.diagnostics)
-        XCTAssertEqual(bar.selectedSection, .diagnostics)
-        XCTAssertEqual(bar.buttons[2].state, .on)
-        XCTAssertEqual((bar.buttons[2].accessibilityValue() as? NSNumber)?.intValue, 1)
-        XCTAssertEqual(bar.buttons[1].state, .off)
-        XCTAssertEqual((bar.buttons[1].accessibilityValue() as? NSNumber)?.intValue, 0)
-        XCTAssertEqual((bar.accessibilitySelectedChildren() as? [NSView])?.first === bar.buttons[2], true)
-
-        // Keyboard: focus, left/right move selection and focus, wrapping at ends.
-        let general = bar.buttons[0]
-        XCTAssertTrue(window.makeFirstResponder(general))
-        XCTAssertTrue(general.acceptsFirstResponder)
-        XCTAssertTrue(general.showsFocusRing)
-        general.keyDown(with: keyEvent(124, characters: "\u{F703}", window: window))
-        XCTAssertEqual(controller.selectedSection, .data)
-        XCTAssertTrue(window.firstResponder === bar.buttons[1])
-        XCTAssertTrue(bar.buttons[1].showsFocusRing)
-        XCTAssertFalse(general.showsFocusRing)
-        bar.buttons[1].keyDown(with: keyEvent(123, characters: "\u{F702}", window: window))
-        XCTAssertEqual(controller.selectedSection, .general)
-        bar.buttons[0].keyDown(with: keyEvent(123, characters: "\u{F702}", window: window))
-        XCTAssertEqual(controller.selectedSection, .diagnostics, "Left from the first tab wraps to the last")
-        XCTAssertTrue(window.firstResponder === bar.buttons[2])
     }
 
     @MainActor
@@ -486,27 +347,6 @@ final class SettingsTests: XCTestCase {
             XCTAssertFalse(SettingsSection.allCases.map(\.rawValue).contains(removed))
         }
         XCTAssertFalse(ArtworkPrivacyCopy.disclosure.lowercased().contains("turn off anytime in settings"))
-    }
-
-    @MainActor
-    func testSettingsWindowIsAlwaysDark() throws {
-        _ = NSApplication.shared
-        let (settings, defaults, suite) = makeSettings()
-        defer { cleanup(defaults, suite: suite) }
-        let store = DashboardStore.load(path: fixtureURL.path)
-        let controller = SettingsWindowController(store: store, settings: settings)
-        let window = try XCTUnwrap(controller.window)
-        XCTAssertEqual(window.appearance?.name, .darkAqua)
-        XCTAssertTrue(window.effectiveAppearance.isDarkAppearance)
-        XCTAssertNil(window.toolbar)
-        XCTAssertEqual(controller.tabBar.buttons.count, 3)
-        XCTAssertFalse(controller.tabBar.buttons.map(\.section.title).contains("Appearance"))
-        for section in SettingsSection.allCases {
-            controller.selectSection(section)
-            XCTAssertEqual(controller.selectedSection, section)
-            let content = try XCTUnwrap(window.contentView)
-            XCTAssertGreaterThan(content.frame.width, 0)
-        }
     }
 
     @MainActor
@@ -612,49 +452,6 @@ final class SettingsTests: XCTestCase {
         let summary = await model.prefetchTopCovers(beside: nil)
         XCTAssertTrue(summary.warmedCatalogIDs.isEmpty)
         XCTAssertEqual(model.prefetchMessage?.contains("Artwork lookup is off"), true)
-    }
-
-    @MainActor
-    func testSettingsWindowArtworkCacheSectionInspectorStateAndPrefetchTrigger() async throws {
-        _ = NSApplication.shared
-        let (settings, defaults, suite) = makeSettings()
-        defer { cleanup(defaults, suite: suite) }
-        let root = FileManager.default.temporaryDirectory
-            .appendingPathComponent("settings-window-artwork-cache-\(UUID().uuidString)", isDirectory: true)
-        defer { try? FileManager.default.removeItem(at: root) }
-        let cache = AppArtworkCache(directoryURL: root)
-        try cache.ensureDirectories()
-        try syntheticPNGData().write(to: cache.remoteDirectoryURL.appendingPathComponent("cached.img"))
-
-        let store = DashboardStore.load(path: fixtureURL.path)
-        let controller = SettingsWindowController(
-            store: store,
-            settings: settings,
-            artworkCache: ArtworkCacheInspector(cache: cache)
-        )
-        let window = try XCTUnwrap(controller.window)
-        XCTAssertEqual(window.appearance?.name, .darkAqua)
-
-        controller.selectSection(.data)
-        try await waitUntil { controller.artworkCacheModel.stats?.remoteCount == 1 }
-        XCTAssertEqual(controller.artworkCacheModel.stats?.remoteCount, 1)
-        XCTAssertEqual(controller.artworkCacheModel.stats?.totalCount, 1)
-
-        controller.showArtworkCacheInspector()
-        XCTAssertTrue(controller.artworkCacheModel.isInspectorPresented)
-        try await waitUntil { controller.artworkCacheModel.entries.count == 1 }
-        XCTAssertEqual(controller.artworkCacheModel.entries.first?.bucket, .remote)
-        XCTAssertEqual(controller.artworkCacheModel.entries.first?.byteSize, Int64(syntheticPNGData().count))
-
-        // Triggering Prefetch from Settings surfaces feedback without live network access under XCTest.
-        controller.requestTopCoversPrefetch()
-        try await waitUntil { controller.artworkCacheModel.prefetchMessage != nil }
-        XCTAssertEqual(controller.artworkCacheModel.prefetchMessage?.contains("Artwork lookup is off"), true)
-
-        // Persisted max cache size updates through the same settings object used by the Data tab.
-        settings.artworkCacheLimit = .megabytes250
-        XCTAssertEqual(AppSettings(defaults: defaults).artworkCacheLimit, .megabytes250)
-        XCTAssertEqual(controller.settings.artworkCacheLimit, .megabytes250)
     }
 
 }

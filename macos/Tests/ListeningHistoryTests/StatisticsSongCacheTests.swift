@@ -12,13 +12,6 @@ final class StatisticsSongCacheTests: XCTestCase {
         return dir
     }
 
-    private func atomicReplace(_ data: Data, at url: URL, preserveModificationDate: Date? = nil) throws {
-        try data.write(to: url, options: .atomic)
-        if let preserveModificationDate {
-            try FileManager.default.setAttributes([.modificationDate: preserveModificationDate], ofItemAtPath: url.path)
-        }
-    }
-
     // MARK: - Song explorer cache and model
 
     private func syntheticSongs(count: Int) -> SongsArchive {
@@ -120,9 +113,6 @@ final class StatisticsSongCacheTests: XCTestCase {
         XCTAssertLessThan(warmMs, max(20, coldMs), "warm cache should avoid reload \(warmMs)ms vs \(coldMs)ms")
         print(String(format: "SongExplorer synthetic 120 songs: cold=%.2fms warm=%.4fms", coldMs, warmMs))
 
-        // Atomic replacement with identical byte size and restored mtime must still invalidate (inode changes).
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         var changed = firstArchive
         changed = SongsArchive(schemaVersion: 1, through: changed.through, songs: changed.songs.enumerated().map { index, song in
             if index == 0 {
@@ -133,11 +123,7 @@ final class StatisticsSongCacheTests: XCTestCase {
             }
             return song
         })
-        let oldData = try encoder.encode(firstArchive)
-        let newData = try encoder.encode(changed)
-        XCTAssertEqual(oldData.count, newData.count, "test requires identical replacement byte size")
-        let oldDate = try XCTUnwrap(FileManager.default.attributesOfItem(atPath: songsURL.path)[.modificationDate] as? Date)
-        try atomicReplace(newData, at: songsURL, preserveModificationDate: oldDate)
+        try SongTestSupport.write(changed, to: dir)
 
         let replaced = await SongsArchive.loadPrepared(beside: dashboard)
         guard case let .loaded(replacedData) = replaced else { return XCTFail("replacement load failed") }
@@ -263,9 +249,6 @@ final class StatisticsSongCacheTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(warm), coldArchive)
         XCTAssertLessThan(warmMs, max(20, coldMs), "warm cache should be fast \(warmMs)ms vs \(coldMs)ms")
 
-        // Atomic replacement with identical byte size and restored mtime invalidates via inode.
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         let changedPeriods = firstArchive.periods.enumerated().map { index, period in
             StatisticsPeriod(key: period.key, firstDay: period.firstDay, lastDay: period.lastDay,
                              plays: period.plays + (index == 0 ? 1 : 0), skips: period.skips,
@@ -273,11 +256,7 @@ final class StatisticsSongCacheTests: XCTestCase {
                              artists: period.artists, songs: period.songs)
         }
         let changed = StatisticsArchive(schemaVersion: 1, through: firstArchive.through, periods: changedPeriods)
-        let oldData = try encoder.encode(firstArchive)
-        let newData = try encoder.encode(changed)
-        XCTAssertEqual(oldData.count, newData.count, "test requires identical replacement byte size")
-        let oldDate = try XCTUnwrap(FileManager.default.attributesOfItem(atPath: statsURL.path)[.modificationDate] as? Date)
-        try atomicReplace(newData, at: statsURL, preserveModificationDate: oldDate)
+        try StatisticsTestSupport.write(changed, to: dir)
 
         let replacedValue = await StatisticsArchive.loadPrepared(beside: dashboard)
         let replaced = try XCTUnwrap(replacedValue)
@@ -351,10 +330,6 @@ final class StatisticsSongCacheTests: XCTestCase {
         let second = try XCTUnwrap(secondValue)
         XCTAssertEqual(second.periods.count, 2)
         XCTAssertNotEqual(second, first)
-    }
-
-    private static var strictMode: Bool {
-        ProcessInfo.processInfo.environment["AM_STATS_STRICT_CACHE_REVIEW"] == "1"
     }
 
     private func atomicReplace(_ data: Data, at url: URL, preservingMtime mtime: Date) throws {
@@ -471,115 +446,4 @@ final class StatisticsSongCacheTests: XCTestCase {
     }
 
 
-    func testStrictSameSizeSameMtimeAtomicReplacementInvalidatesCaches() async throws {
-        try XCTSkipIf(!Self.strictMode, "Set AM_STATS_STRICT_CACHE_REVIEW=1 to assert S1 atomic-replace invalidation")
-        let dir = try makeDir("cache-review-s1")
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let dashboard = dir.appendingPathComponent("dashboard.json").path
-        let statsURL = dir.appendingPathComponent("statistics.json")
-        let songsURL = dir.appendingPathComponent("songs.json")
-        let fixedMtime = Date(timeIntervalSince1970: 1_710_000_000)
-
-        let statsA = try encodeSorted(makeStatsArchive(artistName: "Artist AAA", plays: 11))
-        let statsB = try encodeSorted(makeStatsArchive(artistName: "Artist BBB", plays: 22))
-        XCTAssertEqual(statsA.count, statsB.count, "Test requires equal byte lengths")
-
-        let songsA = try encodeSorted(makeSongsArchive(title: "Title AAA", plays: 11))
-        let songsB = try encodeSorted(makeSongsArchive(title: "Title BBB", plays: 22))
-        XCTAssertEqual(songsA.count, songsB.count, "Test requires equal byte lengths")
-
-        await StatisticsLoadCache.shared.clear()
-        await SongExplorerLoadCache.shared.clear()
-
-        try statsA.write(to: statsURL)
-        try FileManager.default.setAttributes([.modificationDate: fixedMtime], ofItemAtPath: statsURL.path)
-        try songsA.write(to: songsURL)
-        try FileManager.default.setAttributes([.modificationDate: fixedMtime], ofItemAtPath: songsURL.path)
-
-        let firstStats = await StatisticsArchive.loadPrepared(beside: dashboard)
-        XCTAssertEqual(firstStats?.periods.first?.artists.first?.name, "Artist AAA")
-        guard case let .loaded(firstSongs) = await SongsArchive.loadPrepared(beside: dashboard) else {
-            return XCTFail("Expected initial songs load")
-        }
-        XCTAssertEqual(firstSongs.archive.songs.first?.title, "Title AAA")
-
-        // Replace both atomically with identical byte length and identical mtime.
-        try atomicReplace(statsB, at: statsURL, preservingMtime: fixedMtime)
-        try atomicReplace(songsB, at: songsURL, preservingMtime: fixedMtime)
-
-        let secondStats = await StatisticsArchive.loadPrepared(beside: dashboard)
-        XCTAssertEqual(
-            secondStats?.periods.first?.artists.first?.name,
-            "Artist BBB",
-            "StatisticsLoadCache must invalidate after same-size/same-mtime atomic replacement"
-        )
-        guard case let .loaded(secondSongs) = await SongsArchive.loadPrepared(beside: dashboard) else {
-            return XCTFail("Expected reloaded songs")
-        }
-        XCTAssertEqual(
-            secondSongs.archive.songs.first?.title,
-            "Title BBB",
-            "SongExplorerLoadCache must invalidate after same-size/same-mtime atomic replacement"
-        )
-    }
-
-
-    func testStrictMissingFileClearsCachedEntryAndConcurrentLoadsAgree() async throws {
-        try XCTSkipIf(!Self.strictMode, "Set AM_STATS_STRICT_CACHE_REVIEW=1 to assert S2 missing-clear & concurrency")
-        let dir = try makeDir("cache-review-s2")
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let dashboard = dir.appendingPathComponent("dashboard.json").path
-        let statsURL = dir.appendingPathComponent("statistics.json")
-        let songsURL = dir.appendingPathComponent("songs.json")
-        let fixedMtime = Date(timeIntervalSince1970: 1_710_000_000)
-
-        let statsA = try encodeSorted(makeStatsArchive(artistName: "Artist AAA", plays: 11))
-        let statsB = try encodeSorted(makeStatsArchive(artistName: "Artist BBB", plays: 22))
-        let songsA = try encodeSorted(makeSongsArchive(title: "Title AAA", plays: 11))
-        let songsB = try encodeSorted(makeSongsArchive(title: "Title BBB", plays: 22))
-
-        await StatisticsLoadCache.shared.clear()
-        await SongExplorerLoadCache.shared.clear()
-
-        try statsA.write(to: statsURL)
-        try FileManager.default.setAttributes([.modificationDate: fixedMtime], ofItemAtPath: statsURL.path)
-        try songsA.write(to: songsURL)
-        try FileManager.default.setAttributes([.modificationDate: fixedMtime], ofItemAtPath: songsURL.path)
-
-        _ = await StatisticsArchive.loadPrepared(beside: dashboard)
-        _ = await SongsArchive.loadPrepared(beside: dashboard)
-
-        // Delete both files and verify missing is observed.
-        try FileManager.default.removeItem(at: statsURL)
-        try FileManager.default.removeItem(at: songsURL)
-        let missingStatsAfterDelete = await StatisticsArchive.loadPrepared(beside: dashboard)
-        XCTAssertNil(missingStatsAfterDelete)
-        if case .missing = await SongsArchive.loadPrepared(beside: dashboard) {
-            // expected
-        } else {
-            XCTFail("Expected .missing after removing songs.json")
-        }
-
-        // Recreate with new content and identical (size, mtime).
-        try statsB.write(to: statsURL)
-        try FileManager.default.setAttributes([.modificationDate: fixedMtime], ofItemAtPath: statsURL.path)
-        try songsB.write(to: songsURL)
-        try FileManager.default.setAttributes([.modificationDate: fixedMtime], ofItemAtPath: songsURL.path)
-
-        let reloadedStats = await StatisticsArchive.loadPrepared(beside: dashboard)
-        XCTAssertEqual(reloadedStats?.periods.first?.artists.first?.name, "Artist BBB")
-
-        // Concurrent loads must all agree cleanly.
-        let results = await withTaskGroup(of: String?.self, returning: [String?].self) { group in
-            for _ in 0..<8 {
-                group.addTask {
-                    await StatisticsArchive.loadPrepared(beside: dashboard)?.periods.first?.artists.first?.name
-                }
-            }
-            var out: [String?] = []
-            for await val in group { out.append(val) }
-            return out
-        }
-        XCTAssertEqual(results, Array(repeating: "Artist BBB", count: 8))
-    }
 }

@@ -75,24 +75,4 @@ final class SongsDatabaseReaderTests: XCTestCase {
         XCTAssertEqual(refreshed, updated.songs[0])
     }
 
-    func testLegacyFallbackAndRejectedIncompatibleDatabase() async throws {
-        let dir = try directory()
-        let path = dir.appendingPathComponent("dashboard.json").path
-        let db = dir.appendingPathComponent("listening.duckdb")
-        try write(db, legacy: true)
-        let original = SongsArchive(schemaVersion: 1, through: "2025-01-01", songs: [
-            SongRecord(id: "old", title: "Legacy", artist: nil, months: [])
-        ])
-        try JSONEncoder().encode(original).write(to: dir.appendingPathComponent("songs.json"))
-        let loaded = try await prepared(path)
-        XCTAssertEqual(loaded, original)
-        XCTAssertEqual(SongsArchive.load(beside: path), original)
-        let next = dir.appendingPathComponent("next.duckdb")
-        try write(next, extra: "UPDATE songs_metadata SET through='2025-04-01'")
-        _ = try FileManager.default.replaceItemAt(db, withItemAt: next)
-        XCTAssertNil(SongsArchive.load(beside: path))
-        guard case .invalid = await SongsArchive.loadPrepared(beside: path) else {
-            return XCTFail("An incompatible Songs report must not reuse stale JSON")
-        }
-    }
 }

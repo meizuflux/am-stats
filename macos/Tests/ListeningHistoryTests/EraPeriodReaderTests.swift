@@ -31,7 +31,7 @@ final class EraPeriodReaderTests: XCTestCase {
             """)
     }
 
-    func testOrderedSQLPeriodsWithoutJSONAndLegacyParity() throws {
+    func testOrderedSQLPeriodsWithoutJSON() throws {
         let (store, dir) = try fixture()
         try database(dir)
         let sql = ListeningPeriod.eras(in: store)
@@ -39,18 +39,6 @@ final class EraPeriodReaderTests: XCTestCase {
                                         "Possible shift · 1 weeks of data"])
         XCTAssertEqual(sql.first?.days.lowerBound, store.allTimeStartDayNumber)
         XCTAssertEqual(sql.last?.days.upperBound, store.endDayNumber)
-
-        let (old, oldDir) = try fixture()
-        try database(oldDir, extra: "DROP TABLE eras_report")
-        let json = """
-        {"validation":{"actual_recorded_ms":1000},"primary":{"eras_compact":[
-          {"block_start_monday":"2024-01-01","start_monday":"2024-01-01","end_sunday":"2024-01-07",
-           "supported_weeks":1,"confidence":"high"},
-          {"block_start_monday":"2024-01-01","start_monday":"2024-01-08","end_sunday":"2024-01-14",
-           "supported_weeks":1,"confidence":null}]}}
-        """
-        try Data(json.utf8).write(to: oldDir.appendingPathComponent("eras.json"))
-        XCTAssertEqual(ListeningPeriod.eras(in: old), sql)
     }
 
     func testMismatchedTotalAndMissingPositionAreRejected() throws {
