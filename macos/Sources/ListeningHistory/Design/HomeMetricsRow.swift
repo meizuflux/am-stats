@@ -690,7 +690,7 @@ final class HomeMetricsRow: NSView {
             value: data.totalPlays,
             footnote: data.playsFootnote,
             delta: data.playsDelta,
-            interactive: data.playsAvailable,
+            interactive: onOpenPlays != nil && data.playsAvailable,
             help: data.playsHelp,
             isDimmed: !data.playsAvailable
         )
@@ -699,7 +699,7 @@ final class HomeMetricsRow: NSView {
             value: data.uniqueArtists,
             footnote: data.artistsFootnote,
             delta: data.artistsDelta,
-            interactive: true,
+            interactive: onOpenArtists != nil,
             help: data.artistsHelp
         )
         songsMetric.configure(
@@ -707,7 +707,7 @@ final class HomeMetricsRow: NSView {
             value: data.uniqueSongs,
             footnote: data.songsFootnote,
             delta: data.songsDelta,
-            interactive: data.songsAvailable,
+            interactive: onOpenSongs != nil && data.songsAvailable,
             help: data.songsHelp,
             isDimmed: !data.songsAvailable
         )

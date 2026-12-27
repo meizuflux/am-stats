@@ -99,10 +99,6 @@ extension DashboardWindowController {
 
         while genreRowViews.count < displayedGenres.count {
             let row = GenreRowView()
-            row.onSelectGenre = { [weak self, weak row] genre in
-                guard let self, let row, !genre.isOther, !genre.isUnknown else { return }
-                self.presentGenreArtistsPopover(for: genre, from: row)
-            }
             genreRowsStack.addArrangedSubview(row)
             genreRowViews.append(row)
         }
@@ -330,17 +326,11 @@ extension DashboardWindowController {
         } else {
             for artist in matches {
                 let dur = FormatSupport.formatDuration(milliseconds: artist.milliseconds)
-                let item = NSMenuItem(title: "\(artist.name)  ·  \(dur)", action: #selector(openGenreArtistMenuItem(_:)), keyEquivalent: "")
-                item.target = self
-                item.representedObject = artist.name
+                let item = NSMenuItem(title: "\(artist.name)  ·  \(dur)", action: nil, keyEquivalent: "")
+                item.isEnabled = false
                 menu.addItem(item)
             }
         }
         menu.popUp(positioning: nil, at: NSPoint(x: 8, y: anchor.bounds.height + 2), in: anchor)
-    }
-
-    @objc private func openGenreArtistMenuItem(_ sender: NSMenuItem) {
-        guard let name = sender.representedObject as? String else { return }
-        openArtistDetail(name)
     }
 }

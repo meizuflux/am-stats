@@ -416,7 +416,9 @@ enum HomeActivitySeriesBuilder {
 
 @MainActor
 final class HomeActivityChartView: NSView {
-    var onSelectBucket: ((HomeActivityBucket) -> Void)?
+    var onSelectBucket: ((HomeActivityBucket) -> Void)? {
+        didSet { window?.invalidateCursorRects(for: self) }
+    }
     var onOpenCalendar: (() -> Void)?
     var onToggleTrim: (() -> Void)?
 
@@ -428,7 +430,6 @@ final class HomeActivityChartView: NSView {
     private var selectedKey: String?
     private var trackingArea: NSTrackingArea?
     private var isKeyboardFocused = false
-    private let calendarButton = HomeLinkButton(title: "Calendar", target: nil, action: nil)
     private let trimButton = HomeLinkButton(title: "Show all", target: nil, action: nil)
     private let tooltip = HomeGlassTooltipView()
     var environmentOverride: HomeInteractionEnvironment?
@@ -444,23 +445,7 @@ final class HomeActivityChartView: NSView {
         setAccessibilityElement(true)
         setAccessibilityRole(.group)
         setAccessibilityLabel("Listening activity chart")
-        setAccessibilityHelp("Use Left and Right arrow keys to inspect periods, and Return to open in Calendar.")
-
-        calendarButton.isBordered = false
-        calendarButton.font = FontSupport.system(size: 12, weight: .medium)
-        calendarButton.contentTintColor = Theme.raspberryDeep
-        calendarButton.imagePosition = .imageTrailing
-        calendarButton.imageHugsTitle = true
-        calendarButton.focusRingType = .exterior
-        if let chevron = NSImage(systemSymbolName: "chevron.right", accessibilityDescription: nil)?
-            .withSymbolConfiguration(.init(pointSize: 9.5, weight: .semibold)) {
-            chevron.isTemplate = true
-            calendarButton.image = chevron
-        }
-        calendarButton.target = self
-        calendarButton.action = #selector(calendarPressed)
-        calendarButton.setAccessibilityLabel("Open Calendar")
-        calendarButton.translatesAutoresizingMaskIntoConstraints = false
+        setAccessibilityHelp("Use Left and Right arrow keys to inspect periods.")
 
         trimButton.isBordered = false
         trimButton.font = FontSupport.system(size: 11.5, weight: .medium)
@@ -472,17 +457,13 @@ final class HomeActivityChartView: NSView {
         trimButton.translatesAutoresizingMaskIntoConstraints = false
 
         addSubview(trimButton)
-        addSubview(calendarButton)
         addSubview(tooltip)
         NSLayoutConstraint.activate([
-            calendarButton.trailingAnchor.constraint(equalTo: trailingAnchor),
-            calendarButton.topAnchor.constraint(equalTo: topAnchor, constant: 1),
-            trimButton.trailingAnchor.constraint(equalTo: calendarButton.leadingAnchor, constant: -14),
-            trimButton.centerYAnchor.constraint(equalTo: calendarButton.centerYAnchor)
+            trimButton.trailingAnchor.constraint(equalTo: trailingAnchor),
+            trimButton.topAnchor.constraint(equalTo: topAnchor, constant: 2)
         ])
     }
 
-    @objc private func calendarPressed() { onOpenCalendar?() }
     @objc private func trimPressed() { onToggleTrim?() }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -678,8 +659,12 @@ final class HomeActivityChartView: NSView {
         let pt = convert(event.locationInWindow, from: nil)
         guard let index = nearestBucketIndex(at: pt), series.buckets.indices.contains(index) else { return }
         activeIndex = index
-        let bucket = series.buckets[index]
-        onSelectBucket?(bucket)
+        if let onSelectBucket {
+            onSelectBucket(series.buckets[index])
+        } else {
+            announceActiveBucket()
+            syncTooltip()
+        }
         needsDisplay = true
     }
 
@@ -733,7 +718,7 @@ final class HomeActivityChartView: NSView {
     }
 
     override func resetCursorRects() {
-        if !series.buckets.isEmpty && series.hasAnyListening {
+        if onSelectBucket != nil && !series.buckets.isEmpty && series.hasAnyListening {
             addCursorRect(plotRect(), cursor: .pointingHand)
         }
     }
@@ -981,14 +966,13 @@ final class HomeActivityChartView: NSView {
         let subtitleText = series.buckets.isEmpty ? "" : subParts.joined(separator: " · ")
 
         // Keep header controls visible during mouse sweep to avoid layout flicker.
-        calendarButton.isHidden = false
         trimButton.isHidden = !series.canTrimLeading
         if series.canTrimLeading {
             trimButton.title = series.trimmedNote != nil ? "Show all" : "Trim empty"
             trimButton.setAccessibilityLabel(series.trimmedNote != nil ? "Show full time span" : "Trim empty leading years")
         }
 
-        let controlsWidth = calendarButton.intrinsicContentSize.width + (trimButton.isHidden ? 12 : trimButton.intrinsicContentSize.width + 24)
+        let controlsWidth = trimButton.isHidden ? 12 : trimButton.intrinsicContentSize.width + 14
         let maxSubWidth = max(60, bounds.width - min(controlsWidth, bounds.width * 0.48))
         let style = NSMutableParagraphStyle()
         style.lineBreakMode = .byTruncatingTail

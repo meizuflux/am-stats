@@ -101,7 +101,15 @@ final class HomeRankings: NSStackView, NSSearchFieldDelegate {
     private var lastSnapshot: DashboardSnapshot?
     var onExpansionChange: (() -> Void)?
     private(set) var expanded: ListKind? { didSet { onExpansionChange?() } }
-    var onOpen: ((MusicRoute) -> Void)?
+    var onOpen: ((MusicRoute) -> Void)? {
+        didSet {
+            let handler: ((MusicRoute) -> Void)? = onOpen.map { _ in
+                { [weak self] route in self?.onOpen?(route) }
+            }
+            songs.onSelect = handler
+            artists.onSelect = handler
+        }
+    }
     var recoveryActionTitle: String?
     var onRecoveryAction: (() -> Void)?
 
@@ -127,10 +135,10 @@ final class HomeRankings: NSStackView, NSSearchFieldDelegate {
         songsWidth.priority = .init(999)
         artistsWidth.priority = .init(999)
 
-        songs.onSelect = { [weak self] in self?.onOpen?($0) }
-        artists.onSelect = songs.onSelect
-        songs.onSeeAll = { [weak self] in self?.expand(.songs) }
-        artists.onSeeAll = { [weak self] in self?.expand(.artists) }
+        songs.onSelect = nil
+        artists.onSelect = nil
+        songs.onSeeAll = nil
+        artists.onSeeAll = nil
 
         back.target = self
         back.action = #selector(closeList)

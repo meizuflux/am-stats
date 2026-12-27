@@ -237,7 +237,6 @@ extension DashboardWindowController {
         scrollDocument.translatesAutoresizingMaskIntoConstraints = false
         scrollView.documentView = scrollDocument
 
-        homeRankings.onOpen = { [weak self] route in self?.openMusicDetail(route) }
         homeRankings.onRecoveryAction = { [weak self] in
             guard let self else { return }
             if let year = self.homeYear {
@@ -251,26 +250,11 @@ extension DashboardWindowController {
                 self.setRange(.allTime)
             }
         }
-        homeMetricsRow.onOpenPlays = { [weak self] in
-            self?.navigation.select(.songs)
-        }
-        homeMetricsRow.onOpenArtists = { [weak self] in
-            self?.navigation.select(.artists)
-        }
-        homeMetricsRow.onOpenSongs = { [weak self] in
-            self?.navigation.select(.songs)
-        }
         homeHeaderView.onClearArtistFilter = { [weak self] in
             _ = self?.clearArtistFilter()
         }
         homeMetricsRow.onClearArtistFilter = { [weak self] in
             _ = self?.clearArtistFilter()
-        }
-        homeChartsPair.activityChart.onSelectBucket = { [weak self] bucket in
-            self?.openCalendar(for: bucket)
-        }
-        homeChartsPair.activityChart.onOpenCalendar = { [weak self] in
-            self?.browseCalendar()
         }
         homeChartsPair.heatmap.onRequestAllTime = { [weak self] in
             self?.setRange(.allTime)
@@ -373,9 +357,6 @@ extension DashboardWindowController {
 
     func makeBreakdownSection() -> NSView {
         let genreColumn = makeGenreColumn()
-        homePlaylistsView.onSeeAll = { [weak self] in
-            self?.navigation.select(.library)
-        }
         let split = BreakdownSplitView(
             genreColumn: genreColumn,
             playlistsColumn: homePlaylistsView

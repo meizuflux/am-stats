@@ -3,8 +3,15 @@ import AppKit
 /// Pure-AppKit flat Top Playlists column displayed beside Genres on Home.
 @MainActor
 final class HomePlaylistsView: NSStackView {
-    var onSeeAll: (() -> Void)?
+    var onSeeAll: (() -> Void)? {
+        didSet {
+            let interactive = onSeeAll != nil
+            seeAllButton.isHidden = !interactive || !hasLibraryPlaylists
+            for row in rowViews { row.isInteractive = interactive }
+        }
+    }
 
+    private var hasLibraryPlaylists = false
     private let subtitleLabel = NSTextField(labelWithString: "")
     private let seeAllButton = HomeLinkButton(title: "Library", target: nil, action: nil)
     private let emptyLabel = NSTextField(wrappingLabelWithString: "")
@@ -40,6 +47,7 @@ final class HomePlaylistsView: NSStackView {
         seeAllButton.action = #selector(seeAllPressed)
         seeAllButton.setAccessibilityLabel("See library playlists")
         seeAllButton.setContentHuggingPriority(.required, for: .horizontal)
+        seeAllButton.isHidden = true
 
         let titleRow = NSStackView(views: [title, NSView(), seeAllButton])
         titleRow.orientation = .horizontal
@@ -81,7 +89,8 @@ final class HomePlaylistsView: NSStackView {
 
     func update(insights: LibraryInsights?, covers: CoverLibrary? = nil, resolved: Bool) {
         // The independent library callback controls only the library link.
-        seeAllButton.isHidden = !resolved || (insights?.playlists.total ?? 0) == 0
+        hasLibraryPlaylists = resolved && (insights?.playlists.total ?? 0) > 0
+        seeAllButton.isHidden = onSeeAll == nil || !hasLibraryPlaylists
     }
 
     func apply(_ state: HomeDatabaseState?, loading: Bool, covers: CoverLibrary?) {
@@ -110,6 +119,7 @@ final class HomePlaylistsView: NSStackView {
         let maxMs = Double(max(1, leader.listenedMs))
         while rowViews.count < items.count {
             let row = HomePlaylistRowButton()
+            row.isInteractive = onSeeAll != nil
             row.target = self
             row.action = #selector(rowPressed)
             row.onHoverChange = { [weak self, weak row] inside in
@@ -149,6 +159,14 @@ final class HomePlaylistsView: NSStackView {
 }
 
 final class HomePlaylistRowButton: NSButton {
+    var isInteractive: Bool = false {
+        didSet {
+            guard oldValue != isInteractive else { return }
+            focusRingType = isInteractive ? .exterior : .none
+            setAccessibilityRole(isInteractive ? .button : .staticText)
+            window?.invalidateCursorRects(for: self)
+        }
+    }
     var onHoverChange: ((Bool) -> Void)?
     private let rankLabel = NSTextField(labelWithString: "")
     private let coverView = AlbumArtView(cornerStyle: .rounded(radius: 6))
@@ -170,7 +188,8 @@ final class HomePlaylistRowButton: NSButton {
         layer?.cornerCurve = .continuous
         title = ""
         isBordered = false
-        focusRingType = .exterior
+        focusRingType = .none
+        setAccessibilityRole(.staticText)
         translatesAutoresizingMaskIntoConstraints = false
 
         rankLabel.font = FontSupport.monospacedDigit(size: 11.5, weight: .medium)
@@ -331,7 +350,26 @@ final class HomePlaylistRowButton: NSButton {
     @objc private func windowResignedKey() { clearHoverAndNotify() }
     override func viewDidHide() { super.viewDidHide(); clearHoverAndNotify() }
 
+    override var acceptsFirstResponder: Bool { isInteractive }
+
+    override func mouseDown(with event: NSEvent) {
+        guard isInteractive else { return }
+        super.mouseDown(with: event)
+    }
+
+    override func performClick(_ sender: Any?) {
+        guard isInteractive else { return }
+        super.performClick(sender)
+    }
+
+    override func accessibilityPerformPress() -> Bool {
+        guard isInteractive else { return false }
+        return super.accessibilityPerformPress()
+    }
+
     override func resetCursorRects() {
-        addCursorRect(bounds, cursor: .pointingHand)
+        if isInteractive {
+            addCursorRect(bounds, cursor: .pointingHand)
+        }
     }
 }

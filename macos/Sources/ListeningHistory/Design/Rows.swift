@@ -202,12 +202,12 @@ final class GenreRowView: NSView {
     @objc private func windowResignedKey() { clearHover() }
 
     override func mouseDown(with event: NSEvent) {
-        guard let genre, !genre.isOther, !genre.isUnknown else { return }
-        onSelectGenre?(genre)
+        guard let onSelectGenre, let genre, !genre.isOther, !genre.isUnknown else { return }
+        onSelectGenre(genre)
     }
 
     override func resetCursorRects() {
-        if let genre, !genre.isOther, !genre.isUnknown {
+        if onSelectGenre != nil, let genre, !genre.isOther, !genre.isUnknown {
             addCursorRect(bounds, cursor: .pointingHand)
         }
     }
