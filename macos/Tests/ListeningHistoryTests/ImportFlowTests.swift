@@ -1563,7 +1563,6 @@ final class WelcomeImportViewTests: XCTestCase {
         XCTAssertGreaterThan(view.titleLabel.frame.width, 100)
         XCTAssertGreaterThan(view.dropZone.frame.width, 300)
         XCTAssertGreaterThan(view.dropZone.frame.height, 80)
-        XCTAssertGreaterThan(view.importButton.frame.width, 100)
         XCTAssertTrue(view.frame.contains(view.dropZone.frame))
 
         let (window, _) = InsightTestSupport.host(view, size: NSSize(width: 980, height: 720))

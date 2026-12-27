@@ -500,14 +500,14 @@ final class ListeningDatabaseTests: XCTestCase {
         let columns = try XCTUnwrap(stacks.first { $0.arrangedSubviews.first is HomeRankingColumn })
         let songs = try XCTUnwrap(columns.arrangedSubviews.first as? HomeRankingColumn)
         let artists = try XCTUnwrap(columns.arrangedSubviews.last as? HomeRankingColumn)
-        let songRows = songs.arrangedSubviews.compactMap { $0 as? NSButton }
-        let artistRows = artists.arrangedSubviews.compactMap { $0 as? NSButton }
-        XCTAssertEqual(songRows.count, 5)
-        XCTAssertEqual(artistRows.count, 5)
-        XCTAssertTrue(songRows.first?.accessibilityLabel()?.contains("Epsilon") == true)
-        XCTAssertTrue(songRows.first?.accessibilityLabel()?.contains("7 plays") == true)
-        XCTAssertTrue(songRows.last?.accessibilityLabel()?.contains("Delta") == true)
-        XCTAssertTrue(artistRows.first?.accessibilityLabel()?.contains("Sample B") == true)
+        let songLabels = songs.accessibilityLabelsForTesting
+        let artistLabels = artists.accessibilityLabelsForTesting
+        XCTAssertEqual(songLabels.count, 5)
+        XCTAssertEqual(artistLabels.count, 5)
+        XCTAssertTrue(songLabels.first?.contains("Epsilon") == true)
+        XCTAssertTrue(songLabels.first?.contains("7 plays") == true)
+        XCTAssertTrue(songLabels.last?.contains("Delta") == true)
+        XCTAssertTrue(artistLabels.first?.contains("Sample B") == true)
     }
 
     @MainActor
@@ -544,12 +544,7 @@ final class ListeningDatabaseTests: XCTestCase {
         defer { controller.close() }
         let view = controller.homePlaylistsView
         func titles() -> [String] {
-            InsightTestSupport.allViews(view).compactMap { subview in
-                guard !subview.isHiddenOrHasHiddenAncestor,
-                      let text = (subview as? NSTextField)?.stringValue,
-                      ["First", "Second"].contains(text) else { return nil }
-                return text
-            }
+            view.playlistTitlesForTesting
         }
         func select(_ month: Int) throws {
             let period = try XCTUnwrap(ListeningPeriod.month(year: 2024, month: month, in: store))
@@ -614,9 +609,7 @@ final class ListeningDatabaseTests: XCTestCase {
         XCTAssertNil(state.playlists)
         let view = HomePlaylistsView(frame: .zero)
         view.apply(state, loading: false, covers: nil)
-        XCTAssertTrue(InsightTestSupport.allViews(view).contains {
-            ($0 as? NSTextField)?.stringValue.contains("Reimport") == true
-        })
+        XCTAssertTrue(view.emptyTextForTesting.contains("Reimport"))
         let cached = coordinator.resolve(
             sourcePath: dashboard.path,
             store: store,

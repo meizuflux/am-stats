@@ -86,6 +86,7 @@ enum Theme {
 
     // Shell materials and control surfaces
     static let sidebarGlassTint = NSColor(hex: 0x101012, alpha: 0.72)
+    static let settingsShellTint = canvas.withAlphaComponent(0.68)
     static let sidebarGlassSelected = NSColor(hex: 0xFA3857, alpha: 0.14)
     static let sidebarGlassHover = NSColor(hex: 0xFFFFFF, alpha: 0.055)
     static let sidebarDivider = NSColor(hex: 0xFFFFFF, alpha: 0.06)

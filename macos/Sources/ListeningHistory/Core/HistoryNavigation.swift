@@ -905,7 +905,6 @@ final class HistoryNavigation: NSView {
     required init?(coder: NSCoder) { fatalError() }
 
     func refreshAppearance() {
-        setLayerBackground(Theme.sidebar)
         collapseButton.contentTintColor = Theme.textSecondary
         backButton.contentTintColor = Theme.textSecondary
         forwardButton.contentTintColor = Theme.textSecondary

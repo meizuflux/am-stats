@@ -1,27 +1,23 @@
 import AppKit
+import SwiftUI
 
-/// Pure-AppKit flat Top Playlists column displayed beside Genres on Home.
+/// Flat Top Playlists column displayed beside Genres on Home.
 @MainActor
 final class HomePlaylistsView: NSStackView {
     var onSeeAll: (() -> Void)? {
         didSet {
-            let interactive = onSeeAll != nil
-            seeAllButton.isHidden = isShowingLoading || !interactive || !hasLibraryPlaylists
-            for row in rowViews { row.isInteractive = interactive }
+            model.onSeeAll = onSeeAll
+            model.showsSeeAll = onSeeAll != nil && hasLibraryPlaylists
         }
     }
 
     private var hasLibraryPlaylists = false
-    private let subtitleLabel = NSTextField(labelWithString: "")
-    private let seeAllButton = HomeLinkButton(title: "Library", target: nil, action: nil)
-    private let emptyLabel = NSTextField(wrappingLabelWithString: "")
-    private let rowsStack = NSStackView()
-    private let loadingView = ObsidianLoadingWellView(pattern: .playlistRows(count: 5), accessibilityLabel: "Loading playlist activity")
-    private var isShowingLoading = false
-    private var rowViews: [HomePlaylistRowButton] = []
-    private weak var hoveredRow: HomePlaylistRowButton?
+    private var covers: CoverLibrary?
+    private let model = HomePlaylistsModel()
+    private let hostingView: NSHostingView<HomePlaylistsRootView>
 
     override init(frame frameRect: NSRect) {
+        hostingView = NSHostingView(rootView: HomePlaylistsRootView(model: model))
         super.init(frame: frameRect)
         orientation = .vertical
         alignment = .leading
@@ -30,377 +26,231 @@ final class HomePlaylistsView: NSStackView {
         setAccessibilityRole(.group)
         setAccessibilityLabel("Top playlists")
 
-        let title = NSTextField(labelWithString: "Top playlists")
-        title.font = FontSupport.system(size: 14.5, weight: .semibold)
-        title.textColor = Theme.textPrimary
-        title.setContentCompressionResistancePriority(.required, for: .horizontal)
-        title.setContentHuggingPriority(.required, for: .horizontal)
-
-        subtitleLabel.font = FontSupport.system(size: 11.5, weight: .regular)
-        subtitleLabel.textColor = Theme.textTertiary
-        subtitleLabel.lineBreakMode = .byTruncatingTail
-        subtitleLabel.stringValue = ""
-        subtitleLabel.isHidden = true
-
-        seeAllButton.isBordered = false
-        seeAllButton.font = FontSupport.system(size: 12, weight: .medium)
-        seeAllButton.contentTintColor = Theme.raspberryDeep
-        seeAllButton.focusRingType = .exterior
-        seeAllButton.target = self
-        seeAllButton.action = #selector(seeAllPressed)
-        seeAllButton.setAccessibilityLabel("See library playlists")
-        seeAllButton.setContentHuggingPriority(.required, for: .horizontal)
-        seeAllButton.isHidden = true
-
-        let titleRow = NSStackView(views: [title, NSView(), seeAllButton])
-        titleRow.orientation = .horizontal
-        titleRow.alignment = .firstBaseline
-        titleRow.spacing = 8
-
-        let header = NSStackView(views: [titleRow, subtitleLabel])
-        header.orientation = .vertical
-        header.alignment = .leading
-        header.spacing = 2
-        titleRow.widthAnchor.constraint(equalTo: header.widthAnchor).isActive = true
-
-        rowsStack.orientation = .vertical
-        rowsStack.alignment = .leading
-        rowsStack.spacing = 2
-        rowsStack.translatesAutoresizingMaskIntoConstraints = false
-
-        emptyLabel.font = FontSupport.system(size: 12, weight: .regular)
-        emptyLabel.textColor = Theme.textTertiary
-        emptyLabel.lineBreakMode = .byWordWrapping
-        emptyLabel.maximumNumberOfLines = 2
-        emptyLabel.isHidden = true
-
-        loadingView.translatesAutoresizingMaskIntoConstraints = false
-        loadingView.isHidden = false
-        loadingView.setLoading(true)
-        isShowingLoading = true
-
-        addFullWidth(header)
-        addFullWidth(loadingView)
-        addFullWidth(rowsStack)
-        addFullWidth(emptyLabel)
-        rowsStack.isHidden = true
+        hostingView.translatesAutoresizingMaskIntoConstraints = false
+        hostingView.sizingOptions = [.intrinsicContentSize]
+        model.loadingView.setLoading(true)
+        addFullWidth(hostingView)
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    @objc private func seeAllPressed() {
-        onSeeAll?()
-    }
-
     func clearHover() {
-        hoveredRow?.setHovered(false)
-        hoveredRow = nil
+        model.hoverResetToken &+= 1
     }
 
-    var isLoadingForTesting: Bool { isShowingLoading }
-    var loadingViewForTesting: ObsidianLoadingWellView { loadingView }
-    var subtitleTextForTesting: String { subtitleLabel.stringValue }
-    var emptyTextForTesting: String { emptyLabel.isHidden ? "" : emptyLabel.stringValue }
+    var isLoadingForTesting: Bool { model.isLoading }
+    var loadingViewForTesting: ObsidianLoadingWellView { model.loadingView }
+    var subtitleTextForTesting: String { model.subtitle }
+    var emptyTextForTesting: String { model.emptyText ?? "" }
+    var playlistTitlesForTesting: [String] { model.rows.map(\.title) }
 
     func update(insights: LibraryInsights?, covers: CoverLibrary? = nil, resolved: Bool) {
+        if let covers { self.covers = covers; model.covers = covers }
         // The independent library callback controls only the library link.
         hasLibraryPlaylists = resolved && (insights?.playlists.total ?? 0) > 0
-        seeAllButton.isHidden = isShowingLoading || onSeeAll == nil || !hasLibraryPlaylists
+        model.showsSeeAll = onSeeAll != nil && hasLibraryPlaylists
     }
 
     func apply(_ state: HomeDatabaseState?, loading: Bool, covers: CoverLibrary?) {
-        clearHover()
-        let shouldShowLoading = loading && state?.playlists == nil
-        if shouldShowLoading != isShowingLoading || loadingView.isHidden == shouldShowLoading {
-            isShowingLoading = shouldShowLoading
-            loadingView.isHidden = !shouldShowLoading
-            loadingView.setLoading(shouldShowLoading)
-        }
-        if shouldShowLoading {
-            rowsStack.isHidden = true
-            emptyLabel.isHidden = true
-            subtitleLabel.isHidden = true
-            subtitleLabel.stringValue = ""
-            seeAllButton.isHidden = true
-            return
-        }
-        seeAllButton.isHidden = onSeeAll == nil || !hasLibraryPlaylists
-        subtitleLabel.isHidden = false
-        rowsStack.isHidden = true
-        emptyLabel.isHidden = false
-        subtitleLabel.toolTip = "Only plays with an explicit playlist ID in Play Activity are counted."
+        self.covers = covers
+        model.covers = covers
+        model.hoverResetToken &+= 1
+
+        model.isLoading = loading && state?.playlists == nil
+        model.loadingView.isHidden = !model.isLoading
+        model.loadingView.setLoading(model.isLoading)
         guard let state, let items = state.playlists else {
-            subtitleLabel.stringValue = "Playlist activity unavailable"
-            emptyLabel.isHidden = false
-            emptyLabel.stringValue = state == nil
+            model.subtitle = loading ? "" : "Playlist activity unavailable"
+            model.rows = []
+            model.emptyText = loading ? nil : (state == nil
                 ? "No playlist data available for this selection."
-                : "Reimport your export to include dated playlist activity."
+                : "Reimport your export to include dated playlist activity.")
             return
         }
-        subtitleLabel.stringValue = state.current.activityCoverage == .partial
-            ? "Listening time · Partial coverage" : "Playlist listening time"
+        model.subtitle = state.current.activityCoverage == .partial
+            ? "Listening time · Partial coverage"
+            : "Playlist listening time"
         guard let leader = items.first else {
-            emptyLabel.stringValue = state.current.activityCoverage == .none
+            model.rows = []
+            model.emptyText = state.current.activityCoverage == .none
                 ? "No Play Activity coverage for this period."
                 : "No plays with playlist IDs in this selection."
             return
         }
-        emptyLabel.isHidden = true
-        rowsStack.isHidden = false
+        model.emptyText = nil
         let maxMs = Double(max(1, leader.listenedMs))
-        while rowViews.count < items.count {
-            let row = HomePlaylistRowButton()
-            row.isInteractive = onSeeAll != nil
-            row.target = self
-            row.action = #selector(rowPressed)
-            row.onHoverChange = { [weak self, weak row] inside in
-                guard let self, let row else { return }
-                if inside {
-                    if let previous = self.hoveredRow, previous !== row {
-                        previous.setHovered(false)
-                    }
-                    self.hoveredRow = row
-                } else if self.hoveredRow === row {
-                    self.hoveredRow = nil
-                }
-            }
-            rowsStack.addArrangedSubview(row)
-            row.widthAnchor.constraint(equalTo: rowsStack.widthAnchor).isActive = true
-            rowViews.append(row)
+        model.rows = items.enumerated().map { index, item in
+            HomePlaylistRow(
+                rank: index + 1,
+                title: item.title,
+                duration: FormatSupport.formatDuration(milliseconds: item.listenedMs),
+                shareRatio: Double(item.listenedMs) / maxMs,
+                isLeader: index == 0
+            )
         }
-        for (idx, row) in rowViews.enumerated() {
-            if idx < items.count {
-                let item = items[idx]
-                row.configure(
-                    rank: idx + 1,
-                    item: item,
-                    shareRatio: Double(item.listenedMs) / maxMs,
-                    covers: covers
-                )
-                row.isHidden = false
-            } else {
-                row.isHidden = true
-            }
-        }
-    }
-
-    @objc private func rowPressed() {
-        onSeeAll?()
     }
 }
 
-final class HomePlaylistRowButton: NSButton {
-    var isInteractive: Bool = false {
-        didSet {
-            guard oldValue != isInteractive else { return }
-            focusRingType = isInteractive ? .exterior : .none
-            setAccessibilityRole(isInteractive ? .button : .staticText)
-            window?.invalidateCursorRects(for: self)
+@MainActor
+private final class HomePlaylistsModel: ObservableObject {
+    let loadingView = ObsidianLoadingWellView(
+        pattern: .playlistRows(count: 5), accessibilityLabel: "Loading playlist activity"
+    )
+    @Published var isLoading = true
+    @Published var subtitle = ""
+    @Published var rows: [HomePlaylistRow] = []
+    @Published var emptyText: String?
+    @Published var showsSeeAll = false
+    @Published var hoverResetToken = 0
+    var covers: CoverLibrary?
+    var onSeeAll: (() -> Void)?
+}
+
+private struct HomePlaylistRow: Identifiable {
+    let rank: Int
+    let title: String
+    let duration: String
+    let shareRatio: Double
+    let isLeader: Bool
+    var id: String { "\(rank)-\(title)" }
+}
+
+private struct HomePlaylistsRootView: View {
+    @ObservedObject var model: HomePlaylistsModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text("Top playlists")
+                    .font(.system(size: 14.5, weight: .semibold))
+                    .foregroundStyle(Color(nsColor: Theme.textPrimary))
+                Spacer(minLength: 0)
+                if model.showsSeeAll && !model.isLoading {
+                    Button("Library") { model.onSeeAll?() }
+                        .buttonStyle(.plain)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(Color(nsColor: Theme.raspberryDeep))
+                        .accessibilityLabel("See library playlists")
+                }
+            }
+            if model.isLoading {
+                AppKitViewBridge(view: model.loadingView)
+                    .frame(height: model.loadingView.intrinsicContentSize.height)
+            } else {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(model.subtitle)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(Color(nsColor: Theme.textTertiary))
+                        .lineLimit(1)
+                        .help("Only plays with an explicit playlist ID in Play Activity are counted.")
+                    if !model.rows.isEmpty {
+                        VStack(spacing: 2) {
+                            ForEach(model.rows) { row in
+                                HomePlaylistRowView(
+                                    row: row,
+                                    covers: model.covers,
+                                    isInteractive: model.onSeeAll != nil,
+                                    resetToken: model.hoverResetToken,
+                                    onPress: { model.onSeeAll?() }
+                                )
+                            }
+                        }
+                    } else if let emptyText = model.emptyText {
+                        Text(emptyText)
+                            .font(.system(size: 12))
+                            .foregroundStyle(Color(nsColor: Theme.textTertiary))
+                            .lineLimit(2)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
-    var onHoverChange: ((Bool) -> Void)?
-    private let rankLabel = NSTextField(labelWithString: "")
-    private let coverView = AlbumArtView(cornerStyle: .rounded(radius: 6))
-    private let glint = HomeArtworkSheenView(frame: .zero)
-    private let titleLabel = NSTextField(labelWithString: "")
-    private let durationLabel = NSTextField(labelWithString: "")
-    private let barTrack = NSView()
-    private let barFill = NSView()
-    private var barWidthConstraint: NSLayoutConstraint?
-    private var shareRatio: CGFloat = 0
-    private var isLeader = false
-    private var isHovered = false
-    private var trackingArea: NSTrackingArea?
+}
 
-    override init(frame frameRect: NSRect) {
-        super.init(frame: frameRect)
-        wantsLayer = true
-        layer?.cornerRadius = 6
-        layer?.cornerCurve = .continuous
-        title = ""
-        isBordered = false
-        focusRingType = .none
-        setAccessibilityRole(.staticText)
-        translatesAutoresizingMaskIntoConstraints = false
+private struct HomePlaylistRowView: View {
+    let row: HomePlaylistRow
+    let covers: CoverLibrary?
+    let isInteractive: Bool
+    let resetToken: Int
+    let onPress: () -> Void
 
-        rankLabel.font = FontSupport.monospacedDigit(size: 11.5, weight: .medium)
-        rankLabel.textColor = Theme.textTertiary
-        rankLabel.alignment = .right
+    @State private var isHovered = false
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
-        titleLabel.font = FontSupport.system(size: 13, weight: .medium)
-        titleLabel.textColor = Theme.textPrimary
-        titleLabel.lineBreakMode = .byTruncatingTail
-        titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+    private var hoverColor: Color {
+        reduceTransparency
+            ? Color(nsColor: Theme.surfaceHover)
+            : Color.white.opacity(HomeInteractionMetrics.rowHoverWhite)
+    }
 
-        durationLabel.font = FontSupport.monospacedDigit(size: 12, weight: .medium)
-        durationLabel.textColor = Theme.textSecondary
-        durationLabel.alignment = .right
-        durationLabel.setContentHuggingPriority(.required, for: .horizontal)
-        durationLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+    private var isHoveredAlpha: CGFloat {
+        isHovered
+            ? min(1.0, (row.isLeader ? 0.72 : 0.36) + 0.16)
+            : (row.isLeader ? 0.72 : 0.36)
+    }
 
-        barTrack.translatesAutoresizingMaskIntoConstraints = false
-        barTrack.wantsLayer = true
-        barTrack.layer?.cornerRadius = 1
-        barTrack.layer?.backgroundColor = resolvedCGColor(Theme.surfaceSubtle)
-
-        barFill.translatesAutoresizingMaskIntoConstraints = false
-        barFill.wantsLayer = true
-        barFill.layer?.cornerRadius = 1
-        barTrack.addSubview(barFill)
-
-        glint.pin(to: coverView)
-        glint.configure(cornerStyle: .rounded(radius: 6))
-        for view in [rankLabel, coverView, titleLabel, durationLabel, barTrack] {
-            view.translatesAutoresizingMaskIntoConstraints = false
-            addSubview(view)
+    @ViewBuilder private var rowContent: some View {
+        HStack(spacing: 0) {
+            Text(String(row.rank))
+                .font(.system(size: 11.5, weight: .medium).monospacedDigit())
+                .foregroundStyle(Color(nsColor: Theme.textTertiary))
+                .frame(width: 16, alignment: .trailing)
+                .padding(.leading, 4)
+            HomeArtworkView(spec: .playlist(title: row.title), covers: covers)
+                .frame(width: 32, height: 32)
+                .scaleEffect(isHovered ? 1.012 : 1)
+                .padding(.leading, 8)
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 10) {
+                    Text(row.title)
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(Color(nsColor: Theme.textPrimary))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    Spacer(minLength: 0)
+                    Text(row.duration)
+                        .font(.system(size: 12, weight: .medium).monospacedDigit())
+                        .foregroundStyle(Color(nsColor: Theme.textSecondary))
+                        .lineLimit(1)
+                }
+                GeometryReader { proxy in
+                    ZStack(alignment: .leading) {
+                        Rectangle()
+                            .fill(Color(nsColor: Theme.surfaceSubtle))
+                        Rectangle()
+                            .fill(Color(nsColor: Theme.raspberry).opacity(isHoveredAlpha))
+                            .frame(width: row.shareRatio > 0.01 ? max(4, proxy.size.width * row.shareRatio) : 0)
+                    }
+                }
+                .frame(height: 2)
+                .padding(.bottom, 2)
+            }
+            .padding(.leading, 10)
+            .padding(.trailing, 6)
         }
-
-        let widthC = barFill.widthAnchor.constraint(equalToConstant: 0)
-        barWidthConstraint = widthC
-
-        NSLayoutConstraint.activate([
-            heightAnchor.constraint(equalToConstant: 42),
-
-            rankLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 4),
-            rankLabel.widthAnchor.constraint(equalToConstant: 16),
-            rankLabel.centerYAnchor.constraint(equalTo: centerYAnchor, constant: -1),
-
-            coverView.leadingAnchor.constraint(equalTo: rankLabel.trailingAnchor, constant: 8),
-            coverView.widthAnchor.constraint(equalToConstant: 32),
-            coverView.heightAnchor.constraint(equalToConstant: 32),
-            coverView.centerYAnchor.constraint(equalTo: centerYAnchor, constant: -1),
-
-            titleLabel.leadingAnchor.constraint(equalTo: coverView.trailingAnchor, constant: 10),
-            titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: durationLabel.leadingAnchor, constant: -10),
-            titleLabel.centerYAnchor.constraint(equalTo: centerYAnchor, constant: -1),
-
-            durationLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
-            durationLabel.centerYAnchor.constraint(equalTo: centerYAnchor, constant: -1),
-
-            barTrack.leadingAnchor.constraint(equalTo: titleLabel.leadingAnchor),
-            barTrack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
-            barTrack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -2),
-            barTrack.heightAnchor.constraint(equalToConstant: 2),
-
-            barFill.leadingAnchor.constraint(equalTo: barTrack.leadingAnchor),
-            barFill.topAnchor.constraint(equalTo: barTrack.topAnchor),
-            barFill.bottomAnchor.constraint(equalTo: barTrack.bottomAnchor),
-            widthC
-        ])
+        .frame(height: 42)
+        .contentShape(Rectangle())
     }
 
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-
-    func configure(
-        rank: Int,
-        item: HomePlaylist,
-        shareRatio: Double,
-        covers: CoverLibrary?
-    ) {
-        self.shareRatio = CGFloat(max(0, min(1, shareRatio)))
-        self.isLeader = rank == 1
-        rankLabel.stringValue = String(rank)
-        titleLabel.stringValue = item.title
-        coverView.displayPlaylist(using: covers, playlistTitle: item.title)
-        coverView.accessibilityText = "Cover for playlist \(item.title)"
-        let metricText = FormatSupport.formatDuration(milliseconds: item.listenedMs)
-        durationLabel.stringValue = metricText
-        setAccessibilityLabel("\(rank), \(item.title), \(metricText)")
-        if isHovered { setHovered(false) }
-        barFill.setLayerBackground(Theme.raspberry.withAlphaComponent(isLeader ? 0.72 : 0.36))
-        updateBarWidth()
-    }
-
-    override func layout() {
-        super.layout()
-        updateBarWidth()
-    }
-
-    private func updateBarWidth() {
-        let w = barTrack.bounds.width
-        if w > 0 {
-            barWidthConstraint?.constant = shareRatio > 0.01 ? max(4, w * shareRatio) : 0
+    var body: some View {
+        Group {
+            if isInteractive {
+                Button(action: onPress) { rowContent }
+                    .buttonStyle(.plain)
+            } else {
+                rowContent
+            }
         }
-    }
-
-    func setHovered(_ hovered: Bool) {
-        guard isHovered != hovered else { return }
-        isHovered = hovered
-        let env = HomeInteractionEnvironment.current
-        let wash = env.reduceTransparency ? Theme.surfaceHover : NSColor.white.withAlphaComponent(HomeInteractionMetrics.rowHoverWhite)
-        layer?.backgroundColor = hovered ? resolvedCGColor(wash) : NSColor.clear.cgColor
-        let baseAlpha: CGFloat = isLeader ? 0.72 : 0.36
-        barFill.setLayerBackground(Theme.raspberry.withAlphaComponent(hovered ? min(1.0, baseAlpha + 0.16) : baseAlpha))
-        HomeInteraction.setArtworkScale(coverView, hovered: hovered, environment: env)
-        glint.setVisible(hovered, environment: env)
-    }
-
-    var rowHoverColorForTesting: CGColor? { layer?.backgroundColor }
-    var coverScaleForTesting: CGFloat { coverView.layer?.transform.m11 ?? 1 }
-    var glintOpacityForTesting: Float { glint.layer?.opacity ?? 0 }
-
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        let inside = HomeHoverTracker.refresh(on: self, replacing: &trackingArea)
-        if inside != isHovered {
-            setHovered(inside)
-            onHoverChange?(inside)
-        }
-    }
-
-    override func mouseEntered(with event: NSEvent) {
-        setHovered(true)
-        onHoverChange?(true)
-    }
-
-    override func mouseExited(with event: NSEvent) {
-        setHovered(false)
-        onHoverChange?(false)
-    }
-
-    private func clearHoverAndNotify() {
-        if isHovered { setHovered(false); onHoverChange?(false) }
-    }
-
-    override func viewWillMove(toWindow newWindow: NSWindow?) {
-        super.viewWillMove(toWindow: newWindow)
-        if newWindow == nil {
-            NotificationCenter.default.removeObserver(self, name: NSWindow.didResignKeyNotification, object: nil)
-            clearHoverAndNotify()
-        }
-    }
-
-    override func viewDidMoveToWindow() {
-        super.viewDidMoveToWindow()
-        NotificationCenter.default.removeObserver(self, name: NSWindow.didResignKeyNotification, object: nil)
-        if let window {
-            NotificationCenter.default.addObserver(self, selector: #selector(windowResignedKey), name: NSWindow.didResignKeyNotification, object: window)
-        }
-    }
-
-    @objc private func windowResignedKey() { clearHoverAndNotify() }
-    override func viewDidHide() { super.viewDidHide(); clearHoverAndNotify() }
-
-    override var acceptsFirstResponder: Bool { isInteractive }
-
-    override func mouseDown(with event: NSEvent) {
-        guard isInteractive else { return }
-        super.mouseDown(with: event)
-    }
-
-    override func performClick(_ sender: Any?) {
-        guard isInteractive else { return }
-        super.performClick(sender)
-    }
-
-    override func accessibilityPerformPress() -> Bool {
-        guard isInteractive else { return false }
-        return super.accessibilityPerformPress()
-    }
-
-    override func resetCursorRects() {
-        if isInteractive {
-            addCursorRect(bounds, cursor: .pointingHand)
-        }
+        .onHover { inside in isHovered = isInteractive && inside }
+        .onChange(of: resetToken) { _, _ in isHovered = false }
+        .background(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(isHovered ? hoverColor : Color.clear)
+        )
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(row.rank), \(row.title), \(row.duration)")
+        .accessibilityAddTraits(isInteractive ? .isButton : [])
     }
 }

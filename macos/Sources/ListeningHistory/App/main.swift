@@ -27,6 +27,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
     private var currentImportJob: ImportJob?
     private var pendingDashboardURL: URL?
+    private var openDashboardWhenReady = false
 
     private struct ImportJob {
         let input: URL
@@ -207,18 +208,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         refreshRecentMenu()
     }
 
-    private func openDashboardIfPossible() {
-        guard let dataDir = currentImportJob?.dataDir ?? currentDataDir else { return }
-        let resolved = SnapshotGeneration.isGeneration(dataDir)
-            ? try? SnapshotGeneration.checkedDashboard(in: dataDir, matching: nil)
-            : try? SnapshotGeneration.current(in: dataDir)
-        guard let target = resolved, SnapshotValidator.isValid(target) else {
-            showWelcome(error: "No valid dashboard snapshot exists in \(dataDir.path) yet.")
-            return
-        }
-        openDashboard(snapshotURL: target)
-    }
-
     // MARK: - Onboarding window
 
     private func showOnboarding(view: NSView, title: String) {
@@ -256,6 +245,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         currentImportRunner = nil
         currentImportJob = nil
         pendingDashboardURL = nil
+        openDashboardWhenReady = false
         importView = nil
 
         let view = WelcomeView()
@@ -333,6 +323,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         currentImportRunner = nil
         currentImportJob = nil
         pendingDashboardURL = nil
+        openDashboardWhenReady = false
         currentDataDir = windowController?.store.sourcePath.map { URL(fileURLWithPath: $0).deletingLastPathComponent() }
         onboardingWindow?.orderOut(nil)
         onboardingWindow?.close()
@@ -396,7 +387,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             if let url = self.pendingDashboardURL {
                 self.openDashboard(snapshotURL: url, afterImport: true)
             } else {
-                self.openDashboardIfPossible()
+                // The pipeline's `.complete` event can show the Ready state before
+                // publication finishes. Defer the open until finishImport sets the URL.
+                self.openDashboardWhenReady = true
             }
         }
         view.setHasExistingDashboard(windowController != nil)
@@ -411,6 +404,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         let job = ImportJob(input: input, dataDir: dataDir, skipDiscovery: options.skipDiscovery)
         currentImportJob = job
         pendingDashboardURL = nil
+        openDashboardWhenReady = false
         currentDataDir = dataDir
         view.apply(.running(stepIndex: 0, total: plan.count, stepTitle: plan.first?.title ?? "Preparing"))
 
@@ -466,16 +460,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             currentDataDir = published
             pendingDashboardURL = dashboardURL
             importView?.onOpenDashboard = { [weak self] in
-                guard let self else { return }
-                if let url = self.pendingDashboardURL {
-                    self.openDashboard(snapshotURL: url, afterImport: true)
-                } else {
-                    self.openDashboardIfPossible()
-                }
+                guard let self, let url = self.pendingDashboardURL else { return }
+                self.openDashboard(snapshotURL: url, afterImport: true)
+            }
+            if openDashboardWhenReady {
+                openDashboardWhenReady = false
+                openDashboard(snapshotURL: dashboardURL, afterImport: true)
+                return
             }
             importView?.apply(.succeeded(dataDir: published.path))
             ArtworkPrefetchCoordinator.shared.scheduleTier1(beside: dashboardURL.path)
         case .failure(let failure):
+            openDashboardWhenReady = false
             importView?.setHasExistingDashboard(windowController != nil)
             if failure == .cancelled {
                 importView?.apply(.cancelled)

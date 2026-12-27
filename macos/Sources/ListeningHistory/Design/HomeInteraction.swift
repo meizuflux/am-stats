@@ -22,6 +22,8 @@ enum HomeInteractionMetrics {
     static let rowHoverWhite: CGFloat = 0.03
     static let artworkEdgeGlintWhite: CGFloat = 0.03
     static let tooltipCellClearance: CGFloat = 10
+    static let tooltipGlassTint = NSColor(hex: 0xFFFFFF, alpha: 0.08)
+    static let tooltipGlassBorder = NSColor(hex: 0xFFFFFF, alpha: 0.16)
     static let activityFeatherRadius: CGFloat = 26
     static let activityFeatherBands: Int = 18
     static let activityFeatherAlpha: CGFloat = 0.065
@@ -162,9 +164,9 @@ final class HomeGlassTooltipView: NSView {
     }
 
     init() {
-        glass = LiquidGlassSurfaceView(configuration: .init(style: .regular, cornerRadius: 8,
-            tintColor: Theme.canvas.withAlphaComponent(0.55), interactive: false, fallbackMaterial: .hudWindow,
-            fallbackColor: Theme.surfaceRaised, fallbackBorderColor: Theme.borderStrong, fallbackBorderWidth: 0.75, groupingSpacing: nil))
+        glass = LiquidGlassSurfaceView(configuration: .init(style: .clear, cornerRadius: 10,
+            tintColor: HomeInteractionMetrics.tooltipGlassTint, interactive: false, fallbackMaterial: .hudWindow,
+            fallbackColor: Theme.surfaceRaised, fallbackBorderColor: HomeInteractionMetrics.tooltipGlassBorder, fallbackBorderWidth: 0.75, groupingSpacing: nil))
         super.init(frame: .zero)
         wantsLayer = true; setAccessibilityElement(false)
         addSubview(glass); glass.pin(to: self)
@@ -182,10 +184,10 @@ final class HomeGlassTooltipView: NSView {
     var surfaceKind: LiquidGlassSurfaceKind { glass.effectiveSurfaceKind }
 
     func apply(environment: HomeInteractionEnvironment) {
-        let kind = LiquidGlassPolicy.surfaceKind(osSupportsGlass: LiquidGlassPolicy.osSupportsGlass,
-            reduceTransparency: environment.reduceTransparency, increaseContrast: environment.increaseContrast,
-            forceFallback: LiquidGlassPolicy.environmentForcesFallback())
-        if glass.effectiveSurfaceKind != kind { glass.applySurface(kind: kind) }
+        glass.apply(
+            reduceTransparency: environment.reduceTransparency,
+            increaseContrast: environment.increaseContrast
+        )
     }
 
     private func primaryLines(for primary: String, maxTextWidth: CGFloat) -> [String] {

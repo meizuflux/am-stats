@@ -92,6 +92,7 @@ final class RecentSourcesStore {
     @Published var state: WelcomeView.State = .idle
     @Published var recentSources: [RecentSource] = []
     @Published var showsUseExistingLocal = false
+    @Published var fetchArtworkEnabled = true
 }
 
 @MainActor final class WelcomeView: NSView {
@@ -238,7 +239,10 @@ final class RecentSourcesStore {
         recentEmptyLabel.isHidden = !sources.isEmpty
     }
 
-    func setFetchArtworkEnabled(_ enabled: Bool) { fetchArtworkCheckbox.state = enabled ? .on : .off }
+    func setFetchArtworkEnabled(_ enabled: Bool) {
+        fetchArtworkCheckbox.state = enabled ? .on : .off
+        store.fetchArtworkEnabled = enabled
+    }
     func setUseExistingLocalAvailable(_ available: Bool) { store.showsUseExistingLocal = available; applyStateAppearance() }
 
     private func applyStateAppearance() {
@@ -269,7 +273,11 @@ final class RecentSourcesStore {
     @objc private func importFolderClicked() { onImportFolder?() }
     @objc private func openSnapshotClicked() { onOpenSnapshot?() }
     @objc private func useExistingLocalClicked() { onUseExistingLocal?() }
-    @objc private func fetchArtworkToggled(_ sender: NSButton) { onToggleFetchArtwork?(sender.state == .on) }
+    @objc private func fetchArtworkToggled(_ sender: NSButton) {
+        let enabled = sender.state == .on
+        store.fetchArtworkEnabled = enabled
+        onToggleFetchArtwork?(enabled)
+    }
     @objc private func recentClicked(_ sender: NSButton) {
         guard sender.tag >= 0, sender.tag < store.recentSources.count else { return }
         onOpenRecent?(store.recentSources[sender.tag])
@@ -404,6 +412,11 @@ final class RecentSourcesStore {
     @ObservedObject var store: WelcomeStore
     weak var owner: WelcomeView?
 
+    private var isWorking: Bool {
+        if case .working = store.state { return true }
+        return false
+    }
+
     var body: some View {
         if let owner {
             VStack(spacing: 0) {
@@ -424,8 +437,10 @@ final class RecentSourcesStore {
                             .frame(width: 148, height: 92)
                             .accessibilityHidden(true)
 
-                        WelcomeAppKitView(view: owner.importButton)
-                            .fixedSize()
+                        Button("Choose file…") { owner.onImportFolder?() }
+                            .amGlassButtonStyle(.prominent, controlSize: .large)
+                            .disabled(isWorking)
+                            .accessibilityIdentifier("welcome.importFolder")
 
                         Text("or drag it here")
                             .welcomeFont(12.5, color: Theme.textSecondary)
@@ -440,12 +455,18 @@ final class RecentSourcesStore {
                     .accessibilityHint("Or use the Choose file button.")
 
                     HStack(alignment: .center, spacing: 14) {
-                        WelcomeAppKitView(view: owner.openSnapshotButton).fixedSize()
+                        Button("Open Dashboard Snapshot…") { owner.onOpenSnapshot?() }
+                            .amGlassButtonStyle(.neutral)
+                            .disabled(isWorking)
+                            .accessibilityIdentifier("welcome.openSnapshot")
                         if store.showsUseExistingLocal {
                             Rectangle()
                                 .fill(Color(nsColor: Theme.border))
                                 .frame(width: 1, height: 11)
-                            WelcomeAppKitView(view: owner.existingLocalButton).fixedSize()
+                            Button("Use existing analysis/local") { owner.onUseExistingLocal?() }
+                                .amGlassButtonStyle(.neutral)
+                                .disabled(isWorking)
+                                .accessibilityIdentifier("welcome.useExistingLocal")
                         }
                     }
 
@@ -491,7 +512,18 @@ final class RecentSourcesStore {
                     }
 
                     VStack(alignment: .leading, spacing: 2) {
-                        WelcomeAppKitView(view: owner.fetchArtworkCheckbox).fixedSize()
+                        Toggle(ArtworkPrivacyCopy.toggleTitle, isOn: Binding(
+                            get: { store.fetchArtworkEnabled },
+                            set: { enabled in
+                                store.fetchArtworkEnabled = enabled
+                                owner.onToggleFetchArtwork?(enabled)
+                            }
+                        ))
+                        .toggleStyle(.checkbox)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(Color(nsColor: Theme.textPrimary))
+                        .accessibilityIdentifier("welcome.fetchArtwork")
+                        .accessibilityHint(ArtworkPrivacyCopy.disclosure)
                         WelcomeWrappingLabel(label: owner.fetchArtworkDisclosure)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }

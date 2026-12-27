@@ -24,13 +24,6 @@ final class HomeLoadingPolishTests: XCTestCase {
         return window
     }
 
-    private func visibleTexts(in root: NSView) -> [String] {
-        InsightTestSupport.allViews(root)
-            .compactMap { $0 as? NSTextField }
-            .filter { !$0.isHidden }
-            .map(\.stringValue)
-    }
-
     // MARK: - Loading wells vs honest unavailable states
 
     func testHeatmapShowsLoadingWellOnlyWhileLoadingThenHonestFallback() throws {
@@ -114,7 +107,7 @@ final class HomeLoadingPolishTests: XCTestCase {
         XCTAssertFalse(column.loadingViewForTesting.isHidden)
         XCTAssertTrue(column.loadingViewForTesting.isLoadingForTesting)
         XCTAssertEqual(column.loadingViewForTesting.accessibilityLabel(), "Loading top songs")
-        XCTAssertFalse(visibleTexts(in: column).contains("Loading song plays…"))
+        XCTAssertNil(column.emptyMessageForTesting)
 
         // Explicit loading wins over unavailable copy only while loading is true.
         column.update(
@@ -125,7 +118,7 @@ final class HomeLoadingPolishTests: XCTestCase {
             loading: true
         )
         XCTAssertTrue(column.isLoadingForTesting)
-        XCTAssertFalse(visibleTexts(in: column).contains("Song plays aren’t included in this snapshot."))
+        XCTAssertNil(column.emptyMessageForTesting)
 
         column.update(
             items: [],
@@ -138,7 +131,7 @@ final class HomeLoadingPolishTests: XCTestCase {
         XCTAssertFalse(column.isLoadingForTesting)
         XCTAssertTrue(column.loadingViewForTesting.isHidden)
         XCTAssertFalse(column.loadingViewForTesting.isLoadingForTesting)
-        XCTAssertTrue(visibleTexts(in: column).contains("Song plays aren’t included in this snapshot."))
+        XCTAssertEqual(column.emptyMessageForTesting, "Song plays aren’t included in this snapshot.")
 
         let item = HomeRankItem(
             rank: 1,
@@ -153,7 +146,7 @@ final class HomeLoadingPolishTests: XCTestCase {
         column.layoutSubtreeIfNeeded()
         XCTAssertFalse(column.isLoadingForTesting)
         XCTAssertTrue(column.loadingViewForTesting.isHidden)
-        XCTAssertEqual(column.arrangedSubviews.compactMap { $0 as? NSButton }.count, 1)
+        XCTAssertEqual(column.accessibilityLabelsForTesting.count, 1)
     }
 
     func testPlaylistsShowLoadingWellInsteadOfCopyAndPreserveUnavailableStates() throws {
@@ -165,7 +158,7 @@ final class HomeLoadingPolishTests: XCTestCase {
 
         XCTAssertTrue(view.isLoadingForTesting, "Initial state before data arrives is genuinely loading")
         XCTAssertEqual(view.subtitleTextForTesting, "")
-        XCTAssertFalse(visibleTexts(in: view).contains { $0.contains("Loading playlist activity") })
+        XCTAssertFalse(view.subtitleTextForTesting.contains("Loading playlist activity"))
 
         view.apply(nil, loading: true, covers: nil)
         view.layoutSubtreeIfNeeded()
@@ -173,7 +166,7 @@ final class HomeLoadingPolishTests: XCTestCase {
         XCTAssertFalse(view.loadingViewForTesting.isHidden)
         XCTAssertEqual(view.loadingViewForTesting.accessibilityLabel(), "Loading playlist activity")
         XCTAssertEqual(view.loadingViewForTesting.accessibilityRole(), .progressIndicator)
-        XCTAssertFalse(visibleTexts(in: view).contains { $0.contains("Loading playlist activity") })
+        XCTAssertFalse(view.subtitleTextForTesting.contains("Loading playlist activity"))
 
         view.apply(nil, loading: false, covers: nil)
         view.layoutSubtreeIfNeeded()
@@ -228,7 +221,7 @@ final class HomeLoadingPolishTests: XCTestCase {
         XCTAssertFalse(view.isLoadingForTesting, "Delivered playlists replace the skeleton even if refresh is pending")
         XCTAssertTrue(view.loadingViewForTesting.isHidden)
         XCTAssertEqual(view.subtitleTextForTesting, "Playlist listening time")
-        XCTAssertTrue(visibleTexts(in: view).contains("Synthetic Playlist"))
+        XCTAssertTrue(view.playlistTitlesForTesting.contains("Synthetic Playlist"))
     }
 
     func testActivityChartShowsLoadingWellForEmptySeriesUntilLoadingFinishes() throws {
@@ -359,12 +352,12 @@ final class HomeLoadingPolishTests: XCTestCase {
         rankings.setDatabaseLoading(true)
         rankings.layoutSubtreeIfNeeded()
         XCTAssertTrue(songs.isLoadingForTesting)
-        XCTAssertFalse(visibleTexts(in: rankings).contains { $0.contains("available for All Time") })
+        XCTAssertFalse(columns.compactMap(\.emptyMessageForTesting).contains { $0.contains("available for All Time") })
 
         rankings.setDatabaseLoading(false)
         rankings.layoutSubtreeIfNeeded()
         XCTAssertFalse(songs.isLoadingForTesting)
         XCTAssertFalse(artists.isLoadingForTesting)
-        XCTAssertTrue(visibleTexts(in: rankings).contains { $0.contains("available for All Time") })
+        XCTAssertTrue(columns.compactMap(\.emptyMessageForTesting).contains { $0.contains("available for All Time") })
     }
 }
