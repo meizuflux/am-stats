@@ -1,5 +1,28 @@
 // swift-tools-version: 6.0
+import Foundation
 import PackageDescription
+
+let localCduckdbArtifact = URL(fileURLWithPath: #filePath)
+    .deletingLastPathComponent()
+    .appendingPathComponent("Vendor/DuckDBLocal/Cduckdb.xcframework")
+let useLocalDuckDB = ProcessInfo.processInfo.environment["AMSTATS_DUCKDB_FROM_SOURCE"] != "1"
+    && FileManager.default.fileExists(atPath: localCduckdbArtifact.path)
+
+let duckdbProduct: Target.Dependency = useLocalDuckDB
+    ? .product(
+        name: "DuckDBLocalProduct",
+        package: "DuckDBLocal",
+        moduleAliases: ["DuckDB": "DuckDBLocalModule"]
+    )
+    : .product(name: "DuckDB", package: "duckdb-swift")
+
+var dependencies: [Package.Dependency] = [
+    .package(url: "https://github.com/duckdb/duckdb-swift.git", exact: "1.1.3"),
+    .package(path: "MusicLibraryBridge")
+]
+if useLocalDuckDB {
+    dependencies.append(.package(path: "Vendor/DuckDBLocal"))
+}
 
 let package = Package(
     name: "ListeningHistory",
@@ -9,15 +32,12 @@ let package = Package(
     products: [
         .executable(name: "ListeningHistory", targets: ["ListeningHistory"])
     ],
-    dependencies: [
-        .package(url: "https://github.com/duckdb/duckdb-swift.git", exact: "1.1.3"),
-        .package(path: "MusicLibraryBridge")
-    ],
+    dependencies: dependencies,
     targets: [
         .executableTarget(
             name: "ListeningHistory",
             dependencies: [
-                .product(name: "DuckDB", package: "duckdb-swift"),
+                duckdbProduct,
                 .product(name: "MusicLibraryBridgeCore", package: "MusicLibraryBridge")
             ],
             resources: [
@@ -38,7 +58,7 @@ let package = Package(
             name: "ListeningHistoryTests",
             dependencies: [
                 "ListeningHistory",
-                .product(name: "DuckDB", package: "duckdb-swift")
+                duckdbProduct
             ],
             exclude: ["Fixtures"],
             swiftSettings: [

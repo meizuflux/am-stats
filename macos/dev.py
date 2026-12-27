@@ -50,7 +50,10 @@ def watch(arguments):
                 continue
             previous = current
             print("Building debug…", flush=True)
-            result = subprocess.run(["swift", "build", "-c", "debug"], cwd=ROOT)
+            result = subprocess.run(
+                ["swift", "build", "-c", "debug", "--disable-index-store"],
+                cwd=ROOT,
+            )
             if result.returncode:
                 print("Build failed. Waiting for edits.", flush=True)
                 continue

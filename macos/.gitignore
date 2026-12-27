@@ -1,6 +1,9 @@
 # Swift Package Manager build products and caches
 .build/
 .swiftpm/
+
+# Locally built Cduckdb artifact (regenerate with `just duckdb-build`)
+Vendor/DuckDBLocal/Cduckdb.xcframework/
 *.xcodeproj
 *.xcworkspace
 DerivedData/

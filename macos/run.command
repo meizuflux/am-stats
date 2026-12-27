@@ -10,10 +10,35 @@ if [ -z "${DEVELOPER_DIR:-}" ] && [ -d /Applications/Xcode.app/Contents/Develope
     export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
 fi
 
-echo "Building Listening History (Swift + AppKit + Metal)..."
-swift build -c release
+BUILD_CONFIG="${AMSTATS_BUILD_CONFIG:-debug}"
+case "$BUILD_CONFIG" in
+    debug)
+        SWIFT_BUILD_ARGS="-c debug --disable-index-store"
+        PRODUCT_CONFIG="debug"
+        ;;
+    release)
+        SWIFT_BUILD_ARGS="-c release"
+        PRODUCT_CONFIG="release"
+        ;;
+    release-fast)
+        SWIFT_BUILD_ARGS="-c release -Xswiftc -no-whole-module-optimization -Xswiftc -enable-batch-mode --disable-index-store"
+        PRODUCT_CONFIG="release"
+        ;;
+    *)
+        echo "Unknown AMSTATS_BUILD_CONFIG: $BUILD_CONFIG" >&2
+        exit 2
+        ;;
+esac
 
-BIN_DIR="$(swift build -c release --show-bin-path)"
+echo "Building Listening History ($BUILD_CONFIG)..."
+# shellcheck disable=SC2086
+swift build $SWIFT_BUILD_ARGS
+
+BIN_DIR="$SCRIPT_DIR/.build/$PRODUCT_CONFIG"
+if [ ! -d "$BIN_DIR" ]; then
+    # shellcheck disable=SC2086
+    BIN_DIR="$(swift build $SWIFT_BUILD_ARGS --show-bin-path)"
+fi
 EXECUTABLE="$BIN_DIR/ListeningHistory"
 RESOURCE_BUNDLE="$BIN_DIR/ListeningHistory_ListeningHistory.bundle"
 APP_BUNDLE="$SCRIPT_DIR/.build/ListeningHistory.app"

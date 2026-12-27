@@ -2,8 +2,8 @@
 
 set shell := ["fish", "-c"]
 
-py := "env PYTHONPATH=analysis uv run --project analysis python"
-py_ml := "env PYTHONPATH=analysis uv run --project analysis --extra ml python"
+py := "env PYTHONPATH=analysis UV_OFFLINE=1 uv run --project analysis --frozen python"
+py_ml := "env PYTHONPATH=analysis UV_OFFLINE=1 uv run --project analysis --frozen --extra ml python"
 
 xcode_dir := if env("DEVELOPER_DIR", "") != "" {
     env("DEVELOPER_DIR")
@@ -25,7 +25,7 @@ default:
 [positional-arguments]
 dev snapshot="":
     # fish includes the recipe name in $argv[1].
-    uv run --project analysis python macos/dev.py "$argv[2]"
+    env UV_OFFLINE=1 uv run --project analysis --frozen python macos/dev.py "$argv[2]"
 
 # Launch the macOS app (bare launch resolves current.json generation or flat listening.duckdb).
 [group('app')]
@@ -33,6 +33,13 @@ dev snapshot="":
 run *args:
     @if not set -q argv[2]; and not test -e analysis/local/current.json; and not test -f analysis/local/listening.duckdb; and test -d temp; {{py}} -m amstats.import_pipeline --input temp --output-dir analysis/local --profile core; end
     macos/run.command $argv[2..]
+
+# Launch the macOS app with an incremental per-file optimized release build.
+[group('app')]
+[positional-arguments]
+run-fast *args:
+    @if not set -q argv[2]; and not test -e analysis/local/current.json; and not test -f analysis/local/listening.duckdb; and test -d temp; {{py}} -m amstats.import_pipeline --input temp --output-dir analysis/local --profile core; end
+    env AMSTATS_BUILD_CONFIG=release-fast macos/run.command $argv[2..]
 
 # Resolves analysis/local/current.json to its generation, or flat listening.duckdb.
 # Verify the real app against the shared private snapshot (aggregate output only).
@@ -56,6 +63,11 @@ screenshot:
 [group('app')]
 dmg *args:
     bash scripts/build_dmg.sh {{args}}
+
+# Build and pin the local Cduckdb xcframework (bypass source build with AMSTATS_DUCKDB_FROM_SOURCE=1).
+[group('app')]
+duckdb-build:
+    bash scripts/build_local_duckdb.sh
 
 # Regenerate all Python reports: history, library, dashboard handoff, and topography.
 [group('analysis')]
@@ -181,12 +193,12 @@ test-python:
 # Run the Swift package tests.
 [group('tests')]
 test-swift:
-    {{swift}} test --package-path macos
+    {{swift}} test --package-path macos --disable-index-store
 
 # Run the MusicLibraryBridge Swift package tests.
 [group('tests')]
 test-bridge:
-    {{swift}} test --package-path macos/MusicLibraryBridge
+    {{swift}} test --package-path macos/MusicLibraryBridge --disable-index-store
 
 # Verify tracked files and private output destinations contain no leaks.
 [group('tests')]

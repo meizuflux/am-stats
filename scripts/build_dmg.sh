@@ -111,8 +111,11 @@ cleanup() {
 trap cleanup EXIT
 
 echo "==> Building ListeningHistory (release)..."
-swift build -c release --package-path "$REPO_ROOT/macos"
-MACOS_BIN_DIR="$(swift build -c release --package-path "$REPO_ROOT/macos" --show-bin-path)"
+swift build -c release --package-path "$REPO_ROOT/macos" --disable-index-store
+MACOS_BIN_DIR="$REPO_ROOT/macos/.build/release"
+if [[ ! -d "$MACOS_BIN_DIR" ]]; then
+    MACOS_BIN_DIR="$(swift build -c release --package-path "$REPO_ROOT/macos" --show-bin-path)"
+fi
 
 MAIN_EXE="$MACOS_BIN_DIR/ListeningHistory"
 RESOURCE_BUNDLE="$MACOS_BIN_DIR/ListeningHistory_ListeningHistory.bundle"

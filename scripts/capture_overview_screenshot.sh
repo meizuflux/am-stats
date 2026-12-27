@@ -43,8 +43,8 @@ cleanup() {
 trap cleanup EXIT
 
 echo "Generating synthetic demo export in temporary directory..."
-env PYTHONPATH="$REPO_ROOT/analysis" \
-  uv run --project "$REPO_ROOT/analysis" \
+env PYTHONPATH="$REPO_ROOT/analysis" UV_OFFLINE=1 \
+  uv run --project "$REPO_ROOT/analysis" --frozen \
   python -m amstats.storage.demo \
   --output-dir "$TMP_DIR/export" \
   --data-dir "$TMP_DIR/data" \
@@ -54,10 +54,10 @@ env PYTHONPATH="$REPO_ROOT/analysis" \
 echo "Running unified core import pipeline into temporary data directory..."
 mkdir -p "$TMP_DIR/data"
 chmod 700 "$TMP_DIR/data"
-env PYTHONPATH="$REPO_ROOT/analysis" \
+env PYTHONPATH="$REPO_ROOT/analysis" UV_OFFLINE=1 \
   AM_STATS_EXPORT_CACHE="$TMP_DIR/export-cache" \
   AM_STATS_EVENT_CACHE="$TMP_DIR/event-cache.json.gz" \
-  uv run --project "$REPO_ROOT/analysis" \
+  uv run --project "$REPO_ROOT/analysis" --frozen \
   python -m amstats.import_pipeline \
   --input "$TMP_DIR/export" \
   --output-dir "$TMP_DIR/data" \
@@ -69,8 +69,8 @@ if [[ -z "${DEVELOPER_DIR:-}" && -d "/Applications/Xcode.app/Contents/Developer"
 fi
 
 echo "Building debug ListeningHistory binary..."
-${SWIFT_ENV[@]+"${SWIFT_ENV[@]}"} swift build --package-path "$REPO_ROOT/macos"
-BIN_DIR="$(${SWIFT_ENV[@]+"${SWIFT_ENV[@]}"} swift build --package-path "$REPO_ROOT/macos" --show-bin-path)"
+${SWIFT_ENV[@]+"${SWIFT_ENV[@]}"} swift build --package-path "$REPO_ROOT/macos" --disable-index-store
+BIN_DIR="$REPO_ROOT/macos/.build/debug"
 BIN_PATH="$BIN_DIR/ListeningHistory"
 
 if [[ ! -x "$BIN_PATH" ]]; then
