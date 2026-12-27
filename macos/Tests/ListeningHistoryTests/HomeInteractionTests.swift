@@ -19,6 +19,29 @@ final class HomeInteractionTests: XCTestCase {
         return window
     }
 
+    func testOpeningRevealWaitsForDataAndPassesThroughClicks() throws {
+        guard MetalChartEngine.shared?.importPipeline != nil, !Motion.systemReduceMotion else {
+            throw XCTSkip("Animated reveal requires Metal and motion enabled")
+        }
+        let store = DashboardStore(rawRows: [
+            DashboardRow(date: "2024-01-04", artist: "A", genre: nil, milliseconds: 120_000)
+        ], endDate: try XCTUnwrap(CivilDate.parseISO("2024-01-04")))
+        let charts = HomeChartsPairView(frame: .zero)
+        let window = host(charts, size: NSSize(width: 960, height: HomeChartsPairView.chartHeight))
+        defer { window.close() }
+        charts.update(snapshot: store.snapshot, period: nil, selectedDayISO: nil, loading: true)
+        charts.revealOnOpen()
+        charts.layoutSubtreeIfNeeded()
+        XCTAssertFalse(charts.subviews.contains { $0 is ImportFlowView })
+        charts.applyDatabase(nil, loading: false)
+        charts.layoutSubtreeIfNeeded()
+        let overlay = try XCTUnwrap(charts.subviews.compactMap { $0 as? ImportFlowView }.first)
+        XCTAssertNil(overlay.hitTest(CGPoint(x: 120, y: 100)))
+        XCTAssertTrue(overlay.renderOffscreen(size: charts.bounds.size))
+        charts.isHidden = true
+        XCTAssertNil(overlay.superview)
+    }
+
     func testBucketPlaysOnlySumWhenEveryDayIsCovered() {
         let snapshot = DashboardStore.load(path: InsightTestSupport.dashboardFixtureURL.path).snapshot
         let count = snapshot.dayCount

@@ -61,6 +61,8 @@ struct ImportHeroUniforms {
     var failed: Float         // 0 or 1
     var intensity: Float      // 0...1 visual energy
     var reducedMotion: Float  // 0 or 1
+    var welcomeTime: Float = 0
+    var dashboardReveal: Float = 0
 }
 
 /// Shared Metal GPU context (single device, queue, library, and pipelines) to minimize memory and startup overhead.

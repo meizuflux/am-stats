@@ -264,6 +264,7 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
             Task { @MainActor in
                 guard let self else { return }
                 self.isImportMorphAnimating = false
+                self.revealOpeningCharts()
                 if let window = self.window {
                     window.setFrame(finalFrame, display: true)
                     window.alphaValue = 1
@@ -342,7 +343,13 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
         fatalError("init(coder:) has not been implemented")
     }
 
+    private func revealOpeningCharts() {
+        guard currentSection == .overview, !Motion.reducedMotion(reduceMotionOverride) else { return }
+        homeChartsPair.revealOnOpen()
+    }
+
     func dashboardDidOpen() {
+        if !isImportMorphAnimating { revealOpeningCharts() }
         if launchedAfterImport {
             Motion.pulse(detailContainer, duration: Motion.emphasis)
             saveSessionState()

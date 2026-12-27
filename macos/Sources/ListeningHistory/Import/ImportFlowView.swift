@@ -7,7 +7,6 @@ import MetalKit
 @MainActor
 private final class ImportFlowFallbackView: NSView {
     var phase: ImportPhase = .select
-    var progress: Float = 0
     var isFailed = false
 
     override var isOpaque: Bool { false }
@@ -31,7 +30,7 @@ private final class ImportFlowFallbackView: NSView {
 
         let scale = phase == .select
             ? max(min(bounds.height * 0.56, bounds.width * 0.44), 1.0)
-            : max(min(bounds.height / 2.10, bounds.width / 5.40), 1.0)
+            : max(min(bounds.height / 6.5, bounds.width / 16), 1.0)
         // Flip into top-left-origin scaled coordinates centered at bounds.mid so geometry matches Metal shader.
         ctx.translateBy(x: bounds.midX, y: bounds.midY)
         ctx.scaleBy(x: scale, y: -scale)
@@ -43,10 +42,8 @@ private final class ImportFlowFallbackView: NSView {
         if phase == .select {
             drawIdleWave(in: ctx, core: core)
         } else {
-            let fillFraction: CGFloat = phase == .ready ? 1.0 : min(1, max(0.28, 0.28 + 0.64 * CGFloat(progress)))
             drawTimelineGrid(
                 in: ctx,
-                fillFraction: fillFraction,
                 showFailedBadge: isFailed,
                 core: core,
                 soft: soft,
@@ -76,17 +73,11 @@ private final class ImportFlowFallbackView: NSView {
         return CGFloat(value - floor(value))
     }
 
-    private func drawRoundedRect(in ctx: CGContext, rect: CGRect, radius: CGFloat, fill: NSColor, stroke: NSColor? = nil, lineWidth: CGFloat = 0.014) {
+    private func drawRoundedRect(in ctx: CGContext, rect: CGRect, radius: CGFloat, fill: NSColor) {
         let path = CGPath(roundedRect: rect, cornerWidth: radius, cornerHeight: radius, transform: nil)
         ctx.addPath(path)
         ctx.setFillColor(fill.cgColor)
         ctx.fillPath()
-        if let stroke {
-            ctx.addPath(path)
-            ctx.setStrokeColor(stroke.cgColor)
-            ctx.setLineWidth(lineWidth)
-            ctx.strokePath()
-        }
     }
 
     // Match the resting curve of the Metal particles when no device is available.
@@ -107,74 +98,21 @@ private final class ImportFlowFallbackView: NSView {
         ctx.restoreGState()
     }
 
-    private func drawWaveform(in ctx: CGContext, centerX: CGFloat, scale: CGFloat, core: NSColor, soft: NSColor, peak: NSColor) {
-        ctx.saveGState()
-        ctx.translateBy(x: centerX, y: 0)
-        ctx.scaleBy(x: scale, y: scale)
-        let waveHeights: [CGFloat] = [0.22, 0.42, 0.62, 0.42, 0.22]
-        let waveSpacing: CGFloat = 0.195
-        let waveHalfW: CGFloat = 0.056
-        for (idx, hh) in waveHeights.enumerated() {
-            let x = (CGFloat(idx) - 2.0) * waveSpacing
-            let color = idx == 2 ? peak : (idx == 1 || idx == 3 ? soft : core)
-            drawRoundedRect(
-                in: ctx,
-                rect: CGRect(x: x - waveHalfW, y: -hh, width: waveHalfW * 2, height: hh * 2),
-                radius: waveHalfW,
-                fill: color
-            )
-        }
-        ctx.restoreGState()
-    }
-
     private func drawTimelineGrid(
-        in ctx: CGContext,
-        fillFraction: CGFloat,
-        showFailedBadge: Bool,
-        core: NSColor,
-        soft: NSColor,
-        peak: NSColor
+        in ctx: CGContext, showFailedBadge: Bool, core: NSColor, soft: NSColor, peak: NSColor
     ) {
-        drawWaveform(in: ctx, centerX: -2.02, scale: 0.84, core: core, soft: soft, peak: peak)
-
-        let cols = 10
-        let rows = 5
-        let pitchX: CGFloat = 0.295
-        let pitchY: CGFloat = 0.255
-        let halfW: CGFloat = 0.118
-        let halfH: CGFloat = 0.098
-        let originX: CGFloat = -0.50
-        let gridWidth = CGFloat(cols) * pitchX
-        let originY: CGFloat = -0.5 * CGFloat(rows) * pitchY
-
-        // 10x5 timeline blocks filled in bijective random order (zero skipped blocks).
-        let litCount = Int(round(fillFraction * CGFloat(cols * rows)))
-        for row in 0..<rows {
-            for col in 0..<cols {
-                let cellLinear = row * cols + col
-                let rank = (cellLinear * 23 + 11) % 50
-                let cx = originX + (CGFloat(col) + 0.5) * pitchX
-                let cy = originY + (CGFloat(row) + 0.5) * pitchY
+        for row in 0..<4 {
+            for col in 0..<12 {
                 let seed = deterministicSeed(col + 5, row + 11)
-                let fill: NSColor
-                if rank < litCount {
-                    let heat = min(1, max(0, 0.18 + 0.62 * seed + 0.20 * CGFloat(col) / CGFloat(cols - 1)))
-                    fill = heatNSColor(heat, core: core, soft: soft, peak: peak)
-                } else {
-                    fill = NSColor(hex: 0x202024).withAlphaComponent(0.56)
-                }
-                drawRoundedRect(
-                    in: ctx,
-                    rect: CGRect(x: cx - halfW, y: cy - halfH, width: halfW * 2, height: halfH * 2),
-                    radius: 0.034,
-                    fill: fill
-                )
+                let fill = heatNSColor(0.32 + 0.66 * seed, core: core, soft: soft, peak: peak)
+                let rect = CGRect(x: CGFloat(col) - 5.9, y: CGFloat(row) - 1.9, width: 0.8, height: 0.8)
+                drawRoundedRect(in: ctx, rect: rect, radius: 0.1, fill: fill)
             }
         }
 
         if showFailedBadge {
-            let badgeCenter = CGPoint(x: originX + gridWidth - 0.04, y: 0.56)
-            let r: CGFloat = 0.24
+            let badgeCenter = CGPoint(x: 5.8, y: 1.8)
+            let r: CGFloat = 0.6
             let accent = Theme.onboardingFailureText
             ctx.setFillColor(Theme.canvas.cgColor)
             ctx.fillEllipse(in: CGRect(x: badgeCenter.x - r - 0.05, y: badgeCenter.y - r - 0.05, width: (r + 0.05) * 2, height: (r + 0.05) * 2))
@@ -194,7 +132,7 @@ private final class ImportFlowFallbackView: NSView {
     }
 }
 
-/// Continuous Liquid Glass timeline Metal hero view synchronized to `ImportPhase`.
+/// Shared particle renderer for welcome, import and the dashboard opening.
 /// Visual accompaniment only; adjacent status labels own progress and accessibility.
 @MainActor
 final class ImportFlowView: NSView, MTKViewDelegate {
@@ -202,6 +140,10 @@ final class ImportFlowView: NSView, MTKViewDelegate {
     private let fallbackView = ImportFlowFallbackView(frame: .zero)
     private var running = false
     private var start = CACurrentMediaTime()
+    private var welcomeTime: Float = 0
+    static let particleCount = 288
+    private var destinations: [SIMD2<Float>] = []
+
     private var displayPhase: Float = 0
     private var targetPhase: Float = 0
     private var displayProgress: Float = 0
@@ -241,6 +183,41 @@ final class ImportFlowView: NSView, MTKViewDelegate {
     }
 
     required init?(coder: NSCoder) { fatalError() }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    func revealCharts(at points: [SIMD2<Float>]) {
+        precondition(points.count == Self.particleCount)
+        destinations = points
+        setPhase(.select, running: true)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
+            self?.removeFromSuperview()
+        }
+    }
+
+    struct WaveHandoff {
+        let centerInWindow: CGPoint
+        let elapsed: Float
+    }
+
+    var handoff: WaveHandoff? {
+        guard window != nil, isAnimating else { return nil }
+        return WaveHandoff(centerInWindow: convert(CGPoint(x: bounds.midX, y: bounds.midY), to: nil),
+                           elapsed: Float(CACurrentMediaTime() - start))
+    }
+
+    func continueWave(from source: WaveHandoff) {
+        guard !effectiveReduceMotion, let superview, let layer else { return }
+        welcomeTime = source.elapsed
+        let origin = superview.convert(source.centerInWindow, from: nil)
+        let move = CABasicAnimation(keyPath: "position")
+        move.fromValue = CGPoint(x: layer.position.x + origin.x - frame.midX,
+                                 y: layer.position.y + origin.y - frame.midY)
+        move.toValue = layer.position
+        move.duration = 0.55
+        move.timingFunction = Motion.timingFunction(.enter)
+        layer.add(move, forKey: "import.waveHandoff")
+    }
 
     /// Backward-compatible wrapper mapping step/total progress onto phases `.prepare`...`.build`.
     func setProgress(step: Int, total: Int, running: Bool) {
@@ -325,7 +302,8 @@ final class ImportFlowView: NSView, MTKViewDelegate {
             stageProgress: displayProgress,
             failed: isFailed ? 1.0 : 0.0,
             intensity: intensity,
-            reducedMotion: effectiveReduceMotion ? 1.0 : 0.0
+            reducedMotion: effectiveReduceMotion ? 1.0 : 0.0,
+            welcomeTime: welcomeTime, dashboardReveal: destinations.isEmpty ? 0 : 1
         )
     }
 
@@ -374,8 +352,7 @@ final class ImportFlowView: NSView, MTKViewDelegate {
 
         encoder.setRenderPipelineState(pipeline)
         encoder.setVertexBytes(&uniforms, length: MemoryLayout<ImportHeroUniforms>.stride, index: 0)
-        encoder.setFragmentBytes(&uniforms, length: MemoryLayout<ImportHeroUniforms>.stride, index: 0)
-        drawHero(encoder, uniforms: uniforms)
+        drawHero(encoder)
         encoder.endEncoding()
         commandBuffer.commit()
         commandBuffer.waitUntilCompleted()
@@ -436,7 +413,6 @@ final class ImportFlowView: NSView, MTKViewDelegate {
 
     @objc private func syncPlayback() {
         fallbackView.phase = currentPhase
-        fallbackView.progress = targetProgress
         fallbackView.isFailed = isFailed
 
         let onScreen = !isHiddenOrHasHiddenAncestor && window?.occlusionState.contains(.visible) == true
@@ -446,7 +422,7 @@ final class ImportFlowView: NSView, MTKViewDelegate {
             canvas?.isPaused = true
             canvas?.isHidden = true
             fallbackView.frame = bounds
-            fallbackView.isHidden = false
+            fallbackView.isHidden = !destinations.isEmpty
             fallbackView.needsDisplay = true
             return
         }
@@ -458,7 +434,6 @@ final class ImportFlowView: NSView, MTKViewDelegate {
             view.isPaused = true
             view.enableSetNeedsDisplay = true
             view.autoresizingMask = [.width, .height]
-            view.preferredFramesPerSecond = 60
             view.delegate = self
             view.setAccessibilityElement(false)
             view.clearColor = MTLClearColorMake(0, 0, 0, 0)
@@ -471,7 +446,7 @@ final class ImportFlowView: NSView, MTKViewDelegate {
         canvas?.isHidden = false
         if shouldAnimate {
             canvas?.enableSetNeedsDisplay = false
-            canvas?.preferredFramesPerSecond = currentPhase == .select ? 30 : 60
+            canvas?.preferredFramesPerSecond = currentPhase == .select && destinations.isEmpty ? 30 : 60
             canvas?.isPaused = false
         } else {
             canvas?.isPaused = true
@@ -497,11 +472,18 @@ final class ImportFlowView: NSView, MTKViewDelegate {
 
     // MARK: - MTKViewDelegate
 
-    private func drawHero(_ encoder: MTLRenderCommandEncoder, uniforms: ImportHeroUniforms) {
-        // Select samples each half of the wave with 144 particles. The timeline uses one quad.
-        let particleCount = 2 * 144
+    private func drawHero(_ encoder: MTLRenderCommandEncoder) {
+        if destinations.isEmpty {
+            // The import branches do not read the optional chart buffer.
+            var unused = SIMD2<Float>.zero
+            encoder.setVertexBytes(&unused, length: MemoryLayout.size(ofValue: unused), index: 1)
+        } else {
+            destinations.withUnsafeBytes { bytes in
+                encoder.setVertexBytes(bytes.baseAddress!, length: bytes.count, index: 1)
+            }
+        }
         encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4,
-                               instanceCount: uniforms.phase < 0.5 ? particleCount : 1)
+                               instanceCount: Self.particleCount)
     }
 
     func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
@@ -539,13 +521,13 @@ final class ImportFlowView: NSView, MTKViewDelegate {
             stageProgress: displayProgress,
             failed: isFailed ? 1.0 : 0.0,
             intensity: isFailed ? 0.58 : (animate ? 1.0 : 0.88),
-            reducedMotion: (effectiveReduceMotion || !animate) ? 1.0 : 0.0
+            reducedMotion: (effectiveReduceMotion || !animate) ? 1.0 : 0.0,
+            welcomeTime: welcomeTime, dashboardReveal: destinations.isEmpty ? 0 : 1
         )
 
         encoder.setRenderPipelineState(pipeline)
         encoder.setVertexBytes(&uniforms, length: MemoryLayout<ImportHeroUniforms>.stride, index: 0)
-        encoder.setFragmentBytes(&uniforms, length: MemoryLayout<ImportHeroUniforms>.stride, index: 0)
-        drawHero(encoder, uniforms: uniforms)
+        drawHero(encoder)
         encoder.endEncoding()
         buffer.present(drawable)
         buffer.commit()

@@ -261,6 +261,7 @@ final class RecentSourcesStore {
         }
     }
     private let dashedBorder = CAShapeLayer()
+    let wave = ImportFlowView(frame: .zero)
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -277,7 +278,6 @@ final class RecentSourcesStore {
         dashedBorder.lineDashPattern = [7, 5]
         layer?.addSublayer(dashedBorder)
 
-        let wave = ImportFlowView(frame: .zero)
         wave.setPhase(.select, running: true)
         wave.setAccessibilityElement(false)
         let prompt = NSTextField(labelWithString: "Choose file or drag here")

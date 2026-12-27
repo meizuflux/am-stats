@@ -400,6 +400,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             }
         }
         view.setHasExistingDashboard(windowController != nil)
+        let waveOrigin = welcomeView?.dropZone.wave.handoff
         importView = view
         welcomeView = nil
         showOnboarding(view: view, title: "Import Listening History")
@@ -414,6 +415,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         openDashboardWhenReady = false
         currentDataDir = dataDir
         view.apply(.running(stepIndex: 0, total: plan.count, stepTitle: plan.first?.title ?? "Preparing"))
+
+        if let waveOrigin {
+            view.layoutSubtreeIfNeeded()
+            view.heroView.continueWave(from: waveOrigin)
+        }
 
         let onEvent: @Sendable (ImportProgressEvent) -> Void = { [weak self] event in
             DispatchQueue.main.async {

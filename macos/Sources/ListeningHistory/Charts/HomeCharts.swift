@@ -232,6 +232,17 @@ final class HomeActivityChartView: NSView {
     var hoveredIndexForTesting: Int? { hoveredIndex }
     var tooltipViewForTesting: HomeGlassTooltipView { tooltip }
     func plotRectForTesting() -> NSRect { plotRect() }
+
+    fileprivate var openingPoints: [CGPoint] {
+        guard !isLoading else { return [] }
+        let plot = plotRect()
+        return presentation.layouts.compactMap { layout in
+            let bucket = series.buckets[layout.index]
+            guard layout.isVisible, !bucket.isGap, bucket.milliseconds > 0 else { return nil }
+            return CGPoint(x: plot.minX + layout.centerX, y: yPosition(for: bucket.minutes, in: plot))
+        }
+    }
+
     func bucketPointForTesting(_ index: Int) -> NSPoint? {
         guard series.buckets.indices.contains(index),
               let layout = presentation.layout(for: index), layout.isVisible else { return nil }
@@ -943,6 +954,19 @@ final class HomeHeatmapView: NSView {
         return true
     }
 
+    fileprivate var openingPoints: [CGPoint] {
+        guard case .available(let matrix, _) = availability else { return [] }
+        let grid = gridRect()
+        var points: [CGPoint] = []
+        for hour in 0..<24 {
+            for day in 0..<7 where (matrix[day][hour] ?? 0) > 0 {
+                let cell = cellFrame(day: day, hour: hour, in: grid)
+                points.append(CGPoint(x: cell.midX, y: cell.midY))
+            }
+        }
+        return points
+    }
+
     private func peakCell() -> (day: Int, hour: Int)? {
         guard case .available(let grid, _) = availability else { return nil }
         var best: (day: Int, hour: Int, ms: Int64) = (0, 0, -1)
@@ -1392,6 +1416,59 @@ final class HomeChartsPairView: NSView {
     var topographyArchive: TopographyArchive?
     private(set) var trimLeadingSparse = true
 
+    private var openingPending = false
+    private weak var openingOverlay: ImportFlowView?
+
+    func revealOnOpen() {
+        guard !Motion.systemReduceMotion, MetalChartEngine.shared?.importPipeline != nil else { return }
+        openingPending = true
+        needsLayout = true
+    }
+
+    override func viewDidHide() {
+        super.viewDidHide()
+        openingPending = false
+        openingOverlay?.removeFromSuperview()
+    }
+
+    private func revealIfReady() {
+        guard openingPending, !lastLoading, lastSnapshot != nil, !isHiddenOrHasHiddenAncestor,
+              window != nil, bounds.width > 0, bounds.height > 0 else { return }
+        openingPending = false
+        guard !Motion.systemReduceMotion else { return }
+        activityChart.layoutSubtreeIfNeeded()
+        heatmap.layoutSubtreeIfNeeded()
+        let activity = activityChart.openingPoints.map { convert($0, from: activityChart) }
+        let hours = heatmap.openingPoints.map { convert($0, from: heatmap) }
+        guard !activity.isEmpty || !hours.isEmpty else { return }
+
+        // Evenly sample visible, covered marks. The two halves of the wave
+        // peel away toward the activity line and heatmap respectively.
+        let count = ImportFlowView.particleCount
+        var targets: [SIMD2<Float>] = []
+        let leftPoints = activity.isEmpty ? hours : activity
+        let rightPoints = hours.isEmpty ? activity : hours
+        for i in 0..<count {
+            let left = i % 2 == 1
+            let points = left ? leftPoints : rightPoints
+            let index = (i / 2) * points.count / (count / 2)
+            let point = points[left ? points.count - 1 - index : index]
+            targets.append(SIMD2(Float(point.x), Float(bounds.maxY - point.y)))
+        }
+        let overlay = ImportFlowView(frame: bounds)
+        addSubview(overlay)
+        openingOverlay = overlay
+        overlay.revealCharts(at: targets)
+        for chart in [activityChart as NSView, heatmap] {
+            let reveal = CABasicAnimation(keyPath: "opacity")
+            reveal.fromValue = 0.18
+            reveal.toValue = 1
+            reveal.duration = 0.86
+            reveal.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            chart.layer?.add(reveal, forKey: "home.opening")
+        }
+    }
+
     func toggleTrimLeadingSparse() {
         trimLeadingSparse.toggle()
         guard let snapshot = lastSnapshot else { return }
@@ -1474,7 +1551,10 @@ final class HomeChartsPairView: NSView {
             NSLayoutConstraint.deactivate(shouldStack ? wideConstraints : stackedConstraints)
             NSLayoutConstraint.activate(shouldStack ? stackedConstraints : wideConstraints)
             superview?.needsLayout = true
+            return
         }
+        if let openingOverlay, openingOverlay.frame != bounds { openingOverlay.removeFromSuperview() }
+        revealIfReady()
     }
 
     private func dailyActivityOverride() -> [ListeningDayActivity]? {
@@ -1498,6 +1578,7 @@ final class HomeChartsPairView: NSView {
         lastSelectedDayISO = selectedDayISO
         lastDatabaseState = database
         lastLoading = loading
+        if openingPending { needsLayout = true }
         let series = HomeActivitySeriesBuilder.build(
             snapshot: snapshot,
             period: period,
@@ -1523,6 +1604,7 @@ final class HomeChartsPairView: NSView {
         guard lastDatabaseState != state || lastLoading != loading else { return }
         lastDatabaseState = state
         lastLoading = loading
+        if openingPending { needsLayout = true }
         guard let snapshot = lastSnapshot else { return }
         let series = HomeActivitySeriesBuilder.build(
             snapshot: snapshot,
