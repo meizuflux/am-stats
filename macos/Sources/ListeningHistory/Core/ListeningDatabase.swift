@@ -1,3 +1,4 @@
+import Darwin
 import DuckDB
 import Foundation
 
@@ -247,6 +248,89 @@ enum ListeningDatabaseLocation {
     }
 }
 
+/// On-disk identity for one read-only DuckDB snapshot file. Device and inode
+/// catch atomic replacements that happen to preserve size and modification time.
+struct ListeningDatabaseFileIdentity: Hashable, Sendable {
+    let path: String
+    let byteSize: Int64
+    let modifiedSeconds: Int64
+    let modifiedNanoseconds: Int64
+    let device: UInt64
+    let inode: UInt64
+}
+
+/// Validated read-only database handle plus the metadata read when it was opened.
+struct ReadOnlyDatabaseHandle: Sendable {
+    let identity: ListeningDatabaseFileIdentity
+    let database: Database
+    let metadata: [String: String]
+    let coverage: ListeningDatabaseCoverage
+}
+
+/// Serializes the single active read-only DuckDB handle. Only one snapshot file
+/// is cached at a time: switching snapshot URLs or replacing a file closes the
+/// previous handle immediately, and cache growth is bounded to one entry.
+final class ReadOnlyDatabaseHandleCache: @unchecked Sendable {
+    static let shared = ReadOnlyDatabaseHandleCache()
+
+    private let lock = NSLock()
+    private var current: ReadOnlyDatabaseHandle?
+    private var opens = 0
+
+    func acquire(for url: URL) throws -> ReadOnlyDatabaseHandle {
+        let identity = try ListeningDatabase.fileIdentity(at: url)
+
+        lock.lock()
+        if let current, current.identity == identity {
+            lock.unlock()
+            return current
+        }
+        let stale = current
+        current = nil
+        lock.unlock()
+        _ = stale
+
+        let opened = try ListeningDatabase.openReadOnlyHandle(at: url, identity: identity)
+
+        lock.lock()
+        opens += 1
+        if let current, current.identity == identity {
+            lock.unlock()
+            return current
+        }
+        current = opened
+        lock.unlock()
+        return opened
+    }
+
+    func invalidate() {
+        lock.lock()
+        let stale = current
+        current = nil
+        lock.unlock()
+        _ = stale
+    }
+
+    func entryCount() -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return current == nil ? 0 : 1
+    }
+
+    func openCount() -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return opens
+    }
+
+    func cachedDatabase(forPath path: String) -> Database? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let current, current.identity.path == path else { return nil }
+        return current.database
+    }
+}
+
 enum ListeningDatabase {
     static let schemaVersion = 1
 
@@ -292,7 +376,6 @@ enum ListeningDatabase {
                 FROM activity_duration
                 WHERE \(scope.sql) AND NULLIF(trim(playlist_id), '') IS NOT NULL
                 GROUP BY playlist_id
-                HAVING MIN(duration_ms) > 0
                 ORDER BY total DESC, playlist_id LIMIT 6
                 """, scope.binds)
             let titles = result[0].cast(to: String.self)
@@ -373,14 +456,13 @@ enum ListeningDatabase {
             guard metadata["activity_genre_version"] == "1" else { return nil }
             do {
                 let result = try ListeningDatabase.statement(connection, """
-                    SELECT local_date, artist_name, genre, CAST(SUM(duration_ms) AS BIGINT),
-                           MIN(duration_ms)
+                    SELECT local_date, artist_name, genre, CAST(SUM(duration_ms) AS BIGINT)
                     FROM activity_duration
                     WHERE local_date BETWEEN ? AND ?
                     GROUP BY local_date, artist_name, genre
                     ORDER BY local_date, artist_name, genre
                     """, [startDate, endDate])
-                return try HomeDashboardReader.decode(result, range: range, coverage: coverage)
+                return try HomeDashboardReader.decode(result)
             } catch {
                 throw ListeningDatabaseError.invalidDatabase
             }
@@ -410,15 +492,50 @@ enum ListeningDatabase {
         }
     }
 
-    /// Opens the snapshot read-only once and releases the handle when `body`
-    /// returns or throws, including on failure.
+    /// Reuses the cached read-only handle for the current snapshot file and
+    /// opens a fresh connection scoped to `body`. The connection and its
+    /// session are released when `body` returns or throws.
     static func withReadOnlySession<T>(at url: URL, _ body: (Session) throws -> T) throws -> T {
+        let session: Session
+        do {
+            let handle = try ReadOnlyDatabaseHandleCache.shared.acquire(for: url)
+            let connection = try handle.database.connect()
+            session = Session(
+                connection: connection,
+                metadata: handle.metadata,
+                coverage: handle.coverage)
+        } catch let error as ListeningDatabaseError {
+            throw error
+        } catch {
+            throw ListeningDatabaseError.invalidDatabase
+        }
+        return try body(session)
+    }
+
+    fileprivate static func fileIdentity(at url: URL) throws -> ListeningDatabaseFileIdentity {
         var isDirectory: ObjCBool = false
         guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory),
               !isDirectory.boolValue else {
             throw ListeningDatabaseError.missingDatabase
         }
-        let session: Session
+        var info = stat()
+        guard url.path.withCString({ stat($0, &info) }) == 0 else {
+            throw ListeningDatabaseError.missingDatabase
+        }
+        return ListeningDatabaseFileIdentity(
+            path: url.standardizedFileURL.path,
+            byteSize: Int64(info.st_size),
+            modifiedSeconds: Int64(info.st_mtimespec.tv_sec),
+            modifiedNanoseconds: Int64(info.st_mtimespec.tv_nsec),
+            device: UInt64(info.st_dev),
+            inode: UInt64(info.st_ino)
+        )
+    }
+
+    fileprivate static func openReadOnlyHandle(
+        at url: URL,
+        identity: ListeningDatabaseFileIdentity
+    ) throws -> ReadOnlyDatabaseHandle {
         do {
             let configuration = Database.Configuration()
             try configuration.setValue("READ_ONLY", forKey: "access_mode")
@@ -432,21 +549,40 @@ enum ListeningDatabase {
             guard version == schemaVersion else {
                 throw ListeningDatabaseError.unsupportedSchema(version)
             }
-            session = Session(
-                connection: connection,
+            let coverage = ListeningDatabaseCoverage(
+                activityStartDate: validatedDate(metadata["activity_start_date"]),
+                activityEndDate: validatedDate(metadata["activity_end_date"]),
+                dailyTracksAvailable: metadata["daily_tracks_available"] == "1",
+                dailyTracksStartDate: validatedDate(metadata["daily_tracks_start_date"]),
+                dailyTracksThroughDate: validatedDate(metadata["daily_tracks_through_date"]))
+            return ReadOnlyDatabaseHandle(
+                identity: identity,
+                database: database,
                 metadata: metadata,
-                coverage: ListeningDatabaseCoverage(
-                    activityStartDate: validatedDate(metadata["activity_start_date"]),
-                    activityEndDate: validatedDate(metadata["activity_end_date"]),
-                    dailyTracksAvailable: metadata["daily_tracks_available"] == "1",
-                    dailyTracksStartDate: validatedDate(metadata["daily_tracks_start_date"]),
-                    dailyTracksThroughDate: validatedDate(metadata["daily_tracks_through_date"])))
+                coverage: coverage)
         } catch let error as ListeningDatabaseError {
             throw error
         } catch {
             throw ListeningDatabaseError.invalidDatabase
         }
-        return try body(session)
+    }
+
+    /// Clears the cached read-only handle, closing it once no active session
+    /// connection retains the database.
+    static func invalidateReadOnlyCache() {
+        ReadOnlyDatabaseHandleCache.shared.invalidate()
+    }
+
+    static func readOnlyCacheEntryCount() -> Int {
+        ReadOnlyDatabaseHandleCache.shared.entryCount()
+    }
+
+    static func readOnlyCacheOpenCount() -> Int {
+        ReadOnlyDatabaseHandleCache.shared.openCount()
+    }
+
+    static func readOnlyCachedDatabase(at url: URL) -> Database? {
+        ReadOnlyDatabaseHandleCache.shared.cachedDatabase(forPath: url.standardizedFileURL.path)
     }
 
     static func withReadOnlySessionAsync<T: Sendable>(
@@ -734,33 +870,11 @@ enum ListeningDatabase {
         at url: URL,
         _ body: (Connection, ListeningDatabaseCoverage) throws -> T
     ) throws -> T {
-        var isDirectory: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory),
-              !isDirectory.boolValue else {
-            throw ListeningDatabaseError.missingDatabase
-        }
         do {
-            let configuration = Database.Configuration()
-            try configuration.setValue("READ_ONLY", forKey: "access_mode")
-            let database = try Database(store: .file(at: url), configuration: configuration)
-            let connection = try database.connect()
-            let metadata = try readMetadata(connection)
-            guard let rawVersion = metadata["schema_version"],
-                  let version = Int(rawVersion) else {
-                throw ListeningDatabaseError.invalidDatabase
-            }
-            guard version == schemaVersion else {
-                throw ListeningDatabaseError.unsupportedSchema(version)
-            }
-            let coverage = ListeningDatabaseCoverage(
-                activityStartDate: validatedDate(metadata["activity_start_date"]),
-                activityEndDate: validatedDate(metadata["activity_end_date"]),
-                dailyTracksAvailable: metadata["daily_tracks_available"] == "1",
-                dailyTracksStartDate: validatedDate(metadata["daily_tracks_start_date"]),
-                dailyTracksThroughDate: validatedDate(metadata["daily_tracks_through_date"])
-            )
-            let result = try body(connection, coverage)
-            withExtendedLifetime(database) {}
+            let handle = try ReadOnlyDatabaseHandleCache.shared.acquire(for: url)
+            let connection = try handle.database.connect()
+            let result = try body(connection, handle.coverage)
+            withExtendedLifetime(connection) {}
             return result
         } catch let error as ListeningDatabaseError {
             throw error
@@ -816,10 +930,7 @@ enum ListeningDatabase {
                             ) else { continue }
                             coveredDays += 1
                             let milliseconds = activityDays[iso]?.milliseconds ?? 0
-                            totalMilliseconds = SafeMath.saturatingAdd(
-                                totalMilliseconds,
-                                milliseconds
-                            )
+                            totalMilliseconds += milliseconds
                             if milliseconds > 0 {
                                 activeDays += 1
                                 let isLaterTie = milliseconds == peakMilliseconds
@@ -844,8 +955,8 @@ enum ListeningDatabase {
                                 start: coverage.dailyTracksStartDate,
                                 end: coverage.dailyTracksThroughDate
                             ), let dayPlays = playDays[iso] else { continue }
-                            playTotal = SafeMath.saturatingAdd(playTotal, dayPlays.plays)
-                            skipTotal = SafeMath.saturatingAdd(skipTotal, dayPlays.skips)
+                            playTotal += dayPlays.plays
+                            skipTotal += dayPlays.skips
                         }
                         plays = playTotal
                         skips = skipTotal
@@ -990,7 +1101,7 @@ enum ListeningDatabase {
             if let name = activityArtistNames[DBInt(index)] { aggregate.artistName = name }
             let title = activitySongTitles[DBInt(index)]
             if let title { aggregate.songTitle = title }
-            aggregate.milliseconds = SafeMath.saturatingAdd(aggregate.milliseconds, total)
+            aggregate.milliseconds += total
             aggregates[key] = aggregate
         }
 
@@ -1023,11 +1134,8 @@ enum ListeningDatabase {
             aggregate.songKey = key.songKey
             if let name = playArtistNames[DBInt(index)] { aggregate.artistName = name }
             if let title = playSongTitles[DBInt(index)] { aggregate.songTitle = title }
-            aggregate.plays = SafeMath.saturatingAdd(aggregate.plays, total)
-            aggregate.skips = SafeMath.saturatingAdd(
-                aggregate.skips,
-                skipTotals[DBInt(index)] ?? 0
-            )
+            aggregate.plays += total
+            aggregate.skips += skipTotals[DBInt(index)] ?? 0
             aggregates[key] = aggregate
         }
 
@@ -1076,7 +1184,7 @@ enum ListeningDatabase {
             var aggregate = aggregates[key] ?? RawRankAggregate()
             aggregate.artistKey = key.artistKey
             if let name = activityNames[DBInt(index)] { aggregate.artistName = name }
-            aggregate.milliseconds = SafeMath.saturatingAdd(aggregate.milliseconds, total)
+            aggregate.milliseconds += total
             aggregates[key] = aggregate
         }
 
@@ -1100,11 +1208,8 @@ enum ListeningDatabase {
             var aggregate = aggregates[key] ?? RawRankAggregate()
             aggregate.artistKey = key.artistKey
             if let name = playNames[DBInt(index)] { aggregate.artistName = name }
-            aggregate.plays = SafeMath.saturatingAdd(aggregate.plays, total)
-            aggregate.skips = SafeMath.saturatingAdd(
-                aggregate.skips,
-                skipTotals[DBInt(index)] ?? 0
-            )
+            aggregate.plays += total
+            aggregate.skips += skipTotals[DBInt(index)] ?? 0
             aggregates[key] = aggregate
         }
 
@@ -1823,10 +1928,7 @@ enum ListeningDatabase {
                   let hour, (0..<24).contains(hour),
                   let total else { continue }
             let weekday = ((day.dayNumber + 3) % 7 + 7) % 7
-            values[weekday][Int(hour)] = SafeMath.saturatingAdd(
-                values[weekday][Int(hour)],
-                total
-            )
+            values[weekday][Int(hour)] += total
         }
         return ListeningHeatmap(
             values: values.map { $0.map { Optional($0) } },

@@ -7,6 +7,7 @@ let package = Package(
         .macOS(.v14)
     ],
     products: [
+        .library(name: "MusicLibraryBridgeCore", targets: ["MusicLibraryBridgeCore"]),
         .executable(name: "music-library-bridge", targets: ["MusicLibraryBridge"])
     ],
     targets: [

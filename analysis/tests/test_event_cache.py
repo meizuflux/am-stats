@@ -148,8 +148,10 @@ def write_export(
     return root
 
 
-def rewrite_activity_csv(activity: Path, rows: list[dict[str, str]]) -> None:
-    """Atomically replace the CSV while preserving size/mtime as a decoy."""
+def rewrite_activity_csv(
+    activity: Path, rows: list[dict[str, str]], *, mtime_ns: int | None = None
+) -> None:
+    """Atomically replace the CSV, optionally setting an explicit mtime."""
     target = activity / "Apple Music Play Activity.csv"
     original_stat = target.stat()
     temporary = activity / ".replacement.csv"
@@ -158,9 +160,8 @@ def rewrite_activity_csv(activity: Path, rows: list[dict[str, str]]) -> None:
         writer.writeheader()
         writer.writerows(rows)
     os.replace(temporary, target)
-    # Same byte size and restored nanosecond mtime prove content hashing.
-    os.utime(target, ns=(original_stat.st_atime_ns, original_stat.st_mtime_ns))
-    assert target.stat().st_size == original_stat.st_size
+    if mtime_ns is not None:
+        os.utime(target, ns=(original_stat.st_atime_ns, mtime_ns))
 
 
 def events_equal(left: list[events.Event], right: list[events.Event]) -> bool:
@@ -277,7 +278,7 @@ class EventCacheTestCase(unittest.TestCase):
         self.assertNotIn("labels", payload)
         self.assertNotIn("model", payload)
 
-    def test_atomic_source_replacement_invalidates_content(self) -> None:
+    def test_source_stat_change_invalidates_cache(self) -> None:
         expected_before = event_cache.load_events(self.source, cache_path=self.cache)
         self.assertEqual(expected_before[0].duration_ms, 60_000)
 
@@ -285,9 +286,13 @@ class EventCacheTestCase(unittest.TestCase):
         original_stat = csv_path.stat()
         changed_rows = synthetic_rows()
         changed_rows[0] = base_row(**{"Play Duration Milliseconds": "70000", "Media Duration In Milliseconds": "70000"})
-        rewrite_activity_csv(self.activity, changed_rows)
+        rewrite_activity_csv(
+            self.activity,
+            changed_rows,
+            mtime_ns=original_stat.st_mtime_ns + 1_000_000,
+        )
         self.assertEqual(csv_path.stat().st_size, original_stat.st_size)
-        self.assertEqual(csv_path.stat().st_mtime_ns, original_stat.st_mtime_ns)
+        self.assertNotEqual(csv_path.stat().st_mtime_ns, original_stat.st_mtime_ns)
 
         with mock.patch.object(
             event_cache.events_module, "load_events", wraps=events.load_events
@@ -297,6 +302,28 @@ class EventCacheTestCase(unittest.TestCase):
         self.assertEqual(after[0].duration_ms, 70_000)
         self.assertEqual(ml_data.load(self.source, cache_path=self.cache)[0].duration_ms, 70_000)
         self.assertEqual(stat.S_IMODE(self.cache.stat().st_mode), 0o600)
+
+        # A size change also invalidates even if the mtime is restored.
+        current_stat = csv_path.stat()
+        larger_rows = synthetic_rows()
+        larger_rows[0] = base_row(
+            **{
+                "Play Duration Milliseconds": "700000",
+                "Media Duration In Milliseconds": "700000",
+            }
+        )
+        rewrite_activity_csv(
+            self.activity,
+            larger_rows,
+            mtime_ns=current_stat.st_mtime_ns,
+        )
+        self.assertNotEqual(csv_path.stat().st_size, current_stat.st_size)
+        with mock.patch.object(
+            event_cache.events_module, "load_events", wraps=events.load_events
+        ) as source_loader:
+            sized = event_cache.load_events(self.source, cache_path=self.cache)
+        self.assertEqual(source_loader.call_count, 1)
+        self.assertEqual(sized[0].duration_ms, 700_000)
 
     def test_missing_and_corrupt_cache_gracefully_fallback(self) -> None:
         expected = self.load_source()

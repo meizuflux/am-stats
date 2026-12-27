@@ -276,8 +276,8 @@ class ExportCacheCoverageTests(unittest.TestCase):
         replay_b = self.root / "gen-b" / "replay.json"
         replay_a.parent.mkdir(parents=True, exist_ok=True)
         replay_b.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(self.base_replay, replay_a)
-        shutil.copyfile(self.base_replay, replay_b)
+        shutil.copy2(self.base_replay, replay_a)
+        shutil.copy2(self.base_replay, replay_b)
         out_a = self.root / "gen-a" / "insights.json"
         out_b = self.root / "gen-b" / "insights.json"
         cold_stdout = self._run(

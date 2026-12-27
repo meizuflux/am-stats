@@ -28,42 +28,48 @@ class ExportCachePerformanceTests(unittest.TestCase):
     def tearDown(self) -> None:
         self._tmp.cleanup()
 
-    def test_fingerprint_inputs_memoizes_and_rehashes_same_size_same_mtime_edit(
+    def test_fingerprint_inputs_uses_stat_and_invalidates_on_size_or_mtime(
         self,
     ) -> None:
         source = self.tmp / "source.csv"
         source.write_text("alpha\n", encoding="utf-8")
         inputs = [("daily", source)]
-        calls: list[str] = []
-        original_file_digest = hashlib.file_digest
-
-        def counting_file_digest(handle, algorithm):
-            calls.append(str(handle.name))
-            return original_file_digest(handle, algorithm)
 
         with mock.patch.object(
-            private_io.hashlib, "file_digest", side_effect=counting_file_digest
+            private_io,
+            "file_digest_cached",
+            side_effect=AssertionError("input stat fingerprint must not hash"),
+        ), mock.patch.object(
+            hashlib,
+            "file_digest",
+            side_effect=AssertionError("input stat fingerprint must not hash"),
         ):
             first = export_cache.fingerprint_inputs(inputs)
             second = export_cache.fingerprint_inputs(inputs)
         self.assertEqual(first, second)
-        self.assertEqual(calls, [str(source)])
 
+        # A same-size edit with a changed mtime invalidates the stat key.
         original = source.stat()
         source.write_text("bravo\n", encoding="utf-8")
-        os.utime(source, ns=(original.st_atime_ns, original.st_mtime_ns))
+        os.utime(
+            source,
+            ns=(original.st_atime_ns, original.st_mtime_ns + 1_000_000),
+        )
         self.assertEqual(source.stat().st_size, original.st_size)
-        self.assertEqual(source.stat().st_mtime_ns, original.st_mtime_ns)
-        with mock.patch.object(
-            private_io.hashlib, "file_digest", side_effect=counting_file_digest
-        ):
-            third = export_cache.fingerprint_inputs(inputs)
-        self.assertNotEqual(third, first)
-        self.assertEqual(calls, [str(source), str(source)])
+        self.assertNotEqual(export_cache.fingerprint_inputs(inputs), first)
 
-    def test_compute_key_precomputed_digests_and_fallback_on_size_mismatch(
-        self,
-    ) -> None:
+        # Restoring the original stat tuple hits the same key again.
+        after_mtime = export_cache.fingerprint_inputs(inputs)
+        os.utime(source, ns=(original.st_atime_ns, original.st_mtime_ns))
+        self.assertEqual(export_cache.fingerprint_inputs(inputs), first)
+        self.assertNotEqual(after_mtime, first)
+
+        # A size change also invalidates even with the original mtime.
+        source.write_text("bravo-extra\n", encoding="utf-8")
+        os.utime(source, ns=(original.st_atime_ns, original.st_mtime_ns))
+        self.assertNotEqual(export_cache.fingerprint_inputs(inputs), first)
+
+    def test_compute_key_accepts_precomputed_digests_without_hashing(self) -> None:
         source = self.tmp / "source.csv"
         payload = b"date,plays\n2025-01-01,3\n"
         source.write_bytes(payload)
@@ -74,7 +80,7 @@ class ExportCachePerformanceTests(unittest.TestCase):
         with mock.patch.object(
             private_io,
             "file_digest_cached",
-            side_effect=AssertionError("precomputed digest should be reused"),
+            side_effect=AssertionError("stat key must not hash precomputed inputs"),
         ):
             self.assertEqual(
                 export_cache.fingerprint_inputs(
@@ -90,25 +96,6 @@ class ExportCachePerformanceTests(unittest.TestCase):
                 expected_fp,
             )
 
-        fallback_calls: list[str] = []
-        real_digest = private_io.file_digest_cached
-
-        def counting_digest(path):
-            fallback_calls.append(str(path))
-            return real_digest(path)
-
-        with mock.patch.object(
-            private_io, "file_digest_cached", side_effect=counting_digest
-        ):
-            self.assertEqual(
-                export_cache.fingerprint_inputs(
-                    [("daily", source)],
-                    precomputed_digests={source: (len(payload) + 1, digest)},
-                ),
-                expected_fp,
-            )
-        self.assertEqual(fallback_calls, [str(source)])
-
         key = export_cache.compute_key(
             "sample", 1, inputs=[("daily", source)], options={}, modules=[]
         )
@@ -122,7 +109,7 @@ class ExportCachePerformanceTests(unittest.TestCase):
         )
         self.assertEqual(precomputed_key, key)
 
-    def test_code_fingerprint_reuses_module_digest_and_invalidates_content(
+    def test_code_fingerprint_uses_stat_and_invalidates_on_size_or_mtime(
         self,
     ) -> None:
         module_path = self.tmp / "fake_module.py"
@@ -132,30 +119,33 @@ class ExportCachePerformanceTests(unittest.TestCase):
             (),
             {"__name__": "fake_module", "__file__": str(module_path)},
         )
-        calls: list[str] = []
-        original_file_digest = hashlib.file_digest
-
-        def counting_file_digest(handle, algorithm):
-            calls.append(str(handle.name))
-            return original_file_digest(handle, algorithm)
 
         with mock.patch.object(
-            private_io.hashlib, "file_digest", side_effect=counting_file_digest
+            private_io,
+            "file_digest_cached",
+            side_effect=AssertionError("code fingerprint must not hash"),
+        ), mock.patch.object(
+            hashlib,
+            "file_digest",
+            side_effect=AssertionError("code fingerprint must not hash"),
         ):
             first = export_cache.code_fingerprint([module])
-            first_calls = len(calls)
             second = export_cache.code_fingerprint([module])
         self.assertEqual(first, second)
-        self.assertEqual(len(calls), first_calls)
-        self.assertGreaterEqual(first_calls, 2)
 
-        module_path.write_text("version = 2\n", encoding="utf-8")
-        with mock.patch.object(
-            private_io.hashlib, "file_digest", side_effect=counting_file_digest
-        ):
-            third = export_cache.code_fingerprint([module])
-        self.assertNotEqual(third, first)
-        self.assertEqual(len(calls), first_calls + 1)
+        module_stat = module_path.stat()
+        os.utime(
+            module_path,
+            ns=(module_stat.st_atime_ns, module_stat.st_mtime_ns + 1_000_000),
+        )
+        self.assertNotEqual(export_cache.code_fingerprint([module]), first)
+
+        module_path.write_text("version = 2-extra\n", encoding="utf-8")
+        os.utime(
+            module_path,
+            ns=(module_stat.st_atime_ns, module_stat.st_mtime_ns + 2_000_000),
+        )
+        self.assertNotEqual(export_cache.code_fingerprint([module]), first)
 
     def test_raw_duckdb_stream_store_and_restore_byte_parity(self) -> None:
         source = self.tmp / "snapshot.duckdb"

@@ -846,7 +846,7 @@ if options.verify {
     }
     if SnapshotGeneration.isGeneration(snapshotURL.deletingLastPathComponent()) {
         do {
-            try SnapshotGeneration.verifyIntegrity(in: snapshotURL.deletingLastPathComponent())
+            _ = try SnapshotGeneration.checkedDashboard(in: snapshotURL.deletingLastPathComponent(), matching: nil)
         } catch {
             let message = (error as? ImportFailure)?.message ?? error.localizedDescription
             fputs("ERROR: \(message)\n", stderr)

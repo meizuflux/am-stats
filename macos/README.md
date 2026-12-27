@@ -122,16 +122,16 @@ Pipeline imports publish immutable generations under `<data-dir>/snapshots/<UUID
 <data-dir>/
   current.json                 # {"id":"<UUID>"}; atomically replaced on publication
   snapshots/<UUID>/
-    manifest.json              # version 2, id, generatedAt, source, per-report schema/bytes/digest/through, optional database
+    manifest.json              # version 3, id, generatedAt, source, core report schema/bytes, database metadata
     dashboard.json             # plus days, replay, insights, statistics, songs, song_behavior, eras
-    listening.duckdb           # optional coverage-aware DuckDB snapshot listed in manifest.database
+    listening.duckdb           # coverage-aware DuckDB snapshot (DuckDB-primary for new features)
     ...                        # optional library_insights.json, topography.json, discovery.json
   dashboard.json               # legacy/manual flat fallback, only when current.json is absent
 ```
 
-The manifest records a SHA-256 digest of the export folder’s canonical path. Use `--generate` when replacing data in the same folder. Each managed import requires dashboard, days, Replay, Insights, Statistics, Songs, Song Behavior and Eras. Library insights, Topography, Discovery, and the DuckDB snapshot are optional; manifest versions 1 and 2 remain readable for existing generations.
+The manifest records a SHA-256 digest of the export folder’s canonical path. Use `--generate` when replacing data in the same folder. There is a single active manifest format (version 3): each managed import requires `dashboard`, `days`, and `songs`, plus `listening.duckdb` as the primary data store for new features. Other sibling reports (Replay, Insights, Statistics, Song Behavior, Eras, Library Insights, Topography, Discovery) are optional and discovered automatically; legacy manifest versions 1 and 2 are not supported pre-1.0.
 
-On managed lookup, the app checks the generation ID, report membership, schema versions, byte counts and SHA-256 digests. An explicit input also requires a matching source path. Publication atomically replaces `current.json` and retains prior generations for Open Recent. Artwork stays in the shared cache at `<data-dir>/artwork/`. Manual recipes such as `just dashboard` still write flat files that can be opened explicitly.
+On managed lookup, the app checks the generation ID, required report membership, schema versions, file existence, and positive byte counts — it does not verify per-file SHA-256 digests on open. An explicit input also requires a matching source path. Publication atomically replaces `current.json` and retains prior generations for Open Recent. Artwork stays in the shared cache at `<data-dir>/artwork/`. Manual recipes such as `just dashboard` still write flat files that can be opened explicitly.
 
 ### Snapshot handoff contract
 

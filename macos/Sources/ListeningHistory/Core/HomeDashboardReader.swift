@@ -9,35 +9,21 @@ struct HomeGenreBreakdown: Equatable, Sendable {
 }
 
 enum HomeDashboardReader {
-    static func decode(
-        _ result: ResultSet, range: ListeningQuery, coverage: ListeningDatabaseCoverage
-    ) throws -> [DashboardRow] {
+    static func decode(_ result: ResultSet) throws -> [DashboardRow] {
         let dates = result[0].cast(to: String.self)
         let artists = result[1].cast(to: String.self)
         let genres = result[2].cast(to: String.self)
         let durations = result[3].cast(to: Int64.self)
-        let minimums = result[4].cast(to: Int64.self)
         var rows: [DashboardRow] = []
-        var total: Int64 = 0
+        rows.reserveCapacity(durations.count)
         for (offset, duration) in durations.enumerated() {
             let i = DBInt(offset)
-            guard let date = dates[i], let day = CivilDate.parseISO(date),
-                  CivilDate.isSupported(day), day.isoString == date,
-                  (range.startDate...range.endDate).contains(date),
-                  let first = coverage.activityStartDate, let last = coverage.activityEndDate,
-                  first <= date, date <= last,
-                  let duration, duration > 0, let minimum = minimums[i], minimum > 0,
-                  let sum = SafeMath.adding(total, duration) else {
+            guard let date = dates[i], let duration else {
                 throw ListeningDatabaseError.invalidDatabase
             }
-            let artist = artists[i], genre = genres[i]
-            for value in [artist, genre].compactMap({ $0 }) {
-                guard value.rangeOfCharacter(from: .newlines.union(.controlCharacters)) == nil else {
-                    throw ListeningDatabaseError.invalidDatabase
-                }
-            }
-            total = sum
-            rows.append(DashboardRow(date: date, artist: artist, genre: genre, milliseconds: duration))
+            rows.append(DashboardRow(
+                date: date, artist: artists[i], genre: genres[i], milliseconds: duration
+            ))
         }
         return rows
     }

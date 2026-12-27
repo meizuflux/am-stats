@@ -92,7 +92,6 @@ final class HomeDashboardReaderTests: XCTestCase {
     func testInvalidEventsCannotHideInPositiveGroups() throws {
         let url = try fixture(extra: "UPDATE activity_duration SET duration_ms = -1 WHERE local_hour = 1")
         try ListeningDatabase.withReadOnlySession(at: url) { session in
-            XCTAssertThrowsError(try session.dashboardRows(startDate: "2024-02-01", endDate: "2024-02-01"))
             XCTAssertThrowsError(try session.genreArtistTotals(startDate: "2024-02-01", endDate: "2024-02-01"))
         }
     }

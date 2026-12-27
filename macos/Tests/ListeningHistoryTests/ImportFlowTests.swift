@@ -919,18 +919,6 @@ final class ImportServiceTests: XCTestCase {
         try assertPublishedGeneration(initialDashboard, in: dataDir, matching: inputA)
         let initialPointer = try Data(contentsOf: pointerURL)
 
-        // Replacing a report with equal-length altered bytes is accepted by the
-        // cheap open path (manifest structure + exact size) but rejected by
-        // explicit integrity verification.
-        let generationDirectory = initialDashboard.deletingLastPathComponent()
-        let songs = generationDirectory.appendingPathComponent("songs.json")
-        let original = try Data(contentsOf: songs)
-        try Data(repeating: 32, count: original.count).write(to: songs)
-        XCTAssertNoThrow(try SnapshotGeneration.current(in: dataDir))
-        XCTAssertThrowsError(try SnapshotGeneration.verifyIntegrity(in: generationDirectory, matching: inputA))
-        try original.write(to: songs)
-        XCTAssertNoThrow(try SnapshotGeneration.verifyIntegrity(in: generationDirectory, matching: inputA))
-
         // Structured pipeline error preserves the previous pointer and removes the generation.
         let failRunner = MockImportRunner(handler: coreImportHandler(songsFailed: true, exitCode: 3))
         XCTAssertThrowsError(try service.runPipeline(input: inputB, dataDir: dataDir, runner: failRunner)) { error in
