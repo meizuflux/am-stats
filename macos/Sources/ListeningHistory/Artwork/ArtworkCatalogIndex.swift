@@ -107,13 +107,17 @@ struct ArtworkCatalogIndex: Sendable {
         )
     }
 
-    static func loadITunesCacheFallbackIDs(beside songsURL: URL) -> [PairKey: String] {
+    static func itunesCacheURL(beside songsURL: URL) -> URL? {
         let dir = songsURL.deletingLastPathComponent()
         let candidates = [
             dir.deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("itunes-lookup/cache.json"),
             dir.appendingPathComponent("itunes-lookup/cache.json")
         ]
-        guard let cacheURL = candidates.first(where: { FileManager.default.fileExists(atPath: $0.path) }),
+        return candidates.first { FileManager.default.fileExists(atPath: $0.path) }
+    }
+
+    static func loadITunesCacheFallbackIDs(beside songsURL: URL) -> [PairKey: String] {
+        guard let cacheURL = itunesCacheURL(beside: songsURL),
               let data = try? Data(contentsOf: cacheURL, options: [.mappedIfSafe]),
               let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let entries = root["entries"] as? [String: Any] else {
@@ -175,13 +179,25 @@ private enum ArtworkCatalogIndexCache {
 }
 
 private actor ArtworkCatalogDatabaseCache {
+    private struct CacheKey: Equatable, Sendable {
+        let database: HandoffFileStamp
+        let itunesCache: HandoffFileStamp?
+    }
+
     static let shared = ArtworkCatalogDatabaseCache()
 
-    private var stamp: HandoffFileStamp?
+    private var stamp: CacheKey?
     private var value: ArtworkCatalogIndex?
 
+    private func makeKey(database: URL) -> CacheKey? {
+        guard let databaseStamp = HandoffFileStamp(fileURL: database) else { return nil }
+        let cacheStamp = ArtworkCatalogIndex.itunesCacheURL(beside: database)
+            .flatMap { HandoffFileStamp(fileURL: $0) }
+        return CacheKey(database: databaseStamp, itunesCache: cacheStamp)
+    }
+
     func load(_ database: URL) async -> ArtworkCatalogIndex? {
-        guard let current = HandoffFileStamp(fileURL: database) else {
+        guard let current = makeKey(database: database) else {
             stamp = nil
             value = nil
             return nil
@@ -196,7 +212,7 @@ private actor ArtworkCatalogDatabaseCache {
             let fallback = ArtworkCatalogIndex.loadITunesCacheFallbackIDs(beside: database)
             return ArtworkCatalogIndex(songs: archive.songs).withFallbackIDs(fallback)
         }.value
-        guard let loaded, let after = HandoffFileStamp(fileURL: database), after == current else {
+        guard let loaded, let after = makeKey(database: database), after == current else {
             return loaded
         }
         stamp = current

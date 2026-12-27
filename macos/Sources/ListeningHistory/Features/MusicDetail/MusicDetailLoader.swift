@@ -46,10 +46,7 @@ private struct MusicDetailSnapshotKey: Hashable, Sendable {
             dashboard = MusicDetailFileStamp(path: resolved)
             if database == nil {
                 legacySongs = MusicDetailFileStamp(path: SongsArchive.siblingURL(beside: resolved)?.path)
-                let legacyDaysURL = URL(fileURLWithPath: resolved)
-                    .deletingLastPathComponent()
-                    .appendingPathComponent(DayDetailArchive.fileName)
-                legacyDays = MusicDetailFileStamp(path: legacyDaysURL.path)
+                legacyDays = MusicDetailFileStamp(path: MusicDetailFileLoader.legacyDaysURL(beside: resolved)?.path)
             } else {
                 legacySongs = nil
                 legacyDays = nil
@@ -63,6 +60,15 @@ private struct MusicDetailSnapshotKey: Hashable, Sendable {
 }
 
 private enum MusicDetailFileLoader {
+    static func legacyDaysURL(beside path: String?) -> URL? {
+        guard let path else { return nil }
+        let url = URL(fileURLWithPath: path)
+        guard url.lastPathComponent == "dashboard.json" else { return nil }
+        let directory = url.deletingLastPathComponent()
+        guard !SnapshotGeneration.isGeneration(directory) else { return nil }
+        return directory.appendingPathComponent(DayDetailArchive.fileName)
+    }
+
     static func loadSongs(
         at databaseURL: URL?,
         legacyURL: URL?
@@ -151,12 +157,6 @@ actor MusicDetailIndexCache {
     func cachedEntryCount() -> Int { cachedIndex == nil ? 0 : 1 }
     func decodeStartCount() -> Int { decodesStarted }
 
-    private func legacyDaysSiblingURL(beside path: String) -> URL? {
-        let url = URL(fileURLWithPath: path)
-        guard url.lastPathComponent == "dashboard.json" else { return nil }
-        return url.deletingLastPathComponent().appendingPathComponent(DayDetailArchive.fileName)
-    }
-
     func load(store: DashboardStore, beside path: String? = nil) async -> MusicDetailLoadResult {
         await load(store: store, beside: path, attempt: 0)
     }
@@ -177,7 +177,7 @@ actor MusicDetailIndexCache {
             ? resolvedPath.flatMap { SongsArchive.siblingURL(beside: $0) }
             : nil
         let legacyDaysURL: URL? = databaseURL == nil
-            ? resolvedPath.flatMap { legacyDaysSiblingURL(beside: $0) }
+            ? MusicDetailFileLoader.legacyDaysURL(beside: resolvedPath)
             : nil
         let epoch = cacheEpoch
         decodesStarted += 1

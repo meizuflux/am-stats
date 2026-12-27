@@ -112,8 +112,10 @@ extension DashboardWindowController {
         } else {
             genreSubtitle = "Share of recorded time"
         }
-        let subtitle = partial ? genreSubtitle + " · Partial coverage" : genreSubtitle
-        if genreSubtitleLabel.stringValue != subtitle { genreSubtitleLabel.stringValue = subtitle }
+        if genreSubtitleLabel.stringValue != genreSubtitle { genreSubtitleLabel.stringValue = genreSubtitle }
+        let genreHelp: String? = partial ? "Partial Play Activity coverage in this selection." : nil
+        genreSubtitleLabel.toolTip = genreHelp
+        genreSubtitleLabel.setAccessibilityHelp(genreHelp)
 
         while genreRowViews.count < displayedGenres.count {
             let row = GenreRowView()
@@ -266,7 +268,8 @@ extension DashboardWindowController {
             loading: state?.isPending(.playlists) ?? homeDatabaseCoordinator.isLoading,
             covers: covers
         )
-        updateGenreBreakdown(for: s, genres: state?.genres, partial: state?.coveragePolicy.activity.current == .partial)
+        updateGenreBreakdown(for: s, genres: state?.genres,
+                             partial: state?.coveragePolicy.activity.current == .partial)
     }
 
     func updateHomeMetrics(
@@ -289,21 +292,6 @@ extension DashboardWindowController {
             span = s.dateSpanLabel
         }
         let activeDatabase = database ?? currentHomeDatabaseState(for: s)
-        let coverageNote: String?
-        if let policy = activeDatabase?.coveragePolicy {
-            switch (policy.activity.current, policy.dailyTracks.current) {
-            case (.full, .full): coverageNote = nil
-            case (.none, .none): coverageNote = "No coverage"
-            case (.full, .none): coverageNote = "Play Activity only"
-            case (.none, .full): coverageNote = "Daily Tracks only"
-            default: coverageNote = "Partial coverage"
-            }
-        } else if scope != nil, let songsThrough = homeSongsArchive?.through, songsThrough < s.endDateISO {
-            let short = CivilDate.parseISO(songsThrough)?.shortMonthDay ?? songsThrough
-            coverageNote = "Songs through \(short)"
-        } else {
-            coverageNote = nil
-        }
         let data = HomeMetricsBuilder.build(
             store: store,
             snapshot: s,
@@ -327,7 +315,6 @@ extension DashboardWindowController {
         homeHeaderView.update(
             title: title,
             span: headerSpan,
-            coverageNote: coverageNote,
             activeArtist: s.selectedArtist
         )
         homeMetricsRow.update(data: data)

@@ -6,10 +6,10 @@ import SwiftUI
 
 @MainActor
 private final class ImportStatusPill: NSView {
-    private let iconLabel = NSTextField(labelWithString: "")
+    private let iconView = NSImageView()
     private let textLabel = NSTextField(labelWithString: "")
 
-    init(icon: String, text: String, tint: NSColor, fill: NSColor, border: NSColor) {
+    init(symbolName: String, text: String, tint: NSColor, fill: NSColor, border: NSColor) {
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
         wantsLayer = true
@@ -19,23 +19,27 @@ private final class ImportStatusPill: NSView {
         layer?.backgroundColor = fill.cgColor
         layer?.borderColor = border.cgColor
 
-        iconLabel.stringValue = icon
-        iconLabel.font = FontSupport.system(size: 11.5, weight: .bold)
-        iconLabel.textColor = tint
-        iconLabel.translatesAutoresizingMaskIntoConstraints = false
+        iconView.image = NSImage(systemSymbolName: symbolName, accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 11.5, weight: .semibold))
+        iconView.contentTintColor = tint
+        iconView.imageScaling = .scaleProportionallyDown
+        iconView.translatesAutoresizingMaskIntoConstraints = false
+        iconView.setAccessibilityElement(false)
 
         textLabel.stringValue = text
         textLabel.font = FontSupport.system(size: 12.5, weight: .medium)
         textLabel.textColor = Theme.textPrimary
         textLabel.translatesAutoresizingMaskIntoConstraints = false
 
-        addSubview(iconLabel)
+        addSubview(iconView)
         addSubview(textLabel)
         NSLayoutConstraint.activate([
-            iconLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 13),
-            iconLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
-            textLabel.leadingAnchor.constraint(equalTo: iconLabel.trailingAnchor, constant: 8),
-            textLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14),
+            iconView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 11),
+            iconView.centerYAnchor.constraint(equalTo: centerYAnchor),
+            iconView.widthAnchor.constraint(equalToConstant: 13),
+            iconView.heightAnchor.constraint(equalToConstant: 13),
+            textLabel.leadingAnchor.constraint(equalTo: iconView.trailingAnchor, constant: 7),
+            textLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -13),
             textLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
             heightAnchor.constraint(equalToConstant: 28)
         ])
@@ -217,8 +221,7 @@ private struct ImportHeroGlassButtonView: View {
                 Image(systemName: "arrow.right")
                     .font(.system(size: 14, weight: .semibold))
             }
-            .padding(.horizontal, 28)
-            .frame(minWidth: 256, minHeight: 50)
+            .frame(minWidth: 220, minHeight: 36)
         }
         .amGlassButtonStyle(.prominent, controlSize: .large)
         .keyboardShortcut(isDefaultAction ? .defaultAction : nil)
@@ -237,7 +240,7 @@ final class LiquidGlassHeroButton: NSView {
     private var buttonEnabled = true
     var onPress: (() -> Void)?
 
-    override var intrinsicContentSize: NSSize { NSSize(width: 256, height: 50) }
+    override var intrinsicContentSize: NSSize { hostingView.fittingSize }
 
     var title: String {
         get { buttonTitle }
@@ -273,10 +276,11 @@ final class LiquidGlassHeroButton: NSView {
         translatesAutoresizingMaskIntoConstraints = false
         hostingView.translatesAutoresizingMaskIntoConstraints = false
         hostingView.sizingOptions = []
+        setContentHuggingPriority(.required, for: .horizontal)
+        setContentHuggingPriority(.required, for: .vertical)
         addSubview(hostingView)
         NSLayoutConstraint.activate([
-            heightAnchor.constraint(equalToConstant: 50),
-            widthAnchor.constraint(greaterThanOrEqualToConstant: 256),
+            widthAnchor.constraint(greaterThanOrEqualToConstant: 220),
             hostingView.leadingAnchor.constraint(equalTo: leadingAnchor),
             hostingView.trailingAnchor.constraint(equalTo: trailingAnchor),
             hostingView.topAnchor.constraint(equalTo: topAnchor),
@@ -310,6 +314,139 @@ final class LiquidGlassHeroButton: NSView {
             isDefaultAction: keyEquivalent == "\r",
             action: { [weak self] in self?.onPress?() }
         )
+        invalidateIntrinsicContentSize()
+    }
+}
+
+// MARK: - Glass action button bridge
+
+private struct ImportGlassButtonView: View {
+    let title: String
+    let variant: GlassButtonVariant
+    let isEnabled: Bool
+    let accessibilityLabel: String?
+    let accessibilityIdentifier: String?
+    let action: () -> Void
+
+    var body: some View {
+        let base = Button(action: action) {
+            Text(title)
+                .lineLimit(1)
+        }
+        .amGlassButtonStyle(variant, controlSize: .large)
+        .disabled(!isEnabled)
+
+        if let accessibilityIdentifier, let accessibilityLabel {
+            base
+                .accessibilityIdentifier(accessibilityIdentifier)
+                .accessibilityLabel(accessibilityLabel)
+        } else if let accessibilityIdentifier {
+            base.accessibilityIdentifier(accessibilityIdentifier)
+        } else if let accessibilityLabel {
+            base.accessibilityLabel(accessibilityLabel)
+        } else {
+            base
+        }
+    }
+}
+
+/// AppKit bridge around SwiftUI `.amGlassButtonStyle` so ImportView action buttons
+/// match the shared Liquid Glass / solid fallback styling while keeping the small
+/// NSButton-like surface relied on by tests and callers.
+@MainActor
+final class ImportGlassButton: NSView {
+    private let hostingView: NSHostingView<ImportGlassButtonView>
+    private let variant: GlassButtonVariant
+    private var buttonTitle: String
+    private var buttonEnabled = true
+    private var accessibilityLabelText: String?
+    private var accessibilityIdentifierText: String?
+    var onPress: (() -> Void)?
+
+    override var intrinsicContentSize: NSSize { hostingView.fittingSize }
+
+    var title: String {
+        get { buttonTitle }
+        set {
+            guard buttonTitle != newValue else { return }
+            buttonTitle = newValue
+            rebuild()
+        }
+    }
+
+    var isEnabled: Bool {
+        get { buttonEnabled }
+        set {
+            guard buttonEnabled != newValue else { return }
+            buttonEnabled = newValue
+            rebuild()
+        }
+    }
+
+    init(title: String, variant: GlassButtonVariant = .neutral) {
+        self.buttonTitle = title
+        self.variant = variant
+        self.hostingView = NSHostingView(rootView: ImportGlassButtonView(
+            title: title,
+            variant: variant,
+            isEnabled: true,
+            accessibilityLabel: nil,
+            accessibilityIdentifier: nil,
+            action: {}
+        ))
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+        hostingView.translatesAutoresizingMaskIntoConstraints = false
+        hostingView.sizingOptions = []
+        setContentHuggingPriority(.required, for: .horizontal)
+        setContentHuggingPriority(.required, for: .vertical)
+        addSubview(hostingView)
+        NSLayoutConstraint.activate([
+            hostingView.leadingAnchor.constraint(equalTo: leadingAnchor),
+            hostingView.trailingAnchor.constraint(equalTo: trailingAnchor),
+            hostingView.topAnchor.constraint(equalTo: topAnchor),
+            hostingView.bottomAnchor.constraint(equalTo: bottomAnchor)
+        ])
+        rebuild()
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func setAccessibilityIdentifier(_ accessibilityIdentifier: String?) {
+        super.setAccessibilityIdentifier(accessibilityIdentifier)
+        accessibilityIdentifierText = accessibilityIdentifier
+        hostingView.setAccessibilityIdentifier(accessibilityIdentifier)
+        rebuild()
+    }
+
+    override func setAccessibilityLabel(_ accessibilityLabel: String?) {
+        super.setAccessibilityLabel(accessibilityLabel)
+        accessibilityLabelText = accessibilityLabel
+        hostingView.setAccessibilityLabel(accessibilityLabel)
+        rebuild()
+    }
+
+    func performClick(_ sender: Any?) {
+        guard buttonEnabled else { return }
+        onPress?()
+    }
+
+    func refreshGlass() {
+        rebuild()
+    }
+
+    private func rebuild() {
+        hostingView.rootView = ImportGlassButtonView(
+            title: buttonTitle,
+            variant: variant,
+            isEnabled: buttonEnabled,
+            accessibilityLabel: accessibilityLabelText,
+            accessibilityIdentifier: accessibilityIdentifierText,
+            action: { [weak self] in self?.onPress?() }
+        )
+        invalidateIntrinsicContentSize()
     }
 }
 
@@ -348,11 +485,11 @@ final class ImportView: NSView {
     let errorBox = NSView()
     let errorLabel = NSTextField(wrappingLabelWithString: "")
     let errorDetailsLabel = NSTextField(wrappingLabelWithString: "")
-    let cancelButton = NSButton(title: "Cancel Import", target: nil, action: nil)
-    let retryButton = NSButton(title: "Retry Import", target: nil, action: nil)
-    let chooseFolderButton = NSButton(title: "Choose Another Folder", target: nil, action: nil)
-    let backToWelcomeButton = NSButton(title: "Back to Welcome", target: nil, action: nil)
-    let returnToDashboardButton = NSButton(title: "Return to Dashboard", target: nil, action: nil)
+    let cancelButton = ImportGlassButton(title: "Cancel Import", variant: .neutral)
+    let retryButton = ImportGlassButton(title: "Retry Import", variant: .prominent)
+    let chooseFolderButton = ImportGlassButton(title: "Choose Another Folder", variant: .neutral)
+    let backToWelcomeButton = ImportGlassButton(title: "Back to Welcome", variant: .neutral)
+    let returnToDashboardButton = ImportGlassButton(title: "Return to Dashboard", variant: .neutral)
     let openDashboardButton = LiquidGlassHeroButton(title: "Explore history")
     let stepperView = ImportStepperView()
     let heroView = ImportFlowView(frame: .zero)
@@ -388,23 +525,11 @@ final class ImportView: NSView {
     private let progressMetaSlot = NSView()
     private let readyAmbientBackdrop = ReadyAmbientBackdropView(frame: .zero)
     private let readyCheckBadge = NSView()
-    private let readyCheckGlass = LiquidGlassSurfaceView(configuration: .init(
-        style: .clear,
-        cornerRadius: 28,
-        tintColor: Theme.raspberry.withAlphaComponent(0.32),
-        interactive: false,
-        fallbackMaterial: .hudWindow,
-        fallbackColor: Theme.raspberry.withAlphaComponent(0.24),
-        fallbackBorderColor: Theme.raspberrySoft.withAlphaComponent(0.50),
-        fallbackBorderWidth: 1.0,
-        groupingSpacing: nil
-    ))
     private let readyGlassBackdrop = LiquidGlassSurfaceView(configuration: .init(
         style: .regular,
         cornerRadius: 30,
         tintColor: NSColor(hex: 0x20151A, alpha: 0.14),
         interactive: false,
-        fallbackMaterial: .hudWindow,
         fallbackColor: NSColor(hex: 0x1D1A1D, alpha: 0.92),
         fallbackBorderColor: NSColor(hex: 0xFFFFFF, alpha: 0.14),
         fallbackBorderWidth: 0.75,
@@ -416,10 +541,24 @@ final class ImportView: NSView {
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         build()
+        NSWorkspace.shared.notificationCenter.addObserver(
+            self,
+            selector: #selector(accessibilityDisplayOptionsDidChange),
+            name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,
+            object: nil
+        )
     }
 
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
+    }
+
+    deinit {
+        NSWorkspace.shared.notificationCenter.removeObserver(self)
+    }
+
+    @objc private func accessibilityDisplayOptionsDidChange() {
+        applyReadyCheckBadgeAppearance()
     }
 
     func configure(steps: [Step], inputPath: String, dataDir: String) {
@@ -462,11 +601,16 @@ final class ImportView: NSView {
         titleLabel.textColor = Theme.textPrimary
         statusLabel.textColor = Theme.textSecondary
         metricLabel.textColor = Theme.textSecondary
-        cancelButton.contentTintColor = Theme.textSecondary
-        retryButton.bezelColor = Theme.raspberry
-        chooseFolderButton.contentTintColor = Theme.textPrimary
-        backToWelcomeButton.contentTintColor = Theme.textPrimary
-        returnToDashboardButton.contentTintColor = Theme.textPrimary
+        applyReadyCheckBadgeAppearance()
+    }
+
+    private func applyReadyCheckBadgeAppearance() {
+        let increaseContrast = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+        readyCheckBadge.layer?.backgroundColor = resolvedCGColor(Theme.raspberry.withAlphaComponent(0.24))
+        readyCheckBadge.layer?.borderColor = resolvedCGColor(
+            increaseContrast ? Theme.borderStrong : Theme.raspberrySoft.withAlphaComponent(0.50)
+        )
+        readyCheckBadge.layer?.borderWidth = 1.0
     }
 
     private func build() {
@@ -533,13 +677,12 @@ final class ImportView: NSView {
             metricLabel.trailingAnchor.constraint(lessThanOrEqualTo: progressMetaSlot.trailingAnchor)
         ])
 
-        // Circular Liquid Glass checkmark lens for the Ready card.
-        // Container keeps the checkmark above the glass view across refreshSurface() calls.
+        // Flat translucent circular checkmark badge inside the Ready glass card (avoids nested glass).
         readyCheckBadge.translatesAutoresizingMaskIntoConstraints = false
         readyCheckBadge.wantsLayer = true
+        readyCheckBadge.layer?.cornerRadius = 28
+        readyCheckBadge.layer?.cornerCurve = .circular
         readyCheckBadge.isHidden = true
-        readyCheckGlass.translatesAutoresizingMaskIntoConstraints = false
-        readyCheckBadge.addSubview(readyCheckGlass)
 
         let checkImageView = NSImageView()
         checkImageView.translatesAutoresizingMaskIntoConstraints = false
@@ -553,10 +696,6 @@ final class ImportView: NSView {
         NSLayoutConstraint.activate([
             readyCheckBadge.widthAnchor.constraint(equalToConstant: 56),
             readyCheckBadge.heightAnchor.constraint(equalToConstant: 56),
-            readyCheckGlass.leadingAnchor.constraint(equalTo: readyCheckBadge.leadingAnchor),
-            readyCheckGlass.trailingAnchor.constraint(equalTo: readyCheckBadge.trailingAnchor),
-            readyCheckGlass.topAnchor.constraint(equalTo: readyCheckBadge.topAnchor),
-            readyCheckGlass.bottomAnchor.constraint(equalTo: readyCheckBadge.bottomAnchor),
             checkImageView.centerXAnchor.constraint(equalTo: readyCheckBadge.centerXAnchor),
             checkImageView.centerYAnchor.constraint(equalTo: readyCheckBadge.centerYAnchor)
         ])
@@ -603,33 +742,23 @@ final class ImportView: NSView {
         ])
 
         // Action buttons
-        style(primary: cancelButton, isPrimary: false)
-        cancelButton.target = self
-        cancelButton.action = #selector(cancelClicked)
+        cancelButton.onPress = { [weak self] in self?.onCancel?() }
         cancelButton.setAccessibilityIdentifier("import.cancel")
 
-        style(primary: retryButton, isPrimary: true)
-        retryButton.target = self
-        retryButton.action = #selector(retryClicked)
+        retryButton.onPress = { [weak self] in self?.onRetry?() }
         retryButton.setAccessibilityIdentifier("import.retry")
 
-        style(primary: chooseFolderButton, isPrimary: false)
-        chooseFolderButton.target = self
-        chooseFolderButton.action = #selector(chooseFolderClicked)
+        chooseFolderButton.onPress = { [weak self] in self?.onChooseAnotherFolder?() }
         chooseFolderButton.setAccessibilityIdentifier("import.chooseFolder")
         chooseFolderButton.setAccessibilityLabel("Choose Another Folder")
         chooseFolderButton.toolTip = "Choose a different Apple Music export folder"
 
-        style(primary: backToWelcomeButton, isPrimary: false)
-        backToWelcomeButton.target = self
-        backToWelcomeButton.action = #selector(backToWelcomeClicked)
+        backToWelcomeButton.onPress = { [weak self] in self?.onBackToWelcome?() }
         backToWelcomeButton.setAccessibilityIdentifier("import.backToWelcome")
         backToWelcomeButton.setAccessibilityLabel("Back to Welcome")
         backToWelcomeButton.toolTip = "Return to the Welcome screen"
 
-        style(primary: returnToDashboardButton, isPrimary: false)
-        returnToDashboardButton.target = self
-        returnToDashboardButton.action = #selector(returnToDashboardClicked)
+        returnToDashboardButton.onPress = { [weak self] in self?.onReturnToDashboard?() }
         returnToDashboardButton.setAccessibilityIdentifier("import.returnToDashboard")
         returnToDashboardButton.setAccessibilityLabel("Return to Dashboard")
         returnToDashboardButton.toolTip = "Return to your existing dashboard"
@@ -719,7 +848,7 @@ final class ImportView: NSView {
             previewContainer.heightAnchor.constraint(equalToConstant: 268),
 
             titleLabel.widthAnchor.constraint(equalTo: contentStack.widthAnchor),
-            titleLabel.heightAnchor.constraint(equalToConstant: 42),
+            titleLabel.heightAnchor.constraint(greaterThanOrEqualToConstant: 42),
             statusRow.heightAnchor.constraint(equalToConstant: 22),
             statusRow.widthAnchor.constraint(lessThanOrEqualTo: contentStack.widthAnchor),
             progressMetaSlot.widthAnchor.constraint(equalTo: contentStack.widthAnchor),
@@ -748,16 +877,6 @@ final class ImportView: NSView {
         contentStack.setCustomSpacing(14, after: errorBox)
         applyAppearanceColors()
         apply(.idle)
-    }
-
-    private func style(primary button: NSButton, isPrimary: Bool) {
-        button.bezelStyle = .rounded
-        button.controlSize = .large
-        button.font = FontSupport.system(size: 13.5, weight: isPrimary ? .semibold : .medium)
-        if isPrimary {
-            button.contentTintColor = .white
-        }
-        button.setContentHuggingPriority(.required, for: .horizontal)
     }
 
     // MARK: - Protocol v1 Event Handling
@@ -1107,60 +1226,60 @@ final class ImportView: NSView {
         }
 
         let preflightStatus = stageStatuses["preflight"]
-        let exportIcon: String
+        let exportSymbol: String
         let exportText: String
         let exportTint: NSColor
         let exportFill: NSColor
         let exportBorder: NSColor
         switch preflightStatus {
         case .done:
-            exportIcon = "✓"
+            exportSymbol = "checkmark.circle.fill"
             exportText = "Apple Music export"
             exportTint = Theme.onboardingSuccessText
-            exportFill = NSColor(hex: 0x1A1B1E)
+            exportFill = Theme.surfaceSubtle
             exportBorder = Theme.onboardingSuccessText.withAlphaComponent(0.35)
         case .failed:
-            exportIcon = "✕"
+            exportSymbol = "xmark.circle.fill"
             exportText = "Apple Music export missing required file"
             exportTint = Theme.onboardingFailureText
             exportFill = Theme.onboardingErrorBackground
             exportBorder = Theme.onboardingErrorBorder
         default:
-            exportIcon = "○"
+            exportSymbol = "circle"
             exportText = "Checking Apple Music export"
             exportTint = Theme.raspberryDeep
-            exportFill = NSColor(hex: 0x1A1A1E)
-            exportBorder = NSColor(hex: 0xFFFFFF, alpha: 0.12)
+            exportFill = Theme.surfaceSubtle
+            exportBorder = Theme.border
         }
         statusPillsStack.addArrangedSubview(
-            ImportStatusPill(icon: exportIcon, text: exportText, tint: exportTint, fill: exportFill, border: exportBorder)
+            ImportStatusPill(symbolName: exportSymbol, text: exportText, tint: exportTint, fill: exportFill, border: exportBorder)
         )
 
         if let musicLibStatus = stageStatuses["music_library"] {
-            let libIcon: String
+            let libSymbol: String
             let libText: String
             let libTint: NSColor
             switch musicLibStatus {
             case .done:
-                libIcon = "✓"
+                libSymbol = "checkmark.circle.fill"
                 libText = "Local Music library"
                 libTint = Theme.onboardingSuccessText
             case .skipped:
-                libIcon = "–"
+                libSymbol = "minus.circle"
                 libText = "Local Music library skipped"
                 libTint = Theme.textTertiary
             default:
-                libIcon = "○"
+                libSymbol = "circle"
                 libText = "Local Music library"
                 libTint = Theme.textSecondary
             }
             statusPillsStack.addArrangedSubview(
                 ImportStatusPill(
-                    icon: libIcon,
+                    symbolName: libSymbol,
                     text: libText,
                     tint: libTint,
-                    fill: NSColor(hex: 0x1A1A1E),
-                    border: NSColor(hex: 0xFFFFFF, alpha: 0.10)
+                    fill: Theme.surfaceSubtle,
+                    border: Theme.borderSubtle
                 )
             )
         }
@@ -1215,7 +1334,7 @@ final class ImportView: NSView {
 
         if isReady {
             readyGlassBackdrop.refreshSurface()
-            readyCheckGlass.refreshSurface()
+            applyReadyCheckBadgeAppearance()
             openDashboardButton.refreshGlass()
             readyAmbientBackdrop.needsDisplay = true
 
@@ -1360,12 +1479,6 @@ final class ImportView: NSView {
     }
 
     // MARK: - Actions
-
-    @objc private func cancelClicked() { onCancel?() }
-    @objc private func retryClicked() { onRetry?() }
-    @objc private func chooseFolderClicked() { onChooseAnotherFolder?() }
-    @objc private func backToWelcomeClicked() { onBackToWelcome?() }
-    @objc private func returnToDashboardClicked() { onReturnToDashboard?() }
 
     @objc private func openDashboardClicked() {
         guard !isOpeningDashboard else { return }

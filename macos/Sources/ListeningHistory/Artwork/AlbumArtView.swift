@@ -4,20 +4,12 @@ import AppKit
 /// Apple artwork fetcher per browsing session.
 @MainActor
 final class CoverLibrary {
-    private struct LocalManifestStores: Sendable {
-        let primary: ArtworkStore?
-        let legacy: ArtworkStore?
-    }
-
-    private let snapshot: URL
     let sourcePath: String
     private let artworkCache: AppArtworkCache
-    private lazy var loading = Task { [artworkCache, snapshot] in
-        let primaryTask = Task.detached(priority: .utility) {
+    private lazy var loading = Task { [artworkCache] in
+        await Task.detached(priority: .utility) {
             ArtworkStore.load(manifestURL: artworkCache.localManifestURL)
-        }
-        let legacy = await ArtworkStore.loadAsync(beside: snapshot)
-        return LocalManifestStores(primary: await primaryTask.value, legacy: legacy)
+        }.value
     }
     private let playlistStore: PlaylistArtworkStore
     private let remoteFetcher: AppleArtworkFetcher?
@@ -40,18 +32,13 @@ final class CoverLibrary {
         guard let sourcePath else { return nil }
         self.sourcePath = sourcePath
         let snapshotURL = URL(fileURLWithPath: sourcePath)
-        self.snapshot = snapshotURL
         self.artworkCache = artworkCache
         self.playlistStore = PlaylistArtworkStore(
             directoryURL: artworkCache.playlistsDirectoryURL,
             fallbackDirectoryURL: PlaylistArtworkStore.directoryURL(beside: snapshotURL)
         )
         self.remoteFetcher = remoteFetcher ?? AppleArtworkFetcher(
-            cacheDirectory: artworkCache.remoteDirectoryURL,
-            fallbackCacheDirectories: [
-                AppArtworkCache.legacyRootURL(beside: snapshotURL)
-                    .appendingPathComponent("remote", isDirectory: true)
-            ]
+            cacheDirectory: artworkCache.remoteDirectoryURL
         )
         self.isRemoteFetchEnabled = isRemoteFetchEnabled ?? { ArtworkFetchPolicy.isLiveFetchingAllowed() }
         self.requireVisibleWindow = requireVisibleWindow
@@ -106,10 +93,8 @@ final class CoverLibrary {
 
     /// Local-only lookup; never triggers network I/O or waits for visibility/debounce.
     func localImage(id: String?, title: String?, artist: String?, album: String?) async -> NSImage? {
-        let stores = await loading.value
-        guard !Task.isCancelled else { return nil }
-        let orderedStores = [stores.primary, stores.legacy].compactMap { $0 }
-        guard !orderedStores.isEmpty else { return nil }
+        guard let primaryStore = await loading.value, !Task.isCancelled else { return nil }
+        let orderedStores = [primaryStore]
         var matched = firstMatchingEntry(
             in: orderedStores,
             catalogID: id,

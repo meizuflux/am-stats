@@ -22,7 +22,7 @@ enum HomeInteractionMetrics {
     static let rowHoverWhite: CGFloat = 0.03
     static let artworkEdgeGlintWhite: CGFloat = 0.03
     static let tooltipCellClearance: CGFloat = 10
-    static let tooltipGlassTint = NSColor(hex: 0xFFFFFF, alpha: 0.08)
+    static let tooltipGlassTint = Theme.canvas.withAlphaComponent(0.84)
     static let tooltipGlassBorder = NSColor(hex: 0xFFFFFF, alpha: 0.16)
     static let activityFeatherRadius: CGFloat = 26
     static let activityFeatherBands: Int = 18
@@ -164,8 +164,8 @@ final class HomeGlassTooltipView: NSView {
     }
 
     init() {
-        glass = LiquidGlassSurfaceView(configuration: .init(style: .clear, cornerRadius: 10,
-            tintColor: HomeInteractionMetrics.tooltipGlassTint, interactive: false, fallbackMaterial: .hudWindow,
+        glass = LiquidGlassSurfaceView(configuration: .init(style: .regular, cornerRadius: 10,
+            tintColor: HomeInteractionMetrics.tooltipGlassTint, interactive: false,
             fallbackColor: Theme.surfaceRaised, fallbackBorderColor: HomeInteractionMetrics.tooltipGlassBorder, fallbackBorderWidth: 0.75, groupingSpacing: nil))
         super.init(frame: .zero)
         wantsLayer = true; setAccessibilityElement(false)
@@ -174,7 +174,7 @@ final class HomeGlassTooltipView: NSView {
         primaryLabel.textColor = Theme.textPrimary; primaryLabel.lineBreakMode = .byWordWrapping; primaryLabel.maximumNumberOfLines = 0
         primaryLabel.cell?.wraps = true; primaryLabel.cell?.usesSingleLineMode = false
         secondaryLabel.font = Self.secondaryFont
-        secondaryLabel.textColor = Theme.textSecondary; secondaryLabel.lineBreakMode = .byTruncatingTail; secondaryLabel.maximumNumberOfLines = 1
+        secondaryLabel.textColor = Theme.secondaryInk; secondaryLabel.lineBreakMode = .byTruncatingTail; secondaryLabel.maximumNumberOfLines = 1
         addSubview(primaryLabel); addSubview(secondaryLabel); isHidden = true
     }
 

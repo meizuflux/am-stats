@@ -10,9 +10,7 @@ enum EraPeriodReader {
            let report = try read(database) {
             return report
         }
-        // Older exports may have activity tables but no era capability.
-        let legacy = dashboard.deletingLastPathComponent().appendingPathComponent("eras.json")
-        return try JSONDecoder().decode(Report.self, from: Data(contentsOf: legacy))
+        throw CocoaError(.fileReadNoSuchFile)
     }
 
     static func read(_ url: URL) throws -> Report? {

@@ -356,6 +356,7 @@ final class CalendarDayInspectorView: NSView {
         self.timelineHeightConstraint = tlHeight
 
         NSLayoutConstraint.activate([
+            clusterDoc.heightAnchor.constraint(equalTo: clusterScrollView.heightAnchor),
             tlHeight,
             timelineHeaderLabel.leadingAnchor.constraint(equalTo: timelineSection.leadingAnchor, constant: 18),
             timelineHeaderLabel.topAnchor.constraint(equalTo: timelineSection.topAnchor, constant: 6),
@@ -384,6 +385,7 @@ final class CalendarDayInspectorView: NSView {
         statusBanner.textColor = Theme.textTertiary
         statusBanner.maximumNumberOfLines = 1
         statusBanner.lineBreakMode = .byTruncatingTail
+        statusBanner.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         statusBanner.isHidden = true
         statusBanner.translatesAutoresizingMaskIntoConstraints = false
 
@@ -460,7 +462,7 @@ final class CalendarDayInspectorView: NSView {
         artistsPane.addSubview(artistsHeader)
         artistsPane.addSubview(artistsScrollView)
         NSLayoutConstraint.activate([
-            artistsHeader.leadingAnchor.constraint(equalTo: artistsPane.leadingAnchor, constant: 18),
+            artistsHeader.leadingAnchor.constraint(equalTo: artistsPane.leadingAnchor, constant: 20),
             artistsHeader.topAnchor.constraint(equalTo: artistsPane.topAnchor, constant: 8),
             artistsScrollView.leadingAnchor.constraint(equalTo: artistsPane.leadingAnchor, constant: 14),
             artistsScrollView.trailingAnchor.constraint(equalTo: artistsPane.trailingAnchor, constant: -10),
@@ -476,7 +478,7 @@ final class CalendarDayInspectorView: NSView {
         songsPane.addSubview(trackSortControl)
         songsPane.addSubview(songsScrollView)
         NSLayoutConstraint.activate([
-            songsHeader.leadingAnchor.constraint(equalTo: songsPane.leadingAnchor, constant: 14),
+            songsHeader.leadingAnchor.constraint(equalTo: songsPane.leadingAnchor, constant: 16),
             songsHeader.topAnchor.constraint(equalTo: songsPane.topAnchor, constant: 8),
 
             trackSortControl.trailingAnchor.constraint(equalTo: songsPane.trailingAnchor, constant: -18),
@@ -618,15 +620,28 @@ final class CalendarDayInspectorView: NSView {
         resizeHandle.refreshAppearance()
         dateLabel.textColor = Theme.textPrimary
         subtitleLabel.textColor = Theme.textTertiary
-        totalLabel.textColor = Theme.raspberryDeep
+        totalLabel.textColor = (summary?.totalMilliseconds ?? 0) > 0 ? Theme.raspberryDeep : Theme.textTertiary
         sessionSummaryLabel.textColor = Theme.textSecondary
+        timelineHeaderLabel.textColor = Theme.textTertiary
+        timelineHoverLabel.textColor = Theme.textSecondary
+        statusBanner.textColor = Theme.textTertiary
+        artistsHeader.textColor = Theme.textTertiary
+        songsHeader.textColor = Theme.textTertiary
+        unassignedLabel.textColor = Theme.textTertiary
         emptyTitleLabel.textColor = Theme.textSecondary
+        for button in [prevButton, nextButton, closeButton] {
+            button.contentTintColor = Theme.textSecondary
+        }
         for button in [emptyPrevActiveButton, emptyNextActiveButton] {
+            button.contentTintColor = Theme.textPrimary
             button.layer?.backgroundColor = Theme.surface.cgColor
             button.layer?.borderColor = Theme.borderSubtle.cgColor
         }
         hourlyTimelineView.needsDisplay = true
         rebuildClusterChips()
+        if summary != nil || timeline != nil {
+            renderScopedLists()
+        }
     }
 
     override func viewDidChangeEffectiveAppearance() {
@@ -831,22 +846,7 @@ final class CalendarDayInspectorView: NSView {
         totalLabel.textColor = summary.totalMilliseconds > 0 ? Theme.raspberryDeep : Theme.textTertiary
         updateHeaderSummary()
 
-        switch summary.source {
-        case .loadingDaysFile:
-            statusBanner.stringValue = "Loading track breakdown…"
-            statusBanner.isHidden = false
-        case .legacyFallback:
-            statusBanner.stringValue = "Aggregate totals only"
-            statusBanner.isHidden = false
-        case .daysFile:
-            if let filter = summary.filteredArtistName {
-                statusBanner.stringValue = "Filtered: \(filter) (day total \(FormatSupport.formatDuration(milliseconds: summary.dayTotalMilliseconds)))"
-                statusBanner.isHidden = false
-            } else {
-                statusBanner.isHidden = true
-            }
-        }
-
+        updateStatusBanner()
         renderScopedLists()
     }
 
@@ -859,8 +859,36 @@ final class CalendarDayInspectorView: NSView {
         hourlyTimelineView.configure(timeline: timeline, selection: .allDay)
         rebuildClusterChips()
         updateHeaderSummary()
+        updateStatusBanner()
         updateTimelineHoverReadout(nil)
         renderScopedLists()
+    }
+
+    private func updateStatusBanner() {
+        guard let summary else {
+            statusBanner.isHidden = true
+            return
+        }
+        let hasHourlyData = (timeline?.activeHourCount ?? 0) > 0
+        switch summary.source {
+        case .loadingDaysFile:
+            statusBanner.stringValue = "Loading track breakdown…"
+            statusBanner.isHidden = false
+        case .legacyFallback:
+            if hasHourlyData {
+                statusBanner.isHidden = true
+            } else {
+                statusBanner.stringValue = "Aggregate totals only"
+                statusBanner.isHidden = false
+            }
+        case .daysFile:
+            if let filter = summary.filteredArtistName {
+                statusBanner.stringValue = "Filtered: \(filter) (day total \(FormatSupport.formatDuration(milliseconds: summary.dayTotalMilliseconds)))"
+                statusBanner.isHidden = false
+            } else {
+                statusBanner.isHidden = true
+            }
+        }
     }
 
     func selectTimelineScope(_ selection: DayHourlyTimelineView.Selection) {
@@ -880,14 +908,14 @@ final class CalendarDayInspectorView: NSView {
         var parts: [String] = []
         if let timeline {
             if let plays = timeline.plays, plays > 0 {
-                parts.append("\(plays) \(plays == 1 ? "play" : "plays")")
+                parts.append("\(plays.formatted()) \(plays == 1 ? "play" : "plays")")
             }
             if let skips = timeline.skips, skips > 0 {
-                parts.append("\(skips) \(skips == 1 ? "skip" : "skips")")
+                parts.append("\(skips.formatted()) \(skips == 1 ? "skip" : "skips")")
             }
             if timeline.activeHourCount > 0 {
                 let sessionWord = timeline.clusters.count == 1 ? "session" : "sessions"
-                parts.append("\(timeline.clusters.count) \(sessionWord)")
+                parts.append("\(timeline.clusters.count.formatted()) \(sessionWord)")
                 if let peak = timeline.peakHour {
                     parts.append("peak \(CalendarDayTimeline.formatHourFull(peak))")
                 }
@@ -896,8 +924,8 @@ final class CalendarDayInspectorView: NSView {
             let artists = summary.artists.filter { !$0.isUnassigned }.count
             let tracks = summary.songs.count
             if tracks > 0 {
-                parts.append("\(artists) \(artists == 1 ? "artist" : "artists")")
-                parts.append("\(tracks) \(tracks == 1 ? "track" : "tracks")")
+                parts.append("\(artists.formatted()) \(artists == 1 ? "artist" : "artists")")
+                parts.append("\(tracks.formatted()) \(tracks == 1 ? "track" : "tracks")")
             }
         }
         sessionSummaryLabel.stringValue = parts.isEmpty ? "" : "· " + parts.joined(separator: " · ")
@@ -905,11 +933,7 @@ final class CalendarDayInspectorView: NSView {
 
     private func updateTimelineHoverReadout(_ bucket: CalendarHourBucket?) {
         guard let bucket else {
-            if let timeline, !timeline.clusters.isEmpty {
-                timelineHoverLabel.stringValue = "Click an hour or session to filter tracks"
-            } else {
-                timelineHoverLabel.stringValue = ""
-            }
+            timelineHoverLabel.stringValue = ""
             return
         }
         let hourText = CalendarDayTimeline.formatHourFull(bucket.hour)
@@ -919,7 +943,7 @@ final class CalendarDayInspectorView: NSView {
         }
         let dur = FormatSupport.formatDuration(milliseconds: bucket.milliseconds)
         if let top = bucket.topTrack {
-            let artistSuffix = bucket.topArtist.map { " — \($0)" } ?? ""
+            let artistSuffix = bucket.topArtist.map { " · \($0)" } ?? ""
             timelineHoverLabel.stringValue = "\(hourText) · \(dur) · \(top)\(artistSuffix)"
         } else {
             timelineHoverLabel.stringValue = "\(hourText) · \(dur)"
@@ -969,7 +993,7 @@ final class CalendarDayInspectorView: NSView {
 
         switch timelineSelection {
         case .allDay:
-            if let summary {
+            if let summary, (!summary.songs.isEmpty || (timeline?.activeHourCount ?? 0) == 0) {
                 artistsHeader.stringValue = "ARTISTS"
                 songsHeader.stringValue = "TRACKS"
                 rebuildArtists(summary.artists)
@@ -977,9 +1001,13 @@ final class CalendarDayInspectorView: NSView {
             } else if let timeline {
                 artistsHeader.stringValue = "ARTISTS"
                 songsHeader.stringValue = "TRACKS"
-                let allTracks = timeline.clusters.flatMap(\.tracks)
-                rebuildArtists(artistsFromHourlyTracks(allTracks))
-                rebuildHourlyTracks(allTracks)
+                let mergedTracks = mergedAllDayTracks(from: timeline)
+                if let summary, !summary.artists.isEmpty {
+                    rebuildArtists(summary.artists)
+                } else {
+                    rebuildArtists(artistsFromHourlyTracks(mergedTracks))
+                }
+                rebuildHourlyTracks(mergedTracks)
             }
         case .cluster(let clusterID):
             if let cluster = timeline?.clusters.first(where: { $0.id == clusterID }) {
@@ -997,6 +1025,61 @@ final class CalendarDayInspectorView: NSView {
                 rebuildHourlyTracks(bucket.tracks)
             }
         }
+    }
+
+    private func mergedAllDayTracks(from timeline: CalendarDayTimeline) -> [CalendarHourTrack] {
+        struct Agg {
+            var title: String?
+            var artist: String?
+            var artistKey: String?
+            var songKey: String?
+            var totalMs: Int64
+            var peakHour: Int
+            var peakHourMs: Int64
+        }
+        var byKey: [String: Agg] = [:]
+        for bucket in timeline.hours {
+            for t in bucket.tracks {
+                let key = CalendarDayTimeline.trackLookupKey(for: t)
+                if var existing = byKey[key] {
+                    existing.totalMs = SafeMath.saturatingAdd(existing.totalMs, t.milliseconds)
+                    if t.milliseconds > existing.peakHourMs {
+                        existing.peakHourMs = t.milliseconds
+                        existing.peakHour = bucket.hour
+                    }
+                    byKey[key] = existing
+                } else {
+                    byKey[key] = Agg(
+                        title: t.title,
+                        artist: t.artist,
+                        artistKey: t.artistKey,
+                        songKey: t.songKey,
+                        totalMs: t.milliseconds,
+                        peakHour: bucket.hour,
+                        peakHourMs: t.milliseconds
+                    )
+                }
+            }
+        }
+        return byKey.values
+            .sorted {
+                if $0.totalMs != $1.totalMs { return $0.totalMs > $1.totalMs }
+                if $0.peakHour != $1.peakHour { return $0.peakHour < $1.peakHour }
+                let lt = $0.title ?? ""
+                let rt = $1.title ?? ""
+                if lt != rt { return lt < rt }
+                return ($0.artist ?? "") < ($1.artist ?? "")
+            }
+            .map {
+                CalendarHourTrack(
+                    hour: $0.peakHour,
+                    title: $0.title,
+                    artist: $0.artist,
+                    milliseconds: $0.totalMs,
+                    artistKey: $0.artistKey,
+                    songKey: $0.songKey
+                )
+            }
     }
 
     private func buildPeakHourLookup() -> [String: Int] {
@@ -1034,7 +1117,8 @@ final class CalendarDayInspectorView: NSView {
             let idx = artistLookup[pair.name]
             return DayDetailSummary.ArtistItem(
                 name: pair.name,
-                artistIndex: idx, genre: summary?.artists.first { $0.name == pair.name }?.genre ?? "Unknown genre",
+                artistIndex: idx,
+                genre: summary?.artists.first { $0.name == pair.name }?.genre ?? "Unknown genre",
                 milliseconds: pair.milliseconds,
                 shareOfTotal: Double(pair.milliseconds) / Double(total),
                 isUnassigned: pair.name == "Unknown artist"
@@ -1076,7 +1160,7 @@ final class CalendarDayInspectorView: NSView {
             let lookupKey = CalendarDayTimeline.trackLookupKey(artist: song.artist, title: song.title)
             let hourBadge = peakHoursByKey[lookupKey].map { CalendarDayTimeline.formatHourShort($0) }
             let exactPlays = timeline?.playStats(artist: song.artist, title: song.title)?.plays ?? song.plays.map(Int64.init)
-            let playBadge = exactPlays.flatMap { $0 > 0 ? "\($0)×" : nil }
+            let playBadge = exactPlays.flatMap { $0 > 0 ? "\($0.formatted())×" : nil }
             let row = InspectorSongRow(
                 title: song.title,
                 artist: song.artist,
@@ -1092,7 +1176,7 @@ final class CalendarDayInspectorView: NSView {
         }
         if ordered.count > initialSongCap {
             showAllButton.isHidden = false
-            showAllButton.title = showingAllSongs ? "Show fewer" : "Show all \(ordered.count)"
+            showAllButton.title = showingAllSongs ? "Show fewer" : "Show all \(ordered.count.formatted())"
             songsStack.addArrangedSubview(showAllButton)
         } else {
             showAllButton.isHidden = true
@@ -1126,8 +1210,8 @@ final class CalendarDayInspectorView: NSView {
 
         let visible = showingAllSongs ? ordered : Array(ordered.prefix(initialSongCap))
         for track in visible {
-            let exactPlays = timeline?.playStats(artist: track.artist, title: track.title)?.plays
-            let playBadge = exactPlays.flatMap { $0 > 0 ? "\($0)×" : nil }
+            let exactPlays = timeline?.playStats(for: track)?.plays
+            let playBadge = exactPlays.flatMap { $0 > 0 ? "\($0.formatted())×" : nil }
             let row = InspectorSongRow(
                 title: track.title,
                 artist: track.artist,
@@ -1143,7 +1227,7 @@ final class CalendarDayInspectorView: NSView {
         }
         if ordered.count > initialSongCap {
             showAllButton.isHidden = false
-            showAllButton.title = showingAllSongs ? "Show fewer" : "Show all \(ordered.count)"
+            showAllButton.title = showingAllSongs ? "Show fewer" : "Show all \(ordered.count.formatted())"
             songsStack.addArrangedSubview(showAllButton)
         } else {
             showAllButton.isHidden = true
@@ -1346,7 +1430,7 @@ private final class InspectorArtistRow: NSControl {
             fill.widthAnchor.constraint(equalTo: track.widthAnchor, multiplier: max(0.03, min(1.0, ratio)))
         ])
 
-        setAccessibilityRole(.button)
+        setAccessibilityRole(artistIndex != nil ? .button : .group)
         setAccessibilityLabel("\(artist.name), \(dur.stringValue)")
     }
 
@@ -1383,6 +1467,7 @@ private final class InspectorArtistRow: NSControl {
     }
 
     override func mouseDown(with event: NSEvent) {
+        guard artistIndex != nil else { return }
         onClick(artistIndex)
     }
 }
@@ -1425,68 +1510,86 @@ private final class InspectorSongRow: NSControl {
         durField.setContentCompressionResistancePriority(.required, for: .horizontal)
         durField.translatesAutoresizingMaskIntoConstraints = false
 
-        addSubview(titleField)
-        addSubview(artistField)
         addSubview(durField)
 
         var trailingAnchorForText: NSLayoutXAxisAnchor = durField.leadingAnchor
 
-        if let playBadge, !playBadge.isEmpty {
-            let pBadge = NSTextField(labelWithString: playBadge)
-            pBadge.font = FontSupport.monospacedDigit(size: 10, weight: .semibold)
-            pBadge.textColor = Theme.raspberryDeep
-            pBadge.alignment = .center
-            pBadge.wantsLayer = true
-            pBadge.layer?.backgroundColor = Theme.raspberryTint.withAlphaComponent(0.75).cgColor
-            pBadge.layer?.cornerRadius = 4
-            pBadge.setContentCompressionResistancePriority(.required, for: .horizontal)
-            pBadge.translatesAutoresizingMaskIntoConstraints = false
-            addSubview(pBadge)
+        func makeBadgePill(text: String, textColor: NSColor, backgroundColor: NSColor, weight: NSFont.Weight, minWidth: CGFloat) -> NSView {
+            let pill = NSView()
+            pill.wantsLayer = true
+            pill.layer?.backgroundColor = backgroundColor.cgColor
+            pill.layer?.cornerRadius = 4
+            pill.translatesAutoresizingMaskIntoConstraints = false
+
+            let label = NSTextField(labelWithString: text)
+            label.font = FontSupport.monospacedDigit(size: 10, weight: weight)
+            label.textColor = textColor
+            label.alignment = .center
+            label.setContentCompressionResistancePriority(.required, for: .horizontal)
+            label.translatesAutoresizingMaskIntoConstraints = false
+
+            pill.addSubview(label)
             NSLayoutConstraint.activate([
-                pBadge.trailingAnchor.constraint(equalTo: trailingAnchorForText, constant: -6),
-                pBadge.centerYAnchor.constraint(equalTo: centerYAnchor),
-                pBadge.widthAnchor.constraint(greaterThanOrEqualToConstant: 26),
-                pBadge.heightAnchor.constraint(equalToConstant: 18)
+                pill.heightAnchor.constraint(equalToConstant: 18),
+                pill.widthAnchor.constraint(greaterThanOrEqualToConstant: minWidth),
+                label.leadingAnchor.constraint(equalTo: pill.leadingAnchor, constant: 6),
+                label.trailingAnchor.constraint(equalTo: pill.trailingAnchor, constant: -6),
+                label.centerYAnchor.constraint(equalTo: pill.centerYAnchor)
             ])
-            trailingAnchorForText = pBadge.leadingAnchor
+            return pill
+        }
+
+        if let playBadge, !playBadge.isEmpty {
+            let pPill = makeBadgePill(
+                text: playBadge,
+                textColor: Theme.raspberryDeep,
+                backgroundColor: Theme.raspberryTint.withAlphaComponent(0.75),
+                weight: .semibold,
+                minWidth: 26
+            )
+            addSubview(pPill)
+            NSLayoutConstraint.activate([
+                pPill.trailingAnchor.constraint(equalTo: trailingAnchorForText, constant: -6),
+                pPill.centerYAnchor.constraint(equalTo: centerYAnchor)
+            ])
+            trailingAnchorForText = pPill.leadingAnchor
         }
 
         if let hourBadge, !hourBadge.isEmpty {
-            let badge = NSTextField(labelWithString: hourBadge)
-            badge.font = FontSupport.monospacedDigit(size: 10, weight: .medium)
-            badge.textColor = Theme.textTertiary
-            badge.alignment = .center
-            badge.wantsLayer = true
-            badge.layer?.backgroundColor = Theme.surfaceSubtle.cgColor
-            badge.layer?.cornerRadius = 4
-            badge.setContentCompressionResistancePriority(.required, for: .horizontal)
-            badge.translatesAutoresizingMaskIntoConstraints = false
-            addSubview(badge)
+            let hPill = makeBadgePill(
+                text: hourBadge,
+                textColor: Theme.textTertiary,
+                backgroundColor: Theme.surfaceSubtle,
+                weight: .medium,
+                minWidth: 30
+            )
+            addSubview(hPill)
             NSLayoutConstraint.activate([
-                badge.trailingAnchor.constraint(equalTo: trailingAnchorForText, constant: -6),
-                badge.centerYAnchor.constraint(equalTo: centerYAnchor),
-                badge.widthAnchor.constraint(greaterThanOrEqualToConstant: 30),
-                badge.heightAnchor.constraint(equalToConstant: 18)
+                hPill.trailingAnchor.constraint(equalTo: trailingAnchorForText, constant: -6),
+                hPill.centerYAnchor.constraint(equalTo: centerYAnchor)
             ])
-            trailingAnchorForText = badge.leadingAnchor
+            trailingAnchorForText = hPill.leadingAnchor
         }
 
+        let labelsStack = NSStackView(views: [titleField, artistField])
+        labelsStack.orientation = .vertical
+        labelsStack.alignment = .leading
+        labelsStack.spacing = 1
+        labelsStack.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(labelsStack)
+
         NSLayoutConstraint.activate([
-            heightAnchor.constraint(equalToConstant: 34),
+            heightAnchor.constraint(equalToConstant: 38),
 
-            titleField.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6),
-            titleField.topAnchor.constraint(equalTo: topAnchor, constant: 2),
-            titleField.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchorForText, constant: -8),
-
-            artistField.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6),
-            artistField.topAnchor.constraint(equalTo: titleField.bottomAnchor, constant: 1),
-            artistField.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchorForText, constant: -8),
+            labelsStack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6),
+            labelsStack.centerYAnchor.constraint(equalTo: centerYAnchor),
+            labelsStack.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchorForText, constant: -8),
 
             durField.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
             durField.centerYAnchor.constraint(equalTo: centerYAnchor)
         ])
 
-        setAccessibilityRole(.button)
+        setAccessibilityRole(isClickable ? .button : .group)
         setAccessibilityLabel("\(titleField.stringValue) by \(artistField.stringValue), \(durField.stringValue)")
     }
 

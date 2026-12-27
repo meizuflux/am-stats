@@ -176,9 +176,9 @@ struct LibraryInsights: Codable, Equatable, Sendable {
             return try? LibraryDatabaseReader.read(database)
         }
         guard FormatSupport.isDashboardPath(snapshotPath) else { return nil }
-        let url = URL(fileURLWithPath: snapshotPath)
-            .deletingLastPathComponent()
-            .appendingPathComponent(fileName)
+        let directory = URL(fileURLWithPath: snapshotPath).deletingLastPathComponent()
+        guard !SnapshotGeneration.isGeneration(directory) else { return nil }
+        let url = directory.appendingPathComponent(fileName)
         guard let data = try? Data(contentsOf: url) else { return nil }
         return decode(data)
     }

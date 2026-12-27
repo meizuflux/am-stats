@@ -18,13 +18,6 @@ enum HomeLayout {
     static let rankingsStackThreshold: CGFloat = 600
 }
 
-private enum HomeMetricHoverMetrics {
-    static let horizontalPadding: CGFloat = 15
-    static let verticalPadding: CGFloat = 9
-    static let cornerRadius: CGFloat = 13
-    static let chevronGap: CGFloat = 8
-}
-
 @MainActor
 enum HomeHoverTracker {
     /// Ensures an enter/exit tracking area is installed and returns whether the pointer is
@@ -121,9 +114,11 @@ private struct HomeMetricsRowView: View {
 
     private func wide(_ data: HomeMetricsData) -> some View {
         GeometryReader { proxy in
+            let dividerGap: CGFloat = 18
             let dividerCount: CGFloat = 3
-            let unit = max(0, (proxy.size.width - dividerCount) / 4.32)
-            HStack(spacing: 0) {
+            let reserved = dividerCount * (1 + dividerGap * 2)
+            let unit = max(0, (proxy.size.width - reserved) / 4.32)
+            HStack(spacing: dividerGap) {
                 listeningTile(data).frame(width: unit * 1.32)
                 divider
                 playsTile(data).frame(width: unit)
@@ -274,11 +269,12 @@ private struct HomeMetricTile: View {
                     cornerRadius: 13,
                     tint: nil,
                     interactive: false,
-                    fallbackMaterial: .regularMaterial,
                     fallbackFill: Color(nsColor: Theme.surfaceRaised),
                     fallbackBorder: Color(nsColor: Theme.borderSubtle),
                     fallbackBorderWidth: 0.75
                 )
+                .padding(.horizontal, -15)
+                .padding(.vertical, -9)
             }
         }
         .accessibilityElement(children: .ignore)
@@ -290,40 +286,50 @@ private struct HomeMetricTile: View {
 
     private var content: some View {
         VStack(alignment: .leading, spacing: 1) {
-            Text(title.uppercased())
-                .font(.system(size: 10, weight: .semibold))
-                .kerning(0.7)
-                .foregroundStyle(Color(nsColor: Theme.textTertiary))
-                .lineLimit(1)
-            HStack(alignment: .firstTextBaseline, spacing: 7) {
-                Text(value)
-                    .font(.system(size: style.valueSize, weight: style.valueWeight).monospacedDigit())
-                    .foregroundStyle(
-                        isDimmed
-                            ? Color(nsColor: Theme.textTertiary)
-                            : Color(nsColor: Theme.textPrimary).opacity(style.valueAlpha)
-                    )
+            HStack(alignment: .center, spacing: 6) {
+                Text(title.uppercased())
+                    .font(.system(size: 10, weight: .semibold))
+                    .kerning(0.7)
+                    .foregroundStyle(Color(nsColor: Theme.textTertiary))
                     .lineLimit(1)
-                if let delta, !delta.text.isEmpty {
-                    Text(compactDelta(delta.text))
-                        .font(.system(size: style.deltaSize, weight: .semibold).monospacedDigit())
-                        .foregroundStyle(deltaColor(delta.direction))
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(Color(nsColor: Theme.textTertiary))
+                    .opacity(active ? 1 : 0)
+                    .accessibilityHidden(true)
+            }
+            HStack(alignment: .firstTextBaseline, spacing: 0) {
+                Text("0")
+                    .font(.system(size: HomeMetricTile.Style.primary.valueSize, weight: HomeMetricTile.Style.primary.valueWeight))
+                    .lineLimit(1)
+                    .fixedSize()
+                    .frame(width: 0)
+                    .hidden()
+                    .accessibilityHidden(true)
+                HStack(alignment: .firstTextBaseline, spacing: 7) {
+                    Text(value)
+                        .font(.system(size: style.valueSize, weight: style.valueWeight).monospacedDigit())
+                        .foregroundStyle(
+                            isDimmed
+                                ? Color(nsColor: Theme.textTertiary)
+                                : Color(nsColor: Theme.textPrimary).opacity(style.valueAlpha)
+                        )
                         .lineLimit(1)
+                    if let delta, !delta.text.isEmpty {
+                        Text(compactDelta(delta.text))
+                            .font(.system(size: style.deltaSize, weight: .semibold).monospacedDigit())
+                            .foregroundStyle(deltaColor(delta.direction))
+                            .lineLimit(1)
+                    }
                 }
                 Spacer(minLength: 0)
-                if active {
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(Color(nsColor: Theme.textTertiary))
-                }
             }
             Text(footnote)
                 .font(.system(size: 11.5))
                 .foregroundStyle(isDimmed ? Color(nsColor: Theme.textTertiary) : Color(nsColor: Theme.textSecondary))
                 .lineLimit(1)
         }
-        .padding(.horizontal, 15)
-        .padding(.vertical, 9)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
         .contentShape(Rectangle())
     }
@@ -410,9 +416,14 @@ final class HomeMetricsRow: NSView {
         guard bounds.width > 0 else { return }
         let compact = bounds.width < Self.compactThreshold
         if compact != model.isCompact {
-            model.isCompact = compact
-            heightConstraint?.constant = compact ? 156 : Self.standardHeight
-            superview?.needsLayout = true
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.bounds.width > 0 else { return }
+                let latestCompact = self.bounds.width < Self.compactThreshold
+                guard self.model.isCompact != latestCompact else { return }
+                self.model.isCompact = latestCompact
+                self.heightConstraint?.constant = latestCompact ? 156 : Self.standardHeight
+                self.superview?.needsLayout = true
+            }
         }
     }
 
@@ -447,14 +458,12 @@ final class HomeHeaderView: NSView {
 
     private let titleLabel = NSTextField(labelWithString: "")
     private let spanLabel = NSTextField(labelWithString: "")
-    private let coverageLabel = NSTextField(labelWithString: "")
     private let filterChip = FilterChipButton()
     private let datePill = LiquidGlassSurfaceView(configuration: .init(
         style: .regular,
         cornerRadius: 9,
         tintColor: Theme.controlGlassTint,
         interactive: true,
-        fallbackMaterial: .hudWindow,
         fallbackColor: Theme.surfaceSubtle,
         fallbackBorderColor: Theme.border,
         fallbackBorderWidth: 0.75,
@@ -475,12 +484,6 @@ final class HomeHeaderView: NSView {
         spanLabel.textColor = Theme.textTertiary
         spanLabel.lineBreakMode = .byTruncatingTail
         spanLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-
-        coverageLabel.font = FontSupport.system(size: 11.5, weight: .medium)
-        coverageLabel.textColor = Theme.textTertiary
-        coverageLabel.lineBreakMode = .byTruncatingTail
-        coverageLabel.isHidden = true
-        coverageLabel.setContentHuggingPriority(.required, for: .horizontal)
 
         filterChip.target = self
         filterChip.action = #selector(clearArtistPressed)
@@ -512,7 +515,7 @@ final class HomeHeaderView: NSView {
         left.spacing = 10
         left.translatesAutoresizingMaskIntoConstraints = false
 
-        let right = NSStackView(views: [coverageLabel, filterChip, datePill])
+        let right = NSStackView(views: [filterChip, datePill])
         right.orientation = .horizontal
         right.alignment = .centerY
         right.spacing = 10
@@ -542,17 +545,10 @@ final class HomeHeaderView: NSView {
         onClearArtistFilter?()
     }
 
-    func update(title: String, span: String, coverageNote: String?, activeArtist: String?) {
+    func update(title: String, span: String, activeArtist: String?) {
         titleLabel.stringValue = title
         spanLabel.stringValue = span
         spanLabel.isHidden = span.isEmpty
-        if let coverageNote, !coverageNote.isEmpty {
-            coverageLabel.stringValue = coverageNote
-            coverageLabel.isHidden = false
-        } else {
-            coverageLabel.stringValue = ""
-            coverageLabel.isHidden = true
-        }
         if let activeArtist, !activeArtist.isEmpty {
             filterChip.setArtist(activeArtist)
             filterChip.isHidden = false
@@ -573,7 +569,6 @@ final class HomeHeaderView: NSView {
     func refreshAppearance() {
         titleLabel.textColor = Theme.textPrimary
         spanLabel.textColor = Theme.textTertiary
-        coverageLabel.textColor = Theme.textTertiary
         dateButton.contentTintColor = Theme.textPrimary
         datePill.refreshSurface()
     }

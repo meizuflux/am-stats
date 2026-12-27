@@ -49,6 +49,9 @@ private struct SettingsGlassCard<Content: View>: View {
     let footer: String?
     let content: Content
 
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
+
     init(
         _ title: String? = nil,
         footer: String? = nil,
@@ -57,6 +60,14 @@ private struct SettingsGlassCard<Content: View>: View {
         self.title = title
         self.footer = footer
         self.content = content()
+    }
+
+    private var surfaceKind: LiquidGlassSurfaceKind {
+        LiquidGlassPolicy.surfaceKind(
+            reduceTransparency: reduceTransparency,
+            increaseContrast: contrast == .increased,
+            forceFallback: LiquidGlassPolicy.environmentForcesFallback()
+        )
     }
 
     var body: some View {
@@ -89,24 +100,19 @@ private struct SettingsGlassCard<Content: View>: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
 
-        switch LiquidGlassPolicy.currentSurfaceKind() {
+        switch surfaceKind {
         case .glass:
-            if #available(macOS 26.0, *) {
-                inner
-                    .glassEffect(.regular.tint(Color(white: 0.14, opacity: 0.18)), in: shape)
-            } else {
-                inner
-                    .background(.regularMaterial, in: shape)
-                    .overlay(shape.strokeBorder(Color.white.opacity(0.10), lineWidth: 0.75))
-            }
-        case .translucentFallback:
             inner
-                .background(.regularMaterial, in: shape)
-                .overlay(shape.strokeBorder(Color.white.opacity(0.10), lineWidth: 0.75))
+                .glassEffect(.regular.tint(Color(white: 0.14, opacity: 0.18)), in: shape)
         case .solidFallback:
             inner
                 .background(Color(nsColor: Theme.surface), in: shape)
-                .overlay(shape.strokeBorder(Color(nsColor: Theme.borderSubtle), lineWidth: 1))
+                .overlay(
+                    shape.strokeBorder(
+                        Color(nsColor: contrast == .increased ? Theme.borderStrong : Theme.borderSubtle),
+                        lineWidth: 1
+                    )
+                )
         }
     }
 }
@@ -139,16 +145,27 @@ private struct SettingsGlassContainer<Content: View>: View {
     let spacing: CGFloat
     let content: Content
 
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
+
     init(spacing: CGFloat = 18, @ViewBuilder content: () -> Content) {
         self.spacing = spacing
         self.content = content()
+    }
+
+    private var surfaceKind: LiquidGlassSurfaceKind {
+        LiquidGlassPolicy.surfaceKind(
+            reduceTransparency: reduceTransparency,
+            increaseContrast: contrast == .increased,
+            forceFallback: LiquidGlassPolicy.environmentForcesFallback()
+        )
     }
 
     var body: some View {
         let stack = VStack(alignment: .leading, spacing: spacing) {
             content
         }
-        if #available(macOS 26.0, *), LiquidGlassPolicy.currentSurfaceKind() == .glass {
+        if surfaceKind == .glass {
             GlassEffectContainer(spacing: spacing) {
                 stack
             }
@@ -167,13 +184,15 @@ private struct SettingsLiquidGlassBackground: NSViewRepresentable {
     var fallbackBorderColor: NSColor? = Theme.borderStrong.withAlphaComponent(0.65)
     var fallbackBorderWidth: CGFloat = 0.75
 
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
+
     func makeNSView(context: Context) -> LiquidGlassSurfaceView {
         LiquidGlassSurfaceView(configuration: .init(
             style: style,
             cornerRadius: cornerRadius,
             tintColor: tintColor,
             interactive: interactive,
-            fallbackMaterial: .hudWindow,
             fallbackColor: fallbackColor,
             fallbackBorderColor: fallbackBorderColor,
             fallbackBorderWidth: fallbackBorderWidth
@@ -181,10 +200,10 @@ private struct SettingsLiquidGlassBackground: NSViewRepresentable {
     }
 
     func updateNSView(_ nsView: LiquidGlassSurfaceView, context: Context) {
-        let desired = LiquidGlassPolicy.currentSurfaceKind()
-        if nsView.effectiveSurfaceKind != desired {
-            nsView.applySurface(kind: desired)
-        }
+        nsView.apply(
+            reduceTransparency: reduceTransparency,
+            increaseContrast: contrast == .increased
+        )
     }
 }
 
@@ -198,7 +217,17 @@ struct SettingsGlassButtonStyle: ButtonStyle {
     var variant: SettingsGlassButtonVariant = .neutral
     var compact: Bool = false
     @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
     @State private var isHovered = false
+
+    private var surfaceKind: LiquidGlassSurfaceKind {
+        LiquidGlassPolicy.surfaceKind(
+            reduceTransparency: reduceTransparency,
+            increaseContrast: contrast == .increased,
+            forceFallback: LiquidGlassPolicy.environmentForcesFallback()
+        )
+    }
 
     func makeBody(configuration: Configuration) -> some View {
         let cornerRadius: CGFloat = compact ? 9 : 11
@@ -222,8 +251,10 @@ struct SettingsGlassButtonStyle: ButtonStyle {
                         RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                             .fill(Color.white.opacity(configuration.isPressed ? 0.14 : 0.07))
                     }
-                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                        .strokeBorder(Color(nsColor: borderColor), lineWidth: 0.75)
+                    if surfaceKind == .glass {
+                        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                            .strokeBorder(Color(nsColor: borderColor), lineWidth: 0.75)
+                    }
                 }
             }
             .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
@@ -249,7 +280,7 @@ struct SettingsGlassButtonStyle: ButtonStyle {
     private var tintColor: NSColor {
         switch variant {
         case .prominent:
-            return Theme.raspberryDeepFill.withAlphaComponent(0.78)
+            return Theme.raspberryDeepFill.withAlphaComponent(0.55)
         case .neutral:
             return Theme.controlGlassTint
         case .destructive:
@@ -280,29 +311,49 @@ struct SettingsGlassButtonStyle: ButtonStyle {
     }
 }
 
-extension View {
+private struct SettingsGlassButtonModifier: ViewModifier {
+    var variant: SettingsGlassButtonVariant
+    var compact: Bool
+
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    private var surfaceKind: LiquidGlassSurfaceKind {
+        LiquidGlassPolicy.surfaceKind(
+            reduceTransparency: reduceTransparency,
+            increaseContrast: contrast == .increased,
+            forceFallback: LiquidGlassPolicy.environmentForcesFallback()
+        )
+    }
+
     @ViewBuilder
-    func settingsGlassButton(_ variant: SettingsGlassButtonVariant = .neutral, compact: Bool = false) -> some View {
-        if #available(macOS 26.0, *), LiquidGlassPolicy.currentSurfaceKind() == .glass {
+    func body(content: Content) -> some View {
+        if surfaceKind == .glass {
             switch variant {
             case .prominent:
-                self
-                    .buttonStyle(.glassProminent)
+                content
+                    .buttonStyle(.glass)
                     .controlSize(compact ? .small : .regular)
-                    .tint(Color(nsColor: Theme.raspberryDeepFill))
+                    .tint(Color(nsColor: Theme.raspberryDeepFill.withAlphaComponent(0.45)))
             case .neutral:
-                self
+                content
                     .buttonStyle(.glass)
                     .controlSize(compact ? .small : .regular)
             case .destructive:
-                self
+                content
                     .buttonStyle(.glass)
                     .controlSize(compact ? .small : .regular)
-                    .tint(Color(nsColor: Theme.raspberryDeepFill.withAlphaComponent(0.55)))
+                    .tint(Color(nsColor: Theme.raspberryTint.withAlphaComponent(0.85)))
             }
         } else {
-            self.buttonStyle(SettingsGlassButtonStyle(variant: variant, compact: compact))
+            content.buttonStyle(SettingsGlassButtonStyle(variant: variant, compact: compact))
         }
+    }
+}
+
+extension View {
+    func settingsGlassButton(_ variant: SettingsGlassButtonVariant = .neutral, compact: Bool = false) -> some View {
+        modifier(SettingsGlassButtonModifier(variant: variant, compact: compact))
     }
 }
 
@@ -327,7 +378,6 @@ private final class SettingsGlassDropdownButton: NSButton {
             cornerRadius: 15,
             tintColor: NSColor.white.withAlphaComponent(0.08),
             interactive: true,
-            fallbackMaterial: .hudWindow,
             fallbackColor: Theme.controlSurface,
             fallbackBorderColor: NSColor.white.withAlphaComponent(0.16),
             fallbackBorderWidth: 0.75
@@ -552,73 +602,78 @@ private struct SettingsKeyValueRow: View {
 
 @MainActor
 private final class SettingsWindowBackdropView: NSView {
-    private let effectView = NSVisualEffectView()
-    private let tintLayer = CALayer()
-    private var currentKind: LiquidGlassSurfaceKind = .solidFallback
+    private let surfaceView = LiquidGlassSurfaceView(configuration: .init(
+        style: .regular,
+        cornerRadius: 0,
+        tintColor: Theme.settingsShellTint,
+        interactive: false,
+        fallbackColor: Theme.canvas,
+        fallbackBorderColor: nil
+    ))
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
-        wantsLayer = true
         translatesAutoresizingMaskIntoConstraints = false
-
-        effectView.material = .hudWindow
-        effectView.blendingMode = .behindWindow
-        effectView.state = .active
-        effectView.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(effectView)
+        addSubview(surfaceView)
         NSLayoutConstraint.activate([
-            effectView.leadingAnchor.constraint(equalTo: leadingAnchor),
-            effectView.trailingAnchor.constraint(equalTo: trailingAnchor),
-            effectView.topAnchor.constraint(equalTo: topAnchor),
-            effectView.bottomAnchor.constraint(equalTo: bottomAnchor)
+            surfaceView.leadingAnchor.constraint(equalTo: leadingAnchor),
+            surfaceView.trailingAnchor.constraint(equalTo: trailingAnchor),
+            surfaceView.topAnchor.constraint(equalTo: topAnchor),
+            surfaceView.bottomAnchor.constraint(equalTo: bottomAnchor)
         ])
-
-        layer?.addSublayer(tintLayer)
-        refreshSurface()
-
-        NotificationCenter.default.addObserver(
-            self,
-            selector: #selector(accessibilityDisplayOptionsDidChange),
-            name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,
-            object: nil
-        )
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
-    deinit {
-        NotificationCenter.default.removeObserver(self)
-    }
-
-    override func layout() {
-        super.layout()
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        tintLayer.frame = bounds
-        CATransaction.commit()
-    }
-
-    @objc private func accessibilityDisplayOptionsDidChange() {
-        refreshSurface()
-    }
-
     func refreshSurface() {
-        let kind = LiquidGlassPolicy.currentSurfaceKind()
-        currentKind = kind
-        switch kind {
-        case .glass, .translucentFallback:
-            effectView.isHidden = false
-            tintLayer.backgroundColor = effectiveAppearance.resolvedCGColor(
-                NSColor(hex: 0x0E0E10, alpha: 0.30)
-            )
-        case .solidFallback:
-            effectView.isHidden = true
-            tintLayer.backgroundColor = effectiveAppearance.resolvedCGColor(Theme.canvas)
-        }
+        surfaceView.refreshSurface()
     }
 }
 
 // MARK: - SwiftUI content
+
+private struct AlwaysVisibleScrollerConfigurator: NSViewRepresentable {
+    final class ProbeView: NSView {
+        private func applyScrollerPolicy() {
+            guard let scrollView = enclosingScrollView else { return }
+            scrollView.hasVerticalScroller = true
+            scrollView.autohidesScrollers = false
+            if scrollView.scrollerStyle != .legacy {
+                scrollView.scrollerStyle = .legacy
+            }
+        }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            applyScrollerPolicy()
+            DispatchQueue.main.async { [weak self] in
+                self?.applyScrollerPolicy()
+            }
+        }
+
+        override func viewDidMoveToSuperview() {
+            super.viewDidMoveToSuperview()
+            applyScrollerPolicy()
+        }
+    }
+
+    func makeNSView(context: Context) -> ProbeView {
+        let view = ProbeView()
+        view.setAccessibilityElement(false)
+        return view
+    }
+
+    func updateNSView(_ nsView: ProbeView, context: Context) {
+        DispatchQueue.main.async {
+            guard let scrollView = nsView.enclosingScrollView else { return }
+            scrollView.hasVerticalScroller = true
+            scrollView.autohidesScrollers = false
+            if scrollView.scrollerStyle != .legacy {
+                scrollView.scrollerStyle = .legacy
+            }
+        }
+    }
+}
 
 @MainActor
 struct SettingsRootView: View {
@@ -648,10 +703,11 @@ struct SettingsRootView: View {
             .padding(.horizontal, 20)
             .padding(.top, 14)
             .padding(.bottom, 22)
+            .background(AlwaysVisibleScrollerConfigurator())
         }
+        .scrollIndicators(.visible)
         .scrollContentBackground(.hidden)
         .background(Color.clear)
-        .tint(Color(nsColor: Theme.raspberry))
         .frame(minWidth: 560, idealWidth: 640, minHeight: 280, idealHeight: 590)
         .accessibilityElement(children: .contain)
         .sheet(isPresented: $artworkCache.isInspectorPresented) {
@@ -750,6 +806,7 @@ private struct GeneralSettingsSection: View {
                         )
                         .labelsHidden()
                         .toggleStyle(.switch)
+                        .tint(Color(nsColor: Theme.raspberry))
                         .accessibilityLabel(ArtworkPrivacyCopy.toggleTitle)
                         .accessibilityHint(ArtworkPrivacyCopy.disclosure)
                     }

@@ -22,7 +22,7 @@ private final class CalendarStickyMonthHeader: NSView {
         bgLayer.translatesAutoresizingMaskIntoConstraints = false
         addSubview(bgLayer)
 
-        titleLabel.font = FontSupport.system(size: 16.5, weight: .semibold)
+        titleLabel.font = CalendarJournalMetalView.monthHeaderTitleFont
         titleLabel.textColor = Theme.textPrimary
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
 
@@ -72,22 +72,34 @@ private final class CalendarStickyMonthHeader: NSView {
         }
         titleLabel.stringValue = month.title
         hasActiveListening = month.totalMilliseconds > 0
-        if month.totalMilliseconds > 0 {
-            metaLabel.stringValue = "\(FormatSupport.formatDuration(milliseconds: month.totalMilliseconds)) · \(month.activeDays)d"
-            metaLabel.textColor = Theme.textSecondary
-        } else if month.isInRange {
-            metaLabel.stringValue = "No data"
-            metaLabel.textColor = Theme.textTertiary
-        } else {
-            metaLabel.stringValue = "Outside span"
-            metaLabel.textColor = Theme.textTertiary
-        }
+        metaLabel.stringValue = CalendarJournalMetalView.monthMetaText(for: month, thresholdDays: thresholdDays)
+        metaLabel.textColor = hasActiveListening ? Theme.textSecondary : Theme.textTertiary
     }
 
     func refreshAppearance() {
         bgLayer.setLayerBackground(Theme.canvas)
         titleLabel.textColor = Theme.textPrimary
         metaLabel.textColor = hasActiveListening ? Theme.textSecondary : Theme.textTertiary
+    }
+}
+
+@MainActor
+private func applyFloatingPillShadow(
+    to view: NSView,
+    backdrop: LiquidGlassSurfaceView,
+    opacity: Float,
+    radius: CGFloat,
+    offsetY: CGFloat
+) {
+    guard let layer = view.layer else { return }
+    layer.masksToBounds = false
+    if backdrop.effectiveSurfaceKind == .glass {
+        layer.shadowOpacity = 0
+    } else {
+        layer.shadowColor = Theme.cardShadowColor.cgColor
+        layer.shadowOpacity = opacity
+        layer.shadowRadius = radius
+        layer.shadowOffset = CGSize(width: 0, height: offsetY)
     }
 }
 
@@ -102,7 +114,6 @@ private final class CalendarYearPillView: NSControl {
         cornerRadius: 12,
         tintColor: Theme.sidebarGlassTint,
         interactive: true,
-        fallbackMaterial: .hudWindow,
         fallbackColor: Theme.surface,
         fallbackBorderColor: Theme.borderSubtle,
         fallbackBorderWidth: 0.75,
@@ -122,11 +133,6 @@ private final class CalendarYearPillView: NSControl {
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         wantsLayer = true
-        layer?.masksToBounds = false
-        layer?.shadowColor = Theme.cardShadowColor.cgColor
-        layer?.shadowOpacity = 0.24
-        layer?.shadowRadius = 12
-        layer?.shadowOffset = CGSize(width: 0, height: -3)
         translatesAutoresizingMaskIntoConstraints = false
 
         backdrop.translatesAutoresizingMaskIntoConstraints = false
@@ -172,6 +178,7 @@ private final class CalendarYearPillView: NSControl {
 
         setAccessibilityRole(.popUpButton)
         setAccessibilityLabel("Calendar year")
+        applyFloatingPillShadow(to: self, backdrop: backdrop, opacity: 0.24, radius: 12, offsetY: -3)
         applyStyle()
     }
 
@@ -193,6 +200,7 @@ private final class CalendarYearPillView: NSControl {
 
     func refreshAppearance() {
         backdrop.refreshSurface()
+        applyFloatingPillShadow(to: self, backdrop: backdrop, opacity: 0.24, radius: 12, offsetY: -3)
         titleLabel.textColor = Theme.textPrimary
         chevronView.contentTintColor = Theme.textSecondary
         applyStyle()
@@ -268,18 +276,16 @@ private final class CalendarMonthWheelSlot: NSControl {
     private var isCenterSlot = false
     private var isHovered = false
     private var baseTextAlpha: CGFloat = 0.5
+    private var currentLabelScale: CGFloat = 1.0
     private var onClick: ((Int) -> Void)?
-    private var onHoverChange: ((Int?, Bool) -> Void)?
     private var trackingArea: NSTrackingArea?
 
     override var isFlipped: Bool { true }
 
     init(
-        onClick: @escaping (Int) -> Void,
-        onHoverChange: @escaping (Int?, Bool) -> Void
+        onClick: @escaping (Int) -> Void
     ) {
         self.onClick = onClick
-        self.onHoverChange = onHoverChange
         super.init(frame: .zero)
         wantsLayer = true
         layer?.cornerRadius = 6
@@ -353,13 +359,13 @@ private final class CalendarMonthWheelSlot: NSControl {
         let emptyAlpha = max(0.10, min(1.0, 0.10 + 0.90 * exp(-d * 0.62) * (d < 0.5 ? 1.0 : 0.48)))
         baseTextAlpha = hasListening ? activeAlpha : (d < 0.45 ? 0.96 : emptyAlpha)
 
-        if !reducedMotion, let labelLayer = label.layer {
+        if !reducedMotion {
             let centerFocus = max(0, 1.0 - min(1.0, d / 3.0))
-            let scale = 0.94 + 0.06 * centerFocus
-            labelLayer.transform = CATransform3DMakeScale(scale, scale, 1.0)
+            currentLabelScale = 0.94 + 0.06 * centerFocus
         } else {
-            label.layer?.transform = CATransform3DIdentity
+            currentLabelScale = 1.0
         }
+        applyLabelScale()
 
         if isCenterSlot && isHovered {
             isHovered = false
@@ -389,6 +395,37 @@ private final class CalendarMonthWheelSlot: NSControl {
         }
     }
 
+    override func layout() {
+        super.layout()
+        applyLabelScale()
+    }
+
+    private func applyLabelScale() {
+        guard let labelLayer = label.layer else { return }
+        if abs(currentLabelScale - 1.0) < 0.0005 || label.bounds.isEmpty {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            labelLayer.transform = CATransform3DIdentity
+            CATransaction.commit()
+            return
+        }
+        // Apply T(-pivot) -> S -> T(+pivot) in CATransform3D row-vector order so scaling stays center-pinned
+        // regardless of the layer's anchorPoint, and disable implicit animations during display-link ticks.
+        let anchor = CGPoint(
+            x: label.bounds.origin.x + label.bounds.width * labelLayer.anchorPoint.x,
+            y: label.bounds.origin.y + label.bounds.height * labelLayer.anchorPoint.y
+        )
+        let dx = label.bounds.midX - anchor.x
+        let dy = label.bounds.midY - anchor.y
+        let toOrigin = CATransform3DMakeTranslation(-dx, -dy, 0)
+        let scaled = CATransform3DMakeScale(currentLabelScale, currentLabelScale, 1)
+        let back = CATransform3DMakeTranslation(dx, dy, 0)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        labelLayer.transform = CATransform3DConcat(CATransform3DConcat(toOrigin, scaled), back)
+        CATransaction.commit()
+    }
+
     override func resetCursorRects() {
         if monthIndex != nil && !isCenterSlot {
             addCursorRect(bounds, cursor: .pointingHand)
@@ -409,18 +446,15 @@ private final class CalendarMonthWheelSlot: NSControl {
     }
 
     override func mouseEntered(with event: NSEvent) {
-        guard let idx = monthIndex, !isCenterSlot else { return }
+        guard monthIndex != nil, !isCenterSlot else { return }
         isHovered = true
         applyInteractiveVisuals(animated: true)
-        onHoverChange?(idx, true)
     }
 
     override func mouseExited(with event: NSEvent) {
         guard isHovered else { return }
-        let idx = monthIndex
         isHovered = false
         applyInteractiveVisuals(animated: true)
-        onHoverChange?(idx, false)
     }
 
     override func mouseDown(with event: NSEvent) {
@@ -448,14 +482,12 @@ private final class CalendarMonthWheelView: NSView {
     }
 
     var onSelectMonthIndex: ((Int) -> Void)?
-    var onHoverMonthIndex: ((Int?) -> Void)?
 
     private let backdrop = LiquidGlassSurfaceView(configuration: .init(
         style: .regular,
         cornerRadius: 16,
         tintColor: Theme.sidebarGlassTint,
         interactive: false,
-        fallbackMaterial: .hudWindow,
         fallbackColor: Theme.surface,
         fallbackBorderColor: Theme.borderSubtle,
         fallbackBorderWidth: 0.75,
@@ -489,11 +521,6 @@ private final class CalendarMonthWheelView: NSView {
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         wantsLayer = true
-        layer?.masksToBounds = false
-        layer?.shadowColor = Theme.cardShadowColor.cgColor
-        layer?.shadowOpacity = 0.28
-        layer?.shadowRadius = 14
-        layer?.shadowOffset = CGSize(width: 0, height: -4)
         translatesAutoresizingMaskIntoConstraints = false
 
         backdrop.translatesAutoresizingMaskIntoConstraints = false
@@ -544,9 +571,6 @@ private final class CalendarMonthWheelView: NSView {
             let slot = CalendarMonthWheelSlot(
                 onClick: { [weak self] idx in
                     self?.onSelectMonthIndex?(idx)
-                },
-                onHoverChange: { [weak self] idx, entered in
-                    self?.onHoverMonthIndex?(entered ? idx : nil)
                 }
             )
             let y = Self.verticalPadding + CGFloat(offset + Self.visibleTopRadius) * Self.slotHeight
@@ -572,6 +596,7 @@ private final class CalendarMonthWheelView: NSView {
 
         setAccessibilityRole(.group)
         setAccessibilityLabel("Month selector wheel")
+        applyFloatingPillShadow(to: self, backdrop: backdrop, opacity: 0.28, radius: 14, offsetY: -4)
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -702,6 +727,7 @@ private final class CalendarMonthWheelView: NSView {
 
     func refreshAppearance() {
         backdrop.refreshSurface()
+        applyFloatingPillShadow(to: self, backdrop: backdrop, opacity: 0.28, radius: 14, offsetY: -4)
         centerHighlightBox.layer?.backgroundColor = Theme.sidebarActive.cgColor
     }
 }
@@ -737,6 +763,7 @@ final class CalendarJournalView: NSView {
     private let documentSpacer = CalendarJournalDocumentSpacer()
     private let stickyHeader = CalendarStickyMonthHeader()
     private let filterChip = FilterChipButton()
+    private let filterChipBand = LayerSurfaceView()
 
     // Right-hand floating navigation stack: [ 2026 ⌄ ] above fixed-center 12-month infinite wheel + bottom-right legend
     private let rightDockStack = NSStackView()
@@ -749,7 +776,6 @@ final class CalendarJournalView: NSView {
         cornerRadius: 10,
         tintColor: Theme.sidebarGlassTint,
         interactive: false,
-        fallbackMaterial: .hudWindow,
         fallbackColor: Theme.surface,
         fallbackBorderColor: Theme.borderSubtle,
         fallbackBorderWidth: 0.75,
@@ -757,21 +783,6 @@ final class CalendarJournalView: NSView {
     ))
     private let legendStack = NSStackView()
     private var legendSwatches: [NSView] = []
-
-    // Subtle bottom-left floating Liquid Glass hover readout pill (hidden when empty)
-    private let floatingHoverPill = NSView()
-    private let hoverBackdrop = LiquidGlassSurfaceView(configuration: .init(
-        style: .regular,
-        cornerRadius: 10,
-        tintColor: Theme.sidebarGlassTint,
-        interactive: false,
-        fallbackMaterial: .hudWindow,
-        fallbackColor: Theme.surface,
-        fallbackBorderColor: Theme.borderSubtle,
-        fallbackBorderWidth: 0.75,
-        groupingSpacing: nil
-    ))
-    private let hoverLabel = NSTextField(labelWithString: "")
 
     // Display-synced smooth scroll animation (clicking a month on the wheel or switching years)
     nonisolated(unsafe) private var scrollDisplayLink: CADisplayLink?
@@ -787,11 +798,13 @@ final class CalendarJournalView: NSView {
     private var preferredInspectorHeight: CGFloat = CalendarDayInspectorView.defaultHeight
     private var viewportBottomToContainer: NSLayoutConstraint?
     private var viewportBottomToInspector: NSLayoutConstraint?
+    private var filterChipOffsetConstraint: NSLayoutConstraint?
     private var stickyTopConstraint: NSLayoutConstraint?
     private var stickyLeadingConstraint: NSLayoutConstraint?
     private var stickyWidthConstraint: NSLayoutConstraint?
     private var stickyHeightConstraint: NSLayoutConstraint?
     private var lastViewportSize: CGSize = .zero
+    nonisolated(unsafe) private var accessibilityDisplayObserver: NSObjectProtocol?
 
     // State
     private struct DatasetCacheKey: Equatable {
@@ -834,9 +847,6 @@ final class CalendarJournalView: NSView {
         viewportContainer.convert(monthWheel.bounds, from: monthWheel)
     }
     var floatingLegendPillFrame: NSRect { floatingLegendPill.frame }
-    var floatingHoverPillFrame: NSRect { floatingHoverPill.frame }
-    var isHoverPillVisible: Bool { !floatingHoverPill.isHidden }
-    var hoverReadoutText: String { hoverLabel.stringValue }
     var isFilterChipVisible: Bool { !filterChip.isHidden }
     var filterChipFrame: NSRect { filterChip.frame }
 
@@ -856,6 +866,9 @@ final class CalendarJournalView: NSView {
         scrollDisplayLink?.invalidate()
         scrollDisplayLink = nil
         NotificationCenter.default.removeObserver(self)
+        if let accessibilityDisplayObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(accessibilityDisplayObserver)
+        }
     }
 
     override func viewWillMove(toWindow newWindow: NSWindow?) {
@@ -882,9 +895,10 @@ final class CalendarJournalView: NSView {
         viewportContainer.wantsLayer = true
         viewportContainer.clipsToBounds = true
 
+        let initialDockWidth = max(CalendarMonthWheelView.capsuleWidth, floatingLegendPill.fittingSize.width)
         metalView.translatesAutoresizingMaskIntoConstraints = false
         metalView.layoutLeadingInset = 0
-        metalView.layoutTrailingInset = Self.floatingRightMargin + CalendarMonthWheelView.capsuleWidth + Self.floatingControlClearance
+        metalView.layoutTrailingInset = Self.floatingRightMargin + initialDockWidth + Self.floatingControlClearance
         metalView.onSelectDay = { [weak self] iso in
             guard let self else { return }
             self.selectedDayISO = iso
@@ -902,9 +916,6 @@ final class CalendarJournalView: NSView {
         }
         metalView.onSelectMonth = { [weak self] year, month in
             self?.onSelectMonth?(year, month)
-        }
-        metalView.onHoverText = { [weak self] text in
-            self?.updateHoverReadout(text)
         }
         metalView.onEscape = { [weak self] in
             self?.onEscape?()
@@ -933,16 +944,29 @@ final class CalendarJournalView: NSView {
             name: NSView.boundsDidChangeNotification,
             object: scrollView.contentView
         )
+        accessibilityDisplayObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.refreshAppearance()
+            }
+        }
 
         stickyHeader.isHidden = true
         stickyHeader.translatesAutoresizingMaskIntoConstraints = false
 
+        filterChipBand.backgroundColorProvider = { Theme.canvas }
+        filterChipBand.isHidden = true
+        filterChipBand.translatesAutoresizingMaskIntoConstraints = false
+
         viewportContainer.addSubview(scrollView)
         viewportContainer.addSubview(metalView)
         viewportContainer.addSubview(stickyHeader)
-        viewportContainer.addSubview(filterChip)
+        viewportContainer.addSubview(filterChipBand)
+        filterChipBand.addSubview(filterChip)
         viewportContainer.addSubview(rightDockStack)
-        viewportContainer.addSubview(floatingHoverPill)
         viewportContainer.addSubview(floatingLegendPill)
 
         inspectorView.translatesAutoresizingMaskIntoConstraints = false
@@ -1009,12 +1033,15 @@ final class CalendarJournalView: NSView {
         // Keep floating dock vertical constraints below `.windowSizeStayPut` (500) so they never force window height.
         let dockCenterY = rightDockStack.centerYAnchor.constraint(equalTo: viewportContainer.centerYAnchor, constant: -8)
         dockCenterY.priority = NSLayoutConstraint.Priority(240)
-        let dockTopMin = rightDockStack.topAnchor.constraint(greaterThanOrEqualTo: viewportContainer.topAnchor, constant: 14)
+        let dockTopMin = rightDockStack.topAnchor.constraint(greaterThanOrEqualTo: scrollView.topAnchor, constant: 14)
         dockTopMin.priority = NSLayoutConstraint.Priority(260)
         let dockBottomMax = rightDockStack.bottomAnchor.constraint(lessThanOrEqualTo: floatingLegendPill.topAnchor, constant: -10)
         dockBottomMax.priority = NSLayoutConstraint.Priority(260)
         let legendBottom = floatingLegendPill.bottomAnchor.constraint(equalTo: viewportContainer.bottomAnchor, constant: -12)
         legendBottom.priority = NSLayoutConstraint.Priority(270)
+
+        let filterOffset = scrollView.topAnchor.constraint(equalTo: viewportContainer.topAnchor, constant: 0)
+        self.filterChipOffsetConstraint = filterOffset
 
         NSLayoutConstraint.activate([
             viewportContainer.leadingAnchor.constraint(equalTo: leadingAnchor),
@@ -1022,17 +1049,22 @@ final class CalendarJournalView: NSView {
             viewportContainer.topAnchor.constraint(equalTo: topAnchor),
             bottomToContainer,
 
-            filterChip.leadingAnchor.constraint(equalTo: viewportContainer.leadingAnchor, constant: 24),
-            filterChip.topAnchor.constraint(equalTo: viewportContainer.topAnchor, constant: 10),
+            filterChipBand.leadingAnchor.constraint(equalTo: viewportContainer.leadingAnchor),
+            filterChipBand.trailingAnchor.constraint(equalTo: viewportContainer.trailingAnchor),
+            filterChipBand.topAnchor.constraint(equalTo: viewportContainer.topAnchor),
+            filterChipBand.heightAnchor.constraint(equalToConstant: 40),
+
+            filterChip.leadingAnchor.constraint(equalTo: filterChipBand.leadingAnchor, constant: 24),
+            filterChip.centerYAnchor.constraint(equalTo: filterChipBand.centerYAnchor),
 
             scrollView.leadingAnchor.constraint(equalTo: viewportContainer.leadingAnchor),
             scrollView.trailingAnchor.constraint(equalTo: viewportContainer.trailingAnchor),
-            scrollView.topAnchor.constraint(equalTo: viewportContainer.topAnchor),
+            filterOffset,
             scrollView.bottomAnchor.constraint(equalTo: viewportContainer.bottomAnchor),
 
             metalView.leadingAnchor.constraint(equalTo: viewportContainer.leadingAnchor),
             metalView.trailingAnchor.constraint(equalTo: viewportContainer.trailingAnchor),
-            metalView.topAnchor.constraint(equalTo: viewportContainer.topAnchor),
+            metalView.topAnchor.constraint(equalTo: scrollView.topAnchor),
             metalView.bottomAnchor.constraint(equalTo: viewportContainer.bottomAnchor),
 
             stickyTop,
@@ -1048,11 +1080,6 @@ final class CalendarJournalView: NSView {
             floatingLegendPill.trailingAnchor.constraint(equalTo: viewportContainer.trailingAnchor, constant: -Self.floatingRightMargin),
             legendBottom,
             floatingLegendPill.heightAnchor.constraint(equalToConstant: 26),
-
-            floatingHoverPill.leadingAnchor.constraint(equalTo: viewportContainer.leadingAnchor, constant: Self.floatingRightMargin),
-            floatingHoverPill.bottomAnchor.constraint(equalTo: floatingLegendPill.bottomAnchor),
-            floatingHoverPill.heightAnchor.constraint(equalToConstant: 26),
-            floatingHoverPill.trailingAnchor.constraint(lessThanOrEqualTo: floatingLegendPill.leadingAnchor, constant: -12),
 
             inspectorView.leadingAnchor.constraint(equalTo: leadingAnchor),
             inspectorView.trailingAnchor.constraint(equalTo: trailingAnchor),
@@ -1087,18 +1114,6 @@ final class CalendarJournalView: NSView {
         monthWheel.onSelectMonthIndex = { [weak self] idx in
             self?.jumpToMonthIndexFromWheel(idx)
         }
-        monthWheel.onHoverMonthIndex = { [weak self] idx in
-            guard let self else { return }
-            if let idx, self.dataset.months.indices.contains(idx) {
-                let m = self.dataset.months[idx]
-                let summary = m.totalMilliseconds > 0
-                    ? "\(m.title) · \(FormatSupport.formatDuration(milliseconds: m.totalMilliseconds)) · \(m.activeDays)d"
-                    : "\(m.title) · No data"
-                self.updateHoverReadout(summary)
-            } else {
-                self.updateHoverReadout(nil)
-            }
-        }
 
         rightDockStack.orientation = .vertical
         rightDockStack.alignment = .centerX
@@ -1110,11 +1125,7 @@ final class CalendarJournalView: NSView {
         // Compact floating bottom-right intensity legend pill synced to Theme.calendarLegendColors.
         floatingLegendPill.translatesAutoresizingMaskIntoConstraints = false
         floatingLegendPill.wantsLayer = true
-        floatingLegendPill.layer?.masksToBounds = false
-        floatingLegendPill.layer?.shadowColor = Theme.cardShadowColor.cgColor
-        floatingLegendPill.layer?.shadowOpacity = 0.22
-        floatingLegendPill.layer?.shadowRadius = 10
-        floatingLegendPill.layer?.shadowOffset = CGSize(width: 0, height: -2)
+        applyFloatingPillShadow(to: floatingLegendPill, backdrop: legendBackdrop, opacity: 0.22, radius: 10, offsetY: -2)
 
         legendBackdrop.translatesAutoresizingMaskIntoConstraints = false
         floatingLegendPill.addSubview(legendBackdrop)
@@ -1158,53 +1169,6 @@ final class CalendarJournalView: NSView {
             legendStack.trailingAnchor.constraint(equalTo: floatingLegendPill.trailingAnchor, constant: -8),
             legendStack.centerYAnchor.constraint(equalTo: floatingLegendPill.centerYAnchor)
         ])
-
-        // Bottom-left floating Liquid Glass hover readout pill aligned with the legend pill (hidden at rest).
-        floatingHoverPill.translatesAutoresizingMaskIntoConstraints = false
-        floatingHoverPill.wantsLayer = true
-        floatingHoverPill.layer?.masksToBounds = false
-        floatingHoverPill.layer?.shadowColor = Theme.cardShadowColor.cgColor
-        floatingHoverPill.layer?.shadowOpacity = 0.22
-        floatingHoverPill.layer?.shadowRadius = 10
-        floatingHoverPill.layer?.shadowOffset = CGSize(width: 0, height: -2)
-        floatingHoverPill.isHidden = true
-
-        hoverBackdrop.translatesAutoresizingMaskIntoConstraints = false
-        floatingHoverPill.addSubview(hoverBackdrop)
-
-        hoverLabel.font = FontSupport.monospacedDigit(size: 11.5, weight: .medium)
-        hoverLabel.textColor = Theme.textSecondary
-        hoverLabel.lineBreakMode = .byTruncatingTail
-        hoverLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        hoverLabel.setAccessibilityRole(.staticText)
-        hoverLabel.translatesAutoresizingMaskIntoConstraints = false
-        floatingHoverPill.addSubview(hoverLabel)
-
-        NSLayoutConstraint.activate([
-            hoverBackdrop.leadingAnchor.constraint(equalTo: floatingHoverPill.leadingAnchor),
-            hoverBackdrop.trailingAnchor.constraint(equalTo: floatingHoverPill.trailingAnchor),
-            hoverBackdrop.topAnchor.constraint(equalTo: floatingHoverPill.topAnchor),
-            hoverBackdrop.bottomAnchor.constraint(equalTo: floatingHoverPill.bottomAnchor),
-
-            hoverLabel.leadingAnchor.constraint(equalTo: floatingHoverPill.leadingAnchor, constant: 10),
-            hoverLabel.trailingAnchor.constraint(equalTo: floatingHoverPill.trailingAnchor, constant: -10),
-            hoverLabel.centerYAnchor.constraint(equalTo: floatingHoverPill.centerYAnchor)
-        ])
-    }
-
-    private func updateHoverReadout(_ text: String?) {
-        let trimmed = text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        if trimmed.isEmpty {
-            hoverLabel.stringValue = ""
-            hoverLabel.toolTip = nil
-            hoverLabel.setAccessibilityLabel(nil)
-            floatingHoverPill.isHidden = true
-        } else {
-            hoverLabel.stringValue = trimmed
-            hoverLabel.toolTip = trimmed
-            hoverLabel.setAccessibilityLabel(trimmed)
-            floatingHoverPill.isHidden = false
-        }
     }
 
     // MARK: - Configuration
@@ -1242,11 +1206,17 @@ final class CalendarJournalView: NSView {
         self.activeYearFilter = resolvedTargetYear
         self.selectedDayISO = selectedDayISO
 
+        let showFilterChip = (artistName?.isEmpty == false)
+        let filterOffsetChanged = (filterChipBand.isHidden == showFilterChip)
         if let artistName, !artistName.isEmpty {
             filterChip.setArtist(artistName)
             filterChip.isHidden = false
+            filterChipBand.isHidden = false
+            filterChipOffsetConstraint?.constant = 40
         } else {
             filterChip.isHidden = true
+            filterChipBand.isHidden = true
+            filterChipOffsetConstraint?.constant = 0
         }
 
         // Reverse-chronological infinite stream across active listening years (most recent at top,
@@ -1269,7 +1239,7 @@ final class CalendarJournalView: NSView {
                 artistName: artistName,
                 quietStretchThresholdDays: 14,
                 scaleOverride: globalScale,
-                descendingMonths: true,
+                descendingMonths: descendingMonths,
                 includeOutsideSpanMonths: false,
                 trimEmptyGapMonths: true
             )
@@ -1283,7 +1253,11 @@ final class CalendarJournalView: NSView {
         yearPill.configure(years: filteredYears, currentYear: yearPill.displayedYear ?? resolvedTargetYear)
         updateFloatingDockVisibilityAndInsets()
         refreshInspectorNeighbors()
-        if datasetChanged || firstLoad || selectionChanged || externalYearChanged {
+        if filterOffsetChanged {
+            needsLayout = true
+            layoutSubtreeIfNeeded()
+        }
+        if datasetChanged || firstLoad || selectionChanged || externalYearChanged || filterOffsetChanged {
             syncLayoutAndMetal(force: datasetChanged)
         }
         setInspectorOpen(selectedDayISO != nil)
@@ -1464,7 +1438,8 @@ final class CalendarJournalView: NSView {
                 inspectorHeightConstraint?.constant = maxAllowed
             }
         }
-        let size = CGSize(width: metalViewWidth(), height: viewportContainer.bounds.height > 0 ? viewportContainer.bounds.height : bounds.height)
+        let scrollHeight = scrollView.bounds.height > 0 ? scrollView.bounds.height : viewportContainer.bounds.height
+        let size = CGSize(width: metalViewWidth(), height: scrollHeight > 0 ? scrollHeight : bounds.height)
         if abs(size.width - lastViewportSize.width) >= 0.5 || abs(size.height - lastViewportSize.height) >= 0.5 {
             lastViewportSize = size
             syncLayoutAndMetal(force: false)
@@ -1557,9 +1532,11 @@ final class CalendarJournalView: NSView {
         let hasData = !dataset.months.isEmpty
         yearPill.isHidden = !hasData
         monthWheel.isHidden = !hasData
+        floatingLegendPill.isHidden = !hasData
+        let dockWidth = max(CalendarMonthWheelView.capsuleWidth, floatingLegendPill.fittingSize.width)
         metalView.layoutLeadingInset = 0
         metalView.layoutTrailingInset = hasData
-            ? (Self.floatingRightMargin + CalendarMonthWheelView.capsuleWidth + Self.floatingControlClearance)
+            ? (Self.floatingRightMargin + dockWidth + Self.floatingControlClearance)
             : 0
     }
 
@@ -1614,7 +1591,8 @@ final class CalendarJournalView: NSView {
         stickyLeadingConstraint?.constant = mLayout.headerFrame.minX
         stickyWidthConstraint?.constant = mLayout.headerFrame.width
         stickyHeightConstraint?.constant = metalView.layoutModel.stickyHeaderHeight
-        stickyTopConstraint?.constant = state.yOffset
+        let topOffset: CGFloat = filterChip.isHidden ? 0 : 40
+        stickyTopConstraint?.constant = topOffset + state.yOffset
         stickyHeader.isHidden = false
     }
 
@@ -1623,10 +1601,8 @@ final class CalendarJournalView: NSView {
         yearPill.refreshAppearance()
         monthWheel.refreshAppearance()
         legendBackdrop.refreshSurface()
-        hoverBackdrop.refreshSurface()
-        hoverLabel.textColor = Theme.textSecondary
-        floatingLegendPill.layer?.shadowColor = Theme.cardShadowColor.cgColor
-        floatingHoverPill.layer?.shadowColor = Theme.cardShadowColor.cgColor
+        applyFloatingPillShadow(to: floatingLegendPill, backdrop: legendBackdrop, opacity: 0.22, radius: 10, offsetY: -2)
+        filterChipBand.applyAppearance()
         let colors = Theme.calendarLegendColors
         for (idx, dot) in legendSwatches.enumerated() where colors.indices.contains(idx) {
             dot.layer?.backgroundColor = colors[idx].cgColor

@@ -2,9 +2,9 @@ import Foundation
 
 // MARK: - Private sibling statistics handoff
 
-/// Shared statistics handoff at `analysis/local/statistics.json` beside
-/// `dashboard.json`. Aggregates come from Daily Tracks audio and exclude
-/// explicit Apple radio stations.
+/// Optional statistics handoff at `statistics.json` beside `listening.duckdb`
+/// or a legacy `dashboard.json` fixture. Aggregates come from Daily Tracks
+/// audio and exclude explicit Apple radio stations.
 struct StatisticsArchive: Codable, Sendable, Equatable {
     let schemaVersion: Int
     let through: String

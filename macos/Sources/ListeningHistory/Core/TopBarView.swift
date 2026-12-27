@@ -5,7 +5,7 @@ import QuartzCore
 /// Traffic lights | [◧] [< | >]   ...   Section Title   ...   [🔍 Search songs…]
 ///
 /// Using a real `NSToolbar` with `.unified` style aligns the traffic lights
-/// automatically on macOS 14–26 with zero private APIs or fragile frame offsets.
+/// automatically on macOS 26+ with zero private APIs or fragile frame offsets.
 @MainActor
 final class UnifiedTopBarView: NSObject, NSToolbarDelegate {
     private static let toolbarIdentifier = NSToolbar.Identifier("ListeningHistory.UnifiedToolbar")
@@ -14,7 +14,11 @@ final class UnifiedTopBarView: NSObject, NSToolbarDelegate {
     private static let rightItemID = NSToolbarItem.Identifier("ListeningHistory.RightCluster")
 
     let toolbar: NSToolbar
-    let backdropView = TranslucentBackdropView(material: .headerView, fallbackColor: Theme.sidebar)
+    let backdropView: LayerSurfaceView = {
+        let view = LayerSurfaceView()
+        view.backgroundColorProvider = { Theme.sidebar }
+        return view
+    }()
     private let bottomRule = HairlineView(axis: .horizontal, color: Theme.hairline)
 
     private let leftCluster = NSView()
@@ -211,7 +215,6 @@ final class UnifiedTopBarView: NSObject, NSToolbarDelegate {
             cornerRadius: 8,
             tintColor: Theme.controlGlassTint,
             interactive: true,
-            fallbackMaterial: .hudWindow,
             fallbackColor: Theme.surfaceSubtle,
             fallbackBorderColor: Theme.border,
             fallbackBorderWidth: 0.75,
@@ -229,7 +232,7 @@ final class UnifiedTopBarView: NSObject, NSToolbarDelegate {
     }
 
     func refreshAppearance() {
-        backdropView.refreshSurface()
+        backdropView.applyAppearance()
         sectionTitleLabel.textColor = Theme.textPrimary
         for glass in pillBackings { glass.refreshSurface() }
         searchIcon.contentTintColor = Theme.textTertiary

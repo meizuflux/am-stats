@@ -525,6 +525,21 @@ final class HomeActivityChartView: NSView {
         )
         if let active = activeIndex, !buckets.indices.contains(active) { activeIndex = nil }
         if let hovered = hoveredIndex, !buckets.indices.contains(hovered) { hoveredIndex = nil }
+        updateTrimButton()
+    }
+
+    private func updateTrimButton() {
+        let shouldHide = !series.canTrimLeading
+        if trimButton.isHidden != shouldHide {
+            trimButton.isHidden = shouldHide
+        }
+        if series.canTrimLeading {
+            let nextTitle = series.trimmedNote != nil ? "Show all" : "Trim empty"
+            if trimButton.title != nextTitle {
+                trimButton.title = nextTitle
+            }
+            trimButton.setAccessibilityLabel(series.trimmedNote != nil ? "Show full time span" : "Trim empty leading years")
+        }
     }
 
     private var displayGranularity: HomeActivityGranularity {
@@ -972,11 +987,19 @@ final class HomeActivityChartView: NSView {
     }
 
     private func drawHeader() {
+        let controlsWidth = trimButton.isHidden ? 12 : trimButton.intrinsicContentSize.width + 14
+        let maxTitleWidth = max(60, bounds.width - min(controlsWidth, bounds.width * 0.48))
+        let titleStyle = NSMutableParagraphStyle()
+        titleStyle.lineBreakMode = .byTruncatingTail
         let titleAttrs: [NSAttributedString.Key: Any] = [
             .font: FontSupport.system(size: 14.5, weight: .semibold),
-            .foregroundColor: Theme.textPrimary
+            .foregroundColor: Theme.textPrimary,
+            .paragraphStyle: titleStyle
         ]
-        ("Listening activity" as NSString).draw(at: NSPoint(x: 0, y: 0), withAttributes: titleAttrs)
+        ("Listening activity" as NSString).draw(
+            in: NSRect(x: 0, y: 0, width: maxTitleWidth, height: 19),
+            withAttributes: titleAttrs
+        )
 
         let subtitleAttrs: [NSAttributedString.Key: Any] = [
             .font: FontSupport.system(size: 11.5, weight: .regular),
@@ -993,21 +1016,12 @@ final class HomeActivityChartView: NSView {
         if series.hasGaps { subParts.append("Gaps broken") }
         let subtitleText = series.buckets.isEmpty ? "" : subParts.joined(separator: " · ")
 
-        // Keep header controls visible during mouse sweep to avoid layout flicker.
-        trimButton.isHidden = !series.canTrimLeading
-        if series.canTrimLeading {
-            trimButton.title = series.trimmedNote != nil ? "Show all" : "Trim empty"
-            trimButton.setAccessibilityLabel(series.trimmedNote != nil ? "Show full time span" : "Trim empty leading years")
-        }
-
-        let controlsWidth = trimButton.isHidden ? 12 : trimButton.intrinsicContentSize.width + 14
-        let maxSubWidth = max(60, bounds.width - min(controlsWidth, bounds.width * 0.48))
         let style = NSMutableParagraphStyle()
         style.lineBreakMode = .byTruncatingTail
         var subAttrs = subtitleAttrs
         subAttrs[.paragraphStyle] = style
         (subtitleText as NSString).draw(
-            in: NSRect(x: 0, y: 19, width: maxSubWidth, height: 16),
+            in: NSRect(x: 0, y: 19, width: max(60, bounds.width), height: 16),
             withAttributes: subAttrs
         )
     }
@@ -1270,7 +1284,12 @@ final class HomeHeatmapView: NSView {
     }
 
     private func apply(availability next: Availability, subtitle nextSubtitle: String, partial: Bool) {
-        let subtitle = partial ? "\(nextSubtitle) · partial coverage" : nextSubtitle
+        let baseHelp = "Shows listening activity by weekday and local hour. Use arrow keys to inspect cells."
+        let nextHelp = partial ? baseHelp + " Partial coverage." : baseHelp
+        if accessibilityHelp() != nextHelp {
+            setAccessibilityHelp(nextHelp)
+        }
+        let subtitle = nextSubtitle
         let availabilityChanged = next != availability
         let subtitleChanged = subtitle != scopeSubtitle
         guard availabilityChanged || subtitleChanged else { return }
@@ -1545,6 +1564,20 @@ final class HomeHeatmapView: NSView {
         NSAccessibility.post(element: self, notification: .valueChanged)
     }
 
+    private func heatRampStops() -> [(CGFloat, NSColor)] {
+        let neutralBase = Theme.surfaceSubtle
+        let darkFloor = Theme.canvas.blended(withFraction: 0.72, of: neutralBase) ?? neutralBase
+        let lowTint = neutralBase.blended(withFraction: 0.42, of: Theme.raspberryBorder) ?? Theme.raspberryTint
+        let hotPeak = Theme.raspberry.blended(withFraction: 0.22, of: Theme.raspberrySoft) ?? Theme.raspberry
+        return [
+            (0.00, darkFloor),
+            (0.28, lowTint),
+            (0.58, Theme.raspberryBorder),
+            (0.86, Theme.raspberry),
+            (1.00, hotPeak)
+        ]
+    }
+
     // MARK: - Drawing
 
     override func draw(_ dirtyRect: NSRect) {
@@ -1613,16 +1646,7 @@ final class HomeHeatmapView: NSView {
             let ceilingValue: Int64 = (pHigh > floorValue) ? pHigh : maxMs
             let denom = max(1.0, Double(ceilingValue - floorValue))
 
-            let darkFloor = Theme.canvas.blended(withFraction: 0.72, of: neutralBase) ?? neutralBase
-            let lowTint = neutralBase.blended(withFraction: 0.42, of: Theme.raspberryBorder) ?? Theme.raspberryTint
-            let hotPeak = Theme.raspberry.blended(withFraction: 0.22, of: Theme.raspberrySoft) ?? Theme.raspberry
-            let rampStops: [(CGFloat, NSColor)] = [
-                (0.00, darkFloor),
-                (0.28, lowTint),
-                (0.58, Theme.raspberryBorder),
-                (0.86, Theme.raspberry),
-                (1.00, hotPeak)
-            ]
+            let rampStops = heatRampStops()
 
             func rampColor(for t: CGFloat) -> NSColor {
                 let clamped = max(0, min(1, t))
@@ -1717,16 +1741,7 @@ final class HomeHeatmapView: NSView {
         var subtitleMaxWidth = bounds.width
 
         if case .available(let matrix, let maxMs) = availability {
-            if let cell = hoveredCell ?? (isKeyboardFocused ? focusedCell : nil) {
-                let value = matrix[cell.day][cell.hour]
-                let text = "\(weekdayLabels[cell.day]) · \(hourRangeLabel(cell.hour)) · \(durationLabel(for: value))"
-                let readoutAttrs: [NSAttributedString.Key: Any] = [
-                    .font: FontSupport.monospacedDigit(size: 11.5, weight: .medium),
-                    .foregroundColor: (value ?? 0) > 0 ? Theme.textPrimary : Theme.textTertiary
-                ]
-                let size = (text as NSString).size(withAttributes: readoutAttrs)
-                (text as NSString).draw(at: NSPoint(x: max(120, bounds.width - size.width), y: 2), withAttributes: readoutAttrs)
-            } else if maxMs > 0, let peak = peakCell() {
+            if maxMs > 0, let peak = peakCell() {
                 let peakMs = matrix[peak.day][peak.hour] ?? 0
                 let text = "Peak: \(weekdayLabels[peak.day]) \(hourLabel(peak.hour)) · \(FormatSupport.formatDuration(milliseconds: peakMs))"
                 let peakAttrs: [NSAttributedString.Key: Any] = [
@@ -1739,35 +1754,31 @@ final class HomeHeatmapView: NSView {
                 }
             }
 
-            // Compact intensity legend opposite the subtitle.
+            // Compact intensity legend opposite the subtitle, using aligned CalendarJournalView geometry
+            // and the exact ramp colors rendered in the heatmap cells below.
             if bounds.width >= 300 {
                 let legendAttrs: [NSAttributedString.Key: Any] = [
-                    .font: FontSupport.system(size: 9.5, weight: .regular),
+                    .font: FontSupport.system(size: 9, weight: .medium),
                     .foregroundColor: Theme.textTertiary
                 ]
                 let moreSize = ("More" as NSString).size(withAttributes: legendAttrs)
                 let lessSize = ("Less" as NSString).size(withAttributes: legendAttrs)
-                let swatch: CGFloat = 7
-                let gap: CGFloat = 2.5
-                let neutralBase = Theme.surfaceSubtle
-                let darkFloor = Theme.canvas.blended(withFraction: 0.72, of: neutralBase) ?? neutralBase
-                let lowTint = neutralBase.blended(withFraction: 0.42, of: Theme.raspberryBorder) ?? Theme.raspberryTint
-                let hotPeak = Theme.raspberry.blended(withFraction: 0.22, of: Theme.raspberrySoft) ?? Theme.raspberry
-                let swatches: [NSColor] = [darkFloor, lowTint, Theme.raspberryBorder, Theme.raspberry, hotPeak]
-                let totalW = lessSize.width + 5 + CGFloat(swatches.count) * swatch + CGFloat(swatches.count - 1) * gap + 5 + moreSize.width
+                let swatch: CGFloat = 8
+                let gap: CGFloat = 3.5
+                let swatches = heatRampStops().map(\.1)
+                let totalW = lessSize.width + gap + CGFloat(swatches.count) * swatch + CGFloat(swatches.count - 1) * gap + gap + moreSize.width
                 var x = bounds.width - totalW
                 let y = CGFloat(20)
                 if x > 140 {
                     subtitleMaxWidth = max(40, x - 10)
                     ("Less" as NSString).draw(at: NSPoint(x: x, y: y), withAttributes: legendAttrs)
-                    x += lessSize.width + 5
+                    x += lessSize.width + gap
                     for c in swatches {
                         let r = NSRect(x: x, y: y + (moreSize.height - swatch) * 0.5, width: swatch, height: swatch)
                         c.setFill()
-                        NSBezierPath(roundedRect: r, xRadius: 1.8, yRadius: 1.8).fill()
+                        NSBezierPath(roundedRect: r, xRadius: 2.5, yRadius: 2.5).fill()
                         x += swatch + gap
                     }
-                    x += 2.5
                     ("More" as NSString).draw(at: NSPoint(x: x, y: y), withAttributes: legendAttrs)
                 }
             }

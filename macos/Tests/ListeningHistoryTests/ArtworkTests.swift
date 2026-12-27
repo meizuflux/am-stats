@@ -91,11 +91,17 @@ final class ArtworkTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: dir) }
         let entry = ArtworkFixture.entry(id: "cover", file: "images/cover.png")
         let manifest = ArtworkManifest(source: "synthetic", entries: [entry], index: ArtworkFixture.index(entryID: entry.id))
-        let file = try ArtworkFixture.writeManifest(manifest, in: dir)
+        let appCache = AppArtworkCache(directoryURL: dir.appendingPathComponent("app-cache", isDirectory: true))
+        try appCache.ensureDirectories()
+        let imagesDir = appCache.localDirectoryURL.appendingPathComponent("images", isDirectory: true)
+        try FileManager.default.createDirectory(at: imagesDir, withIntermediateDirectories: true)
         try makePNG(width: 32, height: 32, red: 1, green: 0, blue: 0)
-            .write(to: file.deletingLastPathComponent().appendingPathComponent(entry.file))
+            .write(to: appCache.localDirectoryURL.appendingPathComponent(entry.file))
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        try encoder.encode(manifest).write(to: appCache.localManifestURL)
         let path = dir.appendingPathComponent("snapshots/\(UUID().uuidString)/dashboard.json").path
-        let library = try XCTUnwrap(CoverLibrary(sourcePath: path))
+        let library = try XCTUnwrap(CoverLibrary(sourcePath: path, artworkCache: appCache))
         let row = SongListCellView()
         let first = SongRecord(id: "123456", title: "Different Name", artist: nil, months: [])
         let second = SongRecord(id: "other", title: "Missing Cover", artist: nil, months: [])

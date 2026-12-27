@@ -114,20 +114,9 @@ final class RecentSourcesStore {
     var showsUseExistingLocal: Bool { store.showsUseExistingLocal }
 
     let titleLabel = NSTextField(labelWithString: "Import your listening history")
-    let brandBadge = BrandBadgeView(frame: .zero)
-    let heroWaveform = ImportFlowView(frame: .zero)
     let dropZone = WelcomeDropZoneView()
-    let stepperView = ImportStepperView()
-    let importButton = NSButton(title: "Choose file…", target: nil, action: nil)
-    let openSnapshotButton = NSButton(title: "Open Dashboard Snapshot…", target: nil, action: nil)
-    let existingLocalButton = NSButton(title: "Use existing analysis/local", target: nil, action: nil)
-    let fetchArtworkCheckbox = NSButton(checkboxWithTitle: ArtworkPrivacyCopy.toggleTitle, target: nil, action: nil)
-    let fetchArtworkDisclosure = NSTextField(wrappingLabelWithString: ArtworkPrivacyCopy.shortDisclosure)
     let errorBox = NSView()
     let errorLabel = NSTextField(wrappingLabelWithString: "")
-    let recentStack = NSStackView()
-    let recentEmptyLabel = NSTextField(labelWithString: "No recent sources yet.")
-    private(set) var recentRowButtons: [NSButton] = []
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -140,34 +129,17 @@ final class RecentSourcesStore {
         wantsLayer = true
         appearance = DarkAppearance.aqua
         layer?.backgroundColor = Theme.canvas.cgColor
-        dropZone.applyAppearance()
-
-        heroWaveform.setAccessibilityElement(false)
-        heroWaveform.setPhase(.select, progress: 0, running: false, failed: false)
-
-        stepperView.setPhase(.select)
+        dropZone.target = self
+        dropZone.action = #selector(chooseExport)
 
         titleLabel.font = FontSupport.system(size: 32, weight: .semibold)
         titleLabel.textColor = Theme.textPrimary
         titleLabel.alignment = .center
+        titleLabel.lineBreakMode = .byWordWrapping
+        titleLabel.cell?.usesSingleLineMode = false
+        titleLabel.cell?.wraps = true
         titleLabel.maximumNumberOfLines = 2
         titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-
-        configure(importButton, #selector(importFolderClicked), "welcome.importFolder", primary: true)
-        configure(openSnapshotButton, #selector(openSnapshotClicked), "welcome.openSnapshot")
-        configure(existingLocalButton, #selector(useExistingLocalClicked), "welcome.useExistingLocal")
-
-        fetchArtworkCheckbox.state = .on
-        fetchArtworkCheckbox.font = FontSupport.system(size: 12, weight: .medium)
-        fetchArtworkCheckbox.target = self
-        fetchArtworkCheckbox.action = #selector(fetchArtworkToggled(_:))
-        fetchArtworkCheckbox.setAccessibilityIdentifier("welcome.fetchArtwork")
-        fetchArtworkCheckbox.setAccessibilityHelp(ArtworkPrivacyCopy.disclosure)
-
-        fetchArtworkDisclosure.font = FontSupport.system(size: 11)
-        fetchArtworkDisclosure.textColor = Theme.textTertiary
-        fetchArtworkDisclosure.maximumNumberOfLines = 2
-        fetchArtworkDisclosure.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         errorLabel.font = FontSupport.system(size: 12.5, weight: .semibold)
         errorLabel.textColor = Theme.onboardingErrorText
@@ -183,31 +155,12 @@ final class RecentSourcesStore {
         errorBox.isHidden = true
         errorBox.setAccessibilityIdentifier("welcome.errorBox")
 
-        recentEmptyLabel.isHidden = true
         registerForDraggedTypes([.fileURL])
 
         hostingView = NSHostingView(rootView: WelcomeRootView(store: store, owner: self))
         hostingView.sizingOptions = []
         hostingView.pin(to: self)
         applyStateAppearance()
-    }
-
-    private func configure(_ button: NSButton, _ action: Selector, _ id: String, primary: Bool = false) {
-        if primary {
-            button.bezelStyle = .rounded
-            button.controlSize = .large
-            button.font = FontSupport.system(size: 13.5, weight: .semibold)
-            button.contentTintColor = .white
-            button.bezelColor = Theme.raspberry
-        } else {
-            button.isBordered = false
-            button.font = FontSupport.system(size: 12.5, weight: .medium)
-            button.contentTintColor = Theme.textSecondary
-        }
-        button.setContentHuggingPriority(.required, for: .horizontal)
-        button.target = self
-        button.action = action
-        button.setAccessibilityIdentifier(id)
     }
 
     // MARK: State
@@ -219,98 +172,61 @@ final class RecentSourcesStore {
 
     func setRecentSources(_ sources: [RecentSource]) {
         store.recentSources = sources
-        recentRowButtons.forEach { $0.removeFromSuperview() }
-        recentRowButtons = sources.enumerated().map { index, source in
-            let button = NSButton(
-                title: "\(source.displayName)   —   \(source.detail)",
-                target: self,
-                action: #selector(recentClicked(_:))
-            )
-            button.tag = index
-            button.isBordered = false
-            button.alignment = .left
-            button.font = FontSupport.system(size: 12.5, weight: .medium)
-            button.contentTintColor = Theme.raspberryDeep
-            button.toolTip = source.path
-            button.setAccessibilityLabel("Open recent \(source.displayName)")
-            return button
-        }
-        recentStack.isHidden = sources.isEmpty
-        recentEmptyLabel.isHidden = !sources.isEmpty
     }
 
     func setFetchArtworkEnabled(_ enabled: Bool) {
-        fetchArtworkCheckbox.state = enabled ? .on : .off
         store.fetchArtworkEnabled = enabled
     }
     func setUseExistingLocalAvailable(_ available: Bool) { store.showsUseExistingLocal = available; applyStateAppearance() }
 
     private func applyStateAppearance() {
-        let working: Bool
         switch store.state {
         case .idle:
             errorLabel.stringValue = ""
             errorBox.isHidden = true
-            dropZone.isHighlighted = false
-            working = false
+            dropZone.isEnabled = true
         case .error(let message):
             errorLabel.stringValue = message
             errorBox.isHidden = message.isEmpty
-            dropZone.isHighlighted = false
-            working = false
+            dropZone.isEnabled = true
         case .working:
+            dropZone.isEnabled = false
             errorBox.isHidden = true
-            working = true
         }
-        importButton.isEnabled = !working
-        openSnapshotButton.isEnabled = !working
-        existingLocalButton.isEnabled = !working
-        existingLocalButton.isHidden = !store.showsUseExistingLocal
     }
 
     // MARK: Actions
 
-    @objc private func importFolderClicked() { onImportFolder?() }
-    @objc private func openSnapshotClicked() { onOpenSnapshot?() }
-    @objc private func useExistingLocalClicked() { onUseExistingLocal?() }
-    @objc private func fetchArtworkToggled(_ sender: NSButton) {
-        let enabled = sender.state == .on
-        store.fetchArtworkEnabled = enabled
-        onToggleFetchArtwork?(enabled)
-    }
-    @objc private func recentClicked(_ sender: NSButton) {
-        guard sender.tag >= 0, sender.tag < store.recentSources.count else { return }
-        onOpenRecent?(store.recentSources[sender.tag])
+    @objc private func chooseExport() {
+        guard dropZone.isEnabled else { return }
+        onImportFolder?()
     }
 
-    /// Shared drop validation so tests can exercise it without a drag session.
+    private enum DropKind { case folder, archive, snapshot }
+
+    private func dropKind(for url: URL) -> DropKind? {
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory) else { return nil }
+        if isDirectory.boolValue { return .folder }
+        switch url.pathExtension.lowercased() {
+        case "zip": return .archive
+        case "duckdb": return .snapshot
+        default: return nil
+        }
+    }
+
     @discardableResult
     func acceptDroppedURLs(_ urls: [URL]) -> Bool {
-        guard let url = urls.first else { return false }
-        var isDirectory: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory) else {
-            setState(.error("That item could not be found. Choose an Apple Music export folder, .zip archive, or dashboard .json snapshot."))
+        guard dropZone.isEnabled, let url = urls.first else { return false }
+        switch dropKind(for: url) {
+        case .folder: onDropExportFolder?(url)
+        case .archive: (onDropZipArchive ?? onDropExportFolder)?(url)
+        case .snapshot: onDropSnapshot?(url)
+        case nil:
+            setState(.error("Choose an Apple Music export folder, ZIP archive, or .duckdb dashboard."))
             return false
         }
-        if isDirectory.boolValue {
-            onDropExportFolder?(url)
-            return true
-        }
-        let ext = url.pathExtension.lowercased()
-        if ext == "zip" {
-            if let onDropZipArchive {
-                onDropZipArchive(url)
-            } else {
-                onDropExportFolder?(url)
-            }
-            return true
-        }
-        if ext == "json" {
-            onDropSnapshot?(url)
-            return true
-        }
-        setState(.error("That file isn't an Apple Music export folder, .zip archive, or dashboard .json snapshot. Drop a folder, a .zip archive, or a .json file to continue."))
-        return false
+        return true
     }
 
     private func droppedFileURLs(from sender: any NSDraggingInfo) -> [URL] {
@@ -319,40 +235,85 @@ final class RecentSourcesStore {
     }
 
     override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
-        guard let url = droppedFileURLs(from: sender).first else { return [] }
-        var isDirectory: ObjCBool = false
-        let exists = FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory)
-        let ext = url.pathExtension.lowercased()
-        let acceptable = exists && (isDirectory.boolValue || ext == "zip" || ext == "json")
-        dropZone.isHighlighted = acceptable
+        guard dropZone.isEnabled, let url = droppedFileURLs(from: sender).first else { return [] }
+        let acceptable = dropKind(for: url) != nil
+        dropZone.isDropTarget = acceptable
         return acceptable ? .copy : []
     }
 
     override func draggingUpdated(_ sender: any NSDraggingInfo) -> NSDragOperation { draggingEntered(sender) }
-    override func draggingExited(_ sender: (any NSDraggingInfo)?) { dropZone.isHighlighted = false }
+    override func draggingExited(_ sender: (any NSDraggingInfo)?) { dropZone.isDropTarget = false }
     override func prepareForDragOperation(_ sender: any NSDraggingInfo) -> Bool { true }
 
     override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
-        dropZone.isHighlighted = false
+        dropZone.isDropTarget = false
         return acceptDroppedURLs(droppedFileURLs(from: sender))
     }
 }
 
-@MainActor final class WelcomeDropZoneView: NSView {
-    var isHighlighted = false { didSet { applyAppearance() } }
+@MainActor final class WelcomeDropZoneView: NSButton {
+    var isDropTarget = false { didSet { applyAppearance() } }
+    var isHovered = false { didSet { applyAppearance() } }
+    override var isEnabled: Bool {
+        didSet {
+            window?.invalidateCursorRects(for: self)
+            applyAppearance()
+        }
+    }
     private let dashedBorder = CAShapeLayer()
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
+        title = ""
+        isBordered = false
+        setButtonType(.momentaryChange)
+        setAccessibilityIdentifier("welcome.importFolder")
+        setAccessibilityLabel("Choose file or drag here")
+        setAccessibilityHelp("Choose an Apple Music export folder or ZIP archive. You can also drop a dashboard snapshot.")
         wantsLayer = true
         layer?.cornerRadius = 18
         layer?.cornerCurve = .continuous
         dashedBorder.fillColor = NSColor.clear.cgColor
         dashedBorder.lineDashPattern = [7, 5]
         layer?.addSublayer(dashedBorder)
+
+        let wave = ImportFlowView(frame: .zero)
+        wave.setPhase(.select, running: true)
+        wave.setAccessibilityElement(false)
+        let prompt = NSTextField(labelWithString: "Choose file or drag here")
+        prompt.font = FontSupport.system(size: 14, weight: .medium)
+        prompt.textColor = Theme.textPrimary
+        prompt.setAccessibilityElement(false)
+        let stack = NSStackView(views: [wave, prompt])
+        stack.orientation = .vertical
+        stack.alignment = .centerX
+        stack.spacing = 10
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(stack)
+        NSLayoutConstraint.activate([
+            wave.widthAnchor.constraint(equalToConstant: 148),
+            wave.heightAnchor.constraint(equalToConstant: 92),
+            stack.centerXAnchor.constraint(equalTo: centerXAnchor),
+            stack.centerYAnchor.constraint(equalTo: centerYAnchor)
+        ])
+        applyAppearance()
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        super.hitTest(point) == nil ? nil : self
+    }
+
+    override func accessibilityPerformPress() -> Bool {
+        guard isEnabled else { return false }
+        return sendAction(action, to: target)
+    }
+
+    override func resetCursorRects() {
+        super.resetCursorRects()
+        if isEnabled { addCursorRect(bounds, cursor: .pointingHand) }
+    }
 
     override func layout() {
         super.layout()
@@ -364,15 +325,11 @@ final class RecentSourcesStore {
         CATransaction.commit()
     }
 
-    func applyAppearance() {
-        wantsLayer = true
-        dashedBorder.strokeColor = (isHighlighted ? Theme.raspberry : NSColor(hex: 0xFFFFFF, alpha: 0.20)).cgColor
-        dashedBorder.lineWidth = isHighlighted ? 2.0 : 1.25
-        layer?.backgroundColor = (isHighlighted ? Theme.raspberryTint.withAlphaComponent(0.35) : NSColor.clear).cgColor
-        layer?.shadowColor = isHighlighted ? Theme.raspberry.cgColor : NSColor.clear.cgColor
-        layer?.shadowRadius = isHighlighted ? 18 : 0
-        layer?.shadowOpacity = isHighlighted ? 0.35 : 0
-        layer?.shadowOffset = .zero
+    private func applyAppearance() {
+        let active = isEnabled && (isHovered || isDropTarget)
+        dashedBorder.strokeColor = (active ? Theme.raspberry : NSColor.white.withAlphaComponent(0.24)).cgColor
+        dashedBorder.lineWidth = isDropTarget ? 2 : 1.25
+        layer?.backgroundColor = Theme.raspberry.withAlphaComponent(active ? (isDropTarget ? 0.14 : 0.06) : 0).cgColor
     }
 }
 
@@ -382,6 +339,14 @@ final class RecentSourcesStore {
     let view: V
     func makeNSView(context: Context) -> V { view }
     func updateNSView(_ nsView: V, context: Context) {}
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: V, context: Context) -> CGSize? {
+        let fallback = nsView.intrinsicContentSize
+        let fallbackWidth = fallback.width != NSView.noIntrinsicMetric ? fallback.width : 0
+        let fallbackHeight = fallback.height != NSView.noIntrinsicMetric ? fallback.height : 0
+        let width = (proposal.width.flatMap { $0.isFinite ? $0 : nil }) ?? fallbackWidth
+        let height = (proposal.height.flatMap { $0.isFinite ? $0 : nil }) ?? fallbackHeight
+        return CGSize(width: width, height: height)
+    }
 }
 
 @MainActor private struct WelcomeWrappingLabel: NSViewRepresentable {
@@ -412,6 +377,8 @@ final class RecentSourcesStore {
     @ObservedObject var store: WelcomeStore
     weak var owner: WelcomeView?
 
+    @State private var showsArtworkHelp = false
+
     private var isWorking: Bool {
         if case .working = store.state { return true }
         return false
@@ -424,49 +391,65 @@ final class RecentSourcesStore {
 
                 VStack(alignment: .center, spacing: 14) {
                     VStack(spacing: 6) {
-                        WelcomeAppKitView(view: owner.titleLabel)
+                        WelcomeWrappingLabel(label: owner.titleLabel)
                             .frame(maxWidth: 640)
-                        Text("Choose your Apple Music data export.")
+                        Text("Apple Music export folder or ZIP")
                             .welcomeFont(14, color: Theme.textSecondary)
-                            .multilineTextAlignment(.center)
-                            .fixedSize(horizontal: false, vertical: true)
                     }
 
-                    VStack(spacing: 12) {
-                        WelcomeAppKitView(view: owner.heroWaveform)
-                            .frame(width: 148, height: 92)
-                            .accessibilityHidden(true)
+                    WelcomeAppKitView(view: owner.dropZone)
+                        .frame(maxWidth: 440)
+                        .frame(height: 196)
+                        .onHover { owner.dropZone.isHovered = $0 }
 
-                        Button("Choose file…") { owner.onImportFolder?() }
-                            .amGlassButtonStyle(.prominent, controlSize: .large)
-                            .disabled(isWorking)
-                            .accessibilityIdentifier("welcome.importFolder")
+                    HStack(spacing: 16) {
+                        Menu("Open") {
+                            Button("Open Dashboard Snapshot…") { owner.onOpenSnapshot?() }
+                                .accessibilityIdentifier("welcome.openSnapshot")
+                            if store.showsUseExistingLocal {
+                                Button("Open Local Dashboard") { owner.onUseExistingLocal?() }
+                                    .accessibilityIdentifier("welcome.useExistingLocal")
+                            }
+                            if !store.recentSources.isEmpty {
+                                Section("Recent") {
+                                    ForEach(Array(store.recentSources.enumerated()), id: \.offset) { _, source in
+                                        Button(source.displayName) { owner.onOpenRecent?(source) }
+                                            .help(source.path)
+                                    }
+                                }
+                            }
+                        }
+                        .fixedSize()
+                        .disabled(isWorking)
 
-                        Text("or drag it here")
-                            .welcomeFont(12.5, color: Theme.textSecondary)
-                    }
-                    .multilineTextAlignment(.center)
-                    .padding(.horizontal, 28)
-                    .padding(.vertical, 22)
-                    .frame(maxWidth: 440, minHeight: 196)
-                    .background(WelcomeAppKitView(view: owner.dropZone).frame(maxWidth: .infinity, maxHeight: .infinity))
-                    .accessibilityElement(children: .combine)
-                    .accessibilityLabel("Drop zone. Drop your Apple Music export folder, .zip archive, or saved dashboard snapshot here.")
-                    .accessibilityHint("Or use the Choose file button.")
+                        HStack(spacing: 5) {
+                            Toggle("Fetch artwork from Apple", isOn: Binding(
+                                get: { store.fetchArtworkEnabled },
+                                set: { enabled in
+                                    store.fetchArtworkEnabled = enabled
+                                    owner.onToggleFetchArtwork?(enabled)
+                                }
+                            ))
+                            .toggleStyle(.checkbox)
+                            .accessibilityIdentifier("welcome.fetchArtwork")
+                            .accessibilityHint(ArtworkPrivacyCopy.shortDisclosure)
 
-                    HStack(alignment: .center, spacing: 14) {
-                        Button("Open Dashboard Snapshot…") { owner.onOpenSnapshot?() }
-                            .amGlassButtonStyle(.neutral)
-                            .disabled(isWorking)
-                            .accessibilityIdentifier("welcome.openSnapshot")
-                        if store.showsUseExistingLocal {
-                            Rectangle()
-                                .fill(Color(nsColor: Theme.border))
-                                .frame(width: 1, height: 11)
-                            Button("Use existing analysis/local") { owner.onUseExistingLocal?() }
-                                .amGlassButtonStyle(.neutral)
-                                .disabled(isWorking)
-                                .accessibilityIdentifier("welcome.useExistingLocal")
+                            Button {
+                                showsArtworkHelp.toggle()
+                            } label: {
+                                Image(systemName: "questionmark.circle")
+                                    .foregroundStyle(.secondary)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("About fetching artwork from Apple")
+                            .help(ArtworkPrivacyCopy.shortDisclosure)
+                            .popover(isPresented: $showsArtworkHelp) {
+                                Text(ArtworkPrivacyCopy.disclosure)
+                                    .font(.callout)
+                                    .frame(width: 300, alignment: .leading)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                    .padding(14)
+                            }
                         }
                     }
 
@@ -483,61 +466,10 @@ final class RecentSourcesStore {
                             .frame(maxWidth: 540, alignment: .leading)
                             .background(WelcomeAppKitView(view: owner.errorBox).frame(maxWidth: .infinity, maxHeight: .infinity))
                     }
-
-                    if !store.recentSources.isEmpty {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("Recent").welcomeFont(11, .semibold, color: Theme.textTertiary)
-                            ForEach(Array(store.recentSources.prefix(2).enumerated()), id: \.offset) { _, source in
-                                Button { owner.onOpenRecent?(source) } label: {
-                                    HStack(spacing: 8) {
-                                        Text(source.name)
-                                            .welcomeFont(12, .medium, color: Theme.textSecondary)
-                                            .lineLimit(1)
-                                            .truncationMode(.middle)
-                                        Spacer(minLength: 8)
-                                        Text(source.kind == .exportFolder ? "Export" : "Snapshot")
-                                            .welcomeFont(11, color: Theme.textTertiary)
-                                    }
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 5)
-                                    .background(Color(nsColor: NSColor(hex: 0xFFFFFF, alpha: 0.035)))
-                                    .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-                                }
-                                .buttonStyle(.plain)
-                                .help(source.path)
-                                .accessibilityLabel("Open recent \(source.displayName)")
-                            }
-                        }
-                        .frame(maxWidth: 440, alignment: .leading)
-                    }
-
-                    VStack(alignment: .leading, spacing: 2) {
-                        Toggle(ArtworkPrivacyCopy.toggleTitle, isOn: Binding(
-                            get: { store.fetchArtworkEnabled },
-                            set: { enabled in
-                                store.fetchArtworkEnabled = enabled
-                                owner.onToggleFetchArtwork?(enabled)
-                            }
-                        ))
-                        .toggleStyle(.checkbox)
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(Color(nsColor: Theme.textPrimary))
-                        .accessibilityIdentifier("welcome.fetchArtwork")
-                        .accessibilityHint(ArtworkPrivacyCopy.disclosure)
-                        WelcomeWrappingLabel(label: owner.fetchArtworkDisclosure)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    .frame(maxWidth: 440, alignment: .leading)
                 }
                 .padding(.horizontal, 36)
 
-                Spacer(minLength: 14)
-
-                WelcomeAppKitView(view: owner.stepperView)
-                    .frame(height: ImportStepperView.preferredHeight)
-                    .frame(maxWidth: 640)
-                    .padding(.horizontal, 40)
-                    .padding(.bottom, 20)
+                Spacer(minLength: 20)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
             .background(Color(nsColor: Theme.canvas))

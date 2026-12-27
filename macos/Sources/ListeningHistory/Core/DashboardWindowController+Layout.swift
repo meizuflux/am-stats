@@ -405,7 +405,17 @@ extension DashboardWindowController {
         genreNoteLabel.translatesAutoresizingMaskIntoConstraints = false
         genreNoteBox.addSubview(genreNoteLabel)
 
-        let detailsStack = NSStackView(views: [genreRowsStack, genreNoteBox])
+        let genreRowsContainer = NSView()
+        genreRowsContainer.translatesAutoresizingMaskIntoConstraints = false
+        genreRowsContainer.addSubview(genreRowsStack)
+        NSLayoutConstraint.activate([
+            genreRowsStack.leadingAnchor.constraint(equalTo: genreRowsContainer.leadingAnchor, constant: -6),
+            genreRowsStack.trailingAnchor.constraint(equalTo: genreRowsContainer.trailingAnchor, constant: 6),
+            genreRowsStack.topAnchor.constraint(equalTo: genreRowsContainer.topAnchor),
+            genreRowsStack.bottomAnchor.constraint(equalTo: genreRowsContainer.bottomAnchor)
+        ])
+
+        let detailsStack = NSStackView(views: [genreRowsContainer, genreNoteBox])
         detailsStack.orientation = .vertical
         detailsStack.alignment = .width
         detailsStack.spacing = 10
@@ -426,8 +436,8 @@ extension DashboardWindowController {
             titleStack.trailingAnchor.constraint(equalTo: container.trailingAnchor),
             titleStack.topAnchor.constraint(equalTo: container.topAnchor),
 
-            detailsStack.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: -6),
-            detailsStack.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: 6),
+            detailsStack.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            detailsStack.trailingAnchor.constraint(equalTo: container.trailingAnchor),
             detailsStack.topAnchor.constraint(equalTo: titleStack.bottomAnchor, constant: 10),
             detailsStack.bottomAnchor.constraint(lessThanOrEqualTo: container.bottomAnchor)
         ])

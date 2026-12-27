@@ -255,7 +255,14 @@ private struct HomeRankingRowView: View {
         if let song = item.song {
             return .song(id: song.id, title: song.title, artist: song.displayArtist ?? song.artist, circular: circular)
         }
-        return .artist(name: item.title, circular: circular)
+        switch item.route {
+        case .song(let id, let title, let artist):
+            return .song(id: id, title: title ?? item.title, artist: artist ?? item.subtitle, circular: circular)
+        case .artist(let name):
+            return .artist(name: name, circular: circular)
+        case .album(let title, let artist, _):
+            return .album(title: title, artist: artist, circular: circular)
+        }
     }
 
     private var accessibilityText: String {
@@ -311,7 +318,7 @@ private struct HomeRankingRowView: View {
                     }
                 }
                 .frame(height: 2)
-                .padding(.leading, 36)
+                .padding(.leading, 2 + 18 + 8 + HomeLayout.rankingArtworkSize + 10)
                 .padding(.trailing, 4)
             }
         }

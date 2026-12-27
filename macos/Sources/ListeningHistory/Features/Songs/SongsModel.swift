@@ -2,9 +2,10 @@ import Foundation
 
 // MARK: - Sibling song history handoff
 
-/// Monthly per-song history at `analysis/local/songs.json` beside
-/// `dashboard.json`. Unlike the trimmed top-100 statistics ranks, this file
-/// carries every song so the explorer can search beyond the top 100.
+/// Monthly per-song history stored in `listening.duckdb` (or in a standalone
+/// legacy `songs.json` fixture beside `dashboard.json` outside managed
+/// generations). Unlike trimmed top-100 ranks, this carries every song so the
+/// explorer can search beyond the top 100.
 struct SongsArchive: Codable, Sendable, Equatable {
     let schemaVersion: Int
     let through: String
@@ -43,10 +44,15 @@ struct SongsArchive: Codable, Sendable, Equatable {
 
     static let fileName = "songs.json"
 
-    /// Resolves the sibling `songs.json` file URL for a `dashboard.json` path.
+    /// Resolves the sibling `songs.json` file URL for a standalone legacy
+    /// `dashboard.json` fixture outside managed snapshot generations.
     static func siblingURL(beside path: String?) -> URL? {
-        guard let path, URL(fileURLWithPath: path).lastPathComponent == "dashboard.json" else { return nil }
-        return URL(fileURLWithPath: path).deletingLastPathComponent().appendingPathComponent(fileName)
+        guard let path else { return nil }
+        let url = URL(fileURLWithPath: path)
+        guard url.lastPathComponent == "dashboard.json" else { return nil }
+        let directory = url.deletingLastPathComponent()
+        guard !SnapshotGeneration.isGeneration(directory) else { return nil }
+        return directory.appendingPathComponent(fileName)
     }
 
     /// Loads song history from `listening.duckdb` (direct URL or sibling of a
@@ -473,6 +479,15 @@ struct SongRecord: Codable, Sendable, Equatable, Identifiable {
     let title: String
     let artist: String?
     let months: [SongMonth]
+    let recordingKey: String?
+    let isrc: String?
+    let albumTitle: String?
+    let genre: String?
+    let durationMS: Int64?
+    let catalogID: String?
+    let identityStatus: String?
+    let metadataSource: String?
+    let memberIDs: [String]
     let totalPlays: Int
     let totalSkips: Int
     let totalMilliseconds: Int64
@@ -493,24 +508,9 @@ struct SongRecord: Codable, Sendable, Equatable, Identifiable {
         memberIDs: [String]? = nil
     ) {
         self.id = id
-    let recordingKey: String?
-    let isrc: String?
-    let albumTitle: String?
-    let genre: String?
-    let durationMS: Int64?
-    let catalogID: String?
-    let identityStatus: String?
-    let metadataSource: String?
-    let memberIDs: [String]
         self.title = title
         self.artist = artist
         self.months = months
-        var plays = 0
-        var skips = 0
-        var milliseconds: Int64 = 0
-        for month in months {
-            plays = SafeMath.saturatingAdd(plays, month.plays)
-            skips = SafeMath.saturatingAdd(skips, month.skips)
         self.recordingKey = recordingKey
         self.isrc = isrc
         self.albumTitle = albumTitle
@@ -523,6 +523,12 @@ struct SongRecord: Codable, Sendable, Equatable, Identifiable {
         var uniqueMembers = Set(requestedMembers)
         uniqueMembers.insert(id)
         self.memberIDs = uniqueMembers.sorted()
+        var plays = 0
+        var skips = 0
+        var milliseconds: Int64 = 0
+        for month in months {
+            plays = SafeMath.saturatingAdd(plays, month.plays)
+            skips = SafeMath.saturatingAdd(skips, month.skips)
             milliseconds = SafeMath.saturatingAdd(milliseconds, month.milliseconds)
         }
         totalPlays = plays
@@ -532,14 +538,14 @@ struct SongRecord: Codable, Sendable, Equatable, Identifiable {
 
     private enum CodingKeys: String, CodingKey {
         case id, title, artist, months
+        case recordingKey, isrc, albumTitle, genre, durationMS
+        case catalogID, identityStatus, metadataSource, memberIDs
     }
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         let id = try container.decode(String.self, forKey: .id)
         let title = try container.decode(String.self, forKey: .title)
-        case recordingKey, isrc, albumTitle, genre, durationMS
-        case catalogID, identityStatus, metadataSource, memberIDs
         let artist = try container.decodeIfPresent(String.self, forKey: .artist)
         let months = try container.decode([SongMonth].self, forKey: .months)
         self.init(
@@ -565,6 +571,15 @@ struct SongRecord: Codable, Sendable, Equatable, Identifiable {
         try container.encode(title, forKey: .title)
         try container.encodeIfPresent(artist, forKey: .artist)
         try container.encode(months, forKey: .months)
+        try container.encodeIfPresent(recordingKey, forKey: .recordingKey)
+        try container.encodeIfPresent(isrc, forKey: .isrc)
+        try container.encodeIfPresent(albumTitle, forKey: .albumTitle)
+        try container.encodeIfPresent(genre, forKey: .genre)
+        try container.encodeIfPresent(durationMS, forKey: .durationMS)
+        try container.encodeIfPresent(catalogID, forKey: .catalogID)
+        try container.encodeIfPresent(identityStatus, forKey: .identityStatus)
+        try container.encodeIfPresent(metadataSource, forKey: .metadataSource)
+        try container.encode(memberIDs, forKey: .memberIDs)
     }
 
     static func == (lhs: Self, rhs: Self) -> Bool {
@@ -583,15 +598,6 @@ struct SongRecord: Codable, Sendable, Equatable, Identifiable {
             && lhs.memberIDs == rhs.memberIDs
     }
 
-        try container.encodeIfPresent(recordingKey, forKey: .recordingKey)
-        try container.encodeIfPresent(isrc, forKey: .isrc)
-        try container.encodeIfPresent(albumTitle, forKey: .albumTitle)
-        try container.encodeIfPresent(genre, forKey: .genre)
-        try container.encodeIfPresent(durationMS, forKey: .durationMS)
-        try container.encodeIfPresent(catalogID, forKey: .catalogID)
-        try container.encodeIfPresent(identityStatus, forKey: .identityStatus)
-        try container.encodeIfPresent(metadataSource, forKey: .metadataSource)
-        try container.encode(memberIDs, forKey: .memberIDs)
     var displayArtist: String? {
         guard let artist else { return nil }
         let trimmed = artist.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -608,12 +614,6 @@ struct SongRecord: Codable, Sendable, Equatable, Identifiable {
         if first > last { return months }
         return months.sorted { $0.month > $1.month }
     }
-}
-
-struct SongMonth: Codable, Sendable, Equatable {
-    let month: String
-    let plays: Int
-    let skips: Int
 
     func replacingMonths(_ months: [SongMonth]) -> SongRecord {
         SongRecord(
@@ -854,6 +854,12 @@ struct SongMonth: Codable, Sendable, Equatable {
             memberIDs: memberIDs
         )
     }
+}
+
+struct SongMonth: Codable, Sendable, Equatable {
+    let month: String
+    let plays: Int
+    let skips: Int
     let milliseconds: Int64
 }
 
@@ -914,13 +920,13 @@ struct SongExplorerIndex: Sendable {
     }
 
     private static func make(_ songs: [SongRecord], checkCancellation: Bool) -> SongExplorerIndex? {
+        let groupedSongs = SongRecord.groupedByRecording(songs)
         var rows: [SongExplorerRow] = []
         rows.reserveCapacity(groupedSongs.count)
         for (idx, song) in groupedSongs.enumerated() {
             if checkCancellation && idx & 255 == 0 && Task.isCancelled { return nil }
             rows.append(SongExplorerRow(song: song))
         }
-        let groupedSongs = SongRecord.groupedByRecording(songs)
         // Resolve the expensive localized title order once, then reuse its rank
         // as the deterministic tie-breaker for the other three sorts.
         if checkCancellation && Task.isCancelled { return nil }

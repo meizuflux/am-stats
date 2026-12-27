@@ -5,7 +5,12 @@ import AppKit
 final class GenreRowView: NSView {
     private var genre: GenreStat?
     var genreKey: String? { genre?.key }
-    var onSelectGenre: ((GenreStat) -> Void)?
+    var onSelectGenre: ((GenreStat) -> Void)? {
+        didSet {
+            updateHoverAppearance()
+            window?.invalidateCursorRects(for: self)
+        }
+    }
 
     private var isHovered = false {
         didSet { updateHoverAppearance() }
@@ -14,7 +19,7 @@ final class GenreRowView: NSView {
         didSet { updateHoverAppearance() }
     }
     private var isInteractive: Bool {
-        guard let genre else { return false }
+        guard onSelectGenre != nil, let genre else { return false }
         return !genre.isOther && !genre.isUnknown
     }
     private var showsHover: Bool { isHovered || (isPointerHovered && isInteractive) }
@@ -115,6 +120,7 @@ final class GenreRowView: NSView {
 
     func configure(genre: GenreStat) {
         if self.genre == genre { return }
+        let wasInteractive = isInteractive
         self.genre = genre
         nameLabel.stringValue = genre.name
         nameLabel.toolTip = genre.name
@@ -125,6 +131,9 @@ final class GenreRowView: NSView {
             : "\(genre.name) · \(FormatSupport.formatMinutes(milliseconds: genre.milliseconds))"
         applyColors()
         updateHoverAppearance()
+        if wasInteractive != isInteractive {
+            window?.invalidateCursorRects(for: self)
+        }
         needsLayout = true
     }
 
@@ -202,12 +211,12 @@ final class GenreRowView: NSView {
     @objc private func windowResignedKey() { clearHover() }
 
     override func mouseDown(with event: NSEvent) {
-        guard let onSelectGenre, let genre, !genre.isOther, !genre.isUnknown else { return }
+        guard isInteractive, let onSelectGenre, let genre else { return }
         onSelectGenre(genre)
     }
 
     override func resetCursorRects() {
-        if onSelectGenre != nil, let genre, !genre.isOther, !genre.isUnknown {
+        if isInteractive {
             addCursorRect(bounds, cursor: .pointingHand)
         }
     }

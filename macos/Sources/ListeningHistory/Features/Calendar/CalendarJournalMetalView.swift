@@ -83,7 +83,6 @@ final class CalendarJournalMetalView: NSView, MTKViewDelegate {
     private(set) var focusedDayNumber: Int?
     private(set) var isKeyboardFocusVisible = false
     private(set) var hoveredDayISO: String?
-    private(set) var hoveredMonthIndex: Int?
     private(set) var pointerLocalPos: CGPoint?
     private(set) var accentColor: NSColor = Theme.raspberrySoft
     var layoutLeadingInset: CGFloat = 0
@@ -111,7 +110,6 @@ final class CalendarJournalMetalView: NSView, MTKViewDelegate {
     var onSelectDay: ((String) -> Void)?
     var onClearDay: (() -> Void)?
     var onSelectMonth: ((Int, Int) -> Void)?
-    var onHoverText: ((String?) -> Void)?
     var onEscape: (() -> Void)?
     var onRequestRevealDocRect: ((CGRect) -> Void)?
     var onLayoutDidChange: (() -> Void)?
@@ -240,7 +238,6 @@ final class CalendarJournalMetalView: NSView, MTKViewDelegate {
         if dataChanged {
             datasetGeneration &+= 1
             hoveredDayISO = nil
-            hoveredMonthIndex = nil
             if let focused = focusedDayNumber, !dataset.validRange.contains(focused) {
                 focusedDayNumber = nil
             }
@@ -572,11 +569,24 @@ final class CalendarJournalMetalView: NSView, MTKViewDelegate {
 
     // MARK: - Crisp Native Text Overlays (Virtualized)
 
+    static let monthHeaderTitleFont = FontSupport.system(size: 17, weight: .semibold)
+
+    static func monthMetaText(for month: CalendarJournalMonth, thresholdDays: Int = 14) -> String {
+        _ = thresholdDays
+        if month.totalMilliseconds > 0 {
+            return "\(FormatSupport.formatDuration(milliseconds: month.totalMilliseconds)) · \(month.activeDays)d"
+        } else if month.isInRange {
+            return "No data"
+        } else {
+            return "Outside span"
+        }
+    }
+
     fileprivate func drawOverlays(in bounds: NSRect) {
         let visibleRange = layoutModel.visibleMonthIndices(scrollY: scrollOffsetY, viewportHeight: bounds.height, overscan: 60)
         guard !visibleRange.isEmpty else { return }
 
-        let titleFont = FontSupport.system(size: 17, weight: .semibold)
+        let titleFont = Self.monthHeaderTitleFont
         let metaFont = FontSupport.monospacedDigit(size: 11.5, weight: .medium)
         let weekdayFont = FontSupport.system(size: 10, weight: .medium)
         let dayNumFont = FontSupport.monospacedDigit(size: 10.5, weight: .semibold)
@@ -590,18 +600,17 @@ final class CalendarJournalMetalView: NSView, MTKViewDelegate {
         for idx in visibleRange where layoutModel.monthLayouts.indices.contains(idx) && dataset.months.indices.contains(idx) {
             let mLayout = layoutModel.monthLayouts[idx]
             let month = dataset.months[idx]
-            let isHoveredMonth = hoveredMonthIndex == idx
 
             // Collapsed empty months show only their title + subtle "No data" subtitle instead of an empty grid.
             if mLayout.isCollapsedEmpty {
                 let sectionRect = mLayout.frame.offsetBy(dx: 0, dy: -scrollOffsetY)
                 let hRect = mLayout.headerFrame.offsetBy(dx: 0, dy: -scrollOffsetY)
-                let subtitleText = (month.isInRange ? "No data" : "Outside span") as NSString
+                let subtitleText = Self.monthMetaText(for: month, thresholdDays: dataset.quietStretchThresholdDays) as NSString
                 if sectionRect.maxY >= -20 && sectionRect.minY <= bounds.height + 20 {
                     let titleText = month.title as NSString
                     let titleAttrs: [NSAttributedString.Key: Any] = [
                         .font: titleFont,
-                        .foregroundColor: isHoveredMonth ? Theme.raspberryDeep : Theme.textSecondary
+                        .foregroundColor: Theme.textSecondary
                     ]
                     let tSize = titleText.size(withAttributes: titleAttrs)
                     titleText.draw(at: NSPoint(x: hRect.minX, y: hRect.midY - tSize.height * 0.5 - 2), withAttributes: titleAttrs)
@@ -624,19 +633,12 @@ final class CalendarJournalMetalView: NSView, MTKViewDelegate {
                 let titleText = month.title as NSString
                 let titleAttrs: [NSAttributedString.Key: Any] = [
                     .font: titleFont,
-                    .foregroundColor: isHoveredMonth ? Theme.raspberryDeep : Theme.textPrimary
+                    .foregroundColor: Theme.textPrimary
                 ]
                 let tSize = titleText.size(withAttributes: titleAttrs)
                 titleText.draw(at: NSPoint(x: hRect.minX, y: hRect.midY - tSize.height * 0.5), withAttributes: titleAttrs)
 
-                let durText: String
-                if month.totalMilliseconds > 0 {
-                    durText = "\(FormatSupport.formatDuration(milliseconds: month.totalMilliseconds)) · \(month.activeDays)d"
-                } else if month.isInRange {
-                    durText = month.gapDayCount >= dataset.quietStretchThresholdDays ? "Quiet stretch" : "No listening"
-                } else {
-                    durText = "Outside span"
-                }
+                let durText = Self.monthMetaText(for: month, thresholdDays: dataset.quietStretchThresholdDays)
                 let metaStr = durText as NSString
                 let metaAttrs: [NSAttributedString.Key: Any] = [
                     .font: metaFont,
@@ -714,25 +716,11 @@ final class CalendarJournalMetalView: NSView, MTKViewDelegate {
         pointerLocalPos = local
         let docPoint = CGPoint(x: local.x, y: local.y + scrollOffsetY)
         let hitDay = layoutModel.hitTestDay(at: docPoint, in: dataset)
-        let hitMonth = hitDay == nil ? layoutModel.hitTestMonthHeader(at: docPoint) : nil
 
         let newDayISO = hitDay?.day.iso
-        let newMonthIdx = hitMonth
-        if newDayISO != hoveredDayISO || newMonthIdx != hoveredMonthIndex {
+        if newDayISO != hoveredDayISO {
             let enteredPeak = (hitDay?.day.isPeakDay == true && newDayISO != hoveredDayISO)
             hoveredDayISO = newDayISO
-            hoveredMonthIndex = newMonthIdx
-            if let hit = hitDay?.day {
-                var detail = hit.milliseconds > 0
-                    ? FormatSupport.formatDuration(milliseconds: hit.milliseconds)
-                    : (hit.inRange ? (hit.isGapStretch ? "Quiet stretch" : "No listening") : "Outside span")
-                if hit.isPeakDay { detail += " · Peak" }
-                onHoverText?("\(hit.tooltip) · \(detail)")
-            } else if let mIdx = newMonthIdx, dataset.months.indices.contains(mIdx) {
-                onHoverText?(dataset.months[mIdx].title)
-            } else {
-                onHoverText?(nil)
-            }
             if enteredPeak && !isMotionReduced {
                 triggerShimmerPulse()
             } else {
@@ -752,10 +740,8 @@ final class CalendarJournalMetalView: NSView, MTKViewDelegate {
     override func mouseExited(with event: NSEvent) {
         let hadPointer = pointerLocalPos != nil
         pointerLocalPos = nil
-        if hoveredDayISO != nil || hoveredMonthIndex != nil {
+        if hoveredDayISO != nil {
             hoveredDayISO = nil
-            hoveredMonthIndex = nil
-            onHoverText?(nil)
             requestRedraw()
         } else if hadPointer && !isMotionReduced {
             mtkView.setNeedsDisplay(mtkView.bounds)
@@ -860,7 +846,6 @@ final class CalendarJournalMetalView: NSView, MTKViewDelegate {
                 : (day.isGapStretch ? "Quiet stretch" : "No listening")
             if day.isPeakDay { label += " · Peak" }
             let text = "\(day.tooltip) · \(label)"
-            onHoverText?(text)
             announceFocus(text)
             if day.isPeakDay && !isMotionReduced {
                 triggerShimmerPulse()
@@ -916,9 +901,7 @@ final class CalendarJournalMetalView: NSView, MTKViewDelegate {
             case .month(let year, let month):
                 if let idx = dataset.monthIndex(year: year, month: month) {
                     let m = dataset.months[idx]
-                    let dur = m.totalMilliseconds > 0
-                        ? FormatSupport.formatDuration(milliseconds: m.totalMilliseconds)
-                        : (m.isInRange ? "No data" : "Outside span")
+                    let dur = Self.monthMetaText(for: m, thresholdDays: dataset.quietStretchThresholdDays)
                     element.setAccessibilityValue("\(m.title) · \(dur)")
                     element.setAccessibilityEnabled(m.isInRange)
                 }

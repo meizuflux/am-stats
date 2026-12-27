@@ -1531,6 +1531,28 @@ final class WelcomeImportViewTests: XCTestCase {
         _ = NSApplication.shared
     }
 
+    func testWelcomeRoutesDroppedDatabaseToSnapshotPickerCallback() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).duckdb")
+        try Data().write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let view = WelcomeView()
+        var received: URL?
+        view.onDropSnapshot = { received = $0 }
+        XCTAssertTrue(view.acceptDroppedURLs([url]))
+        XCTAssertEqual(received, url)
+    }
+
+    func testWelcomeDropZoneOpensPickerOnlyWhenAvailable() {
+        let view = WelcomeView(frame: NSRect(x: 0, y: 0, width: 980, height: 720))
+        var requests = 0
+        view.onImportFolder = { requests += 1 }
+        XCTAssertTrue(view.dropZone.accessibilityPerformPress())
+        XCTAssertEqual(requests, 1)
+        view.setState(.working("Opening"))
+        _ = view.dropZone.accessibilityPerformPress()
+        XCTAssertEqual(requests, 1)
+    }
+
     func testImportViewStateTransitionsAndCallbacks() throws {
         let view = ImportView(frame: NSRect(x: 0, y: 0, width: 980, height: 720))
         let steps = [

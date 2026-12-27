@@ -61,15 +61,17 @@ final class HomePlaylistsView: NSStackView {
         model.loadingView.setLoading(model.isLoading)
         guard let state, let items = state.playlists else {
             model.subtitle = loading ? "" : "Playlist activity unavailable"
+            model.subtitleHelp = "Only plays with an explicit playlist ID in Play Activity are counted."
             model.rows = []
             model.emptyText = loading ? nil : (state == nil
                 ? "No playlist data available for this selection."
                 : "Reimport your export to include dated playlist activity.")
             return
         }
-        model.subtitle = state.current.activityCoverage == .partial
-            ? "Listening time · Partial coverage"
-            : "Playlist listening time"
+        model.subtitle = "Playlist listening time"
+        model.subtitleHelp = state.current.activityCoverage == .partial
+            ? "Only plays with an explicit playlist ID in Play Activity are counted. Partial coverage."
+            : "Only plays with an explicit playlist ID in Play Activity are counted."
         guard let leader = items.first else {
             model.rows = []
             model.emptyText = state.current.activityCoverage == .none
@@ -98,6 +100,7 @@ private final class HomePlaylistsModel: ObservableObject {
     )
     @Published var isLoading = true
     @Published var subtitle = ""
+    @Published var subtitleHelp = "Only plays with an explicit playlist ID in Play Activity are counted."
     @Published var rows: [HomePlaylistRow] = []
     @Published var emptyText: String?
     @Published var showsSeeAll = false
@@ -142,7 +145,8 @@ private struct HomePlaylistsRootView: View {
                         .font(.system(size: 11.5))
                         .foregroundStyle(Color(nsColor: Theme.textTertiary))
                         .lineLimit(1)
-                        .help("Only plays with an explicit playlist ID in Play Activity are counted.")
+                        .help(model.subtitleHelp)
+                        .accessibilityHint(model.subtitleHelp)
                     if !model.rows.isEmpty {
                         VStack(spacing: 2) {
                             ForEach(model.rows) { row in

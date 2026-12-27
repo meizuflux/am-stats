@@ -150,7 +150,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         currentDataDir = dataDir
         if let dataDir {
             guard let target = try? SnapshotGeneration.current(in: dataDir) else {
-                showWelcome(error: "The current import is incomplete. Reimport or open a saved dashboard.")
+                showWelcome(error: "The current import is incomplete. Reimport or open a saved listening database.")
                 return
             }
             if SnapshotValidator.isValid(target) {
@@ -159,7 +159,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             }
             if options.noGenerate {
                 let detail = SnapshotValidator.errorMessage(for: target) ?? "No valid listening.duckdb exists in \(dataDir.path)."
-                showWelcome(error: "Could not open the existing dashboard.\n\(detail)")
+                showWelcome(error: "Could not open the existing listening database.\n\(detail)")
                 return
             }
         }

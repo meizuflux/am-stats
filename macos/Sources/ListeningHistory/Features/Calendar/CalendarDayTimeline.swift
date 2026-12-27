@@ -9,6 +9,24 @@ struct CalendarHourTrack: Sendable, Equatable {
     let title: String?
     let artist: String?
     let milliseconds: Int64
+    let artistKey: String?
+    let songKey: String?
+
+    init(
+        hour: Int,
+        title: String?,
+        artist: String?,
+        milliseconds: Int64,
+        artistKey: String? = nil,
+        songKey: String? = nil
+    ) {
+        self.hour = hour
+        self.title = title
+        self.artist = artist
+        self.milliseconds = milliseconds
+        self.artistKey = artistKey
+        self.songKey = songKey
+    }
 }
 
 struct CalendarHourBucket: Sendable, Equatable {
@@ -75,7 +93,8 @@ struct CalendarDayTimeline: Sendable, Equatable {
     /// Exact Daily Tracks counts for this day; `nil` when Daily Tracks does not cover this date.
     let plays: Int64?
     let skips: Int64?
-    /// Exact per-track Daily Tracks counts keyed by `trackLookupKey(artist:title:)`.
+    /// Exact per-track Daily Tracks counts keyed by SQL `"\(artistKey ?? "")\u{1F}\(songKey)"`
+    /// (falling back to `trackLookupKey(artist:title:)` when SQL keys are absent).
     let trackPlayStats: [String: CalendarTrackPlayStats]
 
     static func trackLookupKey(artist: String?, title: String?) -> String {
@@ -84,9 +103,24 @@ struct CalendarDayTimeline: Sendable, Equatable {
         return "\(a)\u{1F}\(t)"
     }
 
+    static func trackLookupKey(for track: CalendarHourTrack) -> String {
+        if let s = track.songKey, !s.isEmpty {
+            return "\(track.artistKey ?? "")\u{1F}\(s)"
+        }
+        return trackLookupKey(artist: track.artist, title: track.title)
+    }
+
     func playStats(artist: String?, title: String?) -> CalendarTrackPlayStats? {
         guard let title, !title.isEmpty else { return nil }
         return trackPlayStats[Self.trackLookupKey(artist: artist, title: title)]
+    }
+
+    func playStats(for track: CalendarHourTrack) -> CalendarTrackPlayStats? {
+        if let s = track.songKey, !s.isEmpty,
+           let exact = trackPlayStats["\(track.artistKey ?? "")\u{1F}\(s)"] {
+            return exact
+        }
+        return playStats(artist: track.artist, title: track.title)
     }
 
     static func formatHourShort(_ hour: Int) -> String {
@@ -145,7 +179,7 @@ struct CalendarDayTimeline: Sendable, Equatable {
             }
             let distinct = Set(sorted.compactMap { t -> String? in
                 guard let title = t.title, !title.isEmpty else { return nil }
-                return "\(t.artist ?? "")\u{1F}\(title)"
+                return Self.trackLookupKey(for: t)
             }).count
             buckets.append(CalendarHourBucket(
                 hour: hour,
@@ -169,6 +203,8 @@ struct CalendarDayTimeline: Sendable, Equatable {
             struct TrackAgg {
                 var title: String?
                 var artist: String?
+                var artistKey: String?
+                var songKey: String?
                 var totalMs: Int64
                 var peakHour: Int
                 var peakHourMs: Int64
@@ -179,7 +215,7 @@ struct CalendarDayTimeline: Sendable, Equatable {
                 for t in bucket.tracks {
                     let artistName = t.artist ?? "Unknown artist"
                     artistMap[artistName] = SafeMath.saturatingAdd(artistMap[artistName] ?? 0, t.milliseconds)
-                    let key = "\(t.artist ?? "")\u{1F}\(t.title ?? "")"
+                    let key = CalendarDayTimeline.trackLookupKey(for: t)
                     if var existing = trackMap[key] {
                         existing.totalMs = SafeMath.saturatingAdd(existing.totalMs, t.milliseconds)
                         if t.milliseconds > existing.peakHourMs {
@@ -191,6 +227,8 @@ struct CalendarDayTimeline: Sendable, Equatable {
                         trackMap[key] = TrackAgg(
                             title: t.title,
                             artist: t.artist,
+                            artistKey: t.artistKey,
+                            songKey: t.songKey,
                             totalMs: t.milliseconds,
                             peakHour: bucket.hour,
                             peakHourMs: t.milliseconds
@@ -205,7 +243,16 @@ struct CalendarDayTimeline: Sendable, Equatable {
                     if $0.totalMs != $1.totalMs { return $0.totalMs > $1.totalMs }
                     return ($0.title ?? "") < ($1.title ?? "")
                 }
-                .map { CalendarHourTrack(hour: $0.peakHour, title: $0.title, artist: $0.artist, milliseconds: $0.totalMs) }
+                .map {
+                    CalendarHourTrack(
+                        hour: $0.peakHour,
+                        title: $0.title,
+                        artist: $0.artist,
+                        milliseconds: $0.totalMs,
+                        artistKey: $0.artistKey,
+                        songKey: $0.songKey
+                    )
+                }
 
             let mergedArtists = artistMap
                 .map { (name: $0.key, milliseconds: $0.value) }
@@ -320,7 +367,9 @@ actor CalendarDayTimelineCache {
                         CAST(local_hour AS INTEGER),
                         ANY_VALUE(song_title),
                         ANY_VALUE(artist_name),
-                        CAST(SUM(duration_ms) AS BIGINT)
+                        CAST(SUM(duration_ms) AS BIGINT),
+                        ANY_VALUE(artist_key),
+                        ANY_VALUE(song_key)
                     FROM activity_duration
                     WHERE local_date = ?
                     GROUP BY local_hour, artist_key, song_key
@@ -334,7 +383,9 @@ actor CalendarDayTimelineCache {
                         CAST(local_hour AS INTEGER),
                         ANY_VALUE(song_title),
                         ANY_VALUE(artist_name),
-                        CAST(SUM(duration_ms) AS BIGINT)
+                        CAST(SUM(duration_ms) AS BIGINT),
+                        ANY_VALUE(artist_key),
+                        ANY_VALUE(song_key)
                     FROM activity_duration
                     WHERE local_date = ? AND artist_key = ?
                     GROUP BY local_hour, artist_key, song_key
@@ -350,6 +401,8 @@ actor CalendarDayTimelineCache {
             let titlesCol = result[1].cast(to: String.self)
             let artistsCol = result[2].cast(to: String.self)
             let durCol = result[3].cast(to: Int64.self)
+            let artistKeysCol = result[4].cast(to: String.self)
+            let songKeysCol = result[5].cast(to: String.self)
 
             var items: [CalendarHourTrack] = []
             items.reserveCapacity(Int(result.rowCount))
@@ -359,7 +412,9 @@ actor CalendarDayTimelineCache {
                     hour: Int(h),
                     title: titlesCol[i],
                     artist: artistsCol[i],
-                    milliseconds: ms
+                    milliseconds: ms,
+                    artistKey: artistKeysCol[i],
+                    songKey: songKeysCol[i]
                 ))
             }
 
@@ -412,7 +467,8 @@ actor CalendarDayTimelineCache {
                     let s = max(0, pSkipsCol[i] ?? 0)
                     totalPlays = SafeMath.saturatingAdd(totalPlays, p)
                     totalSkips = SafeMath.saturatingAdd(totalSkips, s)
-                    if let aKey = pArtistCol[i], let sKey = pSongCol[i], !sKey.isEmpty {
+                    if let sKey = pSongCol[i], !sKey.isEmpty {
+                        let aKey = pArtistCol[i] ?? ""
                         trackStats["\(aKey)\u{1F}\(sKey)"] = CalendarTrackPlayStats(plays: p, skips: s)
                     }
                 }

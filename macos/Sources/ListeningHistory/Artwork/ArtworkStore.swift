@@ -599,11 +599,6 @@ final class AppArtworkCache: @unchecked Sendable {
         }
     }
 
-    /// Existing per-snapshot legacy `<dataDir>/artwork` root (same generation-aware logic as ArtworkStore).
-    static func legacyRootURL(beside snapshotURL: URL) -> URL {
-        ArtworkStore.artworkRootURL(beside: snapshotURL)
-    }
-
     /// Removes all contents inside one known bucket directory. Throws ArtworkCacheError.clearFailed on failure.
     func clearBucket(_ bucket: ArtworkCacheBucket) throws {
         let bucketURL = directoryURL(for: bucket)

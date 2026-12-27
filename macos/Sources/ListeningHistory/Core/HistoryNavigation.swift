@@ -697,7 +697,6 @@ final class HistoryNavigation: NSView {
         cornerRadius: 0,
         tintColor: Theme.sidebarGlassTint,
         interactive: false,
-        fallbackMaterial: .sidebar,
         fallbackColor: Theme.sidebar,
         fallbackBorderColor: nil,
         groupingSpacing: nil
