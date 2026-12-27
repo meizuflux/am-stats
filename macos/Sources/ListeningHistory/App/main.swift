@@ -201,6 +201,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             Motion.pulse(controller.detailContainer, duration: Motion.emphasis)
             controller.saveSessionState()
         }
+        controller.scheduleTier1ArtworkPrefetch()
+        controller.scheduleTier2ArtworkPrefetch()
         NSApp.activate(ignoringOtherApps: true)
         refreshRecentMenu()
     }
@@ -472,6 +474,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                 }
             }
             importView?.apply(.succeeded(dataDir: published.path))
+            ArtworkPrefetchCoordinator.shared.scheduleTier1(beside: dashboardURL.path)
         case .failure(let failure):
             importView?.setHasExistingDashboard(windowController != nil)
             if failure == .cancelled {

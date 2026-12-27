@@ -40,6 +40,57 @@ enum ReduceMotionPolicy: String, CaseIterable, Sendable {
     }
 }
 
+/// Persisted maximum disk size for the app-wide Apple CDN artwork cache.
+enum ArtworkCacheLimit: Int, CaseIterable, Sendable {
+    case megabytes250 = 250
+    case megabytes500 = 500
+    case gigabytes1 = 1024
+    case unlimited = 0
+
+    static let fallback: ArtworkCacheLimit = .megabytes500
+
+    var title: String {
+        switch self {
+        case .megabytes250: return "250 MB"
+        case .megabytes500: return "500 MB"
+        case .gigabytes1: return "1 GB"
+        case .unlimited: return "Unlimited"
+        }
+    }
+
+    /// Byte budget; `nil` means unlimited.
+    var byteCount: Int? {
+        guard rawValue > 0 else { return nil }
+        return rawValue * 1024 * 1024
+    }
+
+    /// Non-optional value persisted in UserDefaults (0 means unlimited).
+    var maxBytesForDefaults: Int { byteCount ?? 0 }
+
+    init(maxBytes: Int) {
+        switch maxBytes {
+        case 250 * 1024 * 1024:
+            self = .megabytes250
+        case 500 * 1024 * 1024:
+            self = .megabytes500
+        case 1024 * 1024 * 1024:
+            self = .gigabytes1
+        case 0:
+            self = .unlimited
+        default:
+            self = Self.fallback
+        }
+    }
+
+    /// Thread-safe read for non-main-actor cache writers (e.g. AppleArtworkFetcher).
+    static func currentMaxBytes(defaults: UserDefaults = .standard) -> Int? {
+        guard let stored = defaults.object(forKey: AppSettings.Key.artworkCacheMaxBytes) as? NSNumber else {
+            return fallback.byteCount
+        }
+        return ArtworkCacheLimit(maxBytes: stored.intValue).byteCount
+    }
+}
+
 /// Testable, UserDefaults-backed application preferences.
 @MainActor
 final class AppSettings: ObservableObject {
@@ -51,11 +102,13 @@ final class AppSettings: ObservableObject {
         static let reduceMotionPolicy = prefix + "reduceMotionPolicy"
         static let startWithSidebarCollapsed = prefix + "startWithSidebarCollapsed"
         static let fetchMissingArtworkFromApple = prefix + "fetchMissingArtworkFromApple"
+        static let artworkCacheMaxBytes = prefix + "artworkCacheMaxBytes"
         static let all: [String] = [
             defaultRange,
             reduceMotionPolicy,
             startWithSidebarCollapsed,
-            fetchMissingArtworkFromApple
+            fetchMissingArtworkFromApple,
+            artworkCacheMaxBytes
         ]
     }
 
@@ -63,6 +116,7 @@ final class AppSettings: ObservableObject {
     static let fallbackReduceMotionPolicy: ReduceMotionPolicy = .followSystem
     static let fallbackStartWithSidebarCollapsed = false
     static let fallbackFetchMissingArtworkFromApple = true
+    static let fallbackArtworkCacheMaxBytes = 500 * 1024 * 1024
 
     let defaults: UserDefaults
 
@@ -123,6 +177,33 @@ final class AppSettings: ObservableObject {
         }
         set {
             defaults.set(newValue, forKey: Key.fetchMissingArtworkFromApple)
+            didChange()
+        }
+    }
+
+    /// Persisted byte budget for the app-wide Apple CDN artwork cache.
+    var artworkCacheMaxBytes: Int {
+        get {
+            guard let stored = defaults.object(forKey: Key.artworkCacheMaxBytes) as? NSNumber else {
+                return Self.fallbackArtworkCacheMaxBytes
+            }
+            return ArtworkCacheLimit(maxBytes: stored.intValue).maxBytesForDefaults
+        }
+        set {
+            defaults.set(
+                ArtworkCacheLimit(maxBytes: newValue).maxBytesForDefaults,
+                forKey: Key.artworkCacheMaxBytes
+            )
+            didChange()
+        }
+    }
+
+    var artworkCacheLimit: ArtworkCacheLimit {
+        get {
+            ArtworkCacheLimit(maxBytes: artworkCacheMaxBytes)
+        }
+        set {
+            defaults.set(newValue.maxBytesForDefaults, forKey: Key.artworkCacheMaxBytes)
             didChange()
         }
     }

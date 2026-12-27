@@ -97,7 +97,8 @@ final class DarkModeTests: XCTestCase {
                 AppSettings.Key.defaultRange,
                 AppSettings.Key.reduceMotionPolicy,
                 AppSettings.Key.startWithSidebarCollapsed,
-                AppSettings.Key.fetchMissingArtworkFromApple
+                AppSettings.Key.fetchMissingArtworkFromApple,
+                AppSettings.Key.artworkCacheMaxBytes
             ]
         )
         XCTAssertFalse(AppSettings.Key.all.contains("amstats.settings.appearance"))
