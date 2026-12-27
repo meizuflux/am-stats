@@ -182,10 +182,10 @@ final class HomeGlassTooltipView: NSView {
     var surfaceKind: LiquidGlassSurfaceKind { glass.effectiveSurfaceKind }
 
     func apply(environment: HomeInteractionEnvironment) {
-        let kind = LiquidGlassPolicy.surfaceKind(osSupportsGlass: LiquidGlassPolicy.osSupportsGlass,
-            reduceTransparency: environment.reduceTransparency, increaseContrast: environment.increaseContrast,
-            forceFallback: LiquidGlassPolicy.environmentForcesFallback())
-        if glass.effectiveSurfaceKind != kind { glass.applySurface(kind: kind) }
+        glass.apply(
+            reduceTransparency: environment.reduceTransparency,
+            increaseContrast: environment.increaseContrast
+        )
     }
 
     private func primaryLines(for primary: String, maxTextWidth: CGFloat) -> [String] {

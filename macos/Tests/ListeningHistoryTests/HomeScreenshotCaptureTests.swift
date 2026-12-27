@@ -96,12 +96,9 @@ final class HomeScreenshotCaptureTests: XCTestCase {
     }
 
     private func rankingAccessibilityLabels(in controller: DashboardWindowController) -> [String] {
-        InsightTestSupport.allViews(controller.homeRankings).compactMap { view in
-            guard !view.isHiddenOrHasHiddenAncestor,
-                  let label = view.accessibilityLabel(),
-                  !label.isEmpty else { return nil }
-            return label
-        }
+        InsightTestSupport.allViews(controller.homeRankings)
+            .compactMap { $0 as? HomeRankingColumn }
+            .flatMap(\.accessibilityLabelsForTesting)
     }
 
     func testPrepareForScreenshotCaptureSynchronouslyLoadsOverviewOnDefault30DayRange() throws {
@@ -150,7 +147,7 @@ final class HomeScreenshotCaptureTests: XCTestCase {
         XCTAssertTrue(labelsAfter.contains("2, Track Beta, Artist Two, 6 plays"))
         XCTAssertFalse(labelsAfter.contains { $0.contains("Archive Only Song") })
 
-        let metricLabels = controller.homeMetricsRow.metricsForTesting.compactMap { $0.accessibilityLabel() }
+        let metricLabels = controller.homeMetricsRow.accessibilityLabelsForTesting
         XCTAssertEqual(metricLabels.count, 4)
         XCTAssertTrue(metricLabels[0].hasPrefix("Listening time, 5m,"))
         XCTAssertTrue(metricLabels[1].hasPrefix("Total plays, 18,"))

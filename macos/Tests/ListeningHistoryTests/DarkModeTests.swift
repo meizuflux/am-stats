@@ -188,7 +188,7 @@ final class DarkModeTests: XCTestCase {
         defer { window.close() }
         XCTAssertEqual(window.appearance?.name, .darkAqua)
         XCTAssertTrue(window.effectiveAppearance.isDarkAppearance)
-        XCTAssertEqual(window.backgroundColor.usingColorSpace(.sRGB)?.redComponent ?? 0, Theme.canvas.usingColorSpace(.sRGB)?.redComponent ?? 1, accuracy: 0.01)
+        XCTAssertFalse(window.isOpaque, "Dashboard window uses a translucent material backdrop")
 
         let settings = SettingsWindowController(store: store, settings: AppSettings(defaults: UserDefaults(suiteName: "dark-only-settings-\(UUID().uuidString)")!))
         let settingsWindow = try XCTUnwrap(settings.window)
@@ -284,9 +284,9 @@ final class DarkModeTests: XCTestCase {
         window.appearance = NSAppearance(named: .darkAqua)
         content.layoutSubtreeIfNeeded()
 
-        let root = try XCTUnwrap(content as? LayerSurfaceView)
-        XCTAssertEqual(root.layer?.backgroundColor, darkAqua.resolvedCGColor(Theme.canvas))
-        XCTAssertEqual(controller.navigation.layer?.backgroundColor, darkAqua.resolvedCGColor(Theme.sidebar))
+        XCTAssertTrue(content is TranslucentBackdropView)
+        XCTAssertEqual(controller.detailContainer.layer?.backgroundColor, darkAqua.resolvedCGColor(Theme.canvas))
+        XCTAssertEqual(controller.navigation.layer?.backgroundColor, NSColor.clear.cgColor)
         XCTAssertEqual(controller.calendarJournalView.inspectorView.layer?.backgroundColor, darkAqua.resolvedCGColor(Theme.sidebar))
 
         let darkCanvas = rgb(Theme.canvas, appearance: darkAqua)

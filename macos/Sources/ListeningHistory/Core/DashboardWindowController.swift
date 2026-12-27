@@ -248,15 +248,18 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
             defer: false
         )
         window.title = "Listening History"
-        window.backgroundColor = Theme.canvas
+        window.backgroundColor = .clear
+        window.isOpaque = false
         DarkAppearance.apply(to: window)
         window.isReleasedWhenClosed = false
         NativeChrome.configureWindow(window)
         let initialContentFrame = window.contentView?.frame
             ?? NSRect(origin: .zero, size: window.frame.size)
-        let appearanceRoot = LayerSurfaceView(frame: initialContentFrame)
+        let appearanceRoot = TranslucentBackdropView(
+            material: .underWindowBackground,
+            fallbackColor: Theme.canvas
+        )
         appearanceRoot.autoresizingMask = [.width, .height]
-        appearanceRoot.backgroundColorProvider = { Theme.canvas }
         window.contentView = appearanceRoot
         appearanceRoot.frame = initialContentFrame
         window.center()
@@ -528,10 +531,8 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
     /// Applies the fixed dark layer colors once after the window hierarchy exists.
     func applyInitialDarkAppearance() {
         guard let window else { return }
-        window.backgroundColor = Theme.canvas
-        if let content = window.contentView, content.layer != nil {
-            content.setLayerBackground(Theme.canvas)
-        }
+        window.backgroundColor = .clear
+        (window.contentView as? TranslucentBackdropView)?.refreshSurface()
         if detailContainer.layer != nil {
             detailContainer.setLayerBackground(Theme.canvas)
         }

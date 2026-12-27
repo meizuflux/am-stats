@@ -46,10 +46,9 @@ final class PlaylistArtworkTests: XCTestCase {
         homeView.apply(nil, loading: false, covers: nil)
         // Missing topByPlayTime never falls back to track counts on Home.
         homeView.update(insights: legacy, covers: nil, resolved: true)
-        let legacyTexts = InsightTestSupport.allViews(homeView).compactMap { $0 as? NSTextField }.map(\.stringValue)
-        XCTAssertTrue(legacyTexts.contains("No playlist data available for this selection."))
-        XCTAssertFalse(legacyTexts.contains("182 tracks"))
-        XCTAssertFalse(legacyTexts.contains { $0.contains("By track count") })
+        XCTAssertEqual(homeView.emptyTextForTesting, "No playlist data available for this selection.")
+        XCTAssertFalse(homeView.emptyTextForTesting.contains("182 tracks"))
+        XCTAssertFalse(homeView.emptyTextForTesting.contains("By track count"))
 
         var object = try XCTUnwrap(
             JSONSerialization.jsonObject(with: Data(LibraryInsightsTestSupport.validJSON.utf8)) as? [String: Any]
@@ -81,18 +80,17 @@ final class PlaylistArtworkTests: XCTestCase {
         object["playlists"] = playlists
         let modern = try XCTUnwrap(LibraryInsights.decode(JSONSerialization.data(withJSONObject: object)))
         homeView.update(insights: modern, covers: nil, resolved: true)
-        let modernTexts = InsightTestSupport.allViews(homeView).compactMap { $0 as? NSTextField }.map(\.stringValue)
-        XCTAssertFalse(modernTexts.contains { $0.contains("By track play-time") })
-        XCTAssertFalse(modernTexts.contains("Short Heavy"))
-        XCTAssertFalse(modernTexts.contains("2h"))
-        XCTAssertFalse(modernTexts.contains("10m"))
-        XCTAssertFalse(modernTexts.contains("182 tracks"))
+        XCTAssertTrue(homeView.playlistTitlesForTesting.isEmpty)
+        XCTAssertFalse(homeView.emptyTextForTesting.contains("By track play-time"))
+        XCTAssertFalse(homeView.emptyTextForTesting.contains("Short Heavy"))
+        XCTAssertFalse(homeView.emptyTextForTesting.contains("2h"))
+        XCTAssertFalse(homeView.emptyTextForTesting.contains("10m"))
+        XCTAssertFalse(homeView.emptyTextForTesting.contains("182 tracks"))
 
         playlists["topByPlayTime"] = []
         object["playlists"] = playlists
         let emptyPlayTime = try XCTUnwrap(LibraryInsights.decode(JSONSerialization.data(withJSONObject: object)))
         homeView.update(insights: emptyPlayTime, covers: nil, resolved: true)
-        let emptyTexts = InsightTestSupport.allViews(homeView).compactMap { $0 as? NSTextField }.map(\.stringValue)
-        XCTAssertTrue(emptyTexts.contains("No playlist data available for this selection."))
+        XCTAssertEqual(homeView.emptyTextForTesting, "No playlist data available for this selection.")
     }
 }

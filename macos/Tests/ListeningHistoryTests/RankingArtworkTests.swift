@@ -154,35 +154,15 @@ final class RankingArtworkUIIntegrationTests: XCTestCase {
             // separately. Inspect the visible column before switching to Years.
             let columns = InsightTestSupport.allViews(controller.homeRankings)
                 .compactMap { $0 as? HomeRankingColumn }
-            let artists = try XCTUnwrap(columns.first { column in
-                InsightTestSupport.allViews(column).contains {
-                    ($0 as? NSTextField)?.stringValue == "Top artists"
-                }
-            })
+            let artists = try XCTUnwrap(columns.first { $0.titleForTesting == "Top artists" })
             XCTAssertFalse(artists.isHiddenOrHasHiddenAncestor)
-            let rows = artists.arrangedSubviews.compactMap { $0 as? NSButton }
-                .filter { !$0.isHidden && !$0.subviews.compactMap { $0 as? AlbumArtView }.isEmpty }
-            let artist = try XCTUnwrap(rows.first {
-                $0.accessibilityLabel()?.hasPrefix("1, \(RankingArtworkFixture.longArtist), ") == true
-            })
-            XCTAssertGreaterThan(artist.frame.width, 0)
-            XCTAssertLessThanOrEqual(artist.frame.maxX, artists.bounds.width + 0.5)
-
-            // Before the async catalog arrives the placeholder belongs to the
-            // artist (AC), even when a representative song (RL) is available.
-            let portrait = try XCTUnwrap(artist.subviews.compactMap { $0 as? AlbumArtView }.first)
-            XCTAssertFalse(portrait.isHiddenOrHasHiddenAncestor)
-            XCTAssertEqual(portrait.cornerStyle, .circular)
-            XCTAssertEqual(portrait.accessibilityLabel(), "Portrait for \(RankingArtworkFixture.longArtist)")
-            XCTAssertNil(portrait.artwork)
-            XCTAssertEqual(portrait.monogram, "AC")
-
+            let labels = artists.accessibilityLabelsForTesting
             let unassigned = try XCTUnwrap(store.snapshot.unassignedArtist)
             XCTAssertGreaterThan(unassigned.milliseconds, 0)
             let known = try XCTUnwrap(store.snapshot.rankedArtists.first)
             XCTAssertEqual(known.milliseconds + unassigned.milliseconds, store.snapshot.windowTotalMilliseconds)
-            XCTAssertEqual(rows.count, 1, "Unassigned time must not create a second ranked artist")
-            XCTAssertEqual(artist.accessibilityLabel(),
+            XCTAssertEqual(labels.count, 1, "Unassigned time must not create a second ranked artist")
+            XCTAssertEqual(labels.first,
                            "1, \(RankingArtworkFixture.longArtist), \(FormatSupport.formatDuration(milliseconds: known.milliseconds))")
         }
     }

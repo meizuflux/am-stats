@@ -1,5 +1,6 @@
 import AppKit
 import QuartzCore
+import SwiftUI
 
 // MARK: - Glass status pill
 
@@ -201,208 +202,114 @@ private final class ReadyAmbientBackdropView: NSView {
 
 // MARK: - Big interactive Liquid Glass capsule CTA
 
-@MainActor
-final class LiquidGlassHeroButton: NSButton {
-    private let glassBacking: LiquidGlassSurfaceView
-    private let sheenOverlay = CAGradientLayer()
-    private let hoverOverlay = CALayer()
-    private let contentRow = NSStackView()
-    private let captionLabel = NSTextField(labelWithString: "")
-    private let arrowImageView = NSImageView()
-    private var arrowLeadingConstraint: NSLayoutConstraint?
-    private var trackingAreaRef: NSTrackingArea?
-    private var isHovered = false
-    private var isDepressed = false
+private struct ImportHeroGlassButtonView: View {
+    let title: String
+    let isEnabled: Bool
+    let isDefaultAction: Bool
+    let action: () -> Void
 
-    override var title: String {
-        didSet {
-            captionLabel.stringValue = title
-            setAccessibilityTitle(title)
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 9) {
+                Text(title)
+                    .font(.system(size: 16, weight: .semibold))
+                    .lineLimit(1)
+                Image(systemName: "arrow.right")
+                    .font(.system(size: 14, weight: .semibold))
+            }
+            .padding(.horizontal, 28)
+            .frame(minWidth: 256, minHeight: 50)
+        }
+        .amGlassButtonStyle(.prominent, controlSize: .large)
+        .keyboardShortcut(isDefaultAction ? .defaultAction : nil)
+        .disabled(!isEnabled)
+        .accessibilityIdentifier("import.openDashboard")
+    }
+}
+
+/// AppKit bridge around the SwiftUI glass hero button. Keeps the small
+/// NSButton-like surface ImportView relies on (`title`, `keyEquivalent`,
+/// `performClick`) while rendering through the shared SwiftUI glass system.
+@MainActor
+final class LiquidGlassHeroButton: NSView {
+    private let hostingView: NSHostingView<ImportHeroGlassButtonView>
+    private var buttonTitle: String
+    private var buttonEnabled = true
+    var onPress: (() -> Void)?
+
+    override var intrinsicContentSize: NSSize { NSSize(width: 256, height: 50) }
+
+    var title: String {
+        get { buttonTitle }
+        set {
+            guard buttonTitle != newValue else { return }
+            buttonTitle = newValue
+            rebuild()
+        }
+    }
+
+    var keyEquivalent: String = "" {
+        didSet { rebuild() }
+    }
+
+    var isEnabled: Bool {
+        get { buttonEnabled }
+        set {
+            guard buttonEnabled != newValue else { return }
+            buttonEnabled = newValue
+            rebuild()
         }
     }
 
     init(title: String) {
-        glassBacking = LiquidGlassSurfaceView(configuration: .init(
-            style: .regular,
-            cornerRadius: 25,
-            tintColor: Theme.raspberryDeepFill.withAlphaComponent(0.84),
-            interactive: true,
-            fallbackMaterial: .hudWindow,
-            fallbackColor: Theme.raspberryDeepFill,
-            fallbackBorderColor: NSColor(hex: 0xFF8A9E, alpha: 0.28),
-            fallbackBorderWidth: 0.75,
-            groupingSpacing: nil
+        buttonTitle = title
+        hostingView = NSHostingView(rootView: ImportHeroGlassButtonView(
+            title: title,
+            isEnabled: true,
+            isDefaultAction: false,
+            action: {}
         ))
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
-        isBordered = false
-        bezelStyle = .regularSquare
-        setButtonType(.momentaryPushIn)
-        focusRingType = .exterior
-        wantsLayer = true
-        layer?.cornerRadius = 25
-        layer?.cornerCurve = .continuous
-
-        glassBacking.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(glassBacking)
-
-        sheenOverlay.colors = [
-            NSColor(hex: 0xFFFFFF, alpha: 0.10).cgColor,
-            NSColor(hex: 0xFFFFFF, alpha: 0.02).cgColor,
-            NSColor(hex: 0x000000, alpha: 0.14).cgColor
-        ]
-        sheenOverlay.locations = [0.0, 0.48, 1.0]
-        sheenOverlay.startPoint = CGPoint(x: 0.5, y: 1.0)
-        sheenOverlay.endPoint = CGPoint(x: 0.5, y: 0.0)
-        sheenOverlay.cornerRadius = 25
-        sheenOverlay.masksToBounds = true
-        layer?.addSublayer(sheenOverlay)
-
-        hoverOverlay.backgroundColor = NSColor(hex: 0xFFFFFF, alpha: 0.0).cgColor
-        hoverOverlay.cornerRadius = 25
-        layer?.addSublayer(hoverOverlay)
-
-        captionLabel.font = FontSupport.system(size: 16, weight: .semibold)
-        captionLabel.textColor = .white
-        captionLabel.lineBreakMode = .byTruncatingTail
-        captionLabel.translatesAutoresizingMaskIntoConstraints = false
-        captionLabel.setAccessibilityElement(false)
-
-        arrowImageView.translatesAutoresizingMaskIntoConstraints = false
-        arrowImageView.contentTintColor = NSColor(hex: 0xFFFFFF, alpha: 0.92)
-        if let sym = NSImage(systemSymbolName: "arrow.right", accessibilityDescription: nil)?
-            .withSymbolConfiguration(.init(pointSize: 14, weight: .semibold)) {
-            arrowImageView.image = sym
-        }
-        arrowImageView.setAccessibilityElement(false)
-
-        contentRow.orientation = .horizontal
-        contentRow.alignment = .centerY
-        contentRow.spacing = 0
-        contentRow.translatesAutoresizingMaskIntoConstraints = false
-        contentRow.addArrangedSubview(captionLabel)
-        contentRow.addArrangedSubview(arrowImageView)
-        addSubview(contentRow)
-
-        let arrowGap = arrowImageView.leadingAnchor.constraint(equalTo: captionLabel.trailingAnchor, constant: 9)
-        arrowLeadingConstraint = arrowGap
-
+        hostingView.translatesAutoresizingMaskIntoConstraints = false
+        hostingView.sizingOptions = []
+        addSubview(hostingView)
         NSLayoutConstraint.activate([
-            widthAnchor.constraint(greaterThanOrEqualToConstant: 256),
             heightAnchor.constraint(equalToConstant: 50),
-
-            glassBacking.leadingAnchor.constraint(equalTo: leadingAnchor),
-            glassBacking.trailingAnchor.constraint(equalTo: trailingAnchor),
-            glassBacking.topAnchor.constraint(equalTo: topAnchor),
-            glassBacking.bottomAnchor.constraint(equalTo: bottomAnchor),
-
-            contentRow.centerXAnchor.constraint(equalTo: centerXAnchor),
-            contentRow.centerYAnchor.constraint(equalTo: centerYAnchor),
-            contentRow.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: 24),
-            contentRow.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -24),
-            arrowGap
+            widthAnchor.constraint(greaterThanOrEqualToConstant: 256),
+            hostingView.leadingAnchor.constraint(equalTo: leadingAnchor),
+            hostingView.trailingAnchor.constraint(equalTo: trailingAnchor),
+            hostingView.topAnchor.constraint(equalTo: topAnchor),
+            hostingView.bottomAnchor.constraint(equalTo: bottomAnchor)
         ])
-
-        self.title = title
+        rebuild()
     }
 
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
     }
 
-    override func draw(_ dirtyRect: NSRect) {
-        // Custom Liquid Glass surface + label subviews handle all rendering.
+    override func setAccessibilityIdentifier(_ accessibilityIdentifier: String?) {
+        super.setAccessibilityIdentifier(accessibilityIdentifier)
+        hostingView.setAccessibilityIdentifier(accessibilityIdentifier)
     }
 
-    override func layout() {
-        super.layout()
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        let r = bounds.height * 0.5
-        layer?.cornerRadius = r
-        sheenOverlay.frame = bounds
-        sheenOverlay.cornerRadius = r
-        hoverOverlay.frame = bounds
-        hoverOverlay.cornerRadius = r
-        CATransaction.commit()
-    }
-
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        if let existing = trackingAreaRef {
-            removeTrackingArea(existing)
-        }
-        let area = NSTrackingArea(
-            rect: bounds,
-            options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
-            owner: self,
-            userInfo: nil
-        )
-        addTrackingArea(area)
-        trackingAreaRef = area
-    }
-
-    override func resetCursorRects() {
-        addCursorRect(bounds, cursor: .pointingHand)
-    }
-
-    override func mouseEntered(with event: NSEvent) {
-        isHovered = true
-        updateInteractionVisuals()
-    }
-
-    override func mouseExited(with event: NSEvent) {
-        isHovered = false
-        isDepressed = false
-        updateInteractionVisuals()
-    }
-
-    override func mouseDown(with event: NSEvent) {
-        guard isEnabled else { return }
-        isDepressed = true
-        updateInteractionVisuals()
-        defer {
-            isDepressed = false
-            updateInteractionVisuals()
-        }
-        super.mouseDown(with: event)
+    func performClick(_ sender: Any?) {
+        guard buttonEnabled else { return }
+        onPress?()
     }
 
     func refreshGlass() {
-        glassBacking.refreshSurface()
+        rebuild()
     }
 
-    private func updateInteractionVisuals() {
-        let animate = window != nil && !Motion.systemReduceMotion
-        let targetGap: CGFloat = isHovered ? 13 : 9
-        let overlayAlpha: CGFloat = isDepressed ? 0.14 : (isHovered ? 0.09 : 0.0)
-        let scale: CGFloat = isDepressed ? 0.975 : 1.0
-
-        if animate {
-            NSAnimationContext.runAnimationGroup { ctx in
-                ctx.duration = 0.18
-                ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
-                arrowLeadingConstraint?.animator().constant = targetGap
-            }
-        } else {
-            arrowLeadingConstraint?.constant = targetGap
-        }
-
-        CATransaction.begin()
-        CATransaction.setAnimationDuration(animate ? 0.15 : 0)
-        hoverOverlay.backgroundColor = NSColor(hex: 0xFFFFFF, alpha: overlayAlpha).cgColor
-        if let layer {
-            let cx = bounds.midX
-            let cy = bounds.midY
-            var transform = CATransform3DIdentity
-            if scale != 1.0 {
-                transform = CATransform3DTranslate(transform, cx, cy, 0)
-                transform = CATransform3DScale(transform, scale, scale, 1)
-                transform = CATransform3DTranslate(transform, -cx, -cy, 0)
-            }
-            layer.transform = transform
-        }
-        CATransaction.commit()
+    private func rebuild() {
+        hostingView.rootView = ImportHeroGlassButtonView(
+            title: buttonTitle,
+            isEnabled: buttonEnabled,
+            isDefaultAction: keyEquivalent == "\r",
+            action: { [weak self] in self?.onPress?() }
+        )
     }
 }
 
@@ -722,8 +629,7 @@ final class ImportView: NSView {
         returnToDashboardButton.toolTip = "Return to your existing dashboard"
         returnToDashboardButton.isHidden = true
 
-        openDashboardButton.target = self
-        openDashboardButton.action = #selector(openDashboardClicked)
+        openDashboardButton.onPress = { [weak self] in self?.onOpenDashboard?() }
         openDashboardButton.setAccessibilityIdentifier("import.openDashboard")
 
         let primaryButtons = NSStackView(views: [
@@ -1362,5 +1268,4 @@ final class ImportView: NSView {
     @objc private func chooseFolderClicked() { onChooseAnotherFolder?() }
     @objc private func backToWelcomeClicked() { onBackToWelcome?() }
     @objc private func returnToDashboardClicked() { onReturnToDashboard?() }
-    @objc private func openDashboardClicked() { onOpenDashboard?() }
 }

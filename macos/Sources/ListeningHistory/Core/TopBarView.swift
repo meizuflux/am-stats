@@ -14,7 +14,7 @@ final class UnifiedTopBarView: NSObject, NSToolbarDelegate {
     private static let rightItemID = NSToolbarItem.Identifier("ListeningHistory.RightCluster")
 
     let toolbar: NSToolbar
-    let backdropView = LayerSurfaceView()
+    let backdropView = TranslucentBackdropView(material: .headerView, fallbackColor: Theme.sidebar)
     private let bottomRule = HairlineView(axis: .horizontal, color: Theme.hairline)
 
     private let leftCluster = NSView()
@@ -25,6 +25,7 @@ final class UnifiedTopBarView: NSObject, NSToolbarDelegate {
     private let navDivider = HairlineView(axis: .vertical, color: Theme.borderSubtle)
     private let collapsePill = NSView()
     private let searchPill = NSView()
+    private var pillBackings: [LiquidGlassSurfaceView] = []
     private let searchIcon = NSImageView()
     let searchField = NSTextField()
 
@@ -38,7 +39,6 @@ final class UnifiedTopBarView: NSObject, NSToolbarDelegate {
         super.init()
 
         backdropView.translatesAutoresizingMaskIntoConstraints = false
-        backdropView.backgroundColorProvider = { Theme.sidebar }
         backdropView.addSubview(bottomRule)
         NSLayoutConstraint.activate([
             bottomRule.leadingAnchor.constraint(equalTo: backdropView.leadingAnchor),
@@ -206,20 +206,32 @@ final class UnifiedTopBarView: NSObject, NSToolbarDelegate {
     private func stylePill(_ pill: NSView) {
         pill.translatesAutoresizingMaskIntoConstraints = false
         pill.wantsLayer = true
-        pill.layer?.cornerRadius = 8
-        pill.layer?.cornerCurve = .continuous
-        pill.layer?.borderWidth = 0.75
-        pill.setLayerBackground(Theme.surfaceSubtle)
-        pill.setLayerBorder(Theme.border)
+        let glass = LiquidGlassSurfaceView(configuration: .init(
+            style: .regular,
+            cornerRadius: 8,
+            tintColor: Theme.controlGlassTint,
+            interactive: true,
+            fallbackMaterial: .hudWindow,
+            fallbackColor: Theme.surfaceSubtle,
+            fallbackBorderColor: Theme.border,
+            fallbackBorderWidth: 0.75,
+            groupingSpacing: nil
+        ))
+        glass.translatesAutoresizingMaskIntoConstraints = false
+        pill.addSubview(glass)
+        NSLayoutConstraint.activate([
+            glass.leadingAnchor.constraint(equalTo: pill.leadingAnchor),
+            glass.trailingAnchor.constraint(equalTo: pill.trailingAnchor),
+            glass.topAnchor.constraint(equalTo: pill.topAnchor),
+            glass.bottomAnchor.constraint(equalTo: pill.bottomAnchor)
+        ])
+        pillBackings.append(glass)
     }
 
     func refreshAppearance() {
-        backdropView.setLayerBackground(Theme.sidebar)
+        backdropView.refreshSurface()
         sectionTitleLabel.textColor = Theme.textPrimary
-        for pill in [navPill, collapsePill, searchPill] {
-            pill.setLayerBackground(Theme.surfaceSubtle)
-            pill.setLayerBorder(Theme.border)
-        }
+        for glass in pillBackings { glass.refreshSurface() }
         searchIcon.contentTintColor = Theme.textTertiary
         searchField.textColor = Theme.textPrimary
     }
