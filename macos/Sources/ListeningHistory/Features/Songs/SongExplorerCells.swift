@@ -175,6 +175,123 @@ final class SongListCellView: NSTableCellView {
 
 final class SongTableRowView: NSTableRowView {
     static let identifier = NSUserInterfaceItemIdentifier("SongTableRowView")
+    private let hoverLayer = CAGradientLayer()
+    private var trackingArea: NSTrackingArea?
+    private var isHovered = false
+    private var hoverPeakFraction: CGFloat = 0.5
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        hoverLayer.type = .axial
+        hoverLayer.startPoint = CGPoint(x: 0, y: 0.5)
+        hoverLayer.endPoint = CGPoint(x: 1, y: 0.5)
+        hoverLayer.cornerRadius = 8
+        hoverLayer.cornerCurve = .continuous
+        hoverLayer.opacity = 0
+        layer?.insertSublayer(hoverLayer, at: 0)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func layout() {
+        super.layout()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        hoverLayer.frame = bounds.insetBy(dx: 5, dy: 2.5)
+        CATransaction.commit()
+    }
+
+    override var isSelected: Bool {
+        didSet {
+            if oldValue != isSelected { applyHover() }
+        }
+    }
+
+    override func prepareForReuse() {
+        super.prepareForReuse()
+        isHovered = false
+        hoverPeakFraction = 0.5
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        hoverLayer.removeAnimation(forKey: "song.rowHover")
+        hoverLayer.opacity = 0
+        CATransaction.commit()
+    }
+
+    private func applyHover() {
+        let env = HomeInteractionEnvironment.current
+        let active = isHovered && !isSelected
+        if env.reduceTransparency {
+            let opaque = resolvedCGColor(Theme.sidebarHover)
+            hoverLayer.colors = [opaque, opaque, opaque]
+            hoverLayer.locations = [0, 0.5, 1]
+        } else {
+            let peak = env.reduceMotion ? 0.5 : hoverPeakFraction
+            let clear = resolvedCGColor(NSColor.white.withAlphaComponent(0))
+            hoverLayer.colors = [
+                clear,
+                resolvedCGColor(NSColor.white.withAlphaComponent(HomeInteractionMetrics.sidebarHoverPeakOpacity)),
+                clear
+            ]
+            hoverLayer.locations = [0, NSNumber(value: Double(peak)), 1]
+        }
+        HomeInteraction.setOpacity(
+            hoverLayer,
+            to: active ? 1 : 0,
+            inDuration: HomeInteractionMetrics.sidebarHoverIn,
+            outDuration: HomeInteractionMetrics.sidebarHoverOut,
+            curve: active ? .enter : .exit,
+            key: "song.rowHover",
+            environment: env,
+            windowVisible: window?.isVisible == true
+        )
+    }
+
+    private func updateHoverPeak(with event: NSEvent) {
+        let env = HomeInteractionEnvironment.current
+        let rect = hoverLayer.frame
+        guard !env.reduceMotion, !env.reduceTransparency, rect.width > 0 else {
+            hoverPeakFraction = 0.5
+            return
+        }
+        let x = convert(event.locationInWindow, from: nil).x - rect.minX
+        let fraction = min(0.98, max(0.02, x / rect.width))
+        hoverPeakFraction = fraction
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        hoverLayer.locations = [0, NSNumber(value: Double(fraction)), 1]
+        CATransaction.commit()
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let trackingArea { removeTrackingArea(trackingArea) }
+        let area = NSTrackingArea(
+            rect: .zero,
+            options: [.mouseEnteredAndExited, .mouseMoved, .activeInKeyWindow, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        trackingArea = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        isHovered = true
+        updateHoverPeak(with: event)
+        applyHover()
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        guard isHovered, !isSelected else { return }
+        updateHoverPeak(with: event)
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        isHovered = false
+        applyHover()
+    }
 
     override func drawSelection(in dirtyRect: NSRect) {
         guard selectionHighlightStyle != .none else { return }

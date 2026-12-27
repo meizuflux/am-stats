@@ -237,12 +237,36 @@ private struct HomeRankingRowView: View {
     let onPress: () -> Void
 
     @State private var isHovered = false
+    @State private var hoverPeakFraction: CGFloat = 0.5
+    @State private var rowWidth: CGFloat = 0
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private var hoverColor: Color {
-        reduceTransparency
-            ? Color(nsColor: Theme.surfaceHover)
-            : Color.white.opacity(HomeInteractionMetrics.rowHoverWhite)
+    private var hoverBackground: some View {
+        let shape = RoundedRectangle(cornerRadius: 7, style: .continuous)
+        return Group {
+            if reduceTransparency {
+                shape.fill(Color(nsColor: Theme.sidebarHover))
+            } else {
+                let peak = reduceMotion ? 0.5 : hoverPeakFraction
+                shape.fill(
+                    LinearGradient(
+                        stops: [
+                            .init(color: Color.white.opacity(0), location: 0),
+                            .init(color: Color.white.opacity(HomeInteractionMetrics.sidebarHoverPeakOpacity), location: peak),
+                            .init(color: Color.white.opacity(0), location: 1)
+                        ],
+                        startPoint: .leading,
+                        endPoint: .trailing
+                    )
+                )
+            }
+        }
+        .opacity(isHovered ? 1 : 0)
+        .animation(
+            reduceMotion ? nil : .easeOut(duration: isHovered ? HomeInteractionMetrics.sidebarHoverIn : HomeInteractionMetrics.sidebarHoverOut),
+            value: isHovered
+        )
     }
 
     private var shareAlpha: CGFloat {
@@ -337,12 +361,26 @@ private struct HomeRankingRowView: View {
                 rowContent
             }
         }
-        .onHover { inside in isHovered = isInteractive && inside }
+        .background(hoverBackground)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { rowWidth = $0 }
+        .onContinuousHover(coordinateSpace: .local) { phase in
+            guard isInteractive else {
+                isHovered = false
+                return
+            }
+            switch phase {
+            case .active(let location):
+                if !reduceMotion, !reduceTransparency, rowWidth > 0 {
+                    hoverPeakFraction = min(0.98, max(0.02, location.x / rowWidth))
+                } else {
+                    hoverPeakFraction = 0.5
+                }
+                isHovered = true
+            case .ended:
+                isHovered = false
+            }
+        }
         .onChange(of: resetToken) { _, _ in isHovered = false }
-        .background(
-            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .fill(isHovered ? hoverColor : Color.clear)
-        )
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(accessibilityText)
         .accessibilityAddTraits(isInteractive ? .isButton : [])

@@ -1475,7 +1475,10 @@ private final class InspectorArtistRow: NSControl {
 private final class InspectorSongRow: NSControl {
     private let onClick: () -> Void
     private let isClickable: Bool
+    private let hoverLayer = CAGradientLayer()
     private var trackingArea: NSTrackingArea?
+    private var isHovered = false
+    private var hoverPeakFraction: CGFloat = 0.5
 
     init(
         title: String?,
@@ -1490,6 +1493,14 @@ private final class InspectorSongRow: NSControl {
         super.init(frame: .zero)
         wantsLayer = true
         layer?.cornerRadius = 6
+        layer?.cornerCurve = .continuous
+        hoverLayer.type = .axial
+        hoverLayer.startPoint = CGPoint(x: 0, y: 0.5)
+        hoverLayer.endPoint = CGPoint(x: 1, y: 0.5)
+        hoverLayer.cornerRadius = 6
+        hoverLayer.cornerCurve = .continuous
+        hoverLayer.opacity = 0
+        layer?.insertSublayer(hoverLayer, at: 0)
         translatesAutoresizingMaskIntoConstraints = false
 
         let titleField = NSTextField(labelWithString: title ?? "Untitled / missing metadata")
@@ -1595,18 +1606,69 @@ private final class InspectorSongRow: NSControl {
 
     required init?(coder: NSCoder) { fatalError() }
 
+    override func layout() {
+        super.layout()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        hoverLayer.frame = bounds
+        CATransaction.commit()
+    }
+
     override func resetCursorRects() {
         if isClickable {
             addCursorRect(bounds, cursor: .pointingHand)
         }
     }
 
+    private func applyHover() {
+        let env = HomeInteractionEnvironment.current
+        let active = isClickable && isHovered
+        if env.reduceTransparency {
+            let opaque = resolvedCGColor(Theme.sidebarHover)
+            hoverLayer.colors = [opaque, opaque, opaque]
+            hoverLayer.locations = [0, 0.5, 1]
+        } else {
+            let peak = env.reduceMotion ? 0.5 : hoverPeakFraction
+            let clear = resolvedCGColor(NSColor.white.withAlphaComponent(0))
+            hoverLayer.colors = [
+                clear,
+                resolvedCGColor(NSColor.white.withAlphaComponent(HomeInteractionMetrics.sidebarHoverPeakOpacity)),
+                clear
+            ]
+            hoverLayer.locations = [0, NSNumber(value: Double(peak)), 1]
+        }
+        HomeInteraction.setOpacity(
+            hoverLayer,
+            to: active ? 1 : 0,
+            inDuration: HomeInteractionMetrics.sidebarHoverIn,
+            outDuration: HomeInteractionMetrics.sidebarHoverOut,
+            curve: active ? .enter : .exit,
+            key: "inspector.songHover",
+            environment: env,
+            windowVisible: window?.isVisible == true
+        )
+    }
+
+    private func updateHoverPeak(with event: NSEvent) {
+        let env = HomeInteractionEnvironment.current
+        guard !env.reduceMotion, !env.reduceTransparency, bounds.width > 0 else {
+            hoverPeakFraction = 0.5
+            return
+        }
+        let fraction = min(0.98, max(0.02, (convert(event.locationInWindow, from: nil).x - bounds.minX) / bounds.width))
+        hoverPeakFraction = fraction
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        hoverLayer.locations = [0, NSNumber(value: Double(fraction)), 1]
+        CATransaction.commit()
+    }
+
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         if let trackingArea { removeTrackingArea(trackingArea) }
         let area = NSTrackingArea(
-            rect: bounds,
-            options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+            rect: .zero,
+            options: [.mouseEnteredAndExited, .mouseMoved, .activeInKeyWindow, .inVisibleRect],
             owner: self,
             userInfo: nil
         )
@@ -1616,11 +1678,19 @@ private final class InspectorSongRow: NSControl {
 
     override func mouseEntered(with event: NSEvent) {
         guard isClickable else { return }
-        layer?.backgroundColor = Theme.surfaceHover.withAlphaComponent(0.7).cgColor
+        isHovered = true
+        updateHoverPeak(with: event)
+        applyHover()
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        guard isClickable, isHovered else { return }
+        updateHoverPeak(with: event)
     }
 
     override func mouseExited(with event: NSEvent) {
-        layer?.backgroundColor = NSColor.clear.cgColor
+        isHovered = false
+        applyHover()
     }
 
     override func mouseDown(with event: NSEvent) {
