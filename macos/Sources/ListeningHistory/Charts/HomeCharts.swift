@@ -1317,17 +1317,27 @@ final class HomeHeatmapView: NSView {
         return (day, hour)
     }
 
-    private func hourLabel(_ hour: Int) -> String {
+    private func hourComponents(_ hour: Int) -> (number: Int, period: String) {
         let h = ((hour % 24) + 24) % 24
-        switch h {
-        case 0: return "12 AM"
-        case 12: return "12 PM"
-        case 1...11: return "\(h) AM"
-        default: return "\(h - 12) PM"
-        }
+        if h == 0 { return (12, "AM") }
+        if h == 12 { return (12, "PM") }
+        if h < 12 { return (h, "AM") }
+        return (h - 12, "PM")
     }
 
-    private func hourRangeLabel(_ hour: Int) -> String { "\(hourLabel(hour))–\(hourLabel((hour + 1) % 24))" }
+    private func hourLabel(_ hour: Int) -> String {
+        let c = hourComponents(hour)
+        return "\(c.number) \(c.period)"
+    }
+
+    private func hourRangeLabel(_ hour: Int) -> String {
+        let start = hourComponents(hour)
+        let end = hourComponents(hour + 1)
+        if start.period == end.period {
+            return "\(start.number)–\(end.number) \(end.period)"
+        }
+        return "\(start.number) \(start.period)–\(end.number) \(end.period)"
+    }
     private func durationLabel(for value: Int64?) -> String {
         guard let value else { return "No coverage" }
         return value > 0 ? FormatSupport.formatDuration(milliseconds: value) : "No listening"
