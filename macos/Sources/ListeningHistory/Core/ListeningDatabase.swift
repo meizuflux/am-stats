@@ -282,7 +282,6 @@ enum ListeningDatabase {
                 FROM activity_duration
                 WHERE \(scope.sql) AND NULLIF(trim(playlist_id), '') IS NOT NULL
                 GROUP BY playlist_id
-                HAVING MIN(duration_ms) > 0
                 ORDER BY total DESC, playlist_id LIMIT 6
                 """, scope.binds)
             let titles = result[0].cast(to: String.self)
@@ -302,14 +301,13 @@ enum ListeningDatabase {
             guard metadata["activity_genre_version"] == "1" else { return nil }
             do {
                 let result = try ListeningDatabase.statement(connection, """
-                    SELECT local_date, artist_name, genre, CAST(SUM(duration_ms) AS BIGINT),
-                           MIN(duration_ms)
+                    SELECT local_date, artist_name, genre, CAST(SUM(duration_ms) AS BIGINT)
                     FROM activity_duration
                     WHERE local_date BETWEEN ? AND ?
                     GROUP BY local_date, artist_name, genre
                     ORDER BY local_date, artist_name, genre
                     """, [startDate, endDate])
-                return try HomeDashboardReader.decode(result, range: range, coverage: coverage)
+                return try HomeDashboardReader.decode(result)
             } catch {
                 throw ListeningDatabaseError.invalidDatabase
             }
@@ -745,10 +743,7 @@ enum ListeningDatabase {
                             ) else { continue }
                             coveredDays += 1
                             let milliseconds = activityDays[iso]?.milliseconds ?? 0
-                            totalMilliseconds = SafeMath.saturatingAdd(
-                                totalMilliseconds,
-                                milliseconds
-                            )
+                            totalMilliseconds += milliseconds
                             if milliseconds > 0 {
                                 activeDays += 1
                                 let isLaterTie = milliseconds == peakMilliseconds
@@ -773,8 +768,8 @@ enum ListeningDatabase {
                                 start: coverage.dailyTracksStartDate,
                                 end: coverage.dailyTracksThroughDate
                             ), let dayPlays = playDays[iso] else { continue }
-                            playTotal = SafeMath.saturatingAdd(playTotal, dayPlays.plays)
-                            skipTotal = SafeMath.saturatingAdd(skipTotal, dayPlays.skips)
+                            playTotal += dayPlays.plays
+                            skipTotal += dayPlays.skips
                         }
                         plays = playTotal
                         skips = skipTotal
@@ -919,7 +914,7 @@ enum ListeningDatabase {
             if let name = activityArtistNames[DBInt(index)] { aggregate.artistName = name }
             let title = activitySongTitles[DBInt(index)]
             if let title { aggregate.songTitle = title }
-            aggregate.milliseconds = SafeMath.saturatingAdd(aggregate.milliseconds, total)
+            aggregate.milliseconds += total
             aggregates[key] = aggregate
         }
 
@@ -952,11 +947,8 @@ enum ListeningDatabase {
             aggregate.songKey = key.songKey
             if let name = playArtistNames[DBInt(index)] { aggregate.artistName = name }
             if let title = playSongTitles[DBInt(index)] { aggregate.songTitle = title }
-            aggregate.plays = SafeMath.saturatingAdd(aggregate.plays, total)
-            aggregate.skips = SafeMath.saturatingAdd(
-                aggregate.skips,
-                skipTotals[DBInt(index)] ?? 0
-            )
+            aggregate.plays += total
+            aggregate.skips += skipTotals[DBInt(index)] ?? 0
             aggregates[key] = aggregate
         }
 
@@ -1005,7 +997,7 @@ enum ListeningDatabase {
             var aggregate = aggregates[key] ?? RawRankAggregate()
             aggregate.artistKey = key.artistKey
             if let name = activityNames[DBInt(index)] { aggregate.artistName = name }
-            aggregate.milliseconds = SafeMath.saturatingAdd(aggregate.milliseconds, total)
+            aggregate.milliseconds += total
             aggregates[key] = aggregate
         }
 
@@ -1029,11 +1021,8 @@ enum ListeningDatabase {
             var aggregate = aggregates[key] ?? RawRankAggregate()
             aggregate.artistKey = key.artistKey
             if let name = playNames[DBInt(index)] { aggregate.artistName = name }
-            aggregate.plays = SafeMath.saturatingAdd(aggregate.plays, total)
-            aggregate.skips = SafeMath.saturatingAdd(
-                aggregate.skips,
-                skipTotals[DBInt(index)] ?? 0
-            )
+            aggregate.plays += total
+            aggregate.skips += skipTotals[DBInt(index)] ?? 0
             aggregates[key] = aggregate
         }
 
@@ -1312,10 +1301,7 @@ enum ListeningDatabase {
                   let hour, (0..<24).contains(hour),
                   let total else { continue }
             let weekday = ((day.dayNumber + 3) % 7 + 7) % 7
-            values[weekday][Int(hour)] = SafeMath.saturatingAdd(
-                values[weekday][Int(hour)],
-                total
-            )
+            values[weekday][Int(hour)] += total
         }
         return ListeningHeatmap(
             values: values.map { $0.map { Optional($0) } },
@@ -1393,13 +1379,13 @@ enum ListeningDatabase {
             if let artistName { item.artistName = artistName }
             if let songTitle { item.songTitle = songTitle }
             if let milliseconds {
-                item.milliseconds = SafeMath.saturatingAdd(item.milliseconds ?? 0, milliseconds)
+                item.milliseconds = (item.milliseconds ?? 0) + milliseconds
             }
             if let plays {
-                item.plays = SafeMath.saturatingAdd(item.plays ?? 0, plays)
+                item.plays = (item.plays ?? 0) + plays
             }
             if let skips {
-                item.skips = SafeMath.saturatingAdd(item.skips ?? 0, skips)
+                item.skips = (item.skips ?? 0) + skips
             }
             accumulators[key] = item
         }
@@ -1495,13 +1481,13 @@ enum ListeningDatabase {
             )
             if let artistName { item.artistName = artistName }
             if let milliseconds {
-                item.milliseconds = SafeMath.saturatingAdd(item.milliseconds ?? 0, milliseconds)
+                item.milliseconds = (item.milliseconds ?? 0) + milliseconds
             }
             if let plays {
-                item.plays = SafeMath.saturatingAdd(item.plays ?? 0, plays)
+                item.plays = (item.plays ?? 0) + plays
             }
             if let skips {
-                item.skips = SafeMath.saturatingAdd(item.skips ?? 0, skips)
+                item.skips = (item.skips ?? 0) + skips
             }
             accumulators[artistKey] = item
         }
