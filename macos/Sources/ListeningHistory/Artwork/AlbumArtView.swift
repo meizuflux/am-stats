@@ -12,6 +12,7 @@ final class CoverLibrary {
         }.value
     }
     private let playlistStore: PlaylistArtworkStore
+    private let legacyMigration: Task<Void, Never>
     private let remoteFetcher: AppleArtworkFetcher?
     private let isRemoteFetchEnabled: @MainActor () -> Bool
     private let catalogIDResolver: (@Sendable (String?, String?) async -> String?)?
@@ -37,6 +38,12 @@ final class CoverLibrary {
             directoryURL: artworkCache.playlistsDirectoryURL,
             fallbackDirectoryURL: PlaylistArtworkStore.directoryURL(beside: snapshotURL)
         )
+        let legacyRemote = ArtworkStore.artworkRootURL(beside: snapshotURL)
+            .appendingPathComponent("remote", isDirectory: true)
+        let cache = artworkCache
+        self.legacyMigration = Task.detached(priority: .utility) {
+            cache.migrateLegacyRemoteCache(from: legacyRemote)
+        }
         self.remoteFetcher = remoteFetcher ?? AppleArtworkFetcher(
             cacheDirectory: artworkCache.remoteDirectoryURL
         )
@@ -163,9 +170,15 @@ final class CoverLibrary {
             return local
         }
         guard !Task.isCancelled, let fetcher = remoteFetcher else { return nil }
-        guard let catalogID = await resolveCatalogID(id: id, title: title, artist: artist),
-              !Task.isCancelled else { return nil }
-        return await fetcher.image(forCatalogID: catalogID, allowNetwork: false)
+        await legacyMigration.value
+        let catalogIDs = await resolveCatalogIDs(id: id, title: title, artist: artist)
+        for catalogID in catalogIDs {
+            if Task.isCancelled { return nil }
+            if let image = await fetcher.image(forCatalogID: catalogID, allowNetwork: false) {
+                return image
+            }
+        }
+        return nil
     }
 
     /// Validates an explicit numeric catalog ID or falls back to the injected catalog index.
@@ -179,18 +192,60 @@ final class CoverLibrary {
         return AppleArtworkFetcher.validatedCatalogID(resolved)
     }
 
+    static let maxCatalogIDCandidates = 12
+
+    /// Validated, ordered catalog IDs to try for one artwork request. The direct
+    /// ID wins; if its lookup misses, the next-best songs for the same title or
+    /// artist are tried before falling back to the monogram.
+    func resolveCatalogIDs(id: String?, title: String?, artist: String?) async -> [String] {
+        var ids: [String] = []
+        var seen = Set<String>()
+        func append(_ raw: String?) {
+            guard ids.count < Self.maxCatalogIDCandidates,
+                  let valid = AppleArtworkFetcher.validatedCatalogID(raw),
+                  seen.insert(valid).inserted else { return }
+            ids.append(valid)
+        }
+        append(id)
+        if let resolved = await resolveCatalogID(id: id, title: title, artist: artist) {
+            append(resolved)
+        }
+        guard !Task.isCancelled,
+              let index = await ArtworkCatalogIndex.load(beside: sourcePath) else { return ids }
+        for raw in index.resolveCatalogIDs(title: title, artist: artist) {
+            append(raw)
+            if ids.count >= Self.maxCatalogIDCandidates { break }
+        }
+        return ids
+    }
+
     func cachedRemoteImage(catalogID: String?) async -> NSImage? {
         guard let fetcher = remoteFetcher else { return nil }
+        await legacyMigration.value
         return await fetcher.image(forCatalogID: catalogID, allowNetwork: false)
     }
 
     func fetchRemoteImage(catalogID: String, priority: Int = Int.max / 2) async -> NSImage? {
         guard canFetchRemotely, let fetcher = remoteFetcher else { return nil }
+        await legacyMigration.value
         return await fetcher.image(forCatalogID: catalogID, allowNetwork: true, priority: priority)
+    }
+
+    /// Fetches the first candidate catalog ID that resolves to artwork.
+    func fetchRemoteImage(id: String?, title: String?, artist: String?, priority: Int = Int.max / 2) async -> NSImage? {
+        let catalogIDs = await resolveCatalogIDs(id: id, title: title, artist: artist)
+        for catalogID in catalogIDs {
+            if Task.isCancelled { return nil }
+            if let image = await fetchRemoteImage(catalogID: catalogID, priority: priority) {
+                return image
+            }
+        }
+        return nil
     }
 
     func fetchRemoteImages(catalogIDs: [String], priority: Int = Int.max / 2) async -> [String: NSImage] {
         guard canFetchRemotely, let fetcher = remoteFetcher else { return [:] }
+        await legacyMigration.value
         return await fetcher.images(forCatalogIDs: catalogIDs, allowNetwork: true, priority: priority)
     }
 }
@@ -324,13 +379,16 @@ final class AlbumArtView: NSView {
             }
             // Check remote memory/disk cache before scheduling any debounced network fetch,
             // including IDs resolved via ArtworkCatalogIndex for artist-only / title-only rows.
-            if let numericID = await library.resolveCatalogID(id: id, title: title, artist: artist),
-               let cached = await library.cachedRemoteImage(catalogID: numericID) {
+            let catalogIDs = await library.resolveCatalogIDs(id: id, title: title, artist: artist)
+            for numericID in catalogIDs {
                 guard !Task.isCancelled, self.requestGeneration == generation else { return }
-                self.pendingDisplay = nil
-                self.detachClipObserver()
-                self.artwork = cached
-                return
+                if let cached = await library.cachedRemoteImage(catalogID: numericID) {
+                    guard !Task.isCancelled, self.requestGeneration == generation else { return }
+                    self.pendingDisplay = nil
+                    self.detachClipObserver()
+                    self.artwork = cached
+                    return
+                }
             }
             guard !Task.isCancelled, self.requestGeneration == generation else { return }
             self.attachClipObserverIfNeeded()
@@ -403,18 +461,6 @@ final class AlbumArtView: NSView {
               isDisplayedInViewport(requireVisibleWindow: library.requireVisibleWindow) else {
             return
         }
-        guard let catalogID = await library.resolveCatalogID(id: pending.id, title: pending.title, artist: pending.artist) else {
-            return
-        }
-        guard !Task.isCancelled,
-              requestGeneration == generation,
-              library.canFetchRemotely,
-              isDisplayedInViewport(requireVisibleWindow: library.requireVisibleWindow) else {
-            return
-        }
-        if let active = request {
-            library.registerRemoteTask(active, for: self)
-        }
         let priority: Int
         if let window {
             let topOffset = window.frame.height - convert(bounds, to: nil).maxY
@@ -422,7 +468,15 @@ final class AlbumArtView: NSView {
         } else {
             priority = Int.max / 2
         }
-        let remote = await library.fetchRemoteImage(catalogID: catalogID, priority: priority)
+        if let active = request {
+            library.registerRemoteTask(active, for: self)
+        }
+        let remote = await library.fetchRemoteImage(
+            id: pending.id,
+            title: pending.title,
+            artist: pending.artist,
+            priority: priority
+        )
         guard !Task.isCancelled,
               requestGeneration == generation,
               library.canFetchRemotely,

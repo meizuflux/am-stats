@@ -12,8 +12,11 @@ struct ArtworkCatalogIndex: Sendable {
 
     private let byArtist: [String: SongRecord]
     private let byPair: [PairKey: SongRecord]
+    private let songsByArtist: [String: [SongRecord]]
+    private let songsByPair: [PairKey: [SongRecord]]
     private let uniqueByTitle: [String: SongRecord]
     private let fallbackIDsByPair: [PairKey: String]
+    private let fallbackIDsByArtist: [String: [String]]
 
     /// Loads and caches the songs index off the main actor for a database or
     /// legacy dashboard fixture path. Database snapshots read the persisted
@@ -29,70 +32,112 @@ struct ArtworkCatalogIndex: Sendable {
     }
 
     init(songs: [SongRecord], fallbackIDsByPair: [String: String] = [:]) {
-        var artists: [String: SongRecord] = [:]
-        var pairs: [PairKey: SongRecord] = [:]
+        var artistLists: [String: [SongRecord]] = [:]
+        var pairLists: [PairKey: [SongRecord]] = [:]
         var titles: [String: [SongRecord]] = [:]
         for song in songs {
             let titleKey = Self.normalized(song.title)
             let artistKey = Self.normalized(song.artist)
             if let artistKey {
-                if let existing = artists[artistKey] {
-                    if Self.isPreferred(song, over: existing) { artists[artistKey] = song }
-                } else {
-                    artists[artistKey] = song
-                }
+                artistLists[artistKey, default: []].append(song)
             }
             if let titleKey, let artistKey {
-                let pair = PairKey(title: titleKey, artist: artistKey)
-                if let existing = pairs[pair] {
-                    if Self.isPreferred(song, over: existing) { pairs[pair] = song }
-                } else {
-                    pairs[pair] = song
-                }
+                pairLists[PairKey(title: titleKey, artist: artistKey), default: []].append(song)
             }
             if let titleKey {
                 titles[titleKey, default: []].append(song)
             }
         }
+        let artists = artistLists.mapValues { $0.sorted { Self.isPreferred($0, over: $1) } }
+        let pairs = pairLists.mapValues { $0.sorted { Self.isPreferred($0, over: $1) } }
         var unique: [String: SongRecord] = [:]
         for (key, matches) in titles where matches.count == 1 {
             unique[key] = matches[0]
         }
         var parsedFallback: [PairKey: String] = [:]
-        for (raw, id) in fallbackIDsByPair {
+        for raw in fallbackIDsByPair.keys.sorted() {
+            guard let id = fallbackIDsByPair[raw] else { continue }
             let parts = raw.split(separator: "\u{1F}", maxSplits: 1, omittingEmptySubsequences: false)
             guard parts.count == 2 else { continue }
             parsedFallback[PairKey(title: String(parts[0]), artist: String(parts[1]))] = id
         }
-        byArtist = artists
-        byPair = pairs
-        uniqueByTitle = unique
-        self.fallbackIDsByPair = parsedFallback
+        self.init(
+            songsByArtist: artists,
+            songsByPair: pairs,
+            uniqueByTitle: unique,
+            fallbackIDsByPair: parsedFallback
+        )
     }
 
     private init(
-        byArtist: [String: SongRecord],
-        byPair: [PairKey: SongRecord],
+        songsByArtist: [String: [SongRecord]],
+        songsByPair: [PairKey: [SongRecord]],
         uniqueByTitle: [String: SongRecord],
         fallbackIDsByPair: [PairKey: String]
     ) {
-        self.byArtist = byArtist
-        self.byPair = byPair
+        self.songsByArtist = songsByArtist
+        self.songsByPair = songsByPair
+        self.byArtist = songsByArtist.compactMapValues(\.first)
+        self.byPair = songsByPair.compactMapValues(\.first)
         self.uniqueByTitle = uniqueByTitle
         self.fallbackIDsByPair = fallbackIDsByPair
+        var fallbackByArtist: [String: [String]] = [:]
+        for pair in fallbackIDsByPair.keys.sorted(by: {
+            $0.artist == $1.artist ? $0.title < $1.title : $0.artist < $1.artist
+        }) {
+            guard let id = fallbackIDsByPair[pair] else { continue }
+            fallbackByArtist[pair.artist, default: []].append(id)
+        }
+        self.fallbackIDsByArtist = fallbackByArtist
     }
 
     /// Resolves a numeric catalog ID using the loaded songs catalog first,
     /// then falling back to locally cached iTunes lookup metadata for Play
     /// Activity-only songs.
     func resolveCatalogID(title: String?, artist: String?) -> String? {
-        if let record = resolve(title: title, artist: artist) {
-            return record.id
+        resolveCatalogIDs(title: title, artist: artist).first
+    }
+
+    /// Ordered catalog-ID candidates for artwork lookup. Exact song matches win;
+    /// when a song lookup misses, other songs by the same artist (or cached
+    /// iTunes fallbacks) are tried so one stale catalog ID does not hide a cover.
+    func resolveCatalogIDs(title: String?, artist: String?) -> [String] {
+        let titleKey = Self.normalized(title)
+        let artistKey = Self.normalized(artist)
+        var ids: [String] = []
+        var seen = Set<String>()
+        func append(_ raw: String?) {
+            guard let raw, !raw.isEmpty, seen.insert(raw).inserted else { return }
+            ids.append(raw)
         }
-        if let titleKey = Self.normalized(title), let artistKey = Self.normalized(artist) {
-            return fallbackIDsByPair[PairKey(title: titleKey, artist: artistKey)]
+        func appendRecord(_ record: SongRecord) {
+            append(record.id)
+            append(record.catalogID)
         }
-        return nil
+        switch (titleKey, artistKey) {
+        case let (title?, artist?):
+            let pair = PairKey(title: title, artist: artist)
+            for record in songsByPair[pair] ?? [] {
+                appendRecord(record)
+            }
+            if let fallback = fallbackIDsByPair[pair] {
+                append(fallback)
+            }
+        case let (nil, artist?):
+            for record in songsByArtist[artist] ?? [] {
+                appendRecord(record)
+            }
+            for fallback in fallbackIDsByArtist[artist] ?? [] {
+                append(fallback)
+            }
+        case let (title?, nil):
+            if let record = uniqueByTitle[title] {
+                appendRecord(record)
+            }
+        case (nil, nil):
+            break
+        }
+        return ids
     }
 
     func withFallbackIDs(_ fallback: [PairKey: String]) -> ArtworkCatalogIndex {
@@ -100,8 +145,8 @@ struct ArtworkCatalogIndex: Sendable {
         var merged = fallbackIDsByPair
         for (k, v) in fallback where merged[k] == nil { merged[k] = v }
         return ArtworkCatalogIndex(
-            byArtist: byArtist,
-            byPair: byPair,
+            songsByArtist: songsByArtist,
+            songsByPair: songsByPair,
             uniqueByTitle: uniqueByTitle,
             fallbackIDsByPair: merged
         )

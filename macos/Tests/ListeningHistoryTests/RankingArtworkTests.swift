@@ -116,5 +116,27 @@ final class ArtworkCatalogIndexTests: XCTestCase {
         XCTAssertEqual(updated.resolve(title: nil, artist: "Aurora Lane")?.id, "replacement")
         XCTAssertEqual(updated.resolve(title: nil, artist: "Aurora Lane")?.title, "Replacement Song")
     }
+
+    func testCatalogIDCandidatesKeepExactMatchFirstThenArtistFallbacks() throws {
+        let songs = [
+            RankingArtworkFixture.song("stale-top", "Stale Top", "Fallback Artist", plays: 20),
+            RankingArtworkFixture.song("valid-next", "Next Song", "Fallback Artist", plays: 5),
+            RankingArtworkFixture.song("pair-low", "Same Pair", "Pair Artist", plays: 4),
+            RankingArtworkFixture.song("pair-high", "Same Pair", "Pair Artist", plays: 9)
+        ]
+        let index = ArtworkCatalogIndex(songs: songs)
+        XCTAssertEqual(
+            index.resolveCatalogIDs(title: "Stale Top", artist: "Fallback Artist"),
+            ["stale-top"]
+        )
+        XCTAssertEqual(
+            index.resolveCatalogIDs(title: nil, artist: "Fallback Artist"),
+            ["stale-top", "valid-next"]
+        )
+        XCTAssertEqual(
+            index.resolveCatalogIDs(title: "Same Pair", artist: "Pair Artist"),
+            ["pair-high", "pair-low"]
+        )
+    }
 }
 

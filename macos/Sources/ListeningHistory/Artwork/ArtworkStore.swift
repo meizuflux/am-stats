@@ -599,6 +599,77 @@ final class AppArtworkCache: @unchecked Sendable {
         }
     }
 
+    private static let legacyRemoteMigrationLock = NSLock()
+    private static let legacyRemoteMigrationMarker = ".legacy-remote-migrated"
+
+    private static func isRemoteImageFilename(_ name: String) -> Bool {
+        guard name.hasSuffix(".img") else { return false }
+        let stem = name.dropLast(4)
+        return stem.count == 64 && stem.utf8.allSatisfy {
+            ($0 >= 0x30 && $0 <= 0x39) || ($0 >= 0x61 && $0 <= 0x66)
+        }
+    }
+
+    /// One-time copy of hashed remote images from the old per-data-dir artwork
+    /// cache into the app-wide cache. Skips hidden/negative metadata and existing
+    /// destination files; a marker at the cache root prevents repeat copies even
+    /// after the user clears the cache buckets.
+    @discardableResult
+    func migrateLegacyRemoteCache(from legacyDirectory: URL) -> Int {
+        Self.legacyRemoteMigrationLock.lock()
+        defer { Self.legacyRemoteMigrationLock.unlock() }
+
+        let markerURL = directoryURL.appendingPathComponent(Self.legacyRemoteMigrationMarker, isDirectory: false)
+        guard !fileManager.fileExists(atPath: markerURL.path) else { return 0 }
+        var isDirectory: ObjCBool = false
+        guard fileManager.fileExists(atPath: legacyDirectory.path, isDirectory: &isDirectory),
+              isDirectory.boolValue else { return 0 }
+        if let values = try? legacyDirectory.resourceValues(forKeys: [.isSymbolicLinkKey]),
+           values.isSymbolicLink == true {
+            return 0
+        }
+        do {
+            try ensureDirectories()
+        } catch {
+            return 0
+        }
+
+        let destination = remoteDirectoryURL
+        let urls = (try? fileManager.contentsOfDirectory(
+            at: legacyDirectory,
+            includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey],
+            options: [.skipsHiddenFiles]
+        )) ?? []
+        var copied = 0
+        for url in urls {
+            let name = url.lastPathComponent
+            guard Self.isRemoteImageFilename(name),
+                  let values = try? url.resourceValues(
+                      forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]
+                  ),
+                  values.isRegularFile == true,
+                  values.isSymbolicLink != true,
+                  let size = values.fileSize,
+                  size > 0,
+                  size <= AppleArtworkFetcher.maxArtworkBytes else { continue }
+            let target = destination.appendingPathComponent(name, isDirectory: false)
+            guard !fileManager.fileExists(atPath: target.path) else { continue }
+            do {
+                try fileManager.copyItem(at: url, to: target)
+                try? fileManager.setAttributes(
+                    [.posixPermissions: 0o600, .modificationDate: Date()],
+                    ofItemAtPath: target.path
+                )
+                copied += 1
+            } catch {
+                continue
+            }
+        }
+        try? Data("1".utf8).write(to: markerURL, options: .atomic)
+        try? fileManager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: markerURL.path)
+        return copied
+    }
+
     /// Removes all contents inside one known bucket directory. Throws ArtworkCacheError.clearFailed on failure.
     func clearBucket(_ bucket: ArtworkCacheBucket) throws {
         let bucketURL = directoryURL(for: bucket)

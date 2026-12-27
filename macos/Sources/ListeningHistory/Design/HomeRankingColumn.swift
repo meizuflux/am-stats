@@ -252,6 +252,9 @@ private struct HomeRankingRowView: View {
 
     private var artworkSpec: HomeArtworkSpec {
         let circular = artworkStyle == .circular
+        if case let .artist(name) = item.route {
+            return .artist(name: name, circular: circular)
+        }
         if let song = item.song {
             return .song(id: song.id, title: song.title, artist: song.displayArtist ?? song.artist, circular: circular)
         }
