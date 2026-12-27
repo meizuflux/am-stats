@@ -1604,6 +1604,44 @@ final class WelcomeImportViewTests: XCTestCase {
         XCTAssertEqual(events, ["retry", "dashboard"])
     }
 
+    func testImportGlassButtonsSizeAndReceiveHitTests() {
+        _ = NSApplication.shared
+        let view = configuredImportView()
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 980, height: 720),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        window.contentView = view
+        view.apply(.succeeded(dataDir: "/tmp/data"))
+        view.layoutSubtreeIfNeeded()
+
+        XCTAssertGreaterThan(view.openDashboardButton.bounds.height, 30)
+        XCTAssertGreaterThan(view.openDashboardButton.bounds.width, 200)
+        let heroCenter = view.convert(
+            NSPoint(x: view.openDashboardButton.bounds.midX, y: view.openDashboardButton.bounds.midY),
+            from: view.openDashboardButton
+        )
+        let heroHit = view.hitTest(heroCenter)
+        XCTAssertNotNil(heroHit)
+        XCTAssertTrue(
+            heroHit?.isDescendant(of: view.openDashboardButton) == true,
+            "Expected hit test at Explore history center to land inside openDashboardButton, got \(String(describing: heroHit))"
+        )
+
+        view.apply(.failed(message: "Failed", details: ""))
+        view.layoutSubtreeIfNeeded()
+        XCTAssertGreaterThan(view.retryButton.bounds.height, 20)
+        let retryCenter = view.convert(
+            NSPoint(x: view.retryButton.bounds.midX, y: view.retryButton.bounds.midY),
+            from: view.retryButton
+        )
+        let retryHit = view.hitTest(retryCenter)
+        XCTAssertNotNil(retryHit)
+        XCTAssertTrue(retryHit?.isDescendant(of: view.retryButton) == true)
+    }
+
     private func configuredImportView() -> ImportView {
         let view = ImportView(frame: NSRect(x: 0, y: 0, width: 980, height: 720))
         view.configure(

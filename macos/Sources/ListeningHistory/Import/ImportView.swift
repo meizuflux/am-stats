@@ -260,6 +260,7 @@ final class LiquidGlassHeroButton: NSView {
         set {
             guard buttonEnabled != newValue else { return }
             buttonEnabled = newValue
+            window?.invalidateCursorRects(for: self)
             rebuild()
         }
     }
@@ -275,7 +276,7 @@ final class LiquidGlassHeroButton: NSView {
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
         hostingView.translatesAutoresizingMaskIntoConstraints = false
-        hostingView.sizingOptions = []
+        hostingView.sizingOptions = [.intrinsicContentSize]
         setContentHuggingPriority(.required, for: .horizontal)
         setContentHuggingPriority(.required, for: .vertical)
         addSubview(hostingView)
@@ -291,6 +292,18 @@ final class LiquidGlassHeroButton: NSView {
 
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
+    }
+
+    override var isHidden: Bool {
+        didSet {
+            if oldValue != isHidden { window?.invalidateCursorRects(for: self) }
+        }
+    }
+
+    override func resetCursorRects() {
+        if buttonEnabled && !isHidden {
+            addCursorRect(bounds, cursor: .pointingHand)
+        }
     }
 
     override func setAccessibilityIdentifier(_ accessibilityIdentifier: String?) {
@@ -379,6 +392,7 @@ final class ImportGlassButton: NSView {
         set {
             guard buttonEnabled != newValue else { return }
             buttonEnabled = newValue
+            window?.invalidateCursorRects(for: self)
             rebuild()
         }
     }
@@ -397,7 +411,7 @@ final class ImportGlassButton: NSView {
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
         hostingView.translatesAutoresizingMaskIntoConstraints = false
-        hostingView.sizingOptions = []
+        hostingView.sizingOptions = [.intrinsicContentSize]
         setContentHuggingPriority(.required, for: .horizontal)
         setContentHuggingPriority(.required, for: .vertical)
         addSubview(hostingView)
@@ -412,6 +426,18 @@ final class ImportGlassButton: NSView {
 
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
+    }
+
+    override var isHidden: Bool {
+        didSet {
+            if oldValue != isHidden { window?.invalidateCursorRects(for: self) }
+        }
+    }
+
+    override func resetCursorRects() {
+        if buttonEnabled && !isHidden {
+            addCursorRect(bounds, cursor: .pointingHand)
+        }
     }
 
     override func setAccessibilityIdentifier(_ accessibilityIdentifier: String?) {
