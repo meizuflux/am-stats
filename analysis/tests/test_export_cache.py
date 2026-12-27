@@ -92,14 +92,24 @@ class ExportCacheTestCase(unittest.TestCase):
             json.loads(manifest.read_text(encoding="utf-8"))["key"], key
         )
 
-        # Same size/mtime content decoy still changes the key.
-        original = source.stat()
+        # Unchanged source keeps the same stat-based key.
+        self.assertEqual(self.key(source, {"flag": True}), key)
+
+        # Size change invalidates the stat key.
         source.write_text("bravo\n", encoding="utf-8")
-        os.utime(source, ns=(original.st_atime_ns, original.st_mtime_ns))
-        self.assertEqual(source.stat().st_size, original.st_size)
         self.assertNotEqual(self.key(source, {"flag": True}), key)
 
-        # Options and code changes also invalidate.
+        # Same-size content change with a newer mtime also invalidates.
+        size_key = self.key(source, {"flag": True})
+        original = source.stat()
+        os.utime(
+            source,
+            ns=(original.st_atime_ns, original.st_mtime_ns + 1_000_000),
+        )
+        self.assertEqual(source.stat().st_size, original.st_size)
+        self.assertNotEqual(self.key(source, {"flag": True}), size_key)
+
+        # Options and code stat changes also invalidate.
         self.assertNotEqual(self.key(source, {"flag": False}), self.key(source, {"flag": True}))
         module_path = self.tmp / "fake_module.py"
         module_path.write_text("version = 1\n", encoding="utf-8")
@@ -107,7 +117,11 @@ class ExportCacheTestCase(unittest.TestCase):
         before = export_cache.compute_key(
             "sample", 1, inputs=[("daily", source)], options={}, modules=[module]
         )
-        module_path.write_text("version = 2\n", encoding="utf-8")
+        module_stat = module_path.stat()
+        os.utime(
+            module_path,
+            ns=(module_stat.st_atime_ns, module_stat.st_mtime_ns + 1_000_000),
+        )
         after = export_cache.compute_key(
             "sample", 1, inputs=[("daily", source)], options={}, modules=[module]
         )

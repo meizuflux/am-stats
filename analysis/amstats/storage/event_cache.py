@@ -22,7 +22,6 @@ import hashlib
 import json
 import os
 import stat
-import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -100,19 +99,16 @@ def _refresh_env() -> bool:
     return raw is not None and raw.strip().lower() in _TRUE_VALUES
 
 
-def _file_size_and_sha256(path: Path) -> tuple[int, str]:
+def _file_stat(path: Path) -> tuple[int, int]:
     try:
-        return private_io.file_digest_cached(path)
+        status = path.stat()
     except OSError as exc:
         raise CacheError("Source input is unreadable") from exc
-
-
-def _sha256_file(path: Path) -> str:
-    return _file_size_and_sha256(path)[1]
+    return int(status.st_size), int(status.st_mtime_ns)
 
 
 def source_fingerprint(activity_dir: Path) -> str:
-    """Content fingerprint of every input consumed to derive the Event table."""
+    """Stat fingerprint of every input consumed to derive the Event table."""
     digest = hashlib.sha256()
     digest.update(f"event-cache-source-v{CACHE_SCHEMA_VERSION}\x00".encode())
     required = (
@@ -122,19 +118,19 @@ def source_fingerprint(activity_dir: Path) -> str:
     for label, path in required:
         if not path.is_file():
             raise CacheError(f"Missing source input: {label}")
-        size, file_digest = _file_size_and_sha256(path)
-        digest.update(f"{label}\x00{size}\x00{file_digest}\x00".encode())
+        size, mtime_ns = _file_stat(path)
+        digest.update(f"{label}\x00{size}\x00{mtime_ns}\x00".encode())
     daily = Path(activity_dir) / library.DAILY_TRACKS_CSV
     if daily.is_file():
-        size, file_digest = _file_size_and_sha256(daily)
-        digest.update(f"daily_tracks\x00{size}\x00{file_digest}\x00".encode())
+        size, mtime_ns = _file_stat(daily)
+        digest.update(f"daily_tracks\x00{size}\x00{mtime_ns}\x00".encode())
     else:
         digest.update(b"daily_tracks\x00missing\x00")
     return digest.hexdigest()
 
 
 def code_fingerprint() -> str:
-    """Fingerprint of extraction code and cached Event schema."""
+    """Stat fingerprint of extraction code and cached Event schema."""
     digest = hashlib.sha256()
     digest.update(
         f"event-cache-code-v{CACHE_SCHEMA_VERSION}\x00".encode()
@@ -143,10 +139,15 @@ def code_fingerprint() -> str:
     for module in _FINGERPRINT_MODULES:
         path = Path(module.__file__ or "")
         try:
-            _size, module_digest = private_io.file_digest_cached(path)
+            status = path.stat()
         except OSError as exc:
             raise CacheError("Relevant extraction module is unreadable") from exc
-        digest.update(f"{module.__name__}\x00{path.name}\x00{module_digest}\x00".encode())
+        digest.update(
+            (
+                f"{module.__name__}\x00{path.name}\x00"
+                f"{int(status.st_size)}\x00{int(status.st_mtime_ns)}\x00"
+            ).encode()
+        )
     return digest.hexdigest()
 
 
@@ -234,39 +235,9 @@ def _write_cache(
     ).encode("utf-8")
     compressed = gzip.compress(encoded, compresslevel=1, mtime=0)
 
-    parent = private_io.ensure_private_parent(path)
     if path.is_symlink():
         raise CacheError("Refusing to replace a symlink cache path")
-    descriptor, temporary_name = tempfile.mkstemp(
-        prefix=f".{path.name}.", suffix=".tmp", dir=str(parent)
-    )
-    temporary_path = Path(temporary_name)
-    try:
-        os.fchmod(descriptor, 0o600)
-        with os.fdopen(descriptor, "wb") as handle:
-            handle.write(compressed)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.chmod(temporary_path, 0o600)
-        os.replace(temporary_path, path)
-        try:
-            os.chmod(path, 0o600)
-        except OSError:
-            pass
-        try:
-            directory_fd = os.open(str(parent), os.O_RDONLY)
-            try:
-                os.fsync(directory_fd)
-            finally:
-                os.close(directory_fd)
-        except OSError:
-            pass
-    except BaseException:
-        try:
-            temporary_path.unlink()
-        except OSError:
-            pass
-        raise
+    private_io.write_bytes_atomic(path, compressed)
 
 
 def load_events(

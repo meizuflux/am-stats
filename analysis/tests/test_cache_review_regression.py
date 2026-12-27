@@ -348,7 +348,7 @@ class EventCacheContractRegressionTest(unittest.TestCase):
                 self.assertNotIn(SENTINEL_PII_IP.encode(), raw)
                 self.assertNotIn(SENTINEL_PII_DEVICE.encode(), raw)
 
-    def test_invalidates_on_same_size_same_mtime_atomic_replace_all_inputs(self) -> None:
+    def test_invalidates_on_stat_change_all_inputs(self) -> None:
         loader = _find_event_cache_loader()
         self.assertIsNotNone(loader)
         fixed_ns = 1_736_500_000_000_000_000
@@ -369,38 +369,62 @@ class EventCacheContractRegressionTest(unittest.TestCase):
             e1 = _call_event_cache(loader, export_dir, cache_path)
             self.assertEqual(e1[0].duration_ms, 60_000)
 
-            # 2) Same byte length + identical mtime change in Play Activity CSV
-            _write_synthetic_export(
+            # 2) Same byte length + changed mtime in Play Activity CSV
+            paths = _write_synthetic_export(
                 export_dir,
                 artist_name="Synth Artist A",
                 daily_artist="Daily Artist A",
                 duration_ms=70_000,
                 preserve_mtime=(fixed_ns, fixed_ns),
             )
+            os.utime(
+                paths["activity_csv"],
+                ns=(fixed_ns, fixed_ns + 1_000_000),
+            )
             e2 = _call_event_cache(loader, export_dir, cache_path)
-            self.assertEqual(e2[0].duration_ms, 70_000, "Must invalidate after Play Activity CSV atomic replace")
+            self.assertEqual(e2[0].duration_ms, 70_000, "Must invalidate after Play Activity CSV mtime change")
 
-            # 3) Same byte length + identical mtime change in Tracks zip
-            _write_synthetic_export(
+            # 3) Same byte length + changed mtime in Tracks zip
+            paths = _write_synthetic_export(
                 export_dir,
                 artist_name="Synth Artist B",
                 daily_artist="Daily Artist A",
                 duration_ms=70_000,
                 preserve_mtime=(fixed_ns, fixed_ns),
             )
+            os.utime(
+                paths["tracks_zip"],
+                ns=(fixed_ns, fixed_ns + 2_000_000),
+            )
             e3 = _call_event_cache(loader, export_dir, cache_path)
-            self.assertEqual(e3[0].artist, "Synth Artist B", "Must invalidate after Library Tracks zip replace")
+            self.assertEqual(e3[0].artist, "Synth Artist B", "Must invalidate after Library Tracks zip mtime change")
 
-            # 4) Same byte length + identical mtime change in Daily Tracks CSV
-            _write_synthetic_export(
+            # 4) Same byte length + changed mtime in Daily Tracks CSV
+            paths = _write_synthetic_export(
                 export_dir,
                 artist_name="Synth Artist B",
                 daily_artist="Daily Artist B",
                 duration_ms=70_000,
                 preserve_mtime=(fixed_ns, fixed_ns),
             )
+            os.utime(
+                paths["daily_csv"],
+                ns=(fixed_ns, fixed_ns + 3_000_000),
+            )
             e4 = _call_event_cache(loader, export_dir, cache_path)
-            self.assertEqual(e4[1].artist, "Daily Artist B", "Must invalidate after Daily Tracks CSV replace")
+            self.assertEqual(e4[1].artist, "Daily Artist B", "Must invalidate after Daily Tracks CSV mtime change")
+
+            # 5) Size change in an input also invalidates.
+            paths = _write_synthetic_export(
+                export_dir,
+                artist_name="Synth Artist B",
+                daily_artist="Daily Artist C",
+                duration_ms=700_000,
+                preserve_mtime=(fixed_ns, fixed_ns),
+            )
+            self.assertEqual(paths["activity_csv"].stat().st_mtime_ns, fixed_ns)
+            e5 = _call_event_cache(loader, export_dir, cache_path)
+            self.assertEqual(e5[0].duration_ms, 700_000, "Must invalidate after Play Activity CSV size change")
 
     def test_corrupt_and_truncated_cache_falls_back_cleanly(self) -> None:
         loader = _find_event_cache_loader()

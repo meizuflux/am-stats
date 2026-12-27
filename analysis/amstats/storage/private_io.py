@@ -68,44 +68,16 @@ def file_digest_cached(path: str | os.PathLike[str]) -> tuple[int, str]:
         except OSError:
             pass
     with open(key, "rb") as handle:
-        before = os.fstat(handle.fileno())
         digest = hashlib.file_digest(handle, "sha256").hexdigest()
-        after = os.fstat(handle.fileno())
+        status = os.fstat(handle.fileno())
     signature = (
-        int(after.st_dev),
-        int(after.st_ino),
-        int(after.st_size),
-        int(after.st_mtime_ns),
-        int(after.st_ctime_ns),
+        int(status.st_dev),
+        int(status.st_ino),
+        int(status.st_size),
+        int(status.st_mtime_ns),
+        int(status.st_ctime_ns),
     )
-    if signature != (
-        int(before.st_dev),
-        int(before.st_ino),
-        int(before.st_size),
-        int(before.st_mtime_ns),
-        int(before.st_ctime_ns),
-    ):
-        # Re-read once so a concurrent write never yields a torn memo entry.
-        with open(key, "rb") as handle:
-            before = os.fstat(handle.fileno())
-            digest = hashlib.file_digest(handle, "sha256").hexdigest()
-            after = os.fstat(handle.fileno())
-        signature = (
-            int(after.st_dev),
-            int(after.st_ino),
-            int(after.st_size),
-            int(after.st_mtime_ns),
-            int(after.st_ctime_ns),
-        )
-        if signature != (
-            int(before.st_dev),
-            int(before.st_ino),
-            int(before.st_size),
-            int(before.st_mtime_ns),
-            int(before.st_ctime_ns),
-        ):
-            raise OSError("Input file changed while reading")
-    size = int(after.st_size)
+    size = int(status.st_size)
     with _DIGEST_CACHE_LOCK:
         if key not in _DIGEST_CACHE and len(_DIGEST_CACHE) >= _DIGEST_CACHE_MAX_ENTRIES:
             _DIGEST_CACHE.pop(next(iter(_DIGEST_CACHE)), None)
@@ -154,17 +126,6 @@ def ensure_private_parent(path: str | os.PathLike[str]) -> Path:
     return parent
 
 
-def _fsync_directory(directory: Path) -> None:
-    try:
-        descriptor = os.open(str(directory), os.O_RDONLY)
-        try:
-            os.fsync(descriptor)
-        finally:
-            os.close(descriptor)
-    except OSError:
-        pass
-
-
 def write_bytes_atomic(path: str | os.PathLike[str], data: bytes) -> Path:
     """Atomically write bytes to a ``0600`` file, refusing symlink targets."""
     destination = Path(path)
@@ -186,13 +147,7 @@ def write_bytes_atomic(path: str | os.PathLike[str], data: bytes) -> Path:
         finally:
             if descriptor != -1:
                 os.close(descriptor)
-        os.chmod(temporary, PRIVATE_FILE_MODE)
         os.replace(temporary, destination)
-        try:
-            os.chmod(destination, PRIVATE_FILE_MODE)
-        except OSError:
-            pass
-        _fsync_directory(parent)
     except BaseException:
         try:
             temporary.unlink()
@@ -254,7 +209,6 @@ def write_outputs_atomic(
             finally:
                 if descriptor != -1:
                     os.close(descriptor)
-            os.chmod(temporary, PRIVATE_FILE_MODE)
         committed: list[tuple[Path, Path | None]] = []
         try:
             for destination, temporary, _ in planned:
@@ -285,10 +239,6 @@ def write_outputs_atomic(
                             pass
                     raise
                 committed.append((destination, backup))
-                try:
-                    os.chmod(destination, PRIVATE_FILE_MODE)
-                except OSError:
-                    pass
         except BaseException:
             for destination, backup in reversed(committed):
                 try:
@@ -305,8 +255,6 @@ def write_outputs_atomic(
                     backup.unlink()
                 except OSError:
                     pass
-        for directory in {p.parent for p in destinations}:
-            _fsync_directory(directory)
     except BaseException:
         for _, temporary, _ in planned:
             try:

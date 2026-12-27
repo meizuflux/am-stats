@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """Versioned, atomic, private offline cache for report outputs.
 
-CLI commands key their outputs by the full content fingerprint of every source
-export file they read, the relevant analysis-module code fingerprint, and the
-command options.  A warm repeat therefore skips re-parsing the export and
-returns byte-for-byte identical outputs.  Any miss, mismatch, corruption, or
-write failure falls back transparently to recomputation.
+CLI commands key their outputs by the stat fingerprint ``(size, mtime_ns)`` of
+every source export file they read, the relevant analysis-module stat
+fingerprint, and the command options.  A warm repeat therefore skips
+re-parsing the export and returns byte-for-byte identical outputs.  Any miss,
+mismatch, corruption, or write failure falls back transparently to
+recomputation.
 
 Entries live under ignored ``analysis/local/export-cache/`` by default and
 contain only the same private report bytes the command already writes.  Files
@@ -109,47 +110,19 @@ def resolve_cache_root(root: str | os.PathLike[str] | None = None) -> Path | Non
     return DEFAULT_CACHE_ROOT
 
 
-def _file_digest(path: Path) -> str:
-    return private_io.file_digest_cached(path)[1]
-
-
-def _lookup_precomputed_digest(
-    precomputed: Mapping[Any, Any] | None, path: Path
-) -> tuple[int, str] | None:
-    if precomputed is None:
-        return None
-    for key in (path, str(path)):
-        try:
-            entry = precomputed.get(key)
-        except TypeError:
-            continue
-        if entry is None:
-            continue
-        if (
-            isinstance(entry, (tuple, list))
-            and len(entry) == 2
-            and isinstance(entry[0], int)
-            and not isinstance(entry[0], bool)
-            and entry[0] >= 0
-            and isinstance(entry[1], str)
-        ):
-            return int(entry[0]), entry[1]
-    return None
-
-
 def fingerprint_inputs(
     inputs: Iterable[tuple[str, str | os.PathLike[str] | None]],
     *,
     precomputed_digests: Mapping[Path, tuple[int, str]] | None = None,
 ) -> str:
-    """Content fingerprint of labeled input files (missing files are explicit).
+    """Stat fingerprint of labeled input files (missing files are explicit).
 
-    File digests are memoized per process against each file's stat signature, so
-    repeated stages in one Python process read and hash a large export at most
-    once until the file is modified.  ``precomputed_digests`` optionally
-    supplies already verified ``(size, sha256)`` pairs keyed by path to avoid
-    even the stat-verified cache lookup (a size mismatch falls back to hashing).
+    Each present file contributes its ``(st_size, st_mtime_ns)`` metadata tuple
+    instead of hashing the full file contents.  ``precomputed_digests`` is
+    accepted for caller compatibility; stat metadata is already cheap enough
+    that it is not needed to avoid re-reading inputs.
     """
+    del precomputed_digests
     digest = hashlib.sha256()
     digest.update(f"export-cache-inputs-v{CACHE_SCHEMA_VERSION}\x00".encode())
     for label, raw_path in inputs:
@@ -165,32 +138,21 @@ def fingerprint_inputs(
         if not is_file:
             digest.update(b"missing\x00")
             continue
-        size: int | None = None
-        file_digest: str | None = None
-        precomputed = _lookup_precomputed_digest(precomputed_digests, path)
-        if precomputed is not None:
-            expected_size, candidate_digest = precomputed
-            try:
-                current_size = path.stat().st_size
-            except OSError as exc:
-                raise CacheError("Input file is unreadable") from exc
-            if current_size == expected_size:
-                size = expected_size
-                file_digest = candidate_digest
-        if size is None or file_digest is None:
-            try:
-                size, file_digest = private_io.file_digest_cached(path)
-            except OSError as exc:
-                raise CacheError("Input file is unreadable") from exc
-        digest.update(f"file\x00{size}\x00{file_digest}\x00".encode())
+        try:
+            status = path.stat()
+        except OSError as exc:
+            raise CacheError("Input file is unreadable") from exc
+        digest.update(
+            f"file\x00{int(status.st_size)}\x00{int(status.st_mtime_ns)}\x00".encode()
+        )
     return digest.hexdigest()
 
 
 def code_fingerprint(modules: Iterable[Any]) -> str:
-    """Fingerprint of the cache module and the supplied analysis modules.
+    """Stat fingerprint of the cache module and supplied analysis modules.
 
-    Module contents use the same stat-verified process digest memo as data
-    inputs, so overlapping stage module sets never re-read unchanged source.
+    Module source files contribute their ``(size, mtime_ns)`` metadata instead
+    of re-reading and hashing every Python file on each stage.
     """
     digest = hashlib.sha256()
     digest.update(f"export-cache-code-v{CACHE_SCHEMA_VERSION}\x00".encode())
@@ -202,10 +164,15 @@ def code_fingerprint(modules: Iterable[Any]) -> str:
         seen.add(name)
         path = Path(getattr(module, "__file__", "") or "")
         try:
-            _size, module_digest = private_io.file_digest_cached(path)
+            status = path.stat()
         except OSError as exc:
             raise CacheError("Relevant analysis module is unreadable") from exc
-        digest.update(f"{name}\x00{path.name}\x00{module_digest}\x00".encode())
+        digest.update(
+            (
+                f"{name}\x00{path.name}\x00"
+                f"{int(status.st_size)}\x00{int(status.st_mtime_ns)}\x00"
+            ).encode()
+        )
     return digest.hexdigest()
 
 
