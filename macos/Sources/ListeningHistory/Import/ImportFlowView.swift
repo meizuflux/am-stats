@@ -30,7 +30,7 @@ private final class ImportFlowFallbackView: NSView {
 
         let scale = phase == .select
             ? max(min(bounds.height * 0.56, bounds.width * 0.44), 1.0)
-            : max(min(bounds.height / 6.5, bounds.width / 16), 1.0)
+            : max(min(bounds.height / 7.8, bounds.width / 18.5), 1.0)
         // Flip into top-left-origin scaled coordinates centered at bounds.mid so geometry matches Metal shader.
         ctx.translateBy(x: bounds.midX, y: bounds.midY)
         ctx.scaleBy(x: scale, y: -scale)
@@ -101,17 +101,22 @@ private final class ImportFlowFallbackView: NSView {
     private func drawTimelineGrid(
         in ctx: CGContext, showFailedBadge: Bool, core: NSColor, soft: NSColor, peak: NSColor
     ) {
-        for row in 0..<4 {
-            for col in 0..<12 {
+        ctx.saveGState()
+        ctx.translateBy(x: -5.65, y: 0)
+        ctx.scaleBy(x: 2.92, y: 5.16)
+        drawIdleWave(in: ctx, core: core)
+        ctx.restoreGState()
+        for row in 0..<6 {
+            for col in 0..<8 {
                 let seed = deterministicSeed(col + 5, row + 11)
                 let fill = heatNSColor(0.32 + 0.66 * seed, core: core, soft: soft, peak: peak)
-                let rect = CGRect(x: CGFloat(col) - 5.9, y: CGFloat(row) - 1.9, width: 0.8, height: 0.8)
+                let rect = CGRect(x: CGFloat(col) + 0.3, y: CGFloat(row) - 2.9, width: 0.8, height: 0.8)
                 drawRoundedRect(in: ctx, rect: rect, radius: 0.1, fill: fill)
             }
         }
 
         if showFailedBadge {
-            let badgeCenter = CGPoint(x: 5.8, y: 1.8)
+            let badgeCenter = CGPoint(x: 8, y: 2.8)
             let r: CGFloat = 0.6
             let accent = Theme.onboardingFailureText
             ctx.setFillColor(Theme.canvas.cgColor)
@@ -359,7 +364,7 @@ final class ImportFlowView: NSView, MTKViewDelegate {
 
         encoder.setRenderPipelineState(pipeline)
         encoder.setVertexBytes(&uniforms, length: MemoryLayout<ImportHeroUniforms>.stride, index: 0)
-        drawHero(encoder)
+        drawHero(encoder, phase: uniforms.phase)
         encoder.endEncoding()
         commandBuffer.commit()
         commandBuffer.waitUntilCompleted()
@@ -479,7 +484,7 @@ final class ImportFlowView: NSView, MTKViewDelegate {
 
     // MARK: - MTKViewDelegate
 
-    private func drawHero(_ encoder: MTLRenderCommandEncoder) {
+    private func drawHero(_ encoder: MTLRenderCommandEncoder, phase: Float) {
         if destinations.isEmpty {
             // The import branches do not read the optional chart buffer.
             var unused = SIMD2<Float>.zero
@@ -489,8 +494,10 @@ final class ImportFlowView: NSView, MTKViewDelegate {
                 encoder.setVertexBytes(bytes.baseAddress!, length: bytes.count, index: 1)
             }
         }
+        // The import also draws two scrolling grid pages and a trail per particle.
+        let extras = phase >= 0.5 && destinations.isEmpty ? 2 * 8 * 6 + Self.particleCount : 0
         encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4,
-                               instanceCount: Self.particleCount)
+                               instanceCount: extras + Self.particleCount)
     }
 
     func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
@@ -534,7 +541,7 @@ final class ImportFlowView: NSView, MTKViewDelegate {
 
         encoder.setRenderPipelineState(pipeline)
         encoder.setVertexBytes(&uniforms, length: MemoryLayout<ImportHeroUniforms>.stride, index: 0)
-        drawHero(encoder)
+        drawHero(encoder, phase: uniforms.phase)
         encoder.endEncoding()
         buffer.present(drawable)
         buffer.commit()

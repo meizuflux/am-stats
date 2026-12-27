@@ -62,16 +62,67 @@ static inline float3 ihHeatColor(float t, float3 core, float3 soft, float3 peak)
     return mix(soft, peak, (u - 0.94) / 0.06);
 }
 
+// Match ImportFlowView.drawHero: two 8 × 6 pages, then the wave and its trails.
+constant uint kGridCells = 48;
+constant uint kWaveSamples = 288;
+constant float kGridPeriod = 4.68;
+constant float kScrollStart = 4.02;
+
+// Each consecutive group of six samples fills one tile in reading order.
+static inline float2 importCell(uint group) {
+    return float2(0.7 + float(group % 8), float(group / 8) - 2.5);
+}
+
+static inline float importDeparture(uint group) {
+    return 0.36 + 0.055 * float(group);
+}
+
+// Draw the filled and incoming pages behind the moving waveform samples.
+static inline ImportHeroVarying importGrid(float2 corner, uint id, float2 extent,
+                                         float pitch, float beat, float entrance, bool moving) {
+    uint group = id % kGridCells;
+    bool next = id >= kGridCells;
+    float scroll = smoothstep(kScrollStart, kGridPeriod, beat);
+    float2 cell = importCell(group);
+    float seed = ihHash21(cell + 9.0);
+    float arrival = importDeparture(group) + 0.94;
+    float fill = next ? 0.0 : smoothstep(arrival - 0.04, arrival + 0.07, beat);
+    if (!moving) fill = next ? 0.0 : 1.0;
+    float3 heat = ihHeatColor(0.32 + 0.66 * seed, float3(0.98,0.22,0.34),
+                              float3(1.0,0.38,0.48), float3(1.0,0.54,0.61));
+    cell.y += ((next ? 1.0 : 0.0) - scroll) * 6.4;
+    float mask = 1.0 - smoothstep(2.55, 3.65, abs(cell.y));
+    float flash = 4.0 * fill * (1.0 - fill);
+    float2 point = extent * 0.5 + pitch * (cell + corner * (0.43 + 0.035 * flash));
+    ImportHeroVarying out;
+    out.position = float4(toClipSpace(point, extent), 0.0, 1.0);
+    out.local = corner;
+    out.tile = 1.0;
+    out.ink = float4(mix(float3(0.19,0.17,0.20), heat, fill) + flash * 0.12,
+                     entrance * mask * mix(0.46, 1.0, fill));
+    return out;
+}
+
 // Each quad follows the same waveform sample from the drop zone into the import grid.
 // The dashboard supplies one destination per sample in local, top-left coordinates.
 vertex ImportHeroVarying importVertex(
     uint vertexID [[vertex_id]],
-    uint instanceID [[instance_id]],
+    uint drawID [[instance_id]],
     constant ImportHeroUniforms& uniforms [[buffer(0)]],
     constant float2* destinations [[buffer(1)]]
 ) {
     float2 extent = uniforms.viewportSize;
-    bool welcome = uniforms.phase < 0.5 && uniforms.dashboardReveal == 0.0;
+    bool importing = uniforms.phase >= 0.5 && uniforms.dashboardReveal == 0.0;
+    bool moving = uniforms.reducedMotion == 0.0 && uniforms.failed == 0.0 && uniforms.phase < 4.95;
+    float pitch = min(extent.x / 18.5, extent.y / 7.8);
+    // Let the very first wave reach its position before its tip dissolves.
+    float beat = moving ? fmod(max(0.0, uniforms.time - 0.32), kGridPeriod) : 0.0;
+    float gather = moving ? smoothstep(0.0, 0.68, uniforms.time) : 1.0;
+    if (importing && drawID < 2 * kGridCells) {
+        return importGrid(kQuadCorners[vertexID] * 2.0 - 1.0, drawID, extent, pitch, beat, gather, moving);
+    }
+    uint instanceID = importing ? (drawID - 2 * kGridCells) % kWaveSamples : drawID;
+    bool welcome = !importing && uniforms.dashboardReveal == 0.0;
     float2 source = welcome ? extent : min(extent, float2(296.0, 92.0));
     float scale = min(source.y * 0.56, source.x * 0.44) * 0.78;
     bool animated = uniforms.reducedMotion == 0.0 && uniforms.failed == 0.0;
@@ -102,7 +153,6 @@ vertex ImportHeroVarying importVertex(
     float size = mix(1.24 + 0.12 * pulse, 0.85 + 0.88 * depth, flight);
     float light = mix(0.10 - home.y / scale * 0.22 + pulse * 0.12, lane * 0.35, flight);
     float4 ink = float4(1.0, 0.22 + light, 0.36 + light, mix(0.53, 0.35 + 0.50 * depth, flight));
-    float tile = 0.0;
 
     if (uniforms.dashboardReveal > 0.0) {
         float t = animated ? uniforms.time : 1.0;
@@ -113,49 +163,46 @@ vertex ImportHeroVarying importVertex(
         offset.y += bend * sin(5.0 * u + side + 2.0 * travel);
         size = 1.55 + 0.8 * travel;
         ink.a = smoothstep(0.0, 0.10, t) * (1.0 - smoothstep(0.78, 1.0, travel));
-    } else if (!welcome) {
-        // Six grains converge per tile. One expands into a rounded square as
-        // the other five disappear inside it. The grid is decorative, not a counter.
-        float beat = fmod(uniforms.time, 4.0);
-        float gather = smoothstep(0.0, 0.68, uniforms.time);
-        float pitch = min(extent.x / 16.0, extent.y / 6.5);
-        float2 wave = home * (pitch / 16.0);
-        offset = mix(offset, wave, gather);
-        size = mix(size, pitch * (0.055 + 0.018 * lane), gather);
-        uint cell = instanceID / 6;
-        float2 index = float2(cell % 12, cell / 12) - float2(5.5, 1.5);
-        float seed = ihHash21(index + 9.0);
-        float delay = abs(index.x) * 0.12 + seed * 0.18;
-        float t = beat - delay;
-        float scatter = smoothstep(0.48 + lane * 0.12, 1.55, t);
-        float release = smoothstep(3.08 - delay * 0.30, 3.98, beat);
-        float blend = scatter * (1.0 - release);
-        float dissolve = smoothstep(3.02, 3.28, beat + delay * 0.30);
-        float form = smoothstep(1.36, 1.65, t) * (1.0 - dissolve);
-        if (!animated || uniforms.phase > 4.95) {
-            blend = 1.0;
-            form = 1.0;
+    } else if (importing) {
+        // Preserve the sampled welcome wave through the first handoff, then
+        // strip its samples from right to left and restore them on the scroll.
+        uint sampleIndex = instanceID / 2;
+        uint order = side > 0.0 ? 143 - sampleIndex : 144 + sampleIndex;
+        uint group = order / 6;
+        bool trail = drawID >= 2 * kGridCells + kWaveSamples;
+        float launch = importDeparture(group) + 0.055 * float(order % 6) / 6.0;
+        float travel = smoothstep(launch, launch + 0.94, beat);
+        float2 cell = importCell(group);
+        float breath = moving ? sin(2.0 * M_PI_F * beat / kGridPeriod) : 0.0;
+        float2 wave = float2(-5.65 + side * x * 2.55,
+                             side * sin(x * 10.4) * exp(-4.3 * x * x) * (1.65 + 0.18 * breath));
+        float arc = sin(M_PI_F * travel);
+        float along = travel - (trail ? 0.048 * arc : 0.0);
+        float2 path = mix(wave, cell, along);
+        // Curl toward a common channel before fanning out to the six rows.
+        path.y = mix(wave.y, 0.0, smoothstep(0.0, 0.55, along))
+               + cell.y * smoothstep(0.15, 1.0, along)
+               + arc * (0.48 * sin(6.28 * along) + 0.22 * (lane - 0.5));
+        float alpha = 1.0 - smoothstep(0.94, 1.0, travel);
+        if (beat >= kScrollStart) {
+            path = wave;
+            alpha = smoothstep(kScrollStart, kGridPeriod, beat);
         }
-        float2 arc = float2(side * cos(lane * 3.0 + blend * 3.0),
-                            sin(index.x * 0.74 + lane * 1.8 + blend * 4.0 + release * 2.0));
-        offset = mix(offset, index * pitch, blend) + pitch * arc * (3.6 * blend * (1.0 - blend));
-        float3 heat = ihHeatColor(0.32 + 0.66 * seed, float3(0.98,0.22,0.34),
-                                  float3(1.0,0.38,0.48), float3(1.0,0.54,0.61));
-        if (instanceID % 6 == 0) {
-            tile = form;
-            size = mix(size, pitch * 0.43, form);
-            ink = mix(ink, float4(heat, 1.0), form);
-        } else {
-            ink.a *= 1.0 - form;
+        offset = mix(offset, path * pitch, gather);
+        size = mix(size, pitch * mix(0.083, 0.060 + 0.03 * lane, arc), gather);
+        float3 color = float3(1.0, 0.29, 0.42) + float3(0.0, 0.18, 0.15) * (0.5 - wave.y * 0.28);
+        ink = mix(ink, float4(color, alpha * (0.88 - 0.06 * arc)), gather);
+        if (trail) {
+            size *= 0.70;
+            ink.a *= gather * arc * 0.84;
         }
-        if (uniforms.failed > 0.0) ink.rgb = mix(ink.rgb, float3(1.0,0.5,0.38), 0.45);
     }
 
     ImportHeroVarying out;
     out.local = kQuadCorners[vertexID] * 2.0 - 1.0;
     float2 point = extent * 0.5 + offset + out.local * size;
     out.position = float4(toClipSpace(point, extent), 0.0, 1.0);
-    out.tile = tile;
+    out.tile = 0.0;
     out.ink = ink;
     return out;
 }
