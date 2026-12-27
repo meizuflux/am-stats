@@ -96,13 +96,13 @@ final class HomeInteractionTests: XCTestCase {
         let chartButtons = InsightTestSupport.allViews(chart).compactMap { $0 as? NSButton }
         XCTAssertFalse(chartButtons.contains { !$0.isHidden && ($0.title == "Calendar" || $0.accessibilityLabel() == "Open Calendar") })
 
-        // 3. Rankings have no "See all" links and rows are non-navigating.
-        XCTAssertNil(controller.homeRankings.onOpen)
+        // 3. Rankings open song and artist detail in the inspector while staying on Overview.
+        XCTAssertNotNil(controller.homeRankings.onOpen)
         let columns = InsightTestSupport.allViews(controller.homeRankings).compactMap { $0 as? HomeRankingColumn }
-        XCTAssertFalse(columns.isEmpty)
+        XCTAssertEqual(columns.count, 2)
         for column in columns {
             XCTAssertFalse(column.showsSeeAllForTesting)
-            XCTAssertFalse(column.isInteractiveForTesting)
+            XCTAssertTrue(column.isInteractiveForTesting)
         }
 
         // 4. Playlists section has no "Library" link.

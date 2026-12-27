@@ -238,6 +238,9 @@ extension DashboardWindowController {
         scrollDocument.translatesAutoresizingMaskIntoConstraints = false
         scrollView.documentView = scrollDocument
 
+        homeRankings.onOpen = { [weak self] route in
+            self?.openMusicDetail(route)
+        }
         homeRankings.onRecoveryAction = { [weak self] in
             guard let self else { return }
             if let year = self.homeYear {
