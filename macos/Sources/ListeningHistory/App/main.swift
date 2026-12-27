@@ -41,6 +41,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
 
     private var cwd: URL { URL(fileURLWithPath: FileManager.default.currentDirectoryPath) }
+    private var backgroundLaunch: Bool {
+        ProcessInfo.processInfo.environment["AMSTATS_BACKGROUND_LAUNCH"] == "1"
+    }
     private var executablePath: String? { Bundle.main.executableURL?.path }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -196,14 +199,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         openDashboardIdentity = SnapshotDataControls.OpenDashboard(snapshotURL)
         settingsWindowController?.refresh(store: store, controls: dataControls, opened: openDashboardIdentity)
         controller.showWindow(nil)
-        controller.window?.makeKeyAndOrderFront(nil)
+        if backgroundLaunch {
+            controller.window?.orderFront(nil)
+        } else {
+            controller.window?.makeKeyAndOrderFront(nil)
+        }
         if afterImport {
             Motion.pulse(controller.detailContainer, duration: Motion.emphasis)
             controller.saveSessionState()
         }
         controller.scheduleTier1ArtworkPrefetch()
         controller.scheduleTier2ArtworkPrefetch()
-        NSApp.activate(ignoringOtherApps: true)
+        if !backgroundLaunch {
+            NSApp.activate(ignoringOtherApps: true)
+        }
         refreshRecentMenu()
     }
 
@@ -234,8 +243,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         }
         view.frame = window.contentView?.bounds ?? NSRect(x: 0, y: 0, width: 980, height: 720)
         view.autoresizingMask = [.width, .height]
-        window.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
+        if backgroundLaunch {
+            window.orderFront(nil)
+        } else {
+            window.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+        }
     }
 
     private func showWelcome(error: String?) {

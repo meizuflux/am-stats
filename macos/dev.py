@@ -38,6 +38,7 @@ def watch(arguments):
     if developer.is_dir():
         os.environ.setdefault("DEVELOPER_DIR", str(developer))
     app = previous = None
+    launched = False
     try:
         while True:
             current = inputs()
@@ -56,8 +57,12 @@ def watch(arguments):
             if current != inputs():
                 continue
             stop(app)
+            env = dict(os.environ)
+            if launched:
+                env["AMSTATS_BACKGROUND_LAUNCH"] = "1"
             app = subprocess.Popen([ROOT / ".build/debug/ListeningHistory", *arguments],
-                                   cwd=ROOT, start_new_session=True)
+                                   cwd=ROOT, env=env, start_new_session=True)
+            launched = True
             print(f"Running debug PID {app.pid}. Watching Sources and Package.swift. Ctrl-C stops.", flush=True)
     finally:
         stop(app)
