@@ -10,6 +10,7 @@ import SwiftUI
 struct GlassSurfaceBackground: View {
     var cornerRadius: CGFloat
     var tint: Color?
+    var style: LiquidGlassSurfaceView.Style = .regular
     var interactive: Bool = false
     var fallbackMaterial: Material = .regularMaterial
     var fallbackFill: Color
@@ -49,7 +50,7 @@ struct GlassSurfaceBackground: View {
 
     @available(macOS 26.0, *)
     private var glass: Glass {
-        var glass = Glass.regular
+        var glass: Glass = style == .clear ? Glass.clear : Glass.regular
         if let tint {
             glass = glass.tint(tint)
         }
@@ -62,6 +63,11 @@ struct GlassSurfaceBackground: View {
     private func materialSurface(_ shape: RoundedRectangle) -> some View {
         shape
             .fill(fallbackMaterial)
+            .overlay {
+                if let tint {
+                    shape.fill(tint)
+                }
+            }
             .overlay(shape.strokeBorder(effectiveBorder, lineWidth: effectiveBorderWidth))
     }
 
@@ -116,6 +122,7 @@ extension View {
     func amGlassSurface(
         cornerRadius: CGFloat,
         tint: Color? = nil,
+        style: LiquidGlassSurfaceView.Style = .regular,
         interactive: Bool = false,
         fallbackMaterial: Material = .regularMaterial,
         fallbackFill: Color = Color(nsColor: Theme.surfaceRaised),
@@ -126,6 +133,7 @@ extension View {
             GlassSurfaceBackground(
                 cornerRadius: cornerRadius,
                 tint: tint,
+                style: style,
                 interactive: interactive,
                 fallbackMaterial: fallbackMaterial,
                 fallbackFill: fallbackFill,

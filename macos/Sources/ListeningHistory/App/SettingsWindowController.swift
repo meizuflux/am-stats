@@ -645,7 +645,11 @@ final class SettingsWindowController: NSWindowController {
         status = message
         hostingView.rootView = makeRootView()
     }
-    private let shellView = TranslucentBackdropView(material: .underWindowBackground, fallbackColor: Theme.canvas)
+    private let shellView = TranslucentBackdropView(
+        material: .underWindowBackground,
+        fallbackColor: Theme.canvas,
+        tintColor: Theme.settingsShellTint
+    )
     let tabBar = SettingsTabBarView()
     private let contentContainer = NSView()
     private(set) var selectedSection: SettingsSection = .general
