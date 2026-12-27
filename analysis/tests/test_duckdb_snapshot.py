@@ -621,6 +621,97 @@ class DuckDBSnapshotTests(unittest.TestCase):
         finally:
             con.close()
 
+    def test_activity_duration_album_title_column_and_backward_compatible_totals(self) -> None:
+        destination = self.root / "album" / "listening.duckdb"
+        builder = duckdb_snapshot.SnapshotDatabase(destination)
+        events = [
+            {
+                "date": "2024-02-01", "local_hour": 0,
+                "title": "Alpha Song", "artist": "Artist A",
+                "album": "  Album One  ", "duration_ms": 1000,
+            },
+            {
+                "date": "2024-02-01", "local_hour": 1,
+                "title": "Beta Song", "artist": "Artist A",
+                "album": "   ", "duration_ms": 2000,
+            },
+            {
+                "date": "2024-02-01", "local_hour": 2,
+                "title": "Gamma Song", "artist": "Artist B",
+                "duration_ms": 3000,
+            },
+        ]
+        for event in events:
+            builder.add_event(event)
+        # Positional normalized-event path carries an album title when supplied.
+        builder.add_normalized_event(
+            "2024-02-02", 3, None, None, "Delta Song", "Artist C",
+            "Rock", 4000, "Album Two",
+        )
+        # Existing eight-field positional calls still default to NULL.
+        builder.add_normalized_event(
+            "2024-02-03", 4, None, None, "Epsilon Song", "Artist D",
+            None, 5000,
+        )
+        # Legacy shared-buffer rows (as appended by the reconciler) remain valid.
+        builder.normalized_buffer.append(
+            ("2024-02-04", 5, "Zeta Song", "Artist E", None, 6000, None, None)
+        )
+        builder.close()
+        builder.publish()
+
+        con = duckdb.connect(str(destination), read_only=True)
+        try:
+            columns = con.execute(
+                "SELECT column_name, data_type FROM information_schema.columns "
+                "WHERE table_name = 'activity_duration' ORDER BY ordinal_position"
+            ).fetchall()
+            self.assertIn(("album_title", "VARCHAR"), columns)
+            rows = con.execute(
+                "SELECT local_date, local_hour, artist_name, song_title, "
+                "duration_ms, album_title FROM activity_duration "
+                "ORDER BY local_date, local_hour"
+            ).fetchall()
+            self.assertEqual(
+                rows,
+                [
+                    ("2024-02-01", 0, "Artist A", "Alpha Song", 1000, "Album One"),
+                    ("2024-02-01", 1, "Artist A", "Beta Song", 2000, None),
+                    ("2024-02-01", 2, "Artist B", "Gamma Song", 3000, None),
+                    ("2024-02-02", 3, "Artist C", "Delta Song", 4000, "Album Two"),
+                    ("2024-02-03", 4, "Artist D", "Epsilon Song", 5000, None),
+                    ("2024-02-04", 5, "Artist E", "Zeta Song", 6000, None),
+                ],
+            )
+            # Existing column-list queries and aggregates remain unchanged.
+            legacy = con.execute(
+                "SELECT local_date, artist_name, song_title, duration_ms "
+                "FROM activity_duration ORDER BY local_date, local_hour"
+            ).fetchall()
+            self.assertEqual(
+                legacy,
+                [
+                    ("2024-02-01", "Artist A", "Alpha Song", 1000),
+                    ("2024-02-01", "Artist A", "Beta Song", 2000),
+                    ("2024-02-01", "Artist B", "Gamma Song", 3000),
+                    ("2024-02-02", "Artist C", "Delta Song", 4000),
+                    ("2024-02-03", "Artist D", "Epsilon Song", 5000),
+                    ("2024-02-04", "Artist E", "Zeta Song", 6000),
+                ],
+            )
+            self.assertEqual(
+                con.execute(
+                    "SELECT COUNT(*), CAST(SUM(duration_ms) AS BIGINT) "
+                    "FROM activity_duration"
+                ).fetchone(),
+                (6, 21000),
+            )
+            metadata = dict(con.execute("SELECT key, value FROM metadata").fetchall())
+            self.assertEqual(metadata["activity_event_count"], "6")
+            self.assertEqual(metadata["activity_total_ms"], "21000")
+        finally:
+            con.close()
+
     def test_daily_tracks_stream_bounded_chunks_and_roll_back(self) -> None:
         statements: list[str] = []
         real_connect = duckdb.connect

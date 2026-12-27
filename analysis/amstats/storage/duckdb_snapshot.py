@@ -1254,7 +1254,7 @@ class SnapshotDatabase:
             "artist_name VARCHAR, "
             "song_key VARCHAR, "
             "song_title VARCHAR, "
-            "duration_ms BIGINT NOT NULL, genre VARCHAR, playlist_id VARCHAR, playlist_title VARCHAR)"
+            "duration_ms BIGINT NOT NULL, genre VARCHAR, playlist_id VARCHAR, playlist_title VARCHAR, album_title VARCHAR)"
         )
         self._connection.execute(
             "CREATE TABLE daily_song_plays ("
@@ -1368,6 +1368,7 @@ class SnapshotDatabase:
         artist: Any,
         genre: Any,
         duration_ms: Any,
+        album_title: Any = None,
     ) -> None:
         """Buffer a positional event from the in-process reconciler."""
         if self._closed:
@@ -1385,6 +1386,7 @@ class SnapshotDatabase:
                 duration_ms,
                 playlist_id,
                 playlist_title,
+                album_title,
             )
         )
         if len(pending) >= EVENT_BATCH_SIZE:
@@ -1405,6 +1407,9 @@ class SnapshotDatabase:
             raise ValueError("Normalized event must have positive integer duration")
         artist_name = _optional_display(event.get("artist"))
         song_title = _optional_display(event.get("title"))
+        album_raw = event.get("album")
+        if album_raw is None:
+            album_raw = event.get("album_title")
         self._event_batch.append(
             (
                 date_iso,
@@ -1417,6 +1422,7 @@ class SnapshotDatabase:
                 _optional_display(event.get("genre")),
                 event.get("playlist_id"),
                 _optional_display(event.get("playlist_title")),
+                _optional_display(album_raw),
             )
         )
         self._activity_events += 1
@@ -1473,6 +1479,10 @@ class SnapshotDatabase:
         connection = self._connection
         assert connection is not None
         date_cache = self._date_cache
+        normalized_pending = [
+            tuple(row) if len(row) == 9 else (*row, None)
+            for row in pending
+        ]
         (
             raw_dates,
             hours,
@@ -1482,7 +1492,8 @@ class SnapshotDatabase:
             durations,
             raw_playlist_ids,
             raw_playlist_titles,
-        ) = (list(col) for col in zip(*pending))
+            raw_album_titles,
+        ) = (list(col) for col in zip(*normalized_pending))
         # Normalize unique dates once; validate each distinct date value.
         date_map: dict[Any, str] = {}
         for raw_date in set(raw_dates):
@@ -1533,6 +1544,9 @@ class SnapshotDatabase:
             value if isinstance(value, str) and value else None
             for value in raw_playlist_titles
         ]
+        album_titles = [
+            _optional_display(value) for value in raw_album_titles
+        ]
         title_map = {
             value: (library.normalize_text(value) or None)
             for value in set(titles)
@@ -1561,6 +1575,7 @@ class SnapshotDatabase:
                 "genre": pl.Series(genres, dtype=pl.String),
                 "playlist_id": pl.Series(playlist_ids, dtype=pl.String),
                 "playlist_title": pl.Series(playlist_titles, dtype=pl.String),
+                "album_title": pl.Series(album_titles, dtype=pl.String),
             }
         )
         if self._single_transaction:
