@@ -10,13 +10,15 @@ let package = Package(
         .executable(name: "ListeningHistory", targets: ["ListeningHistory"])
     ],
     dependencies: [
-        .package(url: "https://github.com/duckdb/duckdb-swift.git", exact: "1.1.3")
+        .package(url: "https://github.com/duckdb/duckdb-swift.git", exact: "1.1.3"),
+        .package(path: "MusicLibraryBridge")
     ],
     targets: [
         .executableTarget(
             name: "ListeningHistory",
             dependencies: [
-                .product(name: "DuckDB", package: "duckdb-swift")
+                .product(name: "DuckDB", package: "duckdb-swift"),
+                .product(name: "MusicLibraryBridgeCore", package: "MusicLibraryBridge")
             ],
             resources: [
                 .copy("Resources/ChartShaders.metal")
