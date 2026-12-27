@@ -1,4 +1,4 @@
-import AppKit
+import CoreGraphics
 import Foundation
 
 /// Persisted UI state for the dashboard window. Contains only structural

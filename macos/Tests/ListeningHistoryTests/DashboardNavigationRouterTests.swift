@@ -44,7 +44,7 @@ final class DashboardNavigationRouterTests: XCTestCase {
             albumsQuery: nil,
             albumsSort: nil,
             libraryScrollY: nil,
-            music: MusicDetailCoordinator.Location(stack: [], origin: nil, forward: [])
+            music: MusicDetailLocation(stack: [], origin: nil, forward: [])
         )
     }
 

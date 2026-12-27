@@ -32,7 +32,7 @@ struct HomeDatabaseRequest: Hashable, Sendable {
          priorStartDate: String?, priorEndDate: String?, priorLabel: String?,
          priorSuffix: String?, artist: String?) {
         self.sourcePath = sourcePath
-        fingerprint = SnapshotGeneration.sourceFingerprint(beside: sourcePath)
+        fingerprint = SnapshotResolver.sourceFingerprint(beside: sourcePath)
         self.startDate = startDate
         self.endDate = endDate
         self.priorStartDate = priorStartDate
@@ -682,7 +682,7 @@ final class HomeDatabaseCoordinator {
         }
         guard failedAttempts < maxLoadAttempts else { return nil }
         let loaded = HomeDatabaseLoader.loadSync(beside: next.sourcePath, request: next)
-        guard SnapshotGeneration.sourceFingerprint(beside: next.sourcePath) == next.fingerprint else {
+        guard SnapshotResolver.sourceFingerprint(beside: next.sourcePath) == next.fingerprint else {
             cancel()
             return nil
         }
@@ -714,7 +714,7 @@ final class HomeDatabaseCoordinator {
                 for await update in progress.updates {
                     guard !Task.isCancelled, let self,
                           self.loadToken == token, self.request == next else { return }
-                    guard SnapshotGeneration.sourceFingerprint(beside: sourcePath) == next.fingerprint else {
+                    guard SnapshotResolver.sourceFingerprint(beside: sourcePath) == next.fingerprint else {
                         self.cancel()
                         return
                     }
@@ -726,7 +726,7 @@ final class HomeDatabaseCoordinator {
                       self.loadToken == token, self.request == next else { return }
                 self.task = nil
                 self.partialState = nil
-                guard SnapshotGeneration.sourceFingerprint(beside: sourcePath) == next.fingerprint else {
+                guard SnapshotResolver.sourceFingerprint(beside: sourcePath) == next.fingerprint else {
                     self.cancel()
                     return
                 }
@@ -764,6 +764,6 @@ final class HomeDatabaseCoordinator {
         resetFailure()
         state = nil
         partialState = nil
-        SnapshotGeneration.invalidateValidationCache()
+        SnapshotResolver.invalidateValidationCache()
     }
 }

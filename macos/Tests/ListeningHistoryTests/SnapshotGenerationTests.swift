@@ -189,7 +189,7 @@ final class SnapshotGenerationTests: XCTestCase {
                 atPath: directory.appendingPathComponent("\(name).json").path
             ))
         }
-        let topographyURL = try XCTUnwrap(SnapshotGeneration.verifiedTopography(in: directory))
+        let topographyURL = try XCTUnwrap(SnapshotResolver.verifiedTopography(in: directory))
         let archive = try XCTUnwrap(TopographyArchive.decode(try Data(contentsOf: topographyURL)))
         XCTAssertEqual(archive.byHour.count, 24)
         XCTAssertEqual(topographyURL.lastPathComponent, "topography.json")
@@ -275,12 +275,12 @@ final class SnapshotGenerationTests: XCTestCase {
         let injected = directory.appendingPathComponent("topography.json")
         try writeSnapshotJSON(syntheticTopographyReport(), to: injected)
         XCTAssertNoThrow(try SnapshotGeneration.checkedDashboard(in: directory, matching: input))
-        XCTAssertNil(SnapshotGeneration.verifiedTopography(in: directory))
+        XCTAssertNil(SnapshotResolver.verifiedTopography(in: directory))
         try FileManager.default.removeItem(at: injected)
 
         try setManifestVersion(4, in: directory)
         XCTAssertThrowsError(try SnapshotGeneration.checkedDashboard(in: directory, matching: input))
-        XCTAssertNil(SnapshotGeneration.verifiedTopography(in: directory))
+        XCTAssertNil(SnapshotResolver.verifiedTopography(in: directory))
     }
 
     func testDatabaseOnlyPublicationRemovesDisposableCoreReportsAndKeepsWIP() throws {
@@ -317,7 +317,7 @@ final class SnapshotGenerationTests: XCTestCase {
             database.standardizedFileURL.path
         )
         XCTAssertEqual(
-            SnapshotGeneration.verifiedListeningDatabase(in: directory)?.path,
+            SnapshotResolver.verifiedListeningDatabase(in: directory)?.path,
             database.path
         )
 
@@ -449,7 +449,7 @@ final class SnapshotGenerationTests: XCTestCase {
                 return XCTFail("Expected validationFailed for unknown key, got \(error)")
             }
         }
-        XCTAssertNil(SnapshotGeneration.verifiedTopography(in: directory))
+        XCTAssertNil(SnapshotResolver.verifiedTopography(in: directory))
     }
 
     func testImportRemovesPrivateReconciliationOverlay() throws {
@@ -590,7 +590,7 @@ final class SnapshotGenerationTests: XCTestCase {
         let expectedBytes = try FileManager.default.attributesOfItem(atPath: databaseURL.path)[.size] as? Int
         XCTAssertEqual(asset["bytes"] as? Int, expectedBytes)
         XCTAssertEqual(
-            SnapshotGeneration.verifiedListeningDatabase(in: directory)?.path,
+            SnapshotResolver.verifiedListeningDatabase(in: directory)?.path,
             databaseURL.path
         )
 
@@ -701,6 +701,6 @@ final class SnapshotGenerationTests: XCTestCase {
         try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: secondReplayURL.path)
         try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: databaseURL.path)
         XCTAssertNoThrow(try SnapshotGeneration.checkedDashboard(in: secondDirectory, matching: input))
-        XCTAssertEqual(SnapshotGeneration.verifiedListeningDatabase(in: secondDirectory)?.path, databaseURL.path)
+        XCTAssertEqual(SnapshotResolver.verifiedListeningDatabase(in: secondDirectory)?.path, databaseURL.path)
     }
 }

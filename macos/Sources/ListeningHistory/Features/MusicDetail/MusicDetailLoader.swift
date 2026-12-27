@@ -41,7 +41,7 @@ private struct MusicDetailSnapshotKey: Hashable, Sendable {
         let resolved = path ?? store.sourcePath
         sourcePath = resolved
         dashboardEndDateISO = store.endDate.isoString
-        database = MusicDetailFileStamp(path: FeatureDatabaseLocation.url(for: resolved)?.path)
+        database = MusicDetailFileStamp(path: ListeningDatabaseLocation.url(beside: resolved)?.path)
         if let resolved, FormatSupport.isDashboardPath(resolved) {
             dashboard = MusicDetailFileStamp(path: resolved)
             if database == nil {
@@ -61,12 +61,7 @@ private struct MusicDetailSnapshotKey: Hashable, Sendable {
 
 private enum MusicDetailFileLoader {
     static func legacyDaysURL(beside path: String?) -> URL? {
-        guard let path else { return nil }
-        let url = URL(fileURLWithPath: path)
-        guard url.lastPathComponent == "dashboard.json" else { return nil }
-        let directory = url.deletingLastPathComponent()
-        guard !SnapshotGeneration.isGeneration(directory) else { return nil }
-        return directory.appendingPathComponent(DayDetailArchive.fileName)
+        ListeningDatabaseLocation.standaloneReport(named: DayDetailArchive.fileName, beside: path)
     }
 
     static func loadSongs(
@@ -172,7 +167,7 @@ actor MusicDetailIndexCache {
         }
 
         let resolvedPath = path ?? store.sourcePath
-        let databaseURL = FeatureDatabaseLocation.url(for: resolvedPath)
+        let databaseURL = ListeningDatabaseLocation.url(beside: resolvedPath)
         let legacySongsURL: URL? = databaseURL == nil
             ? resolvedPath.flatMap { SongsArchive.siblingURL(beside: $0) }
             : nil

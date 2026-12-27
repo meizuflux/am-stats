@@ -43,7 +43,7 @@ struct SnapshotDataControls: Sendable {
     // authority. Opening a JSON file never grants access to its parent.
     init(configured: URL, opened: URL?, recent: [RecentSource]) {
         if let folder = opened?.resolvingSymlinksInPath().deletingLastPathComponent(),
-           SnapshotGeneration.isGeneration(folder),
+           SnapshotResolver.isGeneration(folder),
            recent.contains(where: { $0.kind == .exportFolder && $0.dataDir == folder.path }) {
             root = folder.deletingLastPathComponent().deletingLastPathComponent()
         } else {
@@ -228,7 +228,7 @@ struct SnapshotDataControls: Sendable {
             }
             // Only discard the detached pointer metadata, never snapshot data.
             if item.active { _ = unlink(saved.path) }
-            SnapshotGeneration.invalidateValidationCache()
+            SnapshotResolver.invalidateValidationCache()
         }
     }
 
@@ -255,7 +255,7 @@ struct SnapshotDataControls: Sendable {
             var trashedAny = false
             defer {
                 if trashedAny {
-                    SnapshotGeneration.invalidateValidationCache()
+                    SnapshotResolver.invalidateValidationCache()
                 }
             }
             for (_, url) in inactive {

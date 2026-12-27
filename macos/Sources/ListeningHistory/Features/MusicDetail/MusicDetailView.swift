@@ -364,7 +364,7 @@ final class MusicDetailView: NSView {
     }
 
     private func ensureBehaviorLoaded() {
-        guard let sourcePath, FeatureDatabaseLocation.acceptsSourcePath(sourcePath) else {
+        guard let sourcePath, ListeningDatabaseLocation.acceptsSourcePath(sourcePath) else {
             behaviorWasSet = true
             behaviorFileStamp = nil
             behaviorArchive = nil

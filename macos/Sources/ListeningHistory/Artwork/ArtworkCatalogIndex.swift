@@ -167,8 +167,8 @@ struct ArtworkCatalogIndex: Sendable {
     private static func isPreferred(_ lhs: SongRecord, over rhs: SongRecord) -> Bool {
         if lhs.totalPlays != rhs.totalPlays { return lhs.totalPlays > rhs.totalPlays }
         if lhs.totalMilliseconds != rhs.totalMilliseconds { return lhs.totalMilliseconds > rhs.totalMilliseconds }
-        let left = SongsPresentation.titleOrder(lhs, rhs)
-        let right = SongsPresentation.titleOrder(rhs, lhs)
+        let left = SongRecord.titleOrder(lhs, rhs)
+        let right = SongRecord.titleOrder(rhs, lhs)
         if left != right { return left }
         return lhs.id < rhs.id
     }

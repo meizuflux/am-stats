@@ -136,14 +136,11 @@ enum SnapshotCapture {
         let namePrefix = prefix.isEmpty ? "" : "\(prefix)-"
         let originalMinSize = window.minSize
         let originalContentMinSize = window.contentMinSize
-        let originalCollapsed = controller.navigation.isSidebarCollapsed
-        let originalSidebarCallback = controller.navigation.onSidebarCollapsedChanged
-        controller.navigation.onSidebarCollapsedChanged = nil
+        let restoreSidebar = controller.suspendSidebarPersistenceForCapture()
         window.minSize = .zero
         window.contentMinSize = .zero
         defer {
-            controller.navigation.setSidebarCollapsed(originalCollapsed, animated: false)
-            controller.navigation.onSidebarCollapsedChanged = originalSidebarCallback
+            restoreSidebar()
             window.minSize = originalMinSize
             window.contentMinSize = originalContentMinSize
         }
@@ -151,14 +148,14 @@ enum SnapshotCapture {
         controller.prepareForScreenshotCapture()
 
         func snap(_ name: String, at size: NSSize, section: HistorySection? = nil, collapsed: Bool? = nil) throws {
-            if let section { controller.navigation.select(section) }
-            controller.navigation.setSidebarCollapsed(collapsed ?? (size.width <= 708), animated: false)
+            if let section { controller.selectSection(section) }
+            controller.setCaptureSidebarCollapsed(collapsed ?? (size.width <= 708))
             window.setContentSize(size)
             content.layoutSubtreeIfNeeded()
             content.displayIfNeeded()
             let file = dirURL.appendingPathComponent("\(namePrefix)\(name)-\(Int(size.width))x\(Int(size.height)).png")
             try autoreleasepool {
-                try renderView(content, controller: controller, scale: 2.0, to: file)
+                try renderView(content, scale: 2.0, to: file)
             }
         }
 
@@ -180,32 +177,29 @@ enum SnapshotCapture {
         }
 
         // Dedicated Songs destination.
-        controller.navigation.select(.songs)
+        controller.selectSection(.songs)
         for size in sizes {
-            controller.navigation.setSidebarCollapsed(size.width <= 708, animated: false)
+            controller.setCaptureSidebarCollapsed(size.width <= 708)
             window.setContentSize(size)
             content.layoutSubtreeIfNeeded()
             content.displayIfNeeded()
             let file = dirURL.appendingPathComponent("\(namePrefix)songs-\(Int(size.width))x\(Int(size.height)).png")
             try autoreleasepool {
-                try renderView(content, controller: controller, scale: 2.0, to: file)
+                try renderView(content, scale: 2.0, to: file)
             }
         }
 
         // Overview day drilldown with persistent bar selection.
-        controller.navigation.select(.overview)
-        controller.loadDayDetailArchiveSynchronouslyIfPresent()
-        if let targetDay = controller.store.snapshot.chartBuckets.last(where: { $0.hasUnknownArtist })?.key
-            ?? controller.store.snapshot.peakDay?.isoDay {
-            controller.selectDay(targetDay)
+        controller.selectSection(.overview)
+        if controller.selectCaptureDay() {
             for size in sizes {
-                controller.navigation.setSidebarCollapsed(size.width <= 708, animated: false)
+                controller.setCaptureSidebarCollapsed(size.width <= 708)
                 window.setContentSize(size)
                 content.layoutSubtreeIfNeeded()
                 content.displayIfNeeded()
                 let dayFile = dirURL.appendingPathComponent("\(namePrefix)day-detail-\(Int(size.width))x\(Int(size.height)).png")
                 try autoreleasepool {
-                    try renderView(content, controller: controller, scale: 2.0, to: dayFile)
+                    try renderView(content, scale: 2.0, to: dayFile)
                 }
             }
             controller.clearSelectedDay()
@@ -214,7 +208,6 @@ enum SnapshotCapture {
 
     static func renderView(
         _ content: NSView,
-        controller: DashboardWindowController,
         scale: CGFloat = 2.0,
         to url: URL
     ) throws {

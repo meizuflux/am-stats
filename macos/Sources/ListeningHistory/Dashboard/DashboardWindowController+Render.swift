@@ -250,7 +250,7 @@ extension DashboardWindowController {
     func currentHomeDatabaseState(for s: DashboardSnapshot) -> HomeDatabaseState? {
         guard let state = homeDatabaseCoordinator.displayState,
               state.request.matches(s, sourcePath: store.sourcePath),
-              state.request.fingerprint == SnapshotGeneration.sourceFingerprint(beside: state.request.sourcePath)
+              state.request.fingerprint == SnapshotResolver.sourceFingerprint(beside: state.request.sourcePath)
         else { return nil }
         return state
     }

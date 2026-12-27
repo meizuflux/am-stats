@@ -724,7 +724,7 @@ final class CalendarDayInspectorView: NSView {
         // Reserve timeline band height synchronously when DuckDB is available for an active day
         // so the 24-hour graph loads in place with zero layout shift of Artists/Tracks below.
         let sourcePath = store.sourcePath
-        let hasDatabase = FeatureDatabaseLocation.url(for: sourcePath) != nil
+        let hasDatabase = ListeningDatabaseLocation.url(beside: sourcePath) != nil
         let dayHasListening: Bool = {
             guard let dayNum = CivilDate.parseISO(isoDay)?.dayNumber else { return false }
             let totals = store.dailyTotals(in: dayNum...dayNum, artistIndex: selectedArtistIndex)
@@ -783,7 +783,7 @@ final class CalendarDayInspectorView: NSView {
             return
         }
 
-        guard let databaseURL = FeatureDatabaseLocation.url(for: sourcePath) else {
+        guard let databaseURL = ListeningDatabaseLocation.url(beside: sourcePath) else {
             if let fallback = DayDetailBuilder.build(
                 isoDay: isoDay,
                 store: store,

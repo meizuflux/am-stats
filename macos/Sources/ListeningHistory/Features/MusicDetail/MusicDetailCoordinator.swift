@@ -44,17 +44,11 @@ final class MusicDetailCoordinator {
         onHistoryChange?()
     }
 
-    struct Location {
-        let stack: [MusicRoute]
-        let origin: MusicOriginState?
-        let forward: [(route: MusicRoute, origin: MusicOriginState?)]
+    var location: MusicDetailLocation {
+        MusicDetailLocation(stack: navigation.stack, origin: navigation.origin, forward: forwardRoutes)
     }
 
-    var location: Location {
-        Location(stack: navigation.stack, origin: navigation.origin, forward: forwardRoutes)
-    }
-
-    func restore(_ location: Location) {
+    func restore(_ location: MusicDetailLocation) {
         guard let first = location.stack.first else {
             forwardRoutes = location.forward
             return

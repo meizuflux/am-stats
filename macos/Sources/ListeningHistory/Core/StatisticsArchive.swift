@@ -1,0 +1,194 @@
+import Foundation
+
+// MARK: - Private sibling statistics handoff
+
+/// Optional statistics handoff at `statistics.json` beside `listening.duckdb`
+/// or a legacy `dashboard.json` fixture. Aggregates come from Daily Tracks
+/// audio and exclude explicit Apple radio stations.
+struct StatisticsArchive: Codable, Sendable, Equatable {
+    let schemaVersion: Int
+    let through: String
+    let periods: [StatisticsPeriod]
+    private let isNormalized: Bool
+
+    init(schemaVersion: Int, through: String, periods: [StatisticsPeriod], isNormalized: Bool = false) {
+        self.schemaVersion = schemaVersion
+        self.through = through
+        self.periods = periods
+        self.isNormalized = isNormalized
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case schemaVersion, through, periods
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        schemaVersion = try container.decode(Int.self, forKey: .schemaVersion)
+        through = try container.decode(String.self, forKey: .through)
+        periods = try container.decode([StatisticsPeriod].self, forKey: .periods)
+        isNormalized = false
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(schemaVersion, forKey: .schemaVersion)
+        try container.encode(through, forKey: .through)
+        try container.encode(periods, forKey: .periods)
+    }
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.schemaVersion == rhs.schemaVersion && lhs.through == rhs.through && lhs.periods == rhs.periods
+    }
+
+    static let fileName = "statistics.json"
+    static let maximumRankCount = 100
+
+    /// Loads and validates sibling statistics beside `listening.duckdb` or a
+    /// legacy `dashboard.json` fixture. Returns nil for missing or invalid data.
+    static func load(beside path: String?) -> Self? {
+        guard let file = ListeningDatabaseLocation.siblingURL(named: fileName, beside: path) else { return nil }
+        guard let data = try? Data(contentsOf: file),
+              let archive = decode(data),
+              HandoffContract.throughCompatibleWithDashboard(archive.through, inDirectoryOf: file) else { return nil }
+        return archive
+    }
+
+    /// Loads and normalizes sibling statistics off the main actor, reusing
+    /// the cached archive when path, modification date, and size are unchanged.
+    static func loadPrepared(beside path: String?) async -> StatisticsArchive? {
+        guard let file = ListeningDatabaseLocation.siblingURL(named: fileName, beside: path) else { return nil }
+        return await StatisticsLoadCache.shared.load(fileURL: file)
+    }
+
+    static func decode(_ data: Data) -> Self? {
+        guard let raw = try? JSONDecoder().decode(Self.self, from: data) else { return nil }
+        return normalized(raw)
+    }
+
+    /// Validates the v1 contract and keeps the top 100 ranks per list,
+    /// ordered by plays, then milliseconds, then name.
+    static func normalized(_ archive: Self) -> Self? {
+        if archive.isNormalized { return archive }
+        guard archive.schemaVersion == 1,
+              let throughDay = CivilDate.parseISO(archive.through),
+              CivilDate.isSupported(throughDay),
+              !archive.periods.isEmpty else { return nil }
+        var keys = Set<String>()
+        var periods: [StatisticsPeriod] = []
+        for period in archive.periods {
+            guard keys.insert(period.key).inserted,
+                  let first = CivilDate.parseISO(period.firstDay),
+                  let last = CivilDate.parseISO(period.lastDay),
+                  CivilDate.isSupported(first), CivilDate.isSupported(last),
+                  first.dayNumber <= last.dayNumber,
+                  last.dayNumber <= throughDay.dayNumber,
+                  period.plays >= 0, period.skips >= 0,
+                  period.milliseconds >= 0, period.activeDays >= 0,
+                  validKey(period.key, firstDay: first),
+                  period.artists.allSatisfy(validRank),
+                  period.songs.allSatisfy(validRank) else { return nil }
+            periods.append(StatisticsPeriod(
+                key: period.key,
+                firstDay: period.firstDay,
+                lastDay: period.lastDay,
+                plays: period.plays,
+                skips: period.skips,
+                milliseconds: period.milliseconds,
+                activeDays: period.activeDays,
+                artists: topRanks(period.artists),
+                songs: topRanks(period.songs)
+            ))
+        }
+        let ordered = periods.sorted { lhs, rhs in
+            let lAll = lhs.key == "all", rAll = rhs.key == "all"
+            if lAll != rAll { return lAll }
+            if lhs.firstDay != rhs.firstDay { return lhs.firstDay < rhs.firstDay }
+            if lhs.lastDay != rhs.lastDay { return lhs.lastDay < rhs.lastDay }
+            return lhs.key < rhs.key
+        }
+        return Self(schemaVersion: 1, through: archive.through, periods: ordered, isNormalized: true)
+    }
+
+    private static func validKey(_ key: String, firstDay: CivilDate) -> Bool {
+        if key == "all" { return true }
+        let parts = key.split(separator: "-", omittingEmptySubsequences: false)
+        if parts.count == 1 {
+            guard key.count == 4, parts[0].count == 4,
+                  parts[0].allSatisfy(\.isNumber),
+                  let year = Int(parts[0]), year == firstDay.year else { return false }
+            return true
+        }
+        if parts.count == 2 {
+            guard key.count == 7, parts[0].count == 4, parts[1].count == 2,
+                  parts[0].allSatisfy(\.isNumber), parts[1].allSatisfy(\.isNumber),
+                  let year = Int(parts[0]), let month = Int(parts[1]),
+                  (1...12).contains(month), year == firstDay.year, month == firstDay.month else { return false }
+            return true
+        }
+        return false
+    }
+
+    private static func validRank(_ rank: StatisticsRank) -> Bool {
+        !rank.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+            HandoffContract.isCleanText(rank.name) &&
+            rank.plays >= 0 && rank.skips >= 0 && rank.milliseconds >= 0
+    }
+
+    /// Baseline ranking used when trimming each list to the top 100.
+    static func rankOrder(_ lhs: StatisticsRank, _ rhs: StatisticsRank) -> Bool {
+        if lhs.plays != rhs.plays { return lhs.plays > rhs.plays }
+        if lhs.milliseconds != rhs.milliseconds { return lhs.milliseconds > rhs.milliseconds }
+        if lhs.name != rhs.name { return lhs.name < rhs.name }
+        if lhs.skips != rhs.skips { return lhs.skips > rhs.skips }
+        return false
+    }
+
+    static func topRanks(_ ranks: [StatisticsRank], limit: Int = maximumRankCount) -> [StatisticsRank] {
+        Array(ranks.sorted(by: rankOrder).prefix(max(0, limit)))
+    }
+}
+
+struct StatisticsPeriod: Codable, Sendable, Equatable {
+    let key: String // "all", "YYYY" or "YYYY-MM"
+    let firstDay: String
+    let lastDay: String
+    let plays: Int
+    let skips: Int
+    let milliseconds: Int64
+    let activeDays: Int
+    let artists: [StatisticsRank]
+    let songs: [StatisticsRank]
+}
+
+struct StatisticsRank: Codable, Sendable, Equatable {
+    let name: String
+    let plays: Int
+    let skips: Int
+    let milliseconds: Int64
+}
+
+/// Caches normalized `statistics.json` keyed by path, modification date, byte
+/// size, and inode so revisiting Statistics avoids redundant decoding while
+/// atomic replacement, missing, or corrupt files clear the single entry.
+enum StatisticsLoadCache {
+    static let shared = FileStampedLoadCache<StatisticsArchive>()
+}
+
+extension FileStampedLoadCache where Value == StatisticsArchive {
+    func load(fileURL: URL) async -> StatisticsArchive? {
+        let outcome = await load(
+            fileURL: fileURL,
+            priority: .userInitiated,
+            stampChangePolicy: .retry(limit: 2)
+        ) { data, fileURL -> HandoffLoadOutcome<StatisticsArchive> in
+            guard let decoded = StatisticsArchive.decode(data),
+                  HandoffContract.throughCompatibleWithDashboard(decoded.through, inDirectoryOf: fileURL) else {
+                return .invalid
+            }
+            return .loaded(decoded)
+        }
+        if case let .loaded(archive) = outcome { return archive }
+        return nil
+    }
+}

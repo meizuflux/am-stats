@@ -1,4 +1,5 @@
-import AppKit
+import CoreGraphics
+import Foundation
 
 /// Value-typed navigation history for the dashboard. Owns period drill state,
 /// date/rankings/section back-forward stacks, and the section visit snapshots
@@ -44,7 +45,7 @@ struct DashboardNavigationRouter {
         var albumsQuery: String?
         var albumsSort: Int?
         var libraryScrollY: CGFloat?
-        var music: MusicDetailCoordinator.Location
+        var music: MusicDetailLocation
 
         static func == (lhs: SectionVisit, rhs: SectionVisit) -> Bool {
             lhs.section == rhs.section
@@ -76,7 +77,7 @@ struct DashboardNavigationRouter {
     }
 
     enum BackAction: Equatable {
-        case collapseRankings(kind: HomeRankings.ListKind, query: String)
+        case collapseRankings(kind: HomeRankingKind, query: String)
         case clearDay
         case restorePeriod(PeriodNavigationState.BackDestination)
         case restoreSection(SectionVisit)
@@ -84,17 +85,20 @@ struct DashboardNavigationRouter {
     }
 
     enum ForwardAction: Equatable {
-        case expandRankings(kind: HomeRankings.ListKind, query: String)
+        case expandRankings(kind: HomeRankingKind, query: String)
         case musicDetail
         case restoreDate(DateDestination)
         case restoreSection(SectionVisit)
         case none
     }
 
+    var restoringVisit = false
+    var overviewScrollOrigin = NSPoint.zero
+    var yearScrollOrigin = NSPoint.zero
     var periodNavigation = PeriodNavigationState()
     var forwardOrder: [ForwardStep] = []
     var forwardDates: [DateDestination] = []
-    var forwardRankings: (kind: HomeRankings.ListKind, query: String)?
+    var forwardRankings: (kind: HomeRankingKind, query: String)?
     var priorSections: [SectionVisit] = []
     var nextSections: [SectionVisit] = []
 
@@ -106,7 +110,7 @@ struct DashboardNavigationRouter {
     }
 
     mutating func resolveBack(
-        expandedRankings: (kind: HomeRankings.ListKind, query: String)?,
+        expandedRankings: (kind: HomeRankingKind, query: String)?,
         selectedDayISO: String?,
         currentDate: DateDestination,
         currentVisit: SectionVisit? = nil,

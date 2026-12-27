@@ -96,10 +96,10 @@ extension DashboardWindowController {
         topBar.setSectionTitle(currentSection.title, animated: false)
         content.addSubview(topBar.backdropView)
         unifiedTopBar = topBar
+        (window as? DashboardWindow)?.topBar = topBar
 
         navigation.translatesAutoresizingMaskIntoConstraints = false
         content.addSubview(navigation)
-        (window as? DashboardWindow)?.sidebarNavigation = navigation
 
         detailContainer.translatesAutoresizingMaskIntoConstraints = false
         detailContainer.backgroundColorProvider = { Theme.canvas }
@@ -144,7 +144,7 @@ extension DashboardWindowController {
             self?.show(section: section)
         }
         navigation.onSettings = { [weak self] in
-            self?.openSettingsFromSidebar()
+            self?.onShowSettings?()
         }
         navigation.onSidebarCollapsedChanged = { [weak self] _ in
             self?.saveSessionState()

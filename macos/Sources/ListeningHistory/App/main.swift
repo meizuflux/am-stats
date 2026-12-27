@@ -118,7 +118,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             let inputURL = SnapshotPreparer.resolveInputPath(inputRaw, repoRoot: repoRoot, cwd: cwd)
 
             if !options.generate, !options.importOnly,
-               let target = try? SnapshotGeneration.current(in: dataDir, matching: inputURL),
+               let target = try? SnapshotResolver.current(in: dataDir, matching: inputURL),
                SnapshotValidator.isValid(target) {
                 openDashboard(snapshotURL: target)
                 return
@@ -149,7 +149,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         let dataDir = try? resolveAppDataDirectory()
         currentDataDir = dataDir
         if let dataDir {
-            guard let target = try? SnapshotGeneration.current(in: dataDir) else {
+            guard let target = try? SnapshotResolver.current(in: dataDir) else {
                 showWelcome(error: "The current import is incomplete. Reimport or open a saved listening database.")
                 return
             }
@@ -204,12 +204,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         } else {
             controller.window?.makeKeyAndOrderFront(nil)
         }
-        if afterImport {
-            Motion.pulse(controller.detailContainer, duration: Motion.emphasis)
-            controller.saveSessionState()
-        }
-        controller.scheduleTier1ArtworkPrefetch()
-        controller.scheduleTier2ArtworkPrefetch()
+        controller.dashboardDidOpen()
         if !backgroundLaunch {
             NSApp.activate(ignoringOtherApps: true)
         }
@@ -281,7 +276,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
     private func existingLocalDashboardURL() -> URL? {
         guard let controls = dataControls, !controls.needsWelcome() else { return nil }
-        return try? SnapshotGeneration.current(in: controls.root)
+        return try? SnapshotResolver.current(in: controls.root)
     }
 
     private func existingLocalDashboardExists() -> Bool {
@@ -573,10 +568,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                 showWelcome(error: ImportFailure.invalidConfiguration("Could not resolve the data directory for that recent export.").message)
                 return
             }
-            let pinned = SnapshotGeneration.isGeneration(dataDir)
+            let pinned = SnapshotResolver.isGeneration(dataDir)
             let dashboard = pinned
-                ? try? SnapshotGeneration.checkedDashboard(in: dataDir, matching: url)
-                : try? SnapshotGeneration.current(in: dataDir, matching: url)
+                ? try? SnapshotResolver.checkedDashboard(in: dataDir, matching: url)
+                : try? SnapshotResolver.current(in: dataDir, matching: url)
             if let dashboard, SnapshotValidator.isValid(dashboard) {
                 openDashboard(snapshotURL: dashboard)
             } else {
@@ -652,18 +647,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         if menuItem.action == #selector(navigateToSection(_:)) {
             guard let controller = windowController,
-                  let section = HistorySection(rawValue: menuItem.tag),
-                  !section.isWorkInProgress,
-                  let button = controller.navigation.button(for: section) else {
+                  let section = HistorySection(rawValue: menuItem.tag) else {
                 return false
             }
-            return button.isEnabled
+            return controller.canSelectSection(section)
         }
         if menuItem.action == #selector(navigateBack(_:)) {
-            return windowController?.navigation.backButton.isEnabled ?? false
+            return windowController?.canNavigateBack ?? false
         }
         if menuItem.action == #selector(navigateForward(_:)) {
-            return windowController?.navigation.forwardButton.isEnabled ?? false
+            return windowController?.canNavigateForward ?? false
         }
         if menuItem.action == #selector(resetView) {
             return windowController?.isResetAvailable ?? false
@@ -718,18 +711,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     @objc func navigateToSection(_ sender: NSMenuItem) {
         guard let controller = windowController,
               let section = HistorySection(rawValue: sender.tag),
-              !section.isWorkInProgress,
-              let button = controller.navigation.button(for: section),
-              button.isEnabled else { return }
-        controller.navigation.select(section)
+              controller.canSelectSection(section) else { return }
+        controller.selectSection(section)
     }
 
     @objc func navigateBack(_ sender: Any?) {
-        _ = (windowController?.window as? DashboardWindow)?.onNavigateBack?()
+        windowController?.navigateBack()
     }
 
     @objc func navigateForward(_ sender: Any?) {
-        _ = (windowController?.window as? DashboardWindow)?.onNavigateForward?()
+        windowController?.navigateForward()
     }
 
     @objc func showSettings(_ sender: Any?) {
@@ -852,7 +843,7 @@ if options.verify {
         fputs("ERROR: \(message)\n", stderr)
         exit(1)
     }
-    if SnapshotGeneration.isGeneration(snapshotURL.deletingLastPathComponent()) {
+    if SnapshotResolver.isGeneration(snapshotURL.deletingLastPathComponent()) {
         do {
             _ = try SnapshotGeneration.checkedDashboard(in: snapshotURL.deletingLastPathComponent(), matching: nil)
         } catch {

@@ -261,7 +261,7 @@ final class ArtworkStore: @unchecked Sendable {
     /// Returns the shared artwork directory beside a dashboard snapshot (independent of generation UUID).
     static func artworkRootURL(beside snapshotURL: URL) -> URL {
         let directory = snapshotURL.deletingLastPathComponent()
-        let root = SnapshotGeneration.isGeneration(directory)
+        let root = SnapshotResolver.isGeneration(directory)
             ? directory.deletingLastPathComponent().deletingLastPathComponent() : directory
         return root.appendingPathComponent("artwork", isDirectory: true)
     }

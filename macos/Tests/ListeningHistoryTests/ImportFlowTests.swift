@@ -331,7 +331,7 @@ private func generationDirectories(in dataDir: URL) -> [URL] {
         includingPropertiesForKeys: nil,
         options: [.skipsHiddenFiles]
     )) ?? []
-    return entries.filter { SnapshotGeneration.isGeneration($0) }
+    return entries.filter { SnapshotResolver.isGeneration($0) }
 }
 
 private func assertPublishedGeneration(
@@ -344,7 +344,7 @@ private func assertPublishedGeneration(
     let standardized = dashboard.standardizedFileURL
     let generationDir = standardized.deletingLastPathComponent()
     XCTAssertEqual(standardized.lastPathComponent, "listening.duckdb", file: file, line: line)
-    XCTAssertTrue(SnapshotGeneration.isGeneration(generationDir), file: file, line: line)
+    XCTAssertTrue(SnapshotResolver.isGeneration(generationDir), file: file, line: line)
     XCTAssertEqual(
         generationDir.deletingLastPathComponent().standardizedFileURL.path,
         dataDir.appendingPathComponent("snapshots").standardizedFileURL.path,

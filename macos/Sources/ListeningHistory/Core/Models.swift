@@ -408,10 +408,7 @@ enum HandoffContract {
     /// True when a sibling handoff file exists beside a `dashboard.json`
     /// snapshot, letting views distinguish "not found" from "unreadable".
     static func siblingExists(_ fileName: String, beside path: String?) -> Bool {
-        guard ListeningDatabaseLocation.acceptsSourcePath(path), let path else { return false }
-        let sibling = URL(fileURLWithPath: path)
-            .deletingLastPathComponent()
-            .appendingPathComponent(fileName)
+        guard let sibling = ListeningDatabaseLocation.siblingURL(named: fileName, beside: path) else { return false }
         return FileManager.default.fileExists(atPath: sibling.path)
     }
 
