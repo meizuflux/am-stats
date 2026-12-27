@@ -290,13 +290,22 @@ struct MusicDetailIndex: Sendable {
 
         // MARK: Songs
 
+        // Raw archive rows remain distinct inputs; only confirmed recording
+        // groups supplied by `groupedByRecording` become detail rows. Every
+        // original member ID resolves to its confirmed group while the group
+        // retains the exact sorted member identities.
         var byID: [String: SongRecord] = [:]
         var byTitleArtist: [TitleArtistKey: [SongRecord]] = [:]
         var byTitle: [String: [SongRecord]] = [:]
         var byArtist: [String: [SongRecord]] = [:]
         if let archive = normalizedSongs {
-            for record in archive.songs {
+            let groupedSongs = SongRecord.groupedByRecording(archive.songs)
+            for record in groupedSongs {
                 byID[record.id] = record
+                let memberIDs = record.memberIDs.isEmpty ? [record.id] : record.memberIDs
+                for memberID in memberIDs {
+                    byID[memberID] = record
+                }
                 guard let titleKey = cachedNormalized(record.title) else { continue }
                 byTitle[titleKey, default: []].append(record)
                 if let artistDisplay = cachedDisplay(record.artist),
@@ -579,7 +588,7 @@ struct MusicDetailIndex: Sendable {
                         scopedRecord = nil
                         notes.append("No Daily Tracks plays recorded in \(scope.label).")
                     } else {
-                        scopedRecord = SongRecord(id: record.id, title: record.title, artist: record.artist, months: months)
+                        scopedRecord = record.replacingMonths(months)
                     }
                 } else {
                     scopedRecord = nil
@@ -588,21 +597,16 @@ struct MusicDetailIndex: Sendable {
             } else {
                 scopedRecord = nil
             }
-            let scopedObserved: MusicObservedSong?
-            if daysStatus == .available {
-                let constraint: ObservedArtistConstraint
-                if let artistDisplay = page.artist, let artistKey = MusicIdentity.normalized(artistDisplay) {
-                    constraint = .exact(artistKey)
-                } else if page.record != nil {
-                    constraint = .uncredited
-                } else {
-                    constraint = .any
-                }
-                let rows = observedRows(title: page.title, constraint: constraint).filter { scope.includesDate($0.date) }
-                scopedObserved = makeObservedSong(rows: rows)
-            } else {
-                scopedObserved = nil
+            let scopedObservedResult = observedSongForSongPage(
+                record: page.record,
+                title: page.title,
+                artist: page.artist,
+                scope: scope
+            )
+            if scopedObservedResult.ambiguous && !notes.contains(Self.ambiguousObservedNote) {
+                notes.append(Self.ambiguousObservedNote)
             }
+            let scopedObserved = scopedObservedResult.observed
             return .song(MusicSongPage(
                 title: page.title,
                 artist: page.artist,
@@ -634,7 +638,7 @@ struct MusicDetailIndex: Sendable {
                     scopedSongs = (songsByArtistKey[key] ?? []).compactMap { record -> MusicSongLink? in
                         let months = record.months.filter { scope.includesMonth($0.month) }
                         guard !months.isEmpty else { return nil }
-                        let scoped = SongRecord(id: record.id, title: record.title, artist: record.artist, months: months)
+                        let scoped = record.replacingMonths(months)
                         guard scoped.totalPlays > 0 || scoped.totalMilliseconds > 0 else { return nil }
                         return MusicSongLink(
                             id: scoped.id,
@@ -643,7 +647,7 @@ struct MusicDetailIndex: Sendable {
                             totalPlays: scoped.totalPlays,
                             totalSkips: scoped.totalSkips,
                             totalMilliseconds: scoped.totalMilliseconds,
-                            route: .songLink(record)
+                            route: .songLink(scoped)
                         )
                     }.sorted {
                         if $0.totalPlays != $1.totalPlays { return $0.totalPlays > $1.totalPlays }
@@ -1140,7 +1144,11 @@ struct MusicDetailIndex: Sendable {
         let artistDisplay = MusicIdentity.display(artist)
 
         if songsStatus == .available, let trimmedID, let record = songsByID[trimmedID] {
-            return .song(makeSongPage(record: record, routeNotes: []))
+            var notes: [String] = []
+            if trimmedID != record.id {
+                notes.append("Song ID \"\(trimmedID)\" resolves to its confirmed recording group represented by ID \"\(record.id)\".")
+            }
+            return .song(makeSongPage(record: record, routeNotes: notes))
         }
 
         if let titleDisplay {
@@ -1226,15 +1234,11 @@ struct MusicDetailIndex: Sendable {
         var notes = routeNotes
         var observed: MusicObservedSong?
         if daysStatus == .available {
-            let constraint: ObservedArtistConstraint
-            if let artistDisplay, let artistKey = MusicIdentity.normalized(artistDisplay) {
-                constraint = .exact(artistKey)
-            } else {
-                constraint = .uncredited
-            }
-            let rows = observedRows(title: record.title, constraint: constraint)
-            observed = makeObservedSong(rows: rows)
-            if observed != nil {
+            let result = observedSongForSongPage(record: record, title: record.title, artist: artistDisplay)
+            observed = result.observed
+            if result.ambiguous {
+                notes.append(Self.ambiguousObservedNote)
+            } else if observed != nil {
                 notes.append("Observed day-detail rows are shown separately and are not added to Daily Tracks totals.")
             }
         } else {
@@ -1305,6 +1309,49 @@ struct MusicDetailIndex: Sendable {
             observed: observed,
             notes: notes
         ))
+    }
+
+    private static let ambiguousObservedNote = "Observed day-detail rows match multiple song IDs and are not attributed to this candidate."
+
+    private func observedSongForSongPage(
+        record: SongRecord?,
+        title: String,
+        artist: String?,
+        scope: MusicDetailScope? = nil
+    ) -> (observed: MusicObservedSong?, ambiguous: Bool) {
+        guard daysStatus == .available else { return (nil, false) }
+        if let record, hasAmbiguousSongMatch(record) {
+            return (nil, true)
+        }
+        let constraint: ObservedArtistConstraint
+        if let artistDisplay = artist, let artistKey = MusicIdentity.normalized(artistDisplay) {
+            constraint = .exact(artistKey)
+        } else if record != nil {
+            constraint = .uncredited
+        } else {
+            constraint = .any
+        }
+        var rows = observedRows(title: title, constraint: constraint)
+        if let scope {
+            rows = rows.filter { scope.includesDate($0.date) }
+        }
+        return (makeObservedSong(rows: rows), false)
+    }
+
+    /// Independent song IDs that share the same title + credited artist cannot
+    /// claim day-detail rows without track IDs; never attribute those rows to
+    /// one arbitrary candidate.
+    private func hasAmbiguousSongMatch(_ record: SongRecord) -> Bool {
+        switch songMatches(
+            titleDisplay: record.title,
+            artist: record.displayArtist,
+            uncreditedOnly: record.displayArtist == nil
+        ) {
+        case .many:
+            return true
+        case .one, .none:
+            return false
+        }
     }
 
     private func observedRows(title: String, constraint: ObservedArtistConstraint) -> [ObservedRow] {
@@ -1437,6 +1484,10 @@ struct MusicDetailIndex: Sendable {
             id: record.id,
             title: record.title,
             artist: record.displayArtist,
+            albumTitle: record.albumTitle,
+            durationMS: record.durationMS,
+            catalogID: record.catalogID,
+            memberIDs: record.memberIDs.isEmpty ? [record.id] : record.memberIDs,
             totalPlays: record.totalPlays,
             totalSkips: record.totalSkips,
             totalMilliseconds: record.totalMilliseconds

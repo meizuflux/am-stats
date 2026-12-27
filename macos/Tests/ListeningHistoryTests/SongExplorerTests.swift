@@ -4,8 +4,31 @@ import XCTest
 
 enum SongTestSupport {
     static func song(_ id: String, _ title: String, artist: String? = "Artist",
-                     months: [SongMonth] = []) -> SongRecord {
-        SongRecord(id: id, title: title, artist: artist, months: months)
+                     months: [SongMonth] = [],
+                     recordingKey: String? = nil,
+                     isrc: String? = nil,
+                     albumTitle: String? = nil,
+                     genre: String? = nil,
+                     durationMS: Int64? = nil,
+                     catalogID: String? = nil,
+                     identityStatus: String? = nil,
+                     metadataSource: String? = nil,
+                     memberIDs: [String]? = nil) -> SongRecord {
+        SongRecord(
+            id: id,
+            title: title,
+            artist: artist,
+            months: months,
+            recordingKey: recordingKey,
+            isrc: isrc,
+            albumTitle: albumTitle,
+            genre: genre,
+            durationMS: durationMS,
+            catalogID: catalogID,
+            identityStatus: identityStatus,
+            metadataSource: metadataSource,
+            memberIDs: memberIDs
+        )
     }
 
     static func month(_ month: String, plays: Int, skips: Int = 0, ms: Int64) -> SongMonth {
@@ -197,6 +220,204 @@ final class SongsModelTests: XCTestCase {
     }
 
 
+    func testConfirmedRecordingSpansCatalogIDsButRequiresConfirmation() {
+        func track(_ id: String, status: String?) -> SongRecord {
+            SongRecord(id: id, title: "Synthetic Song", artist: "Synthetic Artist",
+                       months: [SongTestSupport.month("2025-01", plays: 3, ms: 1000)],
+                       recordingKey: "USABC2300001", isrc: "USABC2300001",
+                       albumTitle: "Synthetic Album", durationMS: 180000,
+                       catalogID: id, identityStatus: status)
+        }
+        let grouped = SongRecord.groupedByRecording([
+            track("1001", status: "confirmed"), track("1002", status: "confirmed"),
+            track("1003", status: nil)
+        ])
+        XCTAssertEqual(grouped.map(\.memberIDs), [["1001", "1002"], ["1003"]])
+        XCTAssertEqual(grouped.map(\.totalPlays), [6, 3])
+    }
+
+    func testGroupedByRecordingCoalescesOnlyConfirmedMatchingMetadata() {
+        let first = SongTestSupport.song(
+            "track-b", "Grouped Song", artist: "Artist A",
+            months: [
+                SongTestSupport.month("2024-03", plays: 3, skips: 1, ms: 300),
+                SongTestSupport.month("2024-02", plays: 1, ms: 100)
+            ],
+            recordingKey: "isrc:us-s1z-24-00001", isrc: "US-S1Z-24-00001",
+            albumTitle: "Grouped Album", genre: "Pop", durationMS: 180_000,
+            catalogID: "123456", identityStatus: "confirmed", metadataSource: "metadata"
+        )
+        let rawISRCOnly = SongTestSupport.song(
+            "raw-isrc", "Raw ISRC", artist: "Artist A",
+            months: [SongTestSupport.month("2024-03", plays: 9, ms: 900)],
+            isrc: "US-S1Z-24-00001"
+        )
+        let titleArtistOnly = SongTestSupport.song(
+            "title-only", "Grouped Song", artist: "Artist A",
+            months: [SongTestSupport.month("2024-03", plays: 8, ms: 800)]
+        )
+        let second = SongTestSupport.song(
+            "track-a", "Grouped Song", artist: "Artist A",
+            months: [SongTestSupport.month("2024-03", plays: 2, ms: 200)],
+            recordingKey: "isrc:us-s1z-24-00001", isrc: "US-S1Z-24-00001",
+            albumTitle: "Grouped Album", genre: "Pop", durationMS: 180_000,
+            catalogID: "123456", identityStatus: "confirmed", metadataSource: "metadata"
+        )
+        let unconfirmed = SongTestSupport.song(
+            "unconfirmed", "Grouped Song", artist: "Artist A",
+            months: [SongTestSupport.month("2024-03", plays: 7, ms: 700)],
+            recordingKey: "isrc:us-s1z-24-00001", identityStatus: "probable"
+        )
+        let conflict = SongTestSupport.song(
+            "conflict", "Grouped Song", artist: "Artist A",
+            months: [SongTestSupport.month("2024-03", plays: 5, ms: 500)],
+            recordingKey: "isrc:us-s1z-24-00001", albumTitle: "Other Album",
+            identityStatus: "confirmed"
+        )
+        let differentTitle = SongTestSupport.song(
+            "different-title", "Other Song", artist: "Artist A",
+            months: [SongTestSupport.month("2024-03", plays: 4, ms: 400)],
+            recordingKey: "isrc:us-s1z-24-00001", identityStatus: "confirmed"
+        )
+        let raw = [first, rawISRCOnly, titleArtistOnly, second, unconfirmed, conflict, differentTitle]
+        let archive = SongsArchive(schemaVersion: 1, through: "2024-03-15", songs: raw)
+        let grouped = SongRecord.groupedByRecording(archive.songs)
+
+        XCTAssertEqual(archive.songs.map(\.id), ["track-b", "raw-isrc", "title-only", "track-a", "unconfirmed", "conflict", "different-title"])
+        XCTAssertEqual(grouped.map(\.id), ["track-a", "raw-isrc", "title-only", "unconfirmed", "conflict", "different-title"])
+        let merged = grouped[0]
+        XCTAssertEqual(merged.memberIDs, ["track-a", "track-b"])
+        XCTAssertEqual(merged.totalPlays, 6)
+        XCTAssertEqual(merged.totalSkips, 1)
+        XCTAssertEqual(merged.totalMilliseconds, 600)
+        XCTAssertEqual(merged.months.map(\.month), ["2024-02", "2024-03"])
+        XCTAssertEqual(merged.months.map(\.plays), [1, 5])
+        XCTAssertEqual(merged.recordingKey, "isrc:us-s1z-24-00001")
+        XCTAssertEqual(merged.isrc, "US-S1Z-24-00001")
+        XCTAssertEqual(merged.albumTitle, "Grouped Album")
+        XCTAssertEqual(merged.genre, "Pop")
+        XCTAssertEqual(merged.durationMS, 180_000)
+        XCTAssertEqual(merged.catalogID, "123456")
+        XCTAssertEqual(merged.identityStatus, "confirmed")
+        XCTAssertEqual(merged.metadataSource, "metadata")
+    }
+
+    func testGroupedByRecordingCountsDistinctIDsOnceAndRejectsOverflow() {
+        let duplicateOne = SongTestSupport.song(
+            "dup-a", "Duplicate", artist: "Artist A",
+            months: [SongTestSupport.month("2024-03", plays: 2, ms: 20)],
+            recordingKey: "isrc:dup", identityStatus: "confirmed"
+        )
+        let duplicateTwo = SongTestSupport.song(
+            "dup-a", "Duplicate", artist: "Artist A",
+            months: [SongTestSupport.month("2024-03", plays: 2, ms: 20)],
+            recordingKey: "isrc:dup", identityStatus: "confirmed"
+        )
+        let duplicateB = SongTestSupport.song(
+            "dup-b", "Duplicate", artist: "Artist A",
+            months: [SongTestSupport.month("2024-03", plays: 3, ms: 30)],
+            recordingKey: "isrc:dup", identityStatus: "confirmed"
+        )
+        let duplicateGroup = SongRecord.groupedByRecording([duplicateOne, duplicateTwo, duplicateB])
+        XCTAssertEqual(duplicateGroup.count, 1)
+        XCTAssertEqual(duplicateGroup[0].memberIDs, ["dup-a", "dup-b"])
+        XCTAssertEqual(duplicateGroup[0].totalPlays, 5)
+        XCTAssertEqual(duplicateGroup[0].totalMilliseconds, 50)
+
+        let high = SongTestSupport.song(
+            "overflow-a", "Overflow", artist: "Artist A",
+            months: [SongTestSupport.month("2024-03", plays: Int.max, ms: 10)],
+            recordingKey: "isrc:overflow", identityStatus: "confirmed"
+        )
+        let one = SongTestSupport.song(
+            "overflow-b", "Overflow", artist: "Artist A",
+            months: [SongTestSupport.month("2024-03", plays: 1, ms: 10)],
+            recordingKey: "isrc:overflow", identityStatus: "confirmed"
+        )
+        let overflow = SongRecord.groupedByRecording([high, one])
+        XCTAssertEqual(overflow.count, 2)
+        XCTAssertEqual(overflow.map(\.totalPlays), [Int.max, 1])
+        XCTAssertEqual(overflow.map(\.memberIDs), [["overflow-a"], ["overflow-b"]])
+    }
+
+    func testSongRecordMetadataCodableNormalizationAndReplacingMonths() throws {
+        let original = SongTestSupport.song(
+            "s1", "Title", artist: "Artist",
+            months: [SongTestSupport.month("2024-03", plays: 2, ms: 200)],
+            recordingKey: "isrc:meta", isrc: "US-S1Z-24-00001",
+            albumTitle: "Album", genre: "Pop", durationMS: 180_000,
+            catalogID: "123", identityStatus: "confirmed", metadataSource: "metadata",
+            memberIDs: ["z", "s1", "s1"]
+        )
+        XCTAssertEqual(original.memberIDs, ["s1", "z"])
+        XCTAssertEqual(SongTestSupport.song("default-id", "Default", months: []).memberIDs, ["default-id"])
+
+        let data = try JSONEncoder().encode(original)
+        let decoded = try JSONDecoder().decode(SongRecord.self, from: data)
+        XCTAssertEqual(decoded, original)
+        XCTAssertEqual(decoded.recordingKey, "isrc:meta")
+        XCTAssertEqual(decoded.isrc, "US-S1Z-24-00001")
+        XCTAssertEqual(decoded.albumTitle, "Album")
+        XCTAssertEqual(decoded.genre, "Pop")
+        XCTAssertEqual(decoded.durationMS, 180_000)
+        XCTAssertEqual(decoded.catalogID, "123")
+        XCTAssertEqual(decoded.identityStatus, "confirmed")
+        XCTAssertEqual(decoded.metadataSource, "metadata")
+        XCTAssertEqual(decoded.memberIDs, ["s1", "z"])
+
+        let replaced = original.replacingMonths([SongTestSupport.month("2024-01", plays: 4, skips: 1, ms: 400)])
+        XCTAssertEqual(replaced.id, "s1")
+        XCTAssertEqual(replaced.title, "Title")
+        XCTAssertEqual(replaced.artist, "Artist")
+        XCTAssertEqual(replaced.totalPlays, 4)
+        XCTAssertEqual(replaced.totalSkips, 1)
+        XCTAssertEqual(replaced.totalMilliseconds, 400)
+        XCTAssertEqual(replaced.recordingKey, "isrc:meta")
+        XCTAssertEqual(replaced.isrc, "US-S1Z-24-00001")
+        XCTAssertEqual(replaced.albumTitle, "Album")
+        XCTAssertEqual(replaced.genre, "Pop")
+        XCTAssertEqual(replaced.durationMS, 180_000)
+        XCTAssertEqual(replaced.catalogID, "123")
+        XCTAssertEqual(replaced.identityStatus, "confirmed")
+        XCTAssertEqual(replaced.metadataSource, "metadata")
+        XCTAssertEqual(replaced.memberIDs, ["s1", "z"])
+
+        let unsorted = SongTestSupport.song(
+            "s2", "Unsorted", artist: "Artist",
+            months: [
+                SongTestSupport.month("2024-03", plays: 1, ms: 100),
+                SongTestSupport.month("2024-02", plays: 2, ms: 200)
+            ],
+            recordingKey: "isrc:norm", isrc: "US-S1Z-24-00002",
+            albumTitle: "Norm Album", genre: "Rock", durationMS: 90_000,
+            catalogID: "456", identityStatus: "confirmed", metadataSource: "metadata",
+            memberIDs: ["s2", "s1"]
+        )
+        let archive = try XCTUnwrap(SongsArchive.normalized(
+            SongsArchive(schemaVersion: 1, through: "2024-03-15", songs: [unsorted])
+        ))
+        let normalized = archive.songs[0]
+        XCTAssertEqual(normalized.months.map(\.month), ["2024-02", "2024-03"])
+        XCTAssertEqual(normalized.recordingKey, "isrc:norm")
+        XCTAssertEqual(normalized.isrc, "US-S1Z-24-00002")
+        XCTAssertEqual(normalized.albumTitle, "Norm Album")
+        XCTAssertEqual(normalized.genre, "Rock")
+        XCTAssertEqual(normalized.durationMS, 90_000)
+        XCTAssertEqual(normalized.catalogID, "456")
+        XCTAssertEqual(normalized.identityStatus, "confirmed")
+        XCTAssertEqual(normalized.metadataSource, "metadata")
+        XCTAssertEqual(normalized.memberIDs, ["s1", "s2"])
+
+        let negativeDuration = SongTestSupport.song(
+            "s3", "Negative", artist: "Artist",
+            months: [SongTestSupport.month("2024-03", plays: 1, ms: 1)],
+            durationMS: -1
+        )
+        XCTAssertNil(SongsArchive.normalized(
+            SongsArchive(schemaVersion: 1, through: "2024-03-15", songs: [negativeDuration])
+        ))
+    }
+
     func testSongsNormalizationPreservesAlreadySortedMonths() throws {
         let json = """
         {"schemaVersion":1,"through":"2024-03-15","songs":[
@@ -233,6 +454,48 @@ final class SongExplorerViewTests: XCTestCase {
         view.explorer.setSearchQuery("hidden ensemble")
         XCTAssertEqual(view.explorer.displayedSongs.map(\.id), ["song-145"])
         XCTAssertNil(view.explorer.detailView.superview)
+    }
+
+    @MainActor
+    func testGroupedRecordingExplorerUsesGroupedCountSearchAndMemberSelection() throws {
+        let archive = SongsArchive(schemaVersion: 1, through: "2024-03-15", songs: [
+            SongTestSupport.song(
+                "track-b", "Grouped Song", artist: "Artist A",
+                months: [SongTestSupport.month("2024-03", plays: 3, ms: 300)],
+                recordingKey: "isrc:explorer-group", albumTitle: "Grouped Album",
+                identityStatus: "confirmed", metadataSource: "metadata"
+            ),
+            SongTestSupport.song(
+                "track-a", "Grouped Song", artist: "Artist A",
+                months: [SongTestSupport.month("2024-03", plays: 2, ms: 200)],
+                recordingKey: "isrc:explorer-group", albumTitle: "Grouped Album",
+                identityStatus: "confirmed", metadataSource: "metadata"
+            )
+        ])
+        let view = SongsView(archive: archive, sourcePath: "/tmp/dashboard.json")
+        let (window, _) = InsightTestSupport.host(view, size: NSSize(width: 1140, height: 854))
+        defer { window.close() }
+        view.layoutSubtreeIfNeeded()
+
+        XCTAssertEqual(archive.songs.map(\.id), ["track-b", "track-a"])
+        XCTAssertEqual(view.explorer.displayedSongs.count, 1)
+        XCTAssertEqual(view.explorer.displayedSongs.first?.id, "track-a")
+        XCTAssertEqual(view.explorer.displayedSongs.first?.memberIDs, ["track-a", "track-b"])
+        XCTAssertEqual(view.explorer.displayedSongs.first?.totalPlays, 5)
+        XCTAssertEqual(view.explorer.countLabel.stringValue, "1 song")
+
+        view.explorer.setSearchQuery("grouped artist")
+        XCTAssertEqual(view.explorer.displayedSongs.map(\.id), ["track-a"])
+        view.explorer.setSearchQuery("")
+        XCTAssertEqual(view.explorer.displayedSongs.count, 1)
+
+        view.select(songID: "track-b")
+        XCTAssertEqual(view.explorer.selectedSongID, "track-a")
+
+        var opened: MusicRoute?
+        view.onOpenSongDetail = { route, _ in opened = route }
+        view.openSelectedSongHistory(view.explorer.displayedSongs.first)
+        XCTAssertEqual(opened, .song(id: "track-a", title: "Grouped Song", artist: "Artist A"))
     }
 
     @MainActor

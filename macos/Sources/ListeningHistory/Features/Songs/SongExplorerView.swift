@@ -503,8 +503,9 @@ final class SongExplorerView: AppSurfaceView, NSSearchFieldDelegate, NSTableView
     /// that hides it), scrolls it into view, and updates the detail pane.
     func selectSong(id: String) {
         guard hasBuiltContent, let index,
-              index.songs.contains(where: { $0.id == id }) else { return }
-        if !displayedSongs.contains(where: { $0.id == id }) {
+              let target = index.song(matchingID: id) else { return }
+        let targetID = target.id
+        if !displayedSongs.contains(where: { $0.id == targetID }) {
             if !query.isEmpty {
                 query = ""
                 searchField.stringValue = ""
@@ -517,7 +518,7 @@ final class SongExplorerView: AppSurfaceView, NSSearchFieldDelegate, NSTableView
                 listEmptyContainer.isHidden = true
             }
         }
-        guard let row = displayedSongs.firstIndex(where: { $0.id == id }) else { return }
+        guard let row = displayedSongs.firstIndex(where: { $0.id == targetID }) else { return }
         if listTable.selectedRow != row {
             isProgrammaticSelection = true
             listTable.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
@@ -539,12 +540,12 @@ final class SongExplorerView: AppSurfaceView, NSSearchFieldDelegate, NSTableView
     func select(songID: String? = nil, query requestedQuery: String? = nil) {
         guard hasBuiltContent, let index else { return }
         let targetID: String?
-        if let songID, index.songs.contains(where: { $0.id == songID }) {
-            targetID = songID
+        if let songID, let target = index.song(matchingID: songID) {
+            targetID = target.id
         } else if let trimmed = songID?.trimmingCharacters(in: .whitespacesAndNewlines),
                   !trimmed.isEmpty,
-                  index.songs.contains(where: { $0.id == trimmed }) {
-            targetID = trimmed
+                  let target = index.song(matchingID: trimmed) {
+            targetID = target.id
         } else {
             targetID = nil
         }
@@ -580,7 +581,7 @@ final class SongExplorerView: AppSurfaceView, NSSearchFieldDelegate, NSTableView
         let provenance = SongsPresentation.sourceSummary(
             sourcePath: sourcePath,
             through: archive.through,
-            songCount: archive.songs.count
+            songCount: index?.songs.count ?? archive.songs.count
         )
         sourceLabel.stringValue = display
         sourceLabel.setAccessibilityLabel("Song explorer source: \(provenance)")

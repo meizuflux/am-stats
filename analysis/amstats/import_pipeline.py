@@ -993,6 +993,29 @@ def _validate_staged_connection(
             for table in ("songs_metadata", "songs_catalog", "songs_monthly"):
                 if table not in tables:
                     raise ValueError(f"Missing songs table {table}")
+            catalog_columns = {
+                row[0]
+                for row in connection.execute(
+                    "SELECT column_name FROM information_schema.columns "
+                    "WHERE table_schema = 'main' AND table_name = 'songs_catalog'"
+                ).fetchall()
+            }
+            required_catalog_columns = {
+                "id",
+                "position",
+                "title",
+                "artist",
+                "recording_key",
+                "isrc",
+                "album_title",
+                "genre",
+                "duration_ms",
+                "catalog_id",
+                "identity_status",
+                "metadata_source",
+            }
+            if not required_catalog_columns.issubset(catalog_columns):
+                raise ValueError("Missing songs catalog metadata columns")
             songs = report.get("songs") or []
             if count("songs_metadata") != 1:
                 raise ValueError("Invalid songs metadata row")
@@ -1254,6 +1277,7 @@ def run_pipeline(
         reconcile_finalize_cache: Any = None
         completion_stats: dict[str, Any] = {}
         songs_payload: Any = None
+        songs_enriched = False
         library_payload: Any = None
         stage_cached_map: dict[str, bool] = {}
 
@@ -1448,6 +1472,7 @@ def run_pipeline(
                         songs_payload = _empty_songs_report(
                             through=completion_stats.get("endDate")
                         )
+                        songs_enriched = True
                         output_text = "Daily Tracks file missing; staged empty songs archive.\n"
                     except OSError as exc:
                         stage_ok = False
@@ -1469,6 +1494,7 @@ def run_pipeline(
                         cached = bool(result.get("cached"))
                         if stage_ok:
                             songs_payload = result.get("payload")
+                            songs_enriched = bool(result.get("enriched"))
                     except Exception as exc:  # privacy-safe unexpected failure
                         stage_ok = False
                         error_text = f"{type(exc).__name__}\n"
@@ -1624,6 +1650,10 @@ def run_pipeline(
         # Write all enabled staged DuckDB tables over one connection/transaction.
         emitter.phase("build")
         try:
+            if songs_payload is not None and not songs_enriched:
+                from amstats.metrics import song_explorer
+
+                song_explorer.enrich_song_report(resolved_input, songs_payload)
             database_path = output_path / "listening.duckdb"
             writer_stages = [
                 stage for stage in completed if stage.duckdb_writer

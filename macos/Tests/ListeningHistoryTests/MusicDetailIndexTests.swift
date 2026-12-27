@@ -24,9 +24,30 @@ enum MusicDetailTestSupport {
         _ id: String,
         _ title: String,
         artist: String? = "Artist A",
-        months: [SongMonth] = []
+        months: [SongMonth] = [],
+        recordingKey: String? = nil,
+        isrc: String? = nil,
+        albumTitle: String? = nil,
+        genre: String? = nil,
+        durationMS: Int64? = nil,
+        catalogID: String? = nil,
+        identityStatus: String? = nil,
+        metadataSource: String? = nil
     ) -> SongRecord {
-        SongRecord(id: id, title: title, artist: artist, months: months)
+        SongRecord(
+            id: id,
+            title: title,
+            artist: artist,
+            months: months,
+            recordingKey: recordingKey,
+            isrc: isrc,
+            albumTitle: albumTitle,
+            genre: genre,
+            durationMS: durationMS,
+            catalogID: catalogID,
+            identityStatus: identityStatus,
+            metadataSource: metadataSource
+        )
     }
 
     static func month(_ month: String, plays: Int, skips: Int = 0, ms: Int64) -> SongMonth {
@@ -119,6 +140,181 @@ enum MusicDetailTestSupport {
 }
 
 final class MusicDetailIndexTests: XCTestCase {
+    // MARK: Confirmed recording grouping
+
+    func testConfirmedRecordingGroupsResolveAnyMemberIDWithMergedMonthsAndMetadata() throws {
+        let store = MusicDetailTestSupport.store([
+            .init(date: MusicDetailTestSupport.dayISO(0), artist: "Artist A", genre: "Pop", milliseconds: 9_000)
+        ])
+        let rawSongs = [
+            MusicDetailTestSupport.song(
+                "track-b", "Grouped Song", artist: "Artist A",
+                months: [
+                    MusicDetailTestSupport.month("2024-03", plays: 3, skips: 1, ms: 300),
+                    MusicDetailTestSupport.month("2024-02", plays: 1, ms: 100)
+                ],
+                recordingKey: "isrc:us-s1z-24-00001", isrc: "US-S1Z-24-00001",
+                albumTitle: "Grouped Album", genre: "Pop", durationMS: 180_000,
+                catalogID: "123456", identityStatus: "confirmed", metadataSource: "metadata"
+            ),
+            MusicDetailTestSupport.song(
+                "track-a", "Grouped Song", artist: "Artist A",
+                months: [MusicDetailTestSupport.month("2024-03", plays: 2, ms: 200)],
+                recordingKey: "isrc:us-s1z-24-00001", isrc: "US-S1Z-24-00001",
+                albumTitle: "Grouped Album", genre: "Pop", durationMS: 180_000,
+                catalogID: "123456", identityStatus: "confirmed", metadataSource: "metadata"
+            )
+        ]
+        let archive = MusicDetailTestSupport.songs(rawSongs)
+        let grouped = SongRecord.groupedByRecording(archive.songs)
+        XCTAssertEqual(archive.songs.count, 2, "Raw archive rows stay distinct")
+        XCTAssertEqual(grouped.count, 1)
+        let representative = try XCTUnwrap(grouped.first)
+        XCTAssertEqual(representative.memberIDs, ["track-a", "track-b"])
+        XCTAssertEqual(representative.totalPlays, 6)
+        XCTAssertEqual(representative.totalMilliseconds, 600)
+
+        let index = MusicDetailTestSupport.index(store: store, songs: archive)
+
+        // Any original member ID resolves to the same confirmed group.
+        for memberID in ["track-a", "track-b"] {
+            guard case .song(let page) = index.page(for: .song(id: memberID, title: nil, artist: nil)) else {
+                return XCTFail("Expected grouped song page for original ID \(memberID)")
+            }
+            let record = try XCTUnwrap(page.record)
+            XCTAssertEqual(record.id, representative.id)
+            XCTAssertEqual(record.memberIDs, ["track-a", "track-b"])
+            XCTAssertEqual(record.totalPlays, 6)
+            XCTAssertEqual(record.totalSkips, 1)
+            XCTAssertEqual(record.totalMilliseconds, 600)
+            XCTAssertEqual(record.albumTitle, "Grouped Album")
+            XCTAssertEqual(record.durationMS, 180_000)
+            XCTAssertEqual(record.catalogID, "123456")
+            XCTAssertEqual(page.route, .songLink(representative))
+        }
+
+        // Overview title-only navigation resolves the unique confirmed group.
+        guard case .song(let titlePage) = index.page(for: .song(id: nil, title: "grouped song", artist: "Artist A")) else {
+            return XCTFail("Expected title-only navigation to resolve the confirmed group")
+        }
+        XCTAssertEqual(titlePage.record?.id, representative.id)
+        XCTAssertEqual(titlePage.record?.memberIDs, ["track-a", "track-b"])
+        XCTAssertEqual(titlePage.record?.totalPlays, 6)
+        XCTAssertEqual(titlePage.route, .songLink(representative))
+
+        // Artist lists and browse counters include the group once, with summed months.
+        guard case .artist(let artistPage) = index.page(for: .artist(name: "Artist A")) else {
+            return XCTFail("Expected artist page")
+        }
+        XCTAssertEqual(artistPage.songs.map(\.id), [representative.id])
+        XCTAssertEqual(artistPage.songs.first?.totalPlays, 6)
+        let entry = try XCTUnwrap(index.artistBrowseEntries.first { $0.name == "Artist A" })
+        XCTAssertEqual(entry.songCount, 1)
+        XCTAssertEqual(entry.playCount, 6)
+
+        // Scoped records filter grouped months without losing metadata or member identities.
+        let feb = MusicDetailScope(kind: .month(2024, 2), label: "Feb 2024")
+        guard case .song(let scopedPage) = index.page(
+            for: .song(id: "track-a", title: nil, artist: nil),
+            scope: feb,
+            store: store
+        ) else {
+            return XCTFail("Expected scoped grouped song page")
+        }
+        let scoped = try XCTUnwrap(scopedPage.record)
+        XCTAssertEqual(scoped.id, representative.id)
+        XCTAssertEqual(scoped.memberIDs, ["track-a", "track-b"])
+        XCTAssertEqual(scoped.totalPlays, 1)
+        XCTAssertEqual(scoped.totalMilliseconds, 100)
+        XCTAssertEqual(scoped.months.map(\.month), ["2024-02"])
+        XCTAssertEqual(scoped.recordingKey, "isrc:us-s1z-24-00001")
+        XCTAssertEqual(scoped.isrc, "US-S1Z-24-00001")
+        XCTAssertEqual(scoped.albumTitle, "Grouped Album")
+        XCTAssertEqual(scoped.genre, "Pop")
+        XCTAssertEqual(scoped.durationMS, 180_000)
+        XCTAssertEqual(scoped.catalogID, "123456")
+        XCTAssertEqual(scoped.identityStatus, "confirmed")
+        XCTAssertEqual(scoped.metadataSource, "metadata")
+
+        guard case .artist(let scopedArtist) = index.page(for: .artist(name: "Artist A"), scope: feb, store: store) else {
+            return XCTFail("Expected scoped artist page")
+        }
+        XCTAssertEqual(scopedArtist.songs.map(\.id), [representative.id])
+        XCTAssertEqual(scopedArtist.songs.first?.totalPlays ?? -1, 1)
+    }
+
+    func testDistinctConflictsStayIndependentAndAmbiguousObservedTotalsAreNotAttributed() throws {
+        let songs = MusicDetailTestSupport.songs([
+            MusicDetailTestSupport.song(
+                "conflict-a", "Shared Conflict", artist: "Artist A",
+                months: [MusicDetailTestSupport.month("2024-03", plays: 4, ms: 400)],
+                recordingKey: "isrc:conflict-one", isrc: "US-S1Z-24-00001",
+                albumTitle: "Album One", genre: "Pop", durationMS: 180_000,
+                catalogID: "111111", identityStatus: "confirmed", metadataSource: "metadata"
+            ),
+            MusicDetailTestSupport.song(
+                "conflict-b", "Shared Conflict", artist: "Artist A",
+                months: [MusicDetailTestSupport.month("2024-03", plays: 5, ms: 500)],
+                recordingKey: "isrc:conflict-two", isrc: "US-S1Z-24-00002",
+                albumTitle: "Album Two", genre: "Pop", durationMS: 210_000,
+                catalogID: "222222", identityStatus: "confirmed", metadataSource: "metadata"
+            )
+        ])
+        XCTAssertEqual(SongRecord.groupedByRecording(songs.songs).count, 2)
+        let days = MusicDetailTestSupport.days([
+            (MusicDetailTestSupport.dayISO(0), [
+                MusicDetailTestSupport.dayRow(
+                    title: "Shared Conflict", album: "Day Album", artist: "Artist A",
+                    ms: 900, plays: 9, skips: 2
+                )
+            ])
+        ])
+        let index = MusicDetailTestSupport.index(store: MusicDetailTestSupport.store([]), songs: songs, days: days)
+
+        guard case .songChoices(let title, let artist, let candidates) = index.page(
+            for: .song(id: nil, title: "Shared Conflict", artist: "Artist A")
+        ) else {
+            return XCTFail("Expected independent choices for conflicting recordings")
+        }
+        XCTAssertEqual(title, "Shared Conflict")
+        XCTAssertEqual(artist, "Artist A")
+        XCTAssertEqual(Set(candidates.map(\.id)), ["conflict-a", "conflict-b"])
+        let first = try XCTUnwrap(candidates.first { $0.id == "conflict-a" })
+        XCTAssertEqual(first.albumTitle, "Album One")
+        XCTAssertEqual(first.durationMS, 180_000)
+        XCTAssertEqual(first.catalogID, "111111")
+        XCTAssertEqual(first.memberIDs, ["conflict-a"])
+        let second = try XCTUnwrap(candidates.first { $0.id == "conflict-b" })
+        XCTAssertEqual(second.albumTitle, "Album Two")
+        XCTAssertEqual(second.durationMS, 210_000)
+        XCTAssertEqual(second.catalogID, "222222")
+        XCTAssertEqual(second.memberIDs, ["conflict-b"])
+
+        // Exact member routes resolve their own independent group, but ambiguous day
+        // totals are never attributed to one arbitrary candidate.
+        for id in ["conflict-a", "conflict-b"] {
+            guard case .song(let page) = index.page(for: .song(id: id, title: nil, artist: nil)) else {
+                return XCTFail("Expected independent song page for \(id)")
+            }
+            XCTAssertEqual(page.record?.id, id)
+            XCTAssertNil(page.observed)
+            XCTAssertTrue(page.notes.joined(separator: " ").contains("not attributed"))
+        }
+
+        guard case .album(let album) = index.page(
+            for: .album(title: "Day Album", artist: "Artist A", artistIsKnown: true)
+        ) else {
+            return XCTFail("Expected album page")
+        }
+        let track = try XCTUnwrap(album.tracks.first)
+        XCTAssertEqual(track.songResolution, .ambiguous(
+            route: .song(id: nil, title: "Shared Conflict", artist: "Artist A"),
+            candidateCount: 2
+        ))
+        XCTAssertEqual(track.observedMilliseconds, 900)
+        XCTAssertEqual(track.plays.value, 9)
+    }
+
     // MARK: Artist identity, credited time and genres
 
     func testArtistPageUsesCreditedPlayActivityGenresAndExactArtistMatching() {

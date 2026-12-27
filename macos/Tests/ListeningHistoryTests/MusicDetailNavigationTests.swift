@@ -883,6 +883,112 @@ final class MusicDetailNavigationTests: XCTestCase {
     }
 
     @MainActor
+    func testSongChooserShowsTrustworthyMetadataFallbackTrackIDAndLocalArtwork() async throws {
+        _ = NSApplication.shared
+        let store = MusicDetailTestSupport.store([])
+        let songs = MusicDetailTestSupport.songs([
+            MusicDetailTestSupport.song(
+                "choice-meta", "Chooser Title", artist: "Artist A",
+                months: [MusicDetailTestSupport.month("2024-03", plays: 3, ms: 300)],
+                recordingKey: "isrc:chooser-one", isrc: "US-S1Z-24-00011",
+                albumTitle: "Chooser Album", genre: "Pop", durationMS: 180_000,
+                catalogID: "123456", identityStatus: "confirmed", metadataSource: "metadata"
+            ),
+            MusicDetailTestSupport.song(
+                "choice-fallback", "Chooser Title", artist: "Artist A",
+                months: [MusicDetailTestSupport.month("2024-03", plays: 1, ms: 100)],
+                recordingKey: "isrc:chooser-two", isrc: "US-S1Z-24-00012"
+            )
+        ])
+        let index = MusicDetailTestSupport.index(store: store, songs: songs)
+
+        let dir = MusicDetailTestSupport.temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let appCache = AppArtworkCache(directoryURL: dir.appendingPathComponent("app-cache", isDirectory: true))
+        try appCache.ensureDirectories()
+        let imageData = makeDetailPNG(width: 24, height: 24, red: 0.8, green: 0.2, blue: 0.1)
+        let imageURL = appCache.localDirectoryURL.appendingPathComponent("images/chooser.png")
+        try FileManager.default.createDirectory(at: imageURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try imageData.write(to: imageURL)
+        let entry = ArtworkEntry(
+            id: "chooser-entry",
+            file: "images/chooser.png",
+            contentHash: "synthetic",
+            source: "synthetic",
+            sourceFormat: "png",
+            format: "png",
+            byteSize: imageData.count,
+            width: 24,
+            height: 24
+        )
+        let manifest = ArtworkManifest(
+            source: "synthetic",
+            entries: [entry],
+            index: ArtworkIndex(
+                titleArtist: [try XCTUnwrap(ArtworkKeyHasher.titleArtist(title: "Chooser Title", artist: "Artist A")): entry.id],
+                catalogId: [try XCTUnwrap(ArtworkKeyHasher.catalogID("123456")): entry.id]
+            )
+        )
+        try JSONEncoder().encode(manifest).write(to: appCache.localManifestURL)
+        let library = try XCTUnwrap(CoverLibrary(
+            sourcePath: dir.appendingPathComponent("dashboard.json").path,
+            isRemoteFetchEnabled: { false },
+            artworkCache: appCache
+        ))
+
+        let view = MusicDetailView(covers: library)
+        view.show(index: index, route: .song(id: nil, title: "Chooser Title", artist: "Artist A"), canGoBack: true)
+        guard case .songChoices(_, _, let candidates)? = view.currentPage else {
+            return XCTFail("Expected song choices")
+        }
+        XCTAssertEqual(Set(candidates.map(\.id)), ["choice-meta", "choice-fallback"])
+        XCTAssertEqual(view.candidateButtons.count, 2)
+
+        let first = try XCTUnwrap(candidates.first { $0.id == "choice-meta" })
+        XCTAssertEqual(first.albumTitle, "Chooser Album")
+        XCTAssertEqual(first.durationMS, 180_000)
+        XCTAssertEqual(first.catalogID, "123456")
+        XCTAssertTrue(first.chooserMetadataText.contains("Chooser Album"))
+        XCTAssertTrue(first.chooserMetadataText.contains("Length 3m"))
+        let fallback = try XCTUnwrap(candidates.first { $0.id == "choice-fallback" })
+        XCTAssertNil(fallback.albumTitle)
+        XCTAssertNil(fallback.durationMS)
+        XCTAssertTrue(fallback.chooserMetadataText.contains("Track ID choice-fallback"))
+
+        func collectTexts(in root: NSView) -> [String] {
+            var texts: [String] = []
+            if let label = root as? NSTextField, !label.stringValue.isEmpty {
+                texts.append(label.stringValue)
+            }
+            for subview in root.subviews {
+                texts.append(contentsOf: collectTexts(in: subview))
+            }
+            return texts
+        }
+        let texts = collectTexts(in: view.entityPageView)
+        XCTAssertTrue(texts.contains { $0.contains("Chooser Album") })
+        XCTAssertTrue(texts.contains { $0.contains("Length 3m") })
+        XCTAssertTrue(texts.contains { $0.contains("Track ID choice-fallback") })
+
+        func collectArtworkViews(in root: NSView) -> [AlbumArtView] {
+            var views: [AlbumArtView] = []
+            if let art = root as? AlbumArtView { views.append(art) }
+            for subview in root.subviews {
+                views.append(contentsOf: collectArtworkViews(in: subview))
+            }
+            return views
+        }
+        for _ in 0..<200 {
+            if collectArtworkViews(in: view.entityPageView).contains(where: { $0.artwork != nil }) { break }
+            try? await Task.sleep(nanoseconds: 5_000_000)
+        }
+        XCTAssertTrue(
+            collectArtworkViews(in: view.entityPageView).contains(where: { $0.artwork != nil }),
+            "Chooser should show existing local artwork without live lookups"
+        )
+    }
+
+    @MainActor
     func testDetailScopeFiltersSongArtistAlbumAndExploreMoreTogglesAllTime() throws {
         _ = NSApplication.shared
         let store = makeStore()

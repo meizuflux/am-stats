@@ -292,12 +292,85 @@ struct MusicSongCandidate: Equatable, Sendable {
     let id: String
     let title: String
     let artist: String?
+    let albumTitle: String?
+    let durationMS: Int64?
+    let catalogID: String?
+    let memberIDs: [String]
     let totalPlays: Int
     let totalSkips: Int
     let totalMilliseconds: Int64
 
+    init(
+        id: String,
+        title: String,
+        artist: String?,
+        albumTitle: String? = nil,
+        durationMS: Int64? = nil,
+        catalogID: String? = nil,
+        memberIDs: [String] = [],
+        totalPlays: Int,
+        totalSkips: Int,
+        totalMilliseconds: Int64
+    ) {
+        self.id = id
+        self.title = title
+        self.artist = artist
+        self.albumTitle = albumTitle
+        self.durationMS = durationMS
+        self.catalogID = catalogID
+        self.memberIDs = memberIDs
+        self.totalPlays = totalPlays
+        self.totalSkips = totalSkips
+        self.totalMilliseconds = totalMilliseconds
+    }
+
     var route: MusicRoute {
         .song(id: id, title: title, artist: artist)
+    }
+
+    /// Only metadata-backed album text is shown; never inferred from a title.
+    var displayAlbumTitle: String? {
+        MusicIdentity.display(albumTitle)
+    }
+
+    /// Media length only, distinct from accumulated listening time.
+    var displayDurationMS: Int64? {
+        guard let durationMS, durationMS > 0 else { return nil }
+        return durationMS
+    }
+
+    /// Verified Apple Music catalog ID used for local artwork lookup only.
+    var displayCatalogID: String? {
+        MusicIdentity.display(catalogID)
+    }
+
+    /// Visible chooser differentiation: album, media length, existing counters,
+    /// and always a visible track ID fallback so independent rows stay distinguishable.
+    var chooserMetadataText: String {
+        var parts: [String] = []
+        if let album = displayAlbumTitle {
+            parts.append(album)
+        }
+        if let length = displayDurationMS {
+            parts.append("Length \(FormatSupport.formatDuration(milliseconds: length))")
+        }
+        parts.append("\(totalPlays) \(totalPlays == 1 ? "play" : "plays")")
+        parts.append("\(totalSkips) \(totalSkips == 1 ? "skip" : "skips")")
+        parts.append(FormatSupport.formatDuration(milliseconds: totalMilliseconds))
+        parts.append("Track ID \(id)")
+        return parts.joined(separator: " · ")
+    }
+
+    var chooserAccessibilityLabel: String {
+        var details = "\(title) by \(artist ?? "artist not listed")"
+        if let album = displayAlbumTitle {
+            details += ", album \(album)"
+        }
+        if let length = displayDurationMS {
+            details += ", length \(FormatSupport.formatDuration(milliseconds: length))"
+        }
+        details += ", \(totalPlays) \(totalPlays == 1 ? "play" : "plays"), track ID \(id)"
+        return "Choose song \(details)"
     }
 }
 

@@ -681,7 +681,13 @@ final class ArtistAlbumDetailPageView: NSStackView {
 
     // MARK: Render candidate pickers
 
-    func renderSongChoices(title: String, artist: String?, candidates: [MusicSongCandidate], canGoBack: Bool) {
+    func renderSongChoices(
+        title: String,
+        artist: String?,
+        candidates: [MusicSongCandidate],
+        canGoBack: Bool,
+        covers: CoverLibrary? = nil
+    ) {
         reset()
         backButton.isHidden = !canGoBack
         setEyebrow("Song matches")
@@ -700,16 +706,17 @@ final class ArtistAlbumDetailPageView: NSStackView {
         for candidate in candidates {
             let button = makeNavigationButton(
                 title: "\(candidate.title) — \(candidate.artist ?? "Artist not listed")",
-                accessibilityLabel: "Choose song \(candidate.title) by \(candidate.artist ?? "artist not listed"), \(candidate.totalPlays) \(candidate.totalPlays == 1 ? "play" : "plays")",
-                toolTip: "Choose \(candidate.title) by \(candidate.artist ?? "artist not listed") · Song ID \(candidate.id)",
+                accessibilityLabel: candidate.chooserAccessibilityLabel,
+                toolTip: "Choose \(candidate.title) by \(candidate.artist ?? "artist not listed") · \(candidate.chooserMetadataText)",
                 route: candidate.route,
                 identifier: "music-detail-song-candidate-\(candidate.id)"
             )
             button.setAccessibilityHelp("Song ID \(candidate.id)")
             candidateButtons.append(button)
-            let meta = MusicDetailUI.metaLabel("\(candidate.totalPlays) \(candidate.totalPlays == 1 ? "play" : "plays") · \(candidate.totalSkips) \(candidate.totalSkips == 1 ? "skip" : "skips") · \(FormatSupport.formatDuration(milliseconds: candidate.totalMilliseconds))")
-            meta.toolTip = "Song ID \(candidate.id)"
-            MusicDetailUI.appendFullWidth(MusicDetailUI.linkRow(button: button, meta: meta), to: rowStack)
+            let meta = MusicDetailUI.metaLabel(candidate.chooserMetadataText)
+            meta.toolTip = candidate.chooserMetadataText
+            let row = makeSongCandidateRow(candidate: candidate, button: button, meta: meta, covers: covers)
+            MusicDetailUI.appendFullWidth(row, to: rowStack)
         }
         let choiceCard = MusicDetailUI.makeBentoCard(
             title: "Choose a song",
@@ -718,6 +725,43 @@ final class ArtistAlbumDetailPageView: NSStackView {
         )
         MusicDetailUI.appendFullWidth(choiceCard, to: sectionsStack)
         setAccessibilityLabel("Multiple songs match \(title)")
+    }
+
+    private func makeSongCandidateRow(
+        candidate: MusicSongCandidate,
+        button: MusicLinkButton,
+        meta: NSTextField,
+        covers: CoverLibrary?
+    ) -> NSView {
+        let thumb = AlbumArtView(cornerStyle: .rounded(radius: 6))
+        thumb.translatesAutoresizingMaskIntoConstraints = false
+        thumb.display(using: nil, id: candidate.displayCatalogID, title: candidate.title, artist: candidate.artist, album: candidate.displayAlbumTitle)
+        if let covers {
+            let catalogID = candidate.displayCatalogID
+            let title = candidate.title
+            let artist = candidate.artist
+            let album = candidate.displayAlbumTitle
+            // Local artwork only: chooser rendering never initiates live lookups.
+            Task { @MainActor [weak thumb] in
+                guard let thumb, !Task.isCancelled else { return }
+                if let image = await covers.localImage(id: catalogID, title: title, artist: artist, album: album) {
+                    guard !Task.isCancelled else { return }
+                    thumb.artwork = image
+                }
+            }
+        }
+        NSLayoutConstraint.activate([
+            thumb.widthAnchor.constraint(equalToConstant: 40),
+            thumb.heightAnchor.constraint(equalToConstant: 40)
+        ])
+        let textStack = MusicDetailUI.linkRow(button: button, meta: meta)
+        let row = NSStackView(views: [thumb, textStack])
+        row.orientation = .horizontal
+        row.alignment = .centerY
+        row.spacing = 10
+        row.translatesAutoresizingMaskIntoConstraints = false
+        textStack.widthAnchor.constraint(equalTo: row.widthAnchor, constant: -50).isActive = true
+        return row
     }
 
     func renderAlbumChoices(title: String, candidates: [MusicAlbumCandidate], canGoBack: Bool) {

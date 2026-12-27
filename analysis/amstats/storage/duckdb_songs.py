@@ -11,8 +11,11 @@ Tables:
 * ``songs_metadata``: one row with the report schema version and nullable
   ``through`` date (NULL when Songs history is unavailable).
 * ``songs_catalog``: canonical Track Identifier IDs in report order with the
-  exact display title and nullable artist.  NULL artist means the description
-  could not be split into artist/title; it is distinct from an empty string.
+  exact display title and nullable artist plus nullable recording metadata
+  (confirmed recording key, track-bound ISRC, album title, genre, media
+  duration, verified catalog ID, identity status, and metadata source).  NULL
+  means the source did not supply that fact; it is never guessed or inferred
+  here, and the original exact ID counters remain untouched.
 * ``songs_monthly``: sparse per-song month counters in report order.  A month
   without a row is absent coverage, distinct from a reported zero counter.
   Per-song totals and normalized search keys are omitted because they are
@@ -41,7 +44,15 @@ _CATALOG_DDL = """
         id VARCHAR NOT NULL PRIMARY KEY,
         position INTEGER NOT NULL,
         title VARCHAR NOT NULL,
-        artist VARCHAR
+        artist VARCHAR,
+        recording_key VARCHAR,
+        isrc VARCHAR,
+        album_title VARCHAR,
+        genre VARCHAR,
+        duration_ms BIGINT,
+        catalog_id VARCHAR,
+        identity_status VARCHAR,
+        metadata_source VARCHAR
     )"""
 
 _MONTHLY_DDL = """
@@ -58,12 +69,38 @@ _MONTHLY_DDL = """
 _DDL = (_METADATA_DDL, _CATALOG_DDL, _MONTHLY_DDL)
 
 _METADATA_INSERT = "INSERT INTO songs_metadata VALUES (?, ?, ?)"
-_CATALOG_INSERT = "INSERT INTO songs_catalog VALUES (?, ?, ?, ?)"
+_CATALOG_INSERT = (
+    "INSERT INTO songs_catalog (id, position, title, artist, recording_key, "
+    "isrc, album_title, genre, duration_ms, catalog_id, identity_status, "
+    "metadata_source) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+)
 _MONTHLY_INSERT = "INSERT INTO songs_monthly VALUES (?, ?, ?, ?, ?, ?)"
+
+
+_METADATA_COLUMNS = (
+    ("recordingKey", "recording_key", "text"),
+    ("isrc", "isrc", "text"),
+    ("albumTitle", "album_title", "text"),
+    ("genre", "genre", "text"),
+    ("durationMS", "duration_ms", "duration"),
+    ("catalogID", "catalog_id", "text"),
+    ("identityStatus", "identity_status", "text"),
+    ("metadataSource", "metadata_source", "text"),
+)
 
 
 def _date_or_none(value: Any) -> date | None:
     return None if value is None else date.fromisoformat(value)
+
+
+def _optional_text(value: Any) -> str | None:
+    return None if value is None else str(value)
+
+
+def _optional_duration(value: Any) -> int | None:
+    if value is None or isinstance(value, bool):
+        return None
+    return int(value)
 
 
 def _extract(
@@ -79,11 +116,19 @@ def _extract(
     for song_position, song in enumerate(report["songs"]):
         song_id = str(song["id"])
         artist = song.get("artist")
+        metadata_values: list[Any] = []
+        for key, _column, kind in _METADATA_COLUMNS:
+            raw_value = song.get(key)
+            if kind == "duration":
+                metadata_values.append(_optional_duration(raw_value))
+            else:
+                metadata_values.append(_optional_text(raw_value))
         catalog.append((
             song_id,
             song_position,
             str(song["title"]),
             None if artist is None else str(artist),
+            *metadata_values,
         ))
         for month_position, month in enumerate(song.get("months") or ()):
             monthly.append((

@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import importlib
 import json
 import os
 import sys
@@ -43,6 +44,19 @@ CSV_NAME = library.DAILY_TRACKS_CSV
 DEFAULT_INPUT = "temp"
 DEFAULT_OUTPUT = "analysis/local/songs.json"
 SCHEMA_VERSION = 1
+_CACHE_VERSION = 2
+_IDENTITY_SOURCE_FILENAMES = frozenset(
+    {
+        "Apple Music Library Tracks.json.zip",
+        "Apple Music Library Import Tracks.json.zip",
+        "Apple Music Play Activity.csv",
+        library.DAILY_TRACKS_CSV,
+        "Apple Music - Track Play History.csv",
+        "Apple Music - Recently Played Tracks.csv",
+        "Apple Music - Favorites.csv",
+        "Apple Music - Container Details.csv",
+    }
+)
 
 
 class SongExplorerError(Exception):
@@ -470,6 +484,67 @@ def build_songs(
     return payload, stats
 
 
+def _identity_input_root(input_path: str | os.PathLike[str]) -> Path:
+    path = Path(input_path).expanduser()
+    try:
+        if path.is_file():
+            return path.parent
+    except OSError:
+        pass
+    return path
+
+
+def _identity_source_paths(input_path: str | os.PathLike[str]) -> list[Path]:
+    root = _identity_input_root(input_path)
+    try:
+        if not root.is_dir():
+            return []
+    except OSError:
+        return []
+    matches: list[Path] = []
+    for current, dirs, files in os.walk(root):
+        dirs.sort()
+        for name in sorted(files):
+            if name in _IDENTITY_SOURCE_FILENAMES:
+                matches.append(Path(current) / name)
+    return matches
+
+
+def _load_enrich_songs() -> Any | None:
+    """Import the optional identity worker API; tolerate its absence only."""
+    try:
+        from amstats.identity.song_catalog import enrich_songs
+    except ModuleNotFoundError as exc:
+        if exc.name in (
+            "amstats.identity.song_catalog",
+            "amstats.identity.song_catalog.__init__",
+        ):
+            return None
+        raise
+    return enrich_songs
+
+
+def enrich_song_report(
+    input_path: str | os.PathLike[str],
+    report: Mapping[str, Any],
+) -> bool:
+    """Mutate report songs in place with optional recording metadata."""
+    songs = report.get("songs")
+    if not isinstance(songs, list) or not songs:
+        return True
+    root = _identity_input_root(input_path)
+    try:
+        if not root.is_dir():
+            return True
+    except OSError:
+        return True
+    enrich_songs = _load_enrich_songs()
+    if enrich_songs is None:
+        return False
+    enrich_songs(root, songs)
+    return True
+
+
 def export_songs(
     input_path: str | os.PathLike[str],
     output_path: str | os.PathLike[str] = DEFAULT_OUTPUT,
@@ -477,12 +552,15 @@ def export_songs(
     staged_database: Path | None = None,
     daily_tracks_df: Any | None = None,
     daily_rows: Iterable[Mapping[str, Any]] | None = None,
+    enrich: bool = True,
 ) -> tuple[Path, dict[str, int]]:
     payload, stats = build_songs(
         input_path,
         daily_tracks_df=daily_tracks_df,
         daily_rows=daily_rows,
     )
+    if enrich:
+        enrich_song_report(input_path, payload)
     if staged_database is not None:
         _stage_songs(staged_database, payload)
     destination = statistics_export.write_json_atomic(output_path, payload)
@@ -524,20 +602,41 @@ def _stage_cache_key(
     input_path: str | os.PathLike[str],
     *,
     precomputed_digests: Any | None = None,
+    enrich: bool = True,
 ) -> str:
     from amstats.storage import export_cache
 
     csv_path = statistics_export.find_daily_tracks_csv(input_path)
+    inputs: list[tuple[str, Any]] = [("daily_tracks", csv_path)]
+    for index, path in enumerate(_identity_source_paths(input_path)):
+        inputs.append((f"identity_source_{index}", path))
+    modules: list[Any] = [sys.modules[__name__], statistics_export, library]
+    for module_name in (
+        "amstats.ingestion.recording_sources",
+        "amstats.identity.recording_identity",
+        "amstats.identity.song_catalog",
+    ):
+        try:
+            module = importlib.import_module(module_name)
+        except ModuleNotFoundError as exc:
+            if exc.name == module_name:
+                continue
+            raise
+        module_file = getattr(module, "__file__", None)
+        if not module_file:
+            continue
+        try:
+            if not Path(module_file).is_file():
+                continue
+        except OSError:
+            continue
+        modules.append(module)
     return export_cache.compute_key(
         "song_explorer",
-        1,
-        inputs=[("daily_tracks", csv_path)],
-        options={},
-        modules=[
-            sys.modules[__name__],
-            statistics_export,
-            library,
-        ],
+        _CACHE_VERSION,
+        inputs=inputs,
+        options={"enrich": bool(enrich)},
+        modules=modules,
         precomputed_digests=precomputed_digests,
     )
 
@@ -565,6 +664,7 @@ def run_pipeline_stage(
     daily_tracks_provider: Any | None = None,
     precomputed_digests: Any | None = None,
     write_json: bool = True,
+    enrich: bool = True,
 ) -> dict[str, Any]:
     from amstats.storage import export_cache
 
@@ -572,9 +672,13 @@ def run_pipeline_stage(
     key: str | None = None
     try:
         try:
-            key = _stage_cache_key(input_path, precomputed_digests=precomputed_digests)
+            key = _stage_cache_key(
+                input_path,
+                precomputed_digests=precomputed_digests,
+                enrich=enrich,
+            )
             cached = export_cache.load_cached(
-                "song_explorer", 1, key, ["json", "stdout"]
+                "song_explorer", _CACHE_VERSION, key, ["json", "stdout"]
             )
             if cached is not None:
                 payload = json.loads(cached["json"])
@@ -586,6 +690,7 @@ def run_pipeline_stage(
                     "stderr": "",
                     "payload": payload,
                     "cached": True,
+                    "enriched": bool(enrich),
                 }
         except export_cache.CacheError:
             key = None
@@ -594,6 +699,8 @@ def run_pipeline_stage(
         payload, stats = build_songs(
             input_path, daily_tracks_df=daily_tracks_df
         )
+        if enrich:
+            enrich_song_report(input_path, payload)
         stdout_text = format_summary(stats) + "\n"
         if write_json:
             statistics_export.write_json_atomic(output_path, payload, indent=None)
@@ -606,7 +713,7 @@ def run_pipeline_stage(
             try:
                 export_cache.store_cached(
                     "song_explorer",
-                    1,
+                    _CACHE_VERSION,
                     key,
                     {
                         "json": json_bytes,
@@ -621,6 +728,7 @@ def run_pipeline_stage(
             "stderr": "",
             "payload": payload,
             "cached": False,
+            "enriched": bool(enrich),
         }
     except BaseException as exc:  # preserve CLI error classification
         code, stderr = _song_stage_error(exc)
@@ -649,7 +757,7 @@ def main(argv: list[str] | None = None) -> int:
         try:
             key = _stage_cache_key(args.input)
             cached = export_cache.load_cached(
-                "song_explorer", 1, key, ["json", "stdout"]
+                "song_explorer", _CACHE_VERSION, key, ["json", "stdout"]
             )
             if cached is not None:
                 if args.staged_database is not None:
@@ -665,7 +773,7 @@ def main(argv: list[str] | None = None) -> int:
         if key is not None:
             export_cache.store_cached(
                 "song_explorer",
-                1,
+                _CACHE_VERSION,
                 key,
                 {
                     "json": Path(destination).read_bytes(),

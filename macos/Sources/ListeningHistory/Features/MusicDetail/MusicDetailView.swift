@@ -330,7 +330,7 @@ final class MusicDetailView: NSView {
         case .songChoices(let title, let artist, let candidates):
             setActivePage(isSong: false)
             songPageView.reset()
-            entityPageView.renderSongChoices(title: title, artist: artist, candidates: candidates, canGoBack: canGoBack)
+            entityPageView.renderSongChoices(title: title, artist: artist, candidates: candidates, canGoBack: canGoBack, covers: covers)
             setAccessibilityLabel(entityPageView.accessibilityLabel() ?? "Song matches")
 
         case .albumChoices(let title, let candidates):
