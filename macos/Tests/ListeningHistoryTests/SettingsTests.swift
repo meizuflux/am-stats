@@ -360,7 +360,7 @@ final class SettingsTests: XCTestCase {
         XCTAssertTrue(bar.isAccessibilityElement())
         XCTAssertEqual(bar.accessibilityRole(), .tabGroup)
         XCTAssertEqual(bar.accessibilityLabel(), "Settings sections")
-        XCTAssertEqual(bar.buttons.count, 5)
+        XCTAssertEqual(bar.buttons.count, 3)
         XCTAssertEqual(controller.selectedSection, .general)
         XCTAssertEqual(bar.selectedSection, .general)
 
@@ -382,22 +382,22 @@ final class SettingsTests: XCTestCase {
         }
 
         // Mouse clicks on a pill synchronize controller, selected state and AX values.
-        bar.buttons[2].performClick(nil)
+        bar.buttons[1].performClick(nil)
         XCTAssertEqual(controller.selectedSection, .data)
         XCTAssertEqual(bar.selectedSection, .data)
         for (index, button) in bar.buttons.enumerated() {
-            XCTAssertEqual(button.state, index == 2 ? .on : .off)
-            XCTAssertEqual((button.accessibilityValue() as? NSNumber)?.intValue, index == 2 ? 1 : 0)
+            XCTAssertEqual(button.state, index == 1 ? .on : .off)
+            XCTAssertEqual((button.accessibilityValue() as? NSNumber)?.intValue, index == 1 ? 1 : 0)
         }
 
         // Programmatic selection keeps the bar and radio values in sync.
-        controller.selectSection(.privacy)
-        XCTAssertEqual(bar.selectedSection, .privacy)
-        XCTAssertEqual(bar.buttons[4].state, .on)
-        XCTAssertEqual((bar.buttons[4].accessibilityValue() as? NSNumber)?.intValue, 1)
-        XCTAssertEqual(bar.buttons[2].state, .off)
-        XCTAssertEqual((bar.buttons[2].accessibilityValue() as? NSNumber)?.intValue, 0)
-        XCTAssertEqual((bar.accessibilitySelectedChildren() as? [NSView])?.first === bar.buttons[4], true)
+        controller.selectSection(.diagnostics)
+        XCTAssertEqual(bar.selectedSection, .diagnostics)
+        XCTAssertEqual(bar.buttons[2].state, .on)
+        XCTAssertEqual((bar.buttons[2].accessibilityValue() as? NSNumber)?.intValue, 1)
+        XCTAssertEqual(bar.buttons[1].state, .off)
+        XCTAssertEqual((bar.buttons[1].accessibilityValue() as? NSNumber)?.intValue, 0)
+        XCTAssertEqual((bar.accessibilitySelectedChildren() as? [NSView])?.first === bar.buttons[2], true)
 
         // Keyboard: focus, left/right move selection and focus, wrapping at ends.
         let general = bar.buttons[0]
@@ -405,15 +405,15 @@ final class SettingsTests: XCTestCase {
         XCTAssertTrue(general.acceptsFirstResponder)
         XCTAssertTrue(general.showsFocusRing)
         general.keyDown(with: keyEvent(124, characters: "\u{F703}", window: window))
-        XCTAssertEqual(controller.selectedSection, .motion)
+        XCTAssertEqual(controller.selectedSection, .data)
         XCTAssertTrue(window.firstResponder === bar.buttons[1])
         XCTAssertTrue(bar.buttons[1].showsFocusRing)
         XCTAssertFalse(general.showsFocusRing)
         bar.buttons[1].keyDown(with: keyEvent(123, characters: "\u{F702}", window: window))
         XCTAssertEqual(controller.selectedSection, .general)
         bar.buttons[0].keyDown(with: keyEvent(123, characters: "\u{F702}", window: window))
-        XCTAssertEqual(controller.selectedSection, .privacy, "Left from the first tab wraps to the last")
-        XCTAssertTrue(window.firstResponder === bar.buttons[4])
+        XCTAssertEqual(controller.selectedSection, .diagnostics, "Left from the first tab wraps to the last")
+        XCTAssertTrue(window.firstResponder === bar.buttons[2])
     }
 
     @MainActor
@@ -453,11 +453,13 @@ final class SettingsTests: XCTestCase {
 
     // MARK: - Dark-only shell
 
-    func testSettingsSectionsExcludeAppearance() {
-        XCTAssertEqual(SettingsSection.allCases, [.general, .motion, .data, .diagnostics, .privacy])
-        XCTAssertEqual(SettingsSection.allCases.map(\.title), ["General", "Motion", "Data", "Diagnostics", "Privacy"])
-        XCTAssertFalse(SettingsSection.allCases.map(\.rawValue).contains("appearance"))
-        XCTAssertFalse(SettingsSection.allCases.map(\.title).contains("Appearance"))
+    func testSettingsSectionsConsolidatedToGeneralDataDiagnostics() {
+        XCTAssertEqual(SettingsSection.allCases, [.general, .data, .diagnostics])
+        XCTAssertEqual(SettingsSection.allCases.map(\.title), ["General", "Data", "Diagnostics"])
+        for removed in ["appearance", "motion", "privacy"] {
+            XCTAssertFalse(SettingsSection.allCases.map(\.rawValue).contains(removed))
+        }
+        XCTAssertFalse(ArtworkPrivacyCopy.disclosure.lowercased().contains("turn off anytime in settings"))
     }
 
     @MainActor
@@ -471,7 +473,7 @@ final class SettingsTests: XCTestCase {
         XCTAssertEqual(window.appearance?.name, .darkAqua)
         XCTAssertTrue(window.effectiveAppearance.isDarkAppearance)
         XCTAssertNil(window.toolbar)
-        XCTAssertEqual(controller.tabBar.buttons.count, 5)
+        XCTAssertEqual(controller.tabBar.buttons.count, 3)
         XCTAssertFalse(controller.tabBar.buttons.map(\.section.title).contains("Appearance"))
         for section in SettingsSection.allCases {
             controller.selectSection(section)

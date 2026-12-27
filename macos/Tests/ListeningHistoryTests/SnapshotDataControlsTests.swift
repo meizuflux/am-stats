@@ -302,4 +302,53 @@ final class SnapshotDataControlsTests: XCTestCase {
         try fm.createSymbolicLink(at: current, withDestinationURL: outside)
         XCTAssertTrue(try controls.list().isEmpty)
     }
+
+    func testMoveAllToTrashVerifiesAllAndRemovesInactiveBeforeActive() throws {
+        let first = try publish()
+        let second = try publish()
+        let active = try publish()
+        let items = try controls.list()
+        XCTAssertEqual(items.count, 3)
+
+        // If any item is stale (e.g., extra pointer write), nothing is trashed.
+        let pointer = root.appendingPathComponent("current.json")
+        try Data(contentsOf: pointer).write(to: pointer, options: .atomic)
+        XCTAssertThrowsError(try controls.moveAllToTrash(items) { _ in XCTFail("Should abort before trashing") })
+        XCTAssertTrue(fm.fileExists(atPath: first.path))
+        XCTAssertTrue(fm.fileExists(atPath: second.path))
+        XCTAssertTrue(fm.fileExists(atPath: active.path))
+
+        // Refresh list; fail while trashing the active item -> rollback preserves current.json.
+        let refreshed = try controls.list()
+        let trashDir = repo.appendingPathComponent("trash-all-rollback")
+        try fm.createDirectory(at: trashDir, withIntermediateDirectories: true)
+        var order: [String] = []
+        XCTAssertThrowsError(try controls.moveAllToTrash(refreshed) { url in
+            order.append(url.lastPathComponent)
+            if url == active.deletingLastPathComponent() {
+                XCTAssertFalse(fm.fileExists(atPath: pointer.path))
+                throw CocoaError(.fileWriteUnknown)
+            }
+            try fm.moveItem(at: url, to: trashDir.appendingPathComponent(url.lastPathComponent))
+        })
+        XCTAssertEqual(order.last, active.deletingLastPathComponent().lastPathComponent)
+        XCTAssertEqual(try SnapshotGeneration.current(in: root).path, active.path)
+        XCTAssertEqual(try controls.list().count, 1)
+
+        // Add another inactive snapshot and delete all (with duplicate entry to test dedup).
+        let extra = try publish()
+        let remaining = try controls.list()
+        XCTAssertEqual(remaining.count, 2)
+        let trashFinal = repo.appendingPathComponent("trash-all-final")
+        try fm.createDirectory(at: trashFinal, withIntermediateDirectories: true)
+        var finalOrder: [String] = []
+        try controls.moveAllToTrash(remaining + remaining) { url in
+            finalOrder.append(url.lastPathComponent)
+            try fm.moveItem(at: url, to: trashFinal.appendingPathComponent(url.lastPathComponent))
+        }
+        XCTAssertEqual(finalOrder.count, 2)
+        XCTAssertEqual(finalOrder.last, extra.deletingLastPathComponent().lastPathComponent)
+        XCTAssertFalse(fm.fileExists(atPath: pointer.path))
+        XCTAssertTrue(try controls.list().isEmpty)
+    }
 }

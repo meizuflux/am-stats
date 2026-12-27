@@ -751,6 +751,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             settingsWindowController = nil
             SessionStateStore.shared.clear()
         }
+        settingsWindowController?.didRemoveAll = { [weak self] controls, items in
+            guard let self else { return }
+            refreshRecentMenu()
+            var removedOpened = false
+            for item in items {
+                if controls.removed(item, opened: openDashboardIdentity) {
+                    removedOpened = true
+                }
+            }
+            guard removedOpened else { return }
+            openDashboardIdentity = nil
+            currentDataDir = nil
+            showWelcome(error: nil)
+            windowController?.close()
+            windowController = nil
+            settingsWindowController?.close()
+            settingsWindowController = nil
+            SessionStateStore.shared.clear()
+        }
         settingsWindowController?.refresh(store: store, controls: dataControls, opened: openDashboardIdentity)
         if let window = settingsWindowController?.window, window.isMiniaturized {
             window.deminiaturize(nil)
