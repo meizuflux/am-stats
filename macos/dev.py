@@ -1,6 +1,7 @@
 """Watch app inputs and relaunch only our SwiftPM debug process."""
 import os
 from pathlib import Path
+import re
 import signal
 import subprocess
 import sys
@@ -21,6 +22,17 @@ def inputs():
             continue
         result[path] = (stat.st_mtime_ns, stat.st_size, stat.st_ino)
     return result
+
+
+def is_frontmost(pid):
+    try:
+        front = subprocess.check_output(["lsappinfo", "front"], text=True).strip()
+        asn = front.splitlines()[0].strip()
+        info = subprocess.check_output(["lsappinfo", "info", "-only", "pid", asn], text=True)
+    except (OSError, subprocess.CalledProcessError, IndexError):
+        return False
+    match = re.search(r"pid = (\d+)", info)
+    return bool(match) and int(match.group(1)) == pid
 
 
 def stop(app):
@@ -59,9 +71,10 @@ def watch(arguments):
                 continue
             if current != inputs():
                 continue
+            foreground = not launched or (app is not None and is_frontmost(app.pid))
             stop(app)
             env = dict(os.environ)
-            if launched:
+            if not foreground:
                 env["AMSTATS_BACKGROUND_LAUNCH"] = "1"
             app = subprocess.Popen([ROOT / ".build/debug/ListeningHistory", *arguments],
                                    cwd=ROOT, env=env, start_new_session=True)
