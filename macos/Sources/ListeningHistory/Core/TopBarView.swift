@@ -1,4 +1,5 @@
 import AppKit
+import QuartzCore
 
 private final class PointerPopUpButton: NSPopUpButton {
     override func resetCursorRects() {
@@ -21,7 +22,7 @@ private final class PointerPopUpButton: NSPopUpButton {
 }
 
 /// Native unified macOS toolbar + matching dark backdrop strip:
-/// Traffic lights | Brand badge + "Listening History" | [< | >] [◧]   ...   [📅 Date ⌄] [≡] [🔍 Search listening history] [↑ WIP]
+/// Traffic lights | [◧] [< | >]   ...   Section Title   ...   [📅 Date ⌄] [🔍 Search songs…]
 ///
 /// Using a real `NSToolbar` with `.unified` style aligns the traffic lights
 /// automatically on macOS 14–26 with zero private APIs or fragile frame offsets.
@@ -29,6 +30,7 @@ private final class PointerPopUpButton: NSPopUpButton {
 final class UnifiedTopBarView: NSObject, NSToolbarDelegate {
     private static let toolbarIdentifier = NSToolbar.Identifier("ListeningHistory.UnifiedToolbar")
     private static let leftItemID = NSToolbarItem.Identifier("ListeningHistory.LeftCluster")
+    private static let titleItemID = NSToolbarItem.Identifier("ListeningHistory.Title")
     private static let rightItemID = NSToolbarItem.Identifier("ListeningHistory.RightCluster")
 
     let toolbar: NSToolbar
@@ -36,9 +38,9 @@ final class UnifiedTopBarView: NSObject, NSToolbarDelegate {
     private let bottomRule = HairlineView(axis: .horizontal, color: Theme.hairline)
 
     private let leftCluster = NSView()
-    private let rightCluster = NSView()
-    private let brandBadge = BrandBadgeView()
-    private let brandTitle = NSTextField(labelWithString: MenuContent.appName)
+    private let titleContainer = NSView()
+    let sectionTitleLabel = NSTextField(labelWithString: HistorySection.overview.title)
+    private let rightCluster = NSStackView()
     private let navPill = NSView()
     private let navDivider = HairlineView(axis: .vertical, color: Theme.borderSubtle)
     private let collapsePill = NSView()
@@ -50,6 +52,9 @@ final class UnifiedTopBarView: NSObject, NSToolbarDelegate {
 
     private weak var hostWindow: NSWindow?
     var onSearchSubmit: ((String) -> Void)?
+
+    var sectionTitleForTesting: String { sectionTitleLabel.stringValue }
+    var isDateSelectorVisible: Bool { !datePill.isHidden && !dateButton.isHidden }
 
     init(backButton: NSButton, forwardButton: NSButton, collapseButton: NSButton) {
         self.toolbar = NSToolbar(identifier: Self.toolbarIdentifier)
@@ -65,6 +70,7 @@ final class UnifiedTopBarView: NSObject, NSToolbarDelegate {
         ])
 
         buildLeftCluster(backButton: backButton, forwardButton: forwardButton, collapseButton: collapseButton)
+        buildCenterTitle()
         buildRightCluster()
 
         toolbar.delegate = self
@@ -72,6 +78,7 @@ final class UnifiedTopBarView: NSObject, NSToolbarDelegate {
         toolbar.autosavesConfiguration = false
         toolbar.displayMode = .iconOnly
         toolbar.showsBaselineSeparator = false
+        toolbar.centeredItemIdentifiers = [Self.titleItemID]
     }
 
     func attach(to window: NSWindow) {
@@ -88,12 +95,8 @@ final class UnifiedTopBarView: NSObject, NSToolbarDelegate {
         leftCluster.setAccessibilityRole(.group)
         leftCluster.setAccessibilityLabel("Window navigation")
 
-        brandBadge.translatesAutoresizingMaskIntoConstraints = false
-        brandTitle.font = FontSupport.system(size: 13.5, weight: .semibold)
-        brandTitle.textColor = Theme.textPrimary
-        brandTitle.lineBreakMode = .byTruncatingTail
-        brandTitle.setContentCompressionResistancePriority(.required, for: .horizontal)
-        brandTitle.translatesAutoresizingMaskIntoConstraints = false
+        stylePill(collapsePill)
+        collapsePill.addSubview(collapseButton)
 
         stylePill(navPill)
         navDivider.translatesAutoresizingMaskIntoConstraints = false
@@ -101,26 +104,24 @@ final class UnifiedTopBarView: NSObject, NSToolbarDelegate {
         navPill.addSubview(navDivider)
         navPill.addSubview(forwardButton)
 
-        stylePill(collapsePill)
-        collapsePill.addSubview(collapseButton)
-
-        leftCluster.addSubview(brandBadge)
-        leftCluster.addSubview(brandTitle)
-        leftCluster.addSubview(navPill)
         leftCluster.addSubview(collapsePill)
+        leftCluster.addSubview(navPill)
 
         NSLayoutConstraint.activate([
             leftCluster.heightAnchor.constraint(equalToConstant: 32),
 
-            brandBadge.leadingAnchor.constraint(equalTo: leftCluster.leadingAnchor, constant: 6),
-            brandBadge.centerYAnchor.constraint(equalTo: leftCluster.centerYAnchor),
-            brandBadge.widthAnchor.constraint(equalToConstant: 22),
-            brandBadge.heightAnchor.constraint(equalToConstant: 22),
+            collapsePill.leadingAnchor.constraint(equalTo: leftCluster.leadingAnchor, constant: 4),
+            collapsePill.centerYAnchor.constraint(equalTo: leftCluster.centerYAnchor),
+            collapsePill.widthAnchor.constraint(equalToConstant: 30),
+            collapsePill.heightAnchor.constraint(equalToConstant: 28),
 
-            brandTitle.leadingAnchor.constraint(equalTo: brandBadge.trailingAnchor, constant: 8),
-            brandTitle.centerYAnchor.constraint(equalTo: leftCluster.centerYAnchor),
+            collapseButton.leadingAnchor.constraint(equalTo: collapsePill.leadingAnchor),
+            collapseButton.trailingAnchor.constraint(equalTo: collapsePill.trailingAnchor),
+            collapseButton.topAnchor.constraint(equalTo: collapsePill.topAnchor),
+            collapseButton.bottomAnchor.constraint(equalTo: collapsePill.bottomAnchor),
 
-            navPill.leadingAnchor.constraint(equalTo: brandTitle.trailingAnchor, constant: 16),
+            navPill.leadingAnchor.constraint(equalTo: collapsePill.trailingAnchor, constant: 8),
+            navPill.trailingAnchor.constraint(equalTo: leftCluster.trailingAnchor, constant: -2),
             navPill.centerYAnchor.constraint(equalTo: leftCluster.centerYAnchor),
             navPill.heightAnchor.constraint(equalToConstant: 28),
 
@@ -137,27 +138,47 @@ final class UnifiedTopBarView: NSObject, NSToolbarDelegate {
             forwardButton.trailingAnchor.constraint(equalTo: navPill.trailingAnchor),
             forwardButton.topAnchor.constraint(equalTo: navPill.topAnchor),
             forwardButton.bottomAnchor.constraint(equalTo: navPill.bottomAnchor),
-            forwardButton.widthAnchor.constraint(equalToConstant: 28),
+            forwardButton.widthAnchor.constraint(equalToConstant: 28)
+        ])
+    }
 
-            collapsePill.leadingAnchor.constraint(equalTo: navPill.trailingAnchor, constant: 8),
-            collapsePill.trailingAnchor.constraint(equalTo: leftCluster.trailingAnchor, constant: -2),
-            collapsePill.centerYAnchor.constraint(equalTo: leftCluster.centerYAnchor),
-            collapsePill.widthAnchor.constraint(equalToConstant: 30),
-            collapsePill.heightAnchor.constraint(equalToConstant: 28),
+    private func buildCenterTitle() {
+        titleContainer.translatesAutoresizingMaskIntoConstraints = false
+        titleContainer.wantsLayer = true
+        titleContainer.setAccessibilityRole(.group)
 
-            collapseButton.leadingAnchor.constraint(equalTo: collapsePill.leadingAnchor),
-            collapseButton.trailingAnchor.constraint(equalTo: collapsePill.trailingAnchor),
-            collapseButton.topAnchor.constraint(equalTo: collapsePill.topAnchor),
-            collapseButton.bottomAnchor.constraint(equalTo: collapsePill.bottomAnchor)
+        sectionTitleLabel.font = FontSupport.system(size: 14, weight: .semibold)
+        sectionTitleLabel.textColor = Theme.textPrimary
+        sectionTitleLabel.alignment = .center
+        sectionTitleLabel.lineBreakMode = .byTruncatingTail
+        sectionTitleLabel.setContentHuggingPriority(.required, for: .horizontal)
+        sectionTitleLabel.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
+        sectionTitleLabel.setAccessibilityRole(.staticText)
+        sectionTitleLabel.setAccessibilityLabel(HistorySection.overview.title)
+        sectionTitleLabel.wantsLayer = true
+        sectionTitleLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        titleContainer.addSubview(sectionTitleLabel)
+        NSLayoutConstraint.activate([
+            titleContainer.heightAnchor.constraint(equalToConstant: 32),
+            sectionTitleLabel.leadingAnchor.constraint(equalTo: titleContainer.leadingAnchor, constant: 4),
+            sectionTitleLabel.trailingAnchor.constraint(equalTo: titleContainer.trailingAnchor, constant: -4),
+            sectionTitleLabel.centerYAnchor.constraint(equalTo: titleContainer.centerYAnchor)
         ])
     }
 
     private func buildRightCluster() {
+        rightCluster.orientation = .horizontal
+        rightCluster.alignment = .centerY
+        rightCluster.spacing = 8
+        rightCluster.detachesHiddenViews = true
+        rightCluster.edgeInsets = NSEdgeInsets(top: 0, left: 0, bottom: 0, right: 2)
         rightCluster.translatesAutoresizingMaskIntoConstraints = false
         rightCluster.setAccessibilityRole(.group)
         rightCluster.setAccessibilityLabel("Period and search")
 
         stylePill(datePill)
+        datePill.setContentHuggingPriority(.required, for: .horizontal)
         dateButton.controlSize = .regular
         dateButton.isBordered = false
         dateButton.font = FontSupport.system(size: 12.5, weight: .medium)
@@ -165,6 +186,7 @@ final class UnifiedTopBarView: NSObject, NSToolbarDelegate {
         dateButton.imagePosition = .imageLeading
         dateButton.setAccessibilityLabel("Listening period")
         dateButton.toolTip = "Choose a year, rolling range, or calendar"
+        dateButton.setContentCompressionResistancePriority(.required, for: .horizontal)
         dateButton.translatesAutoresizingMaskIntoConstraints = false
         dateButton.addItem(withTitle: "All Time")
         if let symbol = NSImage(systemSymbolName: "calendar", accessibilityDescription: nil)?
@@ -202,8 +224,8 @@ final class UnifiedTopBarView: NSObject, NSToolbarDelegate {
         searchPill.addSubview(searchIcon)
         searchPill.addSubview(searchField)
 
-        rightCluster.addSubview(datePill)
-        rightCluster.addSubview(searchPill)
+        rightCluster.addArrangedSubview(datePill)
+        rightCluster.addArrangedSubview(searchPill)
 
         let searchWidth = searchPill.widthAnchor.constraint(equalToConstant: 210)
         searchWidth.priority = .defaultHigh
@@ -212,19 +234,14 @@ final class UnifiedTopBarView: NSObject, NSToolbarDelegate {
         NSLayoutConstraint.activate([
             rightCluster.heightAnchor.constraint(equalToConstant: 32),
 
-            datePill.leadingAnchor.constraint(equalTo: rightCluster.leadingAnchor),
-            datePill.centerYAnchor.constraint(equalTo: rightCluster.centerYAnchor),
             datePill.heightAnchor.constraint(equalToConstant: 28),
-            datePill.trailingAnchor.constraint(equalTo: searchPill.leadingAnchor, constant: -8),
 
             dateButton.leadingAnchor.constraint(equalTo: datePill.leadingAnchor, constant: 6),
             dateButton.trailingAnchor.constraint(equalTo: datePill.trailingAnchor, constant: -4),
             dateButton.centerYAnchor.constraint(equalTo: datePill.centerYAnchor),
 
-            searchPill.centerYAnchor.constraint(equalTo: rightCluster.centerYAnchor),
             searchPill.heightAnchor.constraint(equalToConstant: 28),
             searchPill.widthAnchor.constraint(greaterThanOrEqualToConstant: 140),
-            searchPill.trailingAnchor.constraint(equalTo: rightCluster.trailingAnchor, constant: -2),
 
             searchIcon.leadingAnchor.constraint(equalTo: searchPill.leadingAnchor, constant: 9),
             searchIcon.centerYAnchor.constraint(equalTo: searchPill.centerYAnchor),
@@ -249,7 +266,7 @@ final class UnifiedTopBarView: NSObject, NSToolbarDelegate {
 
     func refreshAppearance() {
         backdropView.setLayerBackground(Theme.sidebar)
-        brandTitle.textColor = Theme.textPrimary
+        sectionTitleLabel.textColor = Theme.textPrimary
         for pill in [navPill, collapsePill, datePill, searchPill] {
             pill.setLayerBackground(Theme.surfaceSubtle)
             pill.setLayerBorder(Theme.border)
@@ -257,6 +274,30 @@ final class UnifiedTopBarView: NSObject, NSToolbarDelegate {
         dateButton.contentTintColor = Theme.textPrimary
         searchIcon.contentTintColor = Theme.textTertiary
         searchField.textColor = Theme.textPrimary
+    }
+
+    func setSectionTitle(_ title: String, animated: Bool = true) {
+        let changed = sectionTitleLabel.stringValue != title
+        guard changed else { return }
+        if animated, sectionTitleLabel.window != nil, !Motion.systemReduceMotion {
+            let transition = CATransition()
+            transition.type = .fade
+            transition.duration = Motion.quick
+            transition.timingFunction = Motion.timingFunction(.enter)
+            sectionTitleLabel.layer?.add(transition, forKey: "sectionTitle.fade")
+        } else {
+            sectionTitleLabel.layer?.removeAnimation(forKey: "sectionTitle.fade")
+        }
+        sectionTitleLabel.stringValue = title
+        sectionTitleLabel.setAccessibilityLabel(title)
+        sectionTitleLabel.invalidateIntrinsicContentSize()
+        titleContainer.layoutSubtreeIfNeeded()
+    }
+
+    func setDateSelectorVisible(_ visible: Bool) {
+        datePill.isHidden = !visible
+        dateButton.isHidden = !visible
+        rightCluster.layoutSubtreeIfNeeded()
     }
 
     func updateDate(title: String, activeTag: Int) {
@@ -276,11 +317,11 @@ final class UnifiedTopBarView: NSObject, NSToolbarDelegate {
     // MARK: - NSToolbarDelegate
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [Self.leftItemID, .flexibleSpace, Self.rightItemID]
+        [Self.leftItemID, .flexibleSpace, Self.titleItemID, .flexibleSpace, Self.rightItemID]
     }
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [Self.leftItemID, .flexibleSpace, Self.rightItemID]
+        [Self.leftItemID, .flexibleSpace, Self.titleItemID, .flexibleSpace, Self.rightItemID]
     }
 
     func toolbar(
@@ -293,6 +334,8 @@ final class UnifiedTopBarView: NSObject, NSToolbarDelegate {
         switch itemIdentifier {
         case Self.leftItemID:
             item.view = leftCluster
+        case Self.titleItemID:
+            item.view = titleContainer
         case Self.rightItemID:
             item.view = rightCluster
         default:

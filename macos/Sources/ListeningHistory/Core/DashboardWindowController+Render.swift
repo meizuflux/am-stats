@@ -20,6 +20,8 @@ extension DashboardWindowController {
         } else {
             topDateTitle = s.dateSpanLabel
         }
+        unifiedTopBar?.setSectionTitle(currentSection.title, animated: false)
+        unifiedTopBar?.setDateSelectorVisible(currentSection == .overview)
         unifiedTopBar?.updateDate(title: topDateTitle, activeTag: activePeriodForTitle?.startYear ?? s.range.rawValue)
 
         updateResetControlState()

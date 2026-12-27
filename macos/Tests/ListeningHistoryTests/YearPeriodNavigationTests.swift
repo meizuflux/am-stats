@@ -542,4 +542,102 @@ final class YearPeriodNavigationTests: XCTestCase {
         XCTAssertFalse(summaryView.isHiddenOrHasHiddenAncestor)
     }
 
+    @MainActor
+    func testUnifiedToolbarTitleAndDateSelectorFollowActiveSection() throws {
+        let (controller, window, content, dir) = try makeController()
+        defer { window.close(); try? FileManager.default.removeItem(at: dir) }
+
+        let topBar = try XCTUnwrap(controller.unifiedTopBar)
+        XCTAssertEqual(topBar.toolbar.centeredItemIdentifiers.count, 1)
+        XCTAssertEqual(topBar.toolbar.items.map(\.itemIdentifier).count, 5)
+        XCTAssertEqual(topBar.sectionTitleForTesting, "Overview")
+        XCTAssertEqual(topBar.sectionTitleLabel.stringValue, "Overview")
+        XCTAssertTrue(topBar.isDateSelectorVisible)
+        XCTAssertFalse(topBar.dateButton.isHidden)
+
+        // Left cluster no longer renders the redundant brand badge or "Listening History" label.
+        if let leftView = topBar.toolbar.items.first?.view {
+            let labels = descendants(of: leftView, as: NSTextField.self).map(\.stringValue)
+            XCTAssertFalse(labels.contains(MenuContent.appName))
+            let badges = descendants(of: leftView, as: BrandBadgeView.self)
+            XCTAssertTrue(badges.isEmpty)
+        } else {
+            XCTFail("Expected left toolbar item view")
+        }
+
+        let rightStack = try XCTUnwrap(topBar.toolbar.items.last?.view as? NSStackView)
+        XCTAssertTrue(rightStack.detachesHiddenViews)
+        content.layoutSubtreeIfNeeded()
+        let overviewRightWidth = rightStack.fittingSize.width
+
+        let sections: [(HistorySection, String)] = [
+            (.years, "Calendar"),
+            (.songs, "Songs"),
+            (.artists, "Artists"),
+            (.albums, "Albums"),
+            (.library, "Playlists")
+        ]
+        for (section, expectedTitle) in sections {
+            controller.navigation.select(section)
+            content.layoutSubtreeIfNeeded()
+            XCTAssertEqual(controller.currentSection, section)
+            XCTAssertEqual(topBar.sectionTitleForTesting, expectedTitle)
+            XCTAssertEqual(topBar.sectionTitleLabel.stringValue, expectedTitle)
+            XCTAssertFalse(topBar.isDateSelectorVisible, "Date selector must be hidden on \(expectedTitle)")
+            XCTAssertTrue(topBar.dateButton.isHidden, "Date button must be hidden on \(expectedTitle)")
+            XCTAssertLessThan(rightStack.fittingSize.width, overviewRightWidth, "Hidden date pill must collapse gap on \(expectedTitle)")
+        }
+
+        controller.navigation.select(.overview)
+        content.layoutSubtreeIfNeeded()
+        XCTAssertEqual(topBar.sectionTitleForTesting, "Overview")
+        XCTAssertTrue(topBar.isDateSelectorVisible)
+        XCTAssertFalse(topBar.dateButton.isHidden)
+        XCTAssertEqual(rightStack.fittingSize.width, overviewRightWidth, accuracy: 0.5)
+    }
+
+    @MainActor
+    func testRangeShortcutsApplyOnOverviewAndAreIgnoredOnCalendar() throws {
+        let (controller, window, _, dir) = try makeController()
+        defer { window.close(); try? FileManager.default.removeItem(at: dir) }
+        let shell = try XCTUnwrap(window as? DashboardWindow)
+        let onShortcut = try XCTUnwrap(shell.onShortcut)
+
+        controller.setRange(.allTime)
+        XCTAssertEqual(controller.currentSection, .overview)
+        XCTAssertEqual(controller.store.selectedRange, .allTime)
+
+        let cases: [(TimeRange, TimeRange)] = [
+            (.days7, .days7),
+            (.days30, .days30),
+            (.days90, .days90),
+            (.allTime, .allTime)
+        ]
+        for (shortcutRange, expected) in cases {
+            XCTAssertTrue(onShortcut(.range(shortcutRange)))
+            XCTAssertEqual(controller.store.selectedRange, expected)
+            XCTAssertEqual(controller.currentSection, .overview)
+        }
+
+        // Leave Overview in a known range, then switch to Calendar and send Cmd+1..4.
+        XCTAssertTrue(onShortcut(.range(.days30)))
+        XCTAssertEqual(controller.store.selectedRange, .days30)
+
+        controller.navigation.select(.years, preferredYear: 2023)
+        XCTAssertEqual(controller.currentSection, .years)
+        let calendarPeriod = controller.store.period
+
+        for range in [TimeRange.days7, .days30, .days90, .allTime] {
+            XCTAssertFalse(onShortcut(.range(range)), "Range shortcut \(range) must be ignored on Calendar")
+            XCTAssertEqual(controller.currentSection, .years)
+            XCTAssertEqual(controller.store.period, calendarPeriod)
+        }
+
+        // Verify the preserved Overview range was not mutated while on Calendar.
+        controller.navigation.select(.overview)
+        XCTAssertEqual(controller.currentSection, .overview)
+        XCTAssertNil(controller.store.period)
+        XCTAssertEqual(controller.store.selectedRange, .days30)
+    }
+
 }

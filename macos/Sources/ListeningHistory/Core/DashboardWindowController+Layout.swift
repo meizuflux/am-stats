@@ -93,6 +93,8 @@ extension DashboardWindowController {
         if let window {
             topBar.attach(to: window)
         }
+        topBar.setSectionTitle(currentSection.title, animated: false)
+        topBar.setDateSelectorVisible(currentSection == .overview)
         content.addSubview(topBar.backdropView)
         unifiedTopBar = topBar
 

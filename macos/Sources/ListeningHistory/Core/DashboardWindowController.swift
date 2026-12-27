@@ -330,6 +330,7 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
             guard let self else { return false }
             switch command {
             case .range(let range):
+                guard self.currentSection == .overview else { return false }
                 self.setRange(range)
                 return true
             case .reset:
