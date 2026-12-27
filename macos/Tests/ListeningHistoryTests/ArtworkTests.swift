@@ -481,6 +481,17 @@ final class ArtworkTests: XCTestCase {
         }
     }
 
+    private final class LockedClock: @unchecked Sendable {
+        private let lock = NSLock()
+        private var current = Date(timeIntervalSince1970: 1_700_000_000)
+        func now() -> Date {
+            lock.lock()
+            defer { lock.unlock() }
+            current = current.addingTimeInterval(1)
+            return current
+        }
+    }
+
     private final class SleepRecorder: @unchecked Sendable {
         private let lock = NSLock()
         private(set) var intervals: [TimeInterval] = []
@@ -517,7 +528,10 @@ final class ArtworkTests: XCTestCase {
         XCTAssertEqual(lookup?.absoluteString, "https://itunes.apple.com/lookup?id=123456&country=us")
         XCTAssertNil(AppleArtworkFetcher.lookupURL(for: "123,456"))
         XCTAssertFalse(AppleArtworkFetcher.isAllowedLookupURL(URL(string: "http://itunes.apple.com/lookup?id=123&country=us")!))
-        XCTAssertFalse(AppleArtworkFetcher.isAllowedLookupURL(URL(string: "https://itunes.apple.com/lookup?id=123,456&country=us")!))
+        XCTAssertTrue(AppleArtworkFetcher.isAllowedLookupURL(URL(string: "https://itunes.apple.com/lookup?id=123,456&country=us")!))
+        XCTAssertFalse(AppleArtworkFetcher.isAllowedLookupURL(URL(string: "https://itunes.apple.com/lookup?id=123,123&country=us")!))
+        XCTAssertFalse(AppleArtworkFetcher.isAllowedLookupURL(URL(string: "https://itunes.apple.com/lookup?id=123,&country=us")!))
+        XCTAssertFalse(AppleArtworkFetcher.isAllowedLookupURL(URL(string: "https://itunes.apple.com/lookup?id=123,abc&country=us")!))
         XCTAssertFalse(AppleArtworkFetcher.isAllowedLookupURL(URL(string: "https://itunes.apple.com/lookup?id=123&term=secret")!))
         XCTAssertFalse(AppleArtworkFetcher.isAllowedLookupURL(URL(string: "https://evil.example/lookup?id=123&country=us")!))
         XCTAssertFalse(AppleArtworkFetcher.isAllowedLookupURL(URL(string: "https://user@itunes.apple.com/lookup?id=123&country=us")!))
@@ -807,4 +821,402 @@ final class ArtworkTests: XCTestCase {
         welcome.fetchArtworkCheckbox.performClick(nil)
         XCTAssertEqual(welcomeValues, [false])
     }
+
+    // MARK: - App-wide artwork cache, batch lookup & tiered prefetch tests
+
+    private func lookupJSON(for ids: [String], artworkURL: String = "https://is1-ssl.mzstatic.com/image/thumb/Music/100x100bb.jpg") -> Data {
+        let results: [[String: Any]] = ids.map { ["trackId": NSNumber(value: Int($0) ?? 0), "artworkUrl100": artworkURL] }
+        return try! JSONSerialization.data(withJSONObject: ["results": results])
+    }
+
+    private func fileSize(_ url: URL) -> Int64 {
+        let values = try? url.resourceValues(forKeys: [.fileSizeKey])
+        return Int64(values?.fileSize ?? 0)
+    }
+
+    func testBatchLookupURLValidationDeduplicationAndChunking() throws {
+        let url = AppleArtworkFetcher.lookupURL(forCatalogIDs: [" 123 ", "456", "123", "abc", "0", "456"])
+        XCTAssertEqual(url?.absoluteString, "https://itunes.apple.com/lookup?id=123,456&country=us")
+        XCTAssertNil(AppleArtworkFetcher.lookupURL(forCatalogIDs: []))
+        XCTAssertNil(AppleArtworkFetcher.lookupURL(forCatalogIDs: ["abc", "0"]))
+        XCTAssertEqual(AppleArtworkFetcher.normalizedBatchCatalogIDs(["123", " 123 ", "456", "bad", "0"]), ["123", "456"])
+
+        let tooMany = (1...41).map(String.init)
+        XCTAssertNil(AppleArtworkFetcher.lookupURL(forCatalogIDs: tooMany))
+        let chunked = AppleArtworkFetcher.lookupURLs(forCatalogIDs: tooMany)
+        XCTAssertEqual(chunked.count, 2)
+        let firstIDs = URLComponents(url: chunked[0], resolvingAgainstBaseURL: false)?
+            .queryItems?.first(where: { $0.name == "id" })?.value?.split(separator: ",")
+        let secondIDs = URLComponents(url: chunked[1], resolvingAgainstBaseURL: false)?
+            .queryItems?.first(where: { $0.name == "id" })?.value?.split(separator: ",")
+        XCTAssertEqual(firstIDs?.count, AppleArtworkFetcher.maxBatchLookupIDs)
+        XCTAssertEqual(secondIDs?.count, 1)
+        XCTAssertTrue(chunked.allSatisfy(AppleArtworkFetcher.isAllowedLookupURL))
+    }
+
+    func testBatchLookupParsingDeduplicationAndUntrustedResults() {
+        let urlA = "https://is1-ssl.mzstatic.com/image/thumb/Music/A/100x100bb.jpg"
+        let urlB = "https://is2-ssl.mzstatic.com/image/thumb/Music/B/100x100bb.jpg"
+        let json = try! JSONSerialization.data(withJSONObject: ["results": [
+            ["trackId": NSNumber(value: 111), "artworkUrl100": urlA],
+            ["collectionId": "222", "artistId": NSNumber(value: 333), "artworkUrl100": urlB],
+            ["trackId": "not-a-number", "artworkUrl100": urlA],
+            ["trackId": NSNumber(value: 444), "artworkUrl100": "https://evil.example/100x100bb.jpg"],
+            ["trackId": NSNumber(value: 111), "artworkUrl100": urlB]
+        ]])
+        let mapping = AppleArtworkFetcher.selectArtworkURLs(from: json)
+        XCTAssertEqual(mapping["111"]?.absoluteString, "https://is1-ssl.mzstatic.com/image/thumb/Music/A/600x600bb.jpg")
+        XCTAssertEqual(mapping["222"]?.absoluteString, "https://is2-ssl.mzstatic.com/image/thumb/Music/B/600x600bb.jpg")
+        XCTAssertEqual(mapping["333"]?.absoluteString, "https://is2-ssl.mzstatic.com/image/thumb/Music/B/600x600bb.jpg")
+        XCTAssertNil(mapping["444"])
+        XCTAssertNil(mapping["not-a-number"])
+        XCTAssertEqual(mapping.count, 3)
+        XCTAssertTrue(AppleArtworkFetcher.selectArtworkURLs(from: Data("{}".utf8)).isEmpty)
+    }
+
+    func testBatchFetcherSingleLookupDownloadsDeduplicatesAndCachesOnDisk() async throws {
+        let dir = ArtworkFixture.temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let cacheDir = dir.appendingPathComponent("cache/remote", isDirectory: true)
+        let png = makePNG(width: 24, height: 24, red: 0.2, green: 0.6, blue: 0.3)
+        let lookupData = lookupJSON(for: ["100001", "100002"])
+        let transport = MockArtworkTransport { url in
+            if url.host == "itunes.apple.com" { return (lookupData, 200, nil) }
+            return (png, 200, nil)
+        }
+        let fetcher = AppleArtworkFetcher(cacheDirectory: cacheDir, transport: transport, minInterval: 0, sleeper: { _ in })
+
+        let images = await fetcher.images(
+            forCatalogIDs: ["100001", "100002", "100001", "bad", "100003"],
+            allowNetwork: true
+        )
+        XCTAssertEqual(Set(images.keys), Set(["100001", "100002"]))
+        XCTAssertEqual(transport.count, 3, "One batched lookup plus one CDN image per resolved ID")
+        XCTAssertEqual(transport.requestedURLs.first?.absoluteString, "https://itunes.apple.com/lookup?id=100001,100002,100003&country=us")
+        XCTAssertTrue(transport.requestedURLs.dropFirst().allSatisfy { $0.host?.hasSuffix(".mzstatic.com") == true })
+
+        let files = try FileManager.default.contentsOfDirectory(at: cacheDir, includingPropertiesForKeys: nil)
+        XCTAssertEqual(files.filter { $0.pathExtension == "img" }.count, 2)
+        for id in ["100001", "100002"] {
+            let hash = try XCTUnwrap(ArtworkKeyHasher.catalogID(id))
+            XCTAssertTrue(files.contains { $0.lastPathComponent == "\(hash).img" })
+            XCTAssertFalse(files.contains { $0.lastPathComponent.contains(id) })
+        }
+
+        let offlineTransport = MockArtworkTransport { _ in XCTFail("Must not hit network on disk cache hit"); return (Data(), 500, nil) }
+        let reloaded = AppleArtworkFetcher(cacheDirectory: cacheDir, transport: offlineTransport, minInterval: 0)
+        let fromDisk = await reloaded.images(forCatalogIDs: ["100002", "100001"], allowNetwork: false)
+        XCTAssertEqual(Set(fromDisk.keys), Set(["100001", "100002"]))
+        XCTAssertEqual(offlineTransport.count, 0)
+    }
+
+    func testBatchFetcherHandles429PartialResultsAndMissCache() async throws {
+        let dir = ArtworkFixture.temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let png = makePNG(width: 16, height: 16, red: 0.8, green: 0.1, blue: 0.1)
+
+        let limitedTransport = MockArtworkTransport { _ in (Data(), 429, 30) }
+        let limited = AppleArtworkFetcher(
+            cacheDirectory: dir.appendingPathComponent("limited", isDirectory: true),
+            transport: limitedTransport,
+            minInterval: 0,
+            sleeper: { _ in }
+        )
+        let first = await limited.images(forCatalogIDs: ["200001", "200002"], allowNetwork: true)
+        XCTAssertTrue(first.isEmpty)
+        XCTAssertEqual(limitedTransport.count, 1)
+        let second = await limited.images(forCatalogIDs: ["200001", "200002"], allowNetwork: true)
+        XCTAssertTrue(second.isEmpty)
+        XCTAssertEqual(limitedTransport.count, 1, "429 records negative misses so a retry does not hammer Apple")
+
+        let partialLookup = lookupJSON(for: ["200001"])
+        let partialTransport = MockArtworkTransport { url in
+            if url.host == "itunes.apple.com" { return (partialLookup, 200, nil) }
+            return (png, 200, nil)
+        }
+        let partial = AppleArtworkFetcher(
+            cacheDirectory: dir.appendingPathComponent("partial", isDirectory: true),
+            transport: partialTransport,
+            minInterval: 0,
+            sleeper: { _ in }
+        )
+        let partialResult = await partial.images(forCatalogIDs: ["200001", "200002"], allowNetwork: true)
+        XCTAssertEqual(Set(partialResult.keys), Set(["200001"]))
+        XCTAssertEqual(partialTransport.count, 2, "One lookup plus one CDN download for the resolved ID only")
+    }
+
+    func testAppArtworkCacheResolutionAndInspectorStatsPreviewAndClearing() async throws {
+        let overridePath = "/tmp/artwork-cache-override-\(UUID().uuidString)"
+        let overrideURL = AppArtworkCache.resolveDefaultDirectoryURL(
+            environment: [AppArtworkCache.environmentOverrideKey: overridePath]
+        )
+        XCTAssertEqual(overrideURL.path, URL(fileURLWithPath: overridePath).standardizedFileURL.path)
+
+        let testURL = AppArtworkCache.resolveDefaultDirectoryURL(
+            environment: ["XCTestConfigurationFilePath": "1"]
+        )
+        XCTAssertTrue(
+            testURL.path.hasPrefix(FileManager.default.temporaryDirectory.standardizedFileURL.path),
+            "Tests must never resolve to the real user caches directory"
+        )
+        XCTAssertFalse(testURL.path.contains("/Library/Caches/ListeningHistory/artwork"))
+
+        let root = ArtworkFixture.temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let cache = AppArtworkCache(directoryURL: root)
+        try cache.ensureDirectories()
+        XCTAssertEqual(cache.localDirectoryURL, root.appendingPathComponent("local", isDirectory: true))
+        XCTAssertEqual(cache.remoteDirectoryURL, root.appendingPathComponent("remote", isDirectory: true))
+        XCTAssertEqual(cache.playlistsDirectoryURL, root.appendingPathComponent("playlists", isDirectory: true))
+
+        let localPNG = makePNG(width: 20, height: 10, red: 1, green: 0, blue: 0)
+        let remotePNG = makePNG(width: 24, height: 24, red: 0, green: 1, blue: 0)
+        let playlistPNG = makePNG(width: 12, height: 12, red: 0, green: 0, blue: 1)
+
+        let localEntry = ArtworkFixture.entry(id: "local", file: "images/local.png", width: 20, height: 10, byteSize: localPNG.count)
+        let manifest = ArtworkManifest(
+            source: "synthetic",
+            entries: [localEntry],
+            index: ArtworkFixture.index(entryID: localEntry.id)
+        )
+        let localFile = cache.localDirectoryURL.appendingPathComponent(localEntry.file)
+        try FileManager.default.createDirectory(at: localFile.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try localPNG.write(to: localFile)
+        try JSONEncoder().encode(manifest).write(to: cache.localManifestURL)
+
+        let remoteFile = cache.remoteDirectoryURL.appendingPathComponent("\(ArtworkKeyHasher.catalogID("123456")!).img")
+        try remotePNG.write(to: remoteFile)
+        let playlistFile = cache.playlistsDirectoryURL.appendingPathComponent("\(ArtworkKeyHasher.playlist(title: "Example Mix")!).png")
+        try playlistPNG.write(to: playlistFile)
+
+        let inspector = ArtworkCacheInspector(cache: cache)
+        let stats = await inspector.stats()
+        XCTAssertEqual(stats.localCount, 1)
+        XCTAssertEqual(stats.remoteCount, 1)
+        XCTAssertEqual(stats.playlistsCount, 1)
+        XCTAssertEqual(stats.totalCount, 3)
+        XCTAssertEqual(stats.localBytes, Int64(localPNG.count))
+        XCTAssertEqual(stats.remoteBytes, Int64(remotePNG.count))
+        XCTAssertEqual(stats.playlistsBytes, Int64(playlistPNG.count))
+        XCTAssertEqual(stats.totalBytes, Int64(localPNG.count + remotePNG.count + playlistPNG.count))
+        XCTAssertEqual(stats.bytes(for: .remote), Int64(remotePNG.count))
+        XCTAssertEqual(stats.count(for: .playlists), 1)
+        XCTAssertFalse(stats.isEmpty)
+
+        let entries = await inspector.cachedEntries(limit: 10)
+        XCTAssertEqual(entries.count, 3)
+        XCTAssertEqual(Set(entries.map(\.bucket)), Set(ArtworkCacheBucket.allCases))
+        let localItem = try XCTUnwrap(entries.first { $0.bucket == .local })
+        XCTAssertEqual(localItem.pixelWidth, 20)
+        XCTAssertEqual(localItem.pixelHeight, 10)
+        XCTAssertEqual(localItem.pixelDescription, "20×10")
+        XCTAssertEqual(localItem.byteSize, Int64(localPNG.count))
+        let remoteItem = try XCTUnwrap(entries.first { $0.bucket == .remote })
+        XCTAssertEqual(remoteItem.pixelWidth, 24)
+        XCTAssertEqual(remoteItem.pixelHeight, 24)
+        let limitedEntries = await inspector.cachedEntries(limit: 1)
+        XCTAssertEqual(limitedEntries.count, 1)
+        let zeroEntries = await inspector.cachedEntries(limit: 0)
+        XCTAssertTrue(zeroEntries.isEmpty)
+
+        try await inspector.clearRemoteCache()
+        let afterRemote = await inspector.stats()
+        XCTAssertEqual(afterRemote.remoteCount, 0)
+        XCTAssertEqual(afterRemote.localCount, 1)
+        XCTAssertEqual(afterRemote.playlistsCount, 1)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: remoteFile.path))
+
+        try await inspector.clearAllCache()
+        let afterAll = await inspector.stats()
+        XCTAssertTrue(afterAll.isEmpty)
+        XCTAssertEqual(afterAll.totalBytes, 0)
+        let clearedEntries = await inspector.cachedEntries(limit: 10)
+        XCTAssertTrue(clearedEntries.isEmpty)
+    }
+
+    @MainActor
+    func testLegacyFallbackReadsBesideSnapshotAndRemoteCache() async throws {
+        let dir = ArtworkFixture.temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let snapshotURL = dir.appendingPathComponent("dashboard.json")
+        let legacyRoot = ArtworkStore.artworkRootURL(beside: snapshotURL)
+
+        let legacyPNG = makePNG(width: 18, height: 18, red: 0.9, green: 0.4, blue: 0.1)
+        let entry = ArtworkFixture.entry(id: "legacy1", file: "images/legacy1.png", width: 18, height: 18, byteSize: legacyPNG.count)
+        let manifest = ArtworkManifest(
+            source: "synthetic",
+            entries: [entry],
+            index: ArtworkFixture.index(album: "Legacy Album", artist: "Legacy Artist", title: "Legacy Song", catalogID: "123456", entryID: entry.id)
+        )
+        let manifestURL = try ArtworkFixture.writeManifest(manifest, in: dir)
+        try legacyPNG.write(to: manifestURL.deletingLastPathComponent().appendingPathComponent(entry.file))
+
+        let legacyRemoteDir = legacyRoot.appendingPathComponent("remote", isDirectory: true)
+        try FileManager.default.createDirectory(at: legacyRemoteDir, withIntermediateDirectories: true)
+        let legacyRemoteHash = try XCTUnwrap(ArtworkKeyHasher.catalogID("123456"))
+        try legacyPNG.write(to: legacyRemoteDir.appendingPathComponent("\(legacyRemoteHash).img"))
+
+        let appCache = AppArtworkCache(directoryURL: dir.appendingPathComponent("app-cache", isDirectory: true))
+        try appCache.ensureDirectories()
+        let offlineTransport = MockArtworkTransport { _ in XCTFail("Legacy reads must not hit network"); return (Data(), 500, nil) }
+        let fetcher = AppleArtworkFetcher(
+            cacheDirectory: appCache.remoteDirectoryURL,
+            fallbackCacheDirectories: [legacyRemoteDir],
+            transport: offlineTransport,
+            minInterval: 0
+        )
+        let library = try XCTUnwrap(CoverLibrary(
+            sourcePath: snapshotURL.path,
+            remoteFetcher: fetcher,
+            isRemoteFetchEnabled: { false },
+            requireVisibleWindow: false,
+            artworkCache: appCache
+        ))
+
+        let legacyImage = await library.localImage(
+            id: "123456",
+            title: "Legacy Song",
+            artist: "Legacy Artist",
+            album: "Legacy Album"
+        )
+        XCTAssertNotNil(legacyImage)
+        let legacyRemote = await fetcher.images(forCatalogIDs: ["123456"], allowNetwork: false)
+        XCTAssertNotNil(legacyRemote["123456"])
+        XCTAssertEqual(offlineTransport.count, 0)
+    }
+
+    @MainActor
+    func testNewRemoteCoversWriteToAppWideCacheNotLegacySnapshotDirectory() async throws {
+        let dir = ArtworkFixture.temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let snapshotURL = dir.appendingPathComponent("dashboard.json")
+        let legacyRemoteDir = ArtworkStore.artworkRootURL(beside: snapshotURL).appendingPathComponent("remote", isDirectory: true)
+        let appCache = AppArtworkCache(directoryURL: dir.appendingPathComponent("app-cache", isDirectory: true))
+        try appCache.ensureDirectories()
+
+        let png = makePNG(width: 16, height: 16, red: 0.2, green: 0.2, blue: 0.8)
+        let lookupData = lookupJSON(for: ["333333"])
+        let transport = MockArtworkTransport { url in
+            if url.host == "itunes.apple.com" { return (lookupData, 200, nil) }
+            return (png, 200, nil)
+        }
+        let fetcher = AppleArtworkFetcher(
+            cacheDirectory: appCache.remoteDirectoryURL,
+            fallbackCacheDirectories: [legacyRemoteDir],
+            transport: transport,
+            minInterval: 0,
+            sleeper: { _ in }
+        )
+        let library = try XCTUnwrap(CoverLibrary(
+            sourcePath: snapshotURL.path,
+            remoteFetcher: fetcher,
+            isRemoteFetchEnabled: { true },
+            requireVisibleWindow: false,
+            artworkCache: appCache
+        ))
+
+        let image = await library.fetchRemoteImage(catalogID: "333333")
+        XCTAssertNotNil(image)
+        let appFiles = try FileManager.default.contentsOfDirectory(at: appCache.remoteDirectoryURL, includingPropertiesForKeys: nil)
+        XCTAssertEqual(appFiles.filter { $0.pathExtension == "img" }.count, 1)
+        let legacyFiles = (try? FileManager.default.contentsOfDirectory(at: legacyRemoteDir, includingPropertiesForKeys: nil)) ?? []
+        XCTAssertTrue(legacyFiles.isEmpty)
+
+        let stats = await ArtworkCacheInspector(cache: appCache).stats()
+        XCTAssertEqual(stats.remoteCount, 1)
+        XCTAssertEqual(stats.remoteBytes, Int64(png.count))
+    }
+
+    func testRemoteDiskCacheEvictsLeastRecentlyUsedAtByteLimit() async throws {
+        let dir = ArtworkFixture.temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let cacheDir = dir.appendingPathComponent("remote", isDirectory: true)
+        let png = makePNG(width: 16, height: 16, red: 0.4, green: 0.4, blue: 0.4)
+        let lookupData = mockLookupJSON()
+        let transport = MockArtworkTransport { url in
+            if url.host == "itunes.apple.com" { return (lookupData, 200, nil) }
+            return (png, 200, nil)
+        }
+        let clock = LockedClock()
+        let byteLimit = png.count * 2
+        let fetcher = AppleArtworkFetcher(
+            cacheDirectory: cacheDir,
+            transport: transport,
+            minInterval: 0,
+            maxDiskBytesProvider: { byteLimit },
+            clock: { clock.now() },
+            sleeper: { _ in }
+        )
+
+        for id in ["100001", "100002", "100003"] {
+            let image = await fetcher.image(forCatalogID: id, allowNetwork: true)
+            XCTAssertNotNil(image)
+        }
+
+        let files = try FileManager.default.contentsOfDirectory(at: cacheDir, includingPropertiesForKeys: [.fileSizeKey])
+        let imgFiles = files.filter { $0.pathExtension == "img" }
+        XCTAssertEqual(imgFiles.count, 2)
+        XCTAssertLessThanOrEqual(imgFiles.reduce(Int64(0)) { $0 + fileSize($1) }, Int64(byteLimit))
+        let oldestHash = try XCTUnwrap(ArtworkKeyHasher.catalogID("100001"))
+        XCTAssertFalse(files.contains { $0.lastPathComponent == "\(oldestHash).img" }, "Oldest entry should be evicted first")
+        for id in ["100002", "100003"] {
+            let hash = try XCTUnwrap(ArtworkKeyHasher.catalogID(id))
+            XCTAssertTrue(files.contains { $0.lastPathComponent == "\(hash).img" })
+        }
+    }
+
+    func testPrefetchPlannerPrioritizesLandingYearThenAllTimeAndCapsTier2() {
+        func month(_ key: String, plays: Int) -> SongMonth {
+            SongMonth(month: key, plays: plays, skips: 0, milliseconds: Int64(plays) * 1_000)
+        }
+        var songs: [SongRecord] = []
+        for index in 1...6 {
+            let plays = 11 - index
+            songs.append(SongRecord(
+                id: "30000\(index)",
+                title: "Y\(index)",
+                artist: "Artist \(index)",
+                months: [month("2024-01", plays: plays)]
+            ))
+        }
+        songs.append(SongRecord(
+            id: "400001",
+            title: "Old Favorite",
+            artist: "Old Artist",
+            months: [month("2023-01", plays: 100)]
+        ))
+        for index in 1...70 {
+            songs.append(SongRecord(
+                id: String(format: "600%03d", index),
+                title: String(format: "F%03d", index),
+                artist: nil,
+                months: [month("2022-01", plays: 1)]
+            ))
+        }
+        let playlists = [
+            ArtworkPrefetchPlaylist(title: "Mix One", representativeCatalogID: "300001", listenedMs: 100),
+            ArtworkPrefetchPlaylist(title: "Mix Two", representativeCatalogID: "500001", listenedMs: 50),
+            ArtworkPrefetchPlaylist(title: "   ", representativeCatalogID: "500002", listenedMs: 999)
+        ]
+
+        let plan = ArtworkPrefetchPlanner.plan(songs: songs, playlists: playlists)
+        XCTAssertEqual(plan.landingYear, 2024)
+        XCTAssertEqual(plan.tier1PlaylistTitles, ["Mix One", "Mix Two"])
+        XCTAssertEqual(
+            plan.tier1CatalogIDs,
+            ["300001", "300002", "300003", "300004", "300005", "400001", "500001"]
+        )
+        XCTAssertEqual(plan.tier1CatalogIDs.count, Set(plan.tier1CatalogIDs).count)
+        XCTAssertEqual(plan.tier2CatalogIDs.count, ArtworkPrefetchPlanner.tier2Limit)
+        XCTAssertEqual(plan.tier2CatalogIDs.count, Set(plan.tier2CatalogIDs).count)
+        XCTAssertTrue(Set(plan.tier2CatalogIDs).isDisjoint(with: Set(plan.tier1CatalogIDs)))
+        XCTAssertEqual(plan.tier2CatalogIDs.first, "300006")
+        XCTAssertTrue(plan.tier2CatalogIDs.allSatisfy { AppleArtworkFetcher.validatedCatalogID($0) == $0 })
+
+        // Explicit landing year override moves that year's songs to the front.
+        let overridden = ArtworkPrefetchPlanner.plan(songs: songs, playlists: playlists, landingYear: 2023)
+        XCTAssertEqual(overridden.landingYear, 2023)
+        XCTAssertEqual(overridden.tier1CatalogIDs.first, "400001")
+    }
+
 }

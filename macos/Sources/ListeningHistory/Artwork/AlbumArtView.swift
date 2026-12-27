@@ -4,9 +4,21 @@ import AppKit
 /// Apple artwork fetcher per browsing session.
 @MainActor
 final class CoverLibrary {
+    private struct LocalManifestStores: Sendable {
+        let primary: ArtworkStore?
+        let legacy: ArtworkStore?
+    }
+
     private let snapshot: URL
     let sourcePath: String
-    private lazy var loading = Task { [snapshot] in await ArtworkStore.loadAsync(beside: snapshot) }
+    private let artworkCache: AppArtworkCache
+    private lazy var loading = Task { [artworkCache, snapshot] in
+        let primaryTask = Task.detached(priority: .utility) {
+            ArtworkStore.load(manifestURL: artworkCache.localManifestURL)
+        }
+        let legacy = await ArtworkStore.loadAsync(beside: snapshot)
+        return LocalManifestStores(primary: await primaryTask.value, legacy: legacy)
+    }
     private let playlistStore: PlaylistArtworkStore
     private let remoteFetcher: AppleArtworkFetcher?
     private let isRemoteFetchEnabled: @MainActor () -> Bool
@@ -22,18 +34,24 @@ final class CoverLibrary {
         isRemoteFetchEnabled: (@MainActor () -> Bool)? = nil,
         requireVisibleWindow: Bool = true,
         scrollDebounce: TimeInterval = 0.18,
-        catalogIDResolver: (@Sendable (String?, String?) async -> String?)? = nil
+        catalogIDResolver: (@Sendable (String?, String?) async -> String?)? = nil,
+        artworkCache: AppArtworkCache = .shared
     ) {
         guard let sourcePath else { return nil }
         self.sourcePath = sourcePath
         let snapshotURL = URL(fileURLWithPath: sourcePath)
         self.snapshot = snapshotURL
+        self.artworkCache = artworkCache
         self.playlistStore = PlaylistArtworkStore(
-            directoryURL: PlaylistArtworkStore.directoryURL(beside: snapshotURL)
+            directoryURL: artworkCache.playlistsDirectoryURL,
+            fallbackDirectoryURL: PlaylistArtworkStore.directoryURL(beside: snapshotURL)
         )
         self.remoteFetcher = remoteFetcher ?? AppleArtworkFetcher(
-            cacheDirectory: ArtworkStore.artworkRootURL(beside: snapshotURL)
-                .appendingPathComponent("remote", isDirectory: true)
+            cacheDirectory: artworkCache.remoteDirectoryURL,
+            fallbackCacheDirectories: [
+                AppArtworkCache.legacyRootURL(beside: snapshotURL)
+                    .appendingPathComponent("remote", isDirectory: true)
+            ]
         )
         self.isRemoteFetchEnabled = isRemoteFetchEnabled ?? { ArtworkFetchPolicy.isLiveFetchingAllowed() }
         self.requireVisibleWindow = requireVisibleWindow
@@ -88,23 +106,70 @@ final class CoverLibrary {
 
     /// Local-only lookup; never triggers network I/O or waits for visibility/debounce.
     func localImage(id: String?, title: String?, artist: String?, album: String?) async -> NSImage? {
-        guard let store = await loading.value, !Task.isCancelled else { return nil }
-        let exact = store.entry(catalogID: id)
-        let named = artist?.isEmpty == false
-            ? store.entry(title: title, artist: artist) ?? store.entry(album: album, artist: artist)
-            : nil
-        var matched = exact ?? named
+        let stores = await loading.value
+        guard !Task.isCancelled else { return nil }
+        let orderedStores = [stores.primary, stores.legacy].compactMap { $0 }
+        guard !orderedStores.isEmpty else { return nil }
+        var matched = firstMatchingEntry(
+            in: orderedStores,
+            catalogID: id,
+            title: title,
+            artist: artist,
+            album: album
+        )
         // Fall back to ArtworkCatalogIndex for artist-only / title-only rows so local
         // artwork always wins before any optional Apple lookup.
         if matched == nil,
            let resolved = await ArtworkCatalogIndex.load(beside: sourcePath)?.resolve(title: title, artist: artist) {
-            matched = store.entry(catalogID: resolved.id)
-                ?? store.entry(title: resolved.title, artist: resolved.artist)
+            matched = firstMatchingResolvedEntry(
+                in: orderedStores,
+                catalogID: resolved.id,
+                title: resolved.title,
+                artist: resolved.artist
+            )
         }
-        guard let entry = matched else { return nil }
+        guard let matched else { return nil }
+        let store = matched.store
+        let entry = matched.entry
         if let cached = store.cachedImage(for: entry) { return cached }
         await store.prepareImage(for: entry)
         return store.cachedImage(for: entry)
+    }
+
+    private func firstMatchingEntry(
+        in stores: [ArtworkStore],
+        catalogID: String?,
+        title: String?,
+        artist: String?,
+        album: String?
+    ) -> (store: ArtworkStore, entry: ArtworkEntry)? {
+        for store in stores {
+            if let exact = store.entry(catalogID: catalogID) {
+                return (store, exact)
+            }
+            if artist?.isEmpty == false {
+                if let named = store.entry(title: title, artist: artist)
+                    ?? store.entry(album: album, artist: artist) {
+                    return (store, named)
+                }
+            }
+        }
+        return nil
+    }
+
+    private func firstMatchingResolvedEntry(
+        in stores: [ArtworkStore],
+        catalogID: String,
+        title: String?,
+        artist: String?
+    ) -> (store: ArtworkStore, entry: ArtworkEntry)? {
+        for store in stores {
+            if let matched = store.entry(catalogID: catalogID)
+                ?? store.entry(title: title, artist: artist) {
+                return (store, matched)
+            }
+        }
+        return nil
     }
 
     /// Returns local artwork if present (never initiates unsolicited network requests).
@@ -137,6 +202,11 @@ final class CoverLibrary {
     func fetchRemoteImage(catalogID: String, priority: Int = Int.max / 2) async -> NSImage? {
         guard canFetchRemotely, let fetcher = remoteFetcher else { return nil }
         return await fetcher.image(forCatalogID: catalogID, allowNetwork: true, priority: priority)
+    }
+
+    func fetchRemoteImages(catalogIDs: [String], priority: Int = Int.max / 2) async -> [String: NSImage] {
+        guard canFetchRemotely, let fetcher = remoteFetcher else { return [:] }
+        return await fetcher.images(forCatalogIDs: catalogIDs, allowNetwork: true, priority: priority)
     }
 }
 

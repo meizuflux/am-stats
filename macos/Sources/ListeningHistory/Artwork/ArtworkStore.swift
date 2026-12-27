@@ -1,6 +1,7 @@
 import AppKit
 import CryptoKit
 import Foundation
+import ImageIO
 
 // MARK: - Manifest model
 
@@ -117,10 +118,17 @@ enum ArtworkKeyHasher {
 final class PlaylistArtworkStore: @unchecked Sendable {
     static let supportedExtensions = ["jpg", "png", "jpeg", "webp", "heic"]
     let directoryURL: URL
+    let fallbackDirectoryURL: URL?
     private let cache: BoundedImageCache
 
-    init(directoryURL: URL, cacheEntryLimit: Int = 32, cacheByteLimit: Int = 16 * 1024 * 1024) {
+    init(
+        directoryURL: URL,
+        fallbackDirectoryURL: URL? = nil,
+        cacheEntryLimit: Int = 32,
+        cacheByteLimit: Int = 16 * 1024 * 1024
+    ) {
         self.directoryURL = directoryURL
+        self.fallbackDirectoryURL = fallbackDirectoryURL
         self.cache = BoundedImageCache(maxEntries: cacheEntryLimit, maxBytes: cacheByteLimit)
     }
 
@@ -132,25 +140,29 @@ final class PlaylistArtworkStore: @unchecked Sendable {
     func image(title: String?) async -> NSImage? {
         guard let key = ArtworkKeyHasher.playlist(title: title), !Task.isCancelled else { return nil }
         if let cached = cache.get(key) { return cached }
-        let directory = directoryURL
+        let directories = [directoryURL, fallbackDirectoryURL].compactMap { $0 }
+        guard !directories.isEmpty else { return nil }
         let task = Task.detached(priority: .userInitiated) { () -> (NSImage, Int)? in
             let fm = FileManager.default
-            for ext in Self.supportedExtensions {
-                if Task.isCancelled { return nil }
-                let candidate = directory.appendingPathComponent("\(key).\(ext)", isDirectory: false)
-                guard fm.fileExists(atPath: candidate.path),
-                      let values = try? candidate.resourceValues(forKeys: [.isSymbolicLinkKey]),
-                      values.isSymbolicLink != true,
-                      let data = try? Data(contentsOf: candidate),
-                      !data.isEmpty,
-                      let rep = NSBitmapImageRep(data: data),
-                      rep.pixelsWide > 0, rep.pixelsHigh > 0 else {
-                    continue
+            for directory in directories {
+                for ext in Self.supportedExtensions {
+                    if Task.isCancelled { return nil }
+                    let candidate = directory.appendingPathComponent("\(key).\(ext)", isDirectory: false)
+                    guard fm.fileExists(atPath: candidate.path),
+                          let values = try? candidate.resourceValues(forKeys: [.isSymbolicLinkKey, .isRegularFileKey]),
+                          values.isSymbolicLink != true,
+                          values.isRegularFile == true,
+                          let data = try? Data(contentsOf: candidate),
+                          !data.isEmpty,
+                          let rep = NSBitmapImageRep(data: data),
+                          rep.pixelsWide > 0, rep.pixelsHigh > 0 else {
+                        continue
+                    }
+                    let image = NSImage(size: NSSize(width: rep.pixelsWide, height: rep.pixelsHigh))
+                    image.addRepresentation(rep)
+                    let cost = max(data.count, rep.pixelsWide * rep.pixelsHigh * 4)
+                    return (image, cost)
                 }
-                let image = NSImage(size: NSSize(width: rep.pixelsWide, height: rep.pixelsHigh))
-                image.addRepresentation(rep)
-                let cost = max(data.count, rep.pixelsWide * rep.pixelsHigh * 4)
-                return (image, cost)
             }
             return nil
         }
@@ -431,5 +443,457 @@ final class ArtworkStore: @unchecked Sendable {
 
     func clearCache() {
         cache.removeAll()
+    }
+}
+
+// MARK: - App-wide artwork cache inspection
+
+enum ArtworkCacheBucket: String, CaseIterable, Identifiable, Sendable {
+    case local
+    case remote
+    case playlists
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .local: return "Music.app local"
+        case .remote: return "Apple CDN"
+        case .playlists: return "Playlists"
+        }
+    }
+}
+
+struct ArtworkCacheStats: Equatable, Sendable {
+    let totalBytes: Int64
+    let localBytes: Int64
+    let remoteBytes: Int64
+    let playlistsBytes: Int64
+    let localCount: Int
+    let remoteCount: Int
+    let playlistsCount: Int
+    let cacheDirectoryURL: URL
+
+    var totalCount: Int {
+        localCount + remoteCount + playlistsCount
+    }
+
+    var isEmpty: Bool {
+        totalCount == 0
+    }
+
+    func bytes(for bucket: ArtworkCacheBucket) -> Int64 {
+        switch bucket {
+        case .local: return localBytes
+        case .remote: return remoteBytes
+        case .playlists: return playlistsBytes
+        }
+    }
+
+    func count(for bucket: ArtworkCacheBucket) -> Int {
+        switch bucket {
+        case .local: return localCount
+        case .remote: return remoteCount
+        case .playlists: return playlistsCount
+        }
+    }
+}
+
+struct ArtworkCachePreviewItem: Identifiable, Equatable, Sendable {
+    let id: String
+    let bucket: ArtworkCacheBucket
+    let pixelWidth: Int
+    let pixelHeight: Int
+    let byteSize: Int64
+    let fileURL: URL
+
+    var fileName: String { fileURL.lastPathComponent }
+
+    var pixelDescription: String {
+        guard pixelWidth > 0, pixelHeight > 0 else { return "Unknown" }
+        return "\(pixelWidth)×\(pixelHeight)"
+    }
+}
+
+enum ArtworkCacheError: Error, Equatable {
+    case clearFailed
+}
+
+/// App-wide storage root. Defaults to ~/Library/Caches/ListeningHistory/artwork/
+/// with env override `AM_STATS_ARTWORK_CACHE_DIR` and a XCTest-safe temp dir fallback.
+final class AppArtworkCache: @unchecked Sendable {
+    static let environmentOverrideKey = "AM_STATS_ARTWORK_CACHE_DIR"
+    static let shared = AppArtworkCache()
+
+    let directoryURL: URL
+    let fileManager: FileManager
+
+    init(directoryURL: URL? = nil, fileManager: FileManager = .default) {
+        self.fileManager = fileManager
+        self.directoryURL = directoryURL ?? Self.resolveDefaultDirectoryURL(fileManager: fileManager)
+    }
+
+    static func resolveDefaultDirectoryURL(
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        fileManager: FileManager = .default
+    ) -> URL {
+        if let override = environment[environmentOverrideKey], !override.isEmpty {
+            return URL(fileURLWithPath: override).standardizedFileURL
+        }
+        let runningUnderTests = environment["XCTestConfigurationFilePath"] != nil
+            || environment["AM_STATS_DISABLE_ARTWORK_FETCH"] == "1"
+            || NSClassFromString("XCTestCase") != nil
+        if runningUnderTests {
+            return fileManager.temporaryDirectory
+                .appendingPathComponent("ListeningHistoryArtworkCacheTests", isDirectory: true)
+                .appendingPathComponent("artwork", isDirectory: true)
+                .standardizedFileURL
+        }
+        let cachesDirectory = fileManager.urls(for: .cachesDirectory, in: .userDomainMask).first
+            ?? fileManager.temporaryDirectory
+        return cachesDirectory
+            .appendingPathComponent("ListeningHistory", isDirectory: true)
+            .appendingPathComponent("artwork", isDirectory: true)
+            .standardizedFileURL
+    }
+
+    var localDirectoryURL: URL {
+        directoryURL.appendingPathComponent("local", isDirectory: true)
+    }
+
+    var remoteDirectoryURL: URL {
+        directoryURL.appendingPathComponent("remote", isDirectory: true)
+    }
+
+    var playlistsDirectoryURL: URL {
+        directoryURL.appendingPathComponent("playlists", isDirectory: true)
+    }
+
+    var localManifestURL: URL {
+        localDirectoryURL.appendingPathComponent("manifest.json", isDirectory: false)
+    }
+
+    func directoryURL(for bucket: ArtworkCacheBucket) -> URL {
+        switch bucket {
+        case .local: return localDirectoryURL
+        case .remote: return remoteDirectoryURL
+        case .playlists: return playlistsDirectoryURL
+        }
+    }
+
+    func ensureDirectories() throws {
+        try fileManager.createDirectory(
+            at: directoryURL,
+            withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700]
+        )
+        try fileManager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directoryURL.path)
+        for bucket in ArtworkCacheBucket.allCases {
+            let bucketURL = directoryURL(for: bucket)
+            try fileManager.createDirectory(
+                at: bucketURL,
+                withIntermediateDirectories: true,
+                attributes: [.posixPermissions: 0o700]
+            )
+            try fileManager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: bucketURL.path)
+        }
+    }
+
+    /// Existing per-snapshot legacy `<dataDir>/artwork` root (same generation-aware logic as ArtworkStore).
+    static func legacyRootURL(beside snapshotURL: URL) -> URL {
+        ArtworkStore.artworkRootURL(beside: snapshotURL)
+    }
+
+    /// Removes all contents inside one known bucket directory. Throws ArtworkCacheError.clearFailed on failure.
+    func clearBucket(_ bucket: ArtworkCacheBucket) throws {
+        let bucketURL = directoryURL(for: bucket)
+        var isDirectory: ObjCBool = false
+        guard fileManager.fileExists(atPath: bucketURL.path, isDirectory: &isDirectory) else {
+            return
+        }
+        if let values = try? bucketURL.resourceValues(forKeys: [.isSymbolicLinkKey]),
+           values.isSymbolicLink == true {
+            throw ArtworkCacheError.clearFailed
+        }
+        guard isDirectory.boolValue else {
+            throw ArtworkCacheError.clearFailed
+        }
+        do {
+            let contents = try fileManager.contentsOfDirectory(
+                at: bucketURL,
+                includingPropertiesForKeys: nil,
+                options: []
+            )
+            for item in contents {
+                try fileManager.removeItem(at: item)
+            }
+        } catch {
+            throw ArtworkCacheError.clearFailed
+        }
+    }
+}
+
+/// Privacy-safe async inspector over AppArtworkCache.
+final class ArtworkCacheInspector: @unchecked Sendable {
+    static let shared = ArtworkCacheInspector()
+    let cache: AppArtworkCache
+
+    var cacheDirectoryURL: URL { cache.directoryURL }
+
+    init(cache: AppArtworkCache = AppArtworkCache()) {
+        self.cache = cache
+    }
+
+    convenience init(cacheDirectoryURL: URL) {
+        self.init(cache: AppArtworkCache(directoryURL: cacheDirectoryURL))
+    }
+
+    func stats() async -> ArtworkCacheStats {
+        let cache = self.cache
+        return await Task.detached(priority: .utility) {
+            ArtworkCacheScanner.stats(cache: cache)
+        }.value
+    }
+
+    func cachedEntries(limit: Int = 200) async -> [ArtworkCachePreviewItem] {
+        guard limit > 0 else { return [] }
+        let cache = self.cache
+        return await Task.detached(priority: .utility) {
+            ArtworkCacheScanner.previewItems(cache: cache, limit: limit)
+        }.value
+    }
+
+    func clearRemoteCache() async throws {
+        let cache = self.cache
+        try await Task.detached(priority: .utility) {
+            try cache.clearBucket(.remote)
+        }.value
+    }
+
+    func clearAllCache() async throws {
+        let cache = self.cache
+        try await Task.detached(priority: .utility) {
+            var firstError: Error?
+            for bucket in [ArtworkCacheBucket.local, .remote, .playlists] {
+                do {
+                    try cache.clearBucket(bucket)
+                } catch {
+                    if firstError == nil {
+                        firstError = error
+                    }
+                }
+            }
+            if let firstError {
+                throw firstError
+            }
+        }.value
+    }
+}
+
+private enum ArtworkCacheScanner {
+    private struct FileRecord {
+        let fileURL: URL
+        let relativePath: String
+        let byteSize: Int64
+        let modificationDate: Date
+    }
+
+    private struct LocalRecord {
+        let entry: ArtworkEntry
+        let fileURL: URL
+        let byteSize: Int64
+        let modificationDate: Date
+    }
+
+    private struct SortablePreview {
+        let item: ArtworkCachePreviewItem
+        let modificationDate: Date
+    }
+
+    private static func isSafeRelativePath(_ path: String) -> Bool {
+        guard !path.isEmpty, !path.hasPrefix("/"), !path.contains(".."), !path.contains("\0") else {
+            return false
+        }
+        return true
+    }
+
+    private static func regularFileInfo(at url: URL) -> (byteSize: Int64, modificationDate: Date)? {
+        guard let values = try? url.resourceValues(
+            forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey, .contentModificationDateKey]
+        ),
+            values.isRegularFile == true,
+            values.isSymbolicLink != true else {
+            return nil
+        }
+        return (
+            Int64(max(0, values.fileSize ?? 0)),
+            values.contentModificationDate ?? .distantPast
+        )
+    }
+
+    private static func pixelDimensions(of url: URL) -> (width: Int, height: Int) {
+        let options = [kCGImageSourceShouldCache: false] as CFDictionary
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, options),
+              let rawProperties = CGImageSourceCopyPropertiesAtIndex(source, 0, options),
+              let properties = rawProperties as? [CFString: Any] else {
+            return (0, 0)
+        }
+        let width = (properties[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue ?? 0
+        let height = (properties[kCGImagePropertyPixelHeight] as? NSNumber)?.intValue ?? 0
+        return (max(0, width), max(0, height))
+    }
+
+    private static func localRecords(cache: AppArtworkCache) -> [LocalRecord] {
+        let manifestURL = cache.localManifestURL
+        guard let data = try? Data(contentsOf: manifestURL),
+              let manifest = try? JSONDecoder().decode(ArtworkManifest.self, from: data) else {
+            return []
+        }
+        let directory = cache.localDirectoryURL
+        var records: [LocalRecord] = []
+        records.reserveCapacity(manifest.entries.count)
+        for entry in manifest.entries {
+            guard isSafeRelativePath(entry.file), entry.file != "manifest.json" else { continue }
+            let fileURL = directory.appendingPathComponent(entry.file, isDirectory: false)
+            guard fileURL.standardizedFileURL != cache.localManifestURL.standardizedFileURL else { continue }
+            guard let info = regularFileInfo(at: fileURL) else { continue }
+            records.append(
+                LocalRecord(
+                    entry: entry,
+                    fileURL: fileURL,
+                    byteSize: info.byteSize,
+                    modificationDate: info.modificationDate
+                )
+            )
+        }
+        return records
+    }
+
+    private static func directFileRecords(
+        directory: URL,
+        allowedExtensions: Set<String>,
+        cache: AppArtworkCache
+    ) -> [FileRecord] {
+        guard let names = try? cache.fileManager.contentsOfDirectory(atPath: directory.path) else {
+            return []
+        }
+        var records: [FileRecord] = []
+        for name in names {
+            let url = directory.appendingPathComponent(name, isDirectory: false)
+            let ext = url.pathExtension.lowercased()
+            guard allowedExtensions.contains(ext) else { continue }
+            guard let info = regularFileInfo(at: url) else { continue }
+            records.append(
+                FileRecord(
+                    fileURL: url,
+                    relativePath: name,
+                    byteSize: info.byteSize,
+                    modificationDate: info.modificationDate
+                )
+            )
+        }
+        return records
+    }
+
+    private static func remoteRecords(cache: AppArtworkCache) -> [FileRecord] {
+        directFileRecords(
+            directory: cache.remoteDirectoryURL,
+            allowedExtensions: ["img"],
+            cache: cache
+        )
+    }
+
+    private static func playlistRecords(cache: AppArtworkCache) -> [FileRecord] {
+        directFileRecords(
+            directory: cache.playlistsDirectoryURL,
+            allowedExtensions: Set(PlaylistArtworkStore.supportedExtensions.map { $0.lowercased() }),
+            cache: cache
+        )
+    }
+
+    static func stats(cache: AppArtworkCache) -> ArtworkCacheStats {
+        let local = localRecords(cache: cache)
+        let remote = remoteRecords(cache: cache)
+        let playlists = playlistRecords(cache: cache)
+        let localBytes = local.reduce(Int64(0)) { $0 + $1.byteSize }
+        let remoteBytes = remote.reduce(Int64(0)) { $0 + $1.byteSize }
+        let playlistsBytes = playlists.reduce(Int64(0)) { $0 + $1.byteSize }
+        return ArtworkCacheStats(
+            totalBytes: localBytes + remoteBytes + playlistsBytes,
+            localBytes: localBytes,
+            remoteBytes: remoteBytes,
+            playlistsBytes: playlistsBytes,
+            localCount: local.count,
+            remoteCount: remote.count,
+            playlistsCount: playlists.count,
+            cacheDirectoryURL: cache.directoryURL
+        )
+    }
+
+    static func previewItems(cache: AppArtworkCache, limit: Int) -> [ArtworkCachePreviewItem] {
+        guard limit > 0 else { return [] }
+        var candidates: [SortablePreview] = []
+
+        for record in localRecords(cache: cache) {
+            let width: Int
+            let height: Int
+            if record.entry.width > 0, record.entry.height > 0 {
+                width = record.entry.width
+                height = record.entry.height
+            } else {
+                let dimensions = pixelDimensions(of: record.fileURL)
+                width = dimensions.width
+                height = dimensions.height
+            }
+            let item = ArtworkCachePreviewItem(
+                id: "\(ArtworkCacheBucket.local.rawValue)/\(record.entry.file)",
+                bucket: .local,
+                pixelWidth: width,
+                pixelHeight: height,
+                byteSize: record.byteSize,
+                fileURL: record.fileURL
+            )
+            candidates.append(SortablePreview(item: item, modificationDate: record.modificationDate))
+        }
+
+        for record in remoteRecords(cache: cache) {
+            let dimensions = pixelDimensions(of: record.fileURL)
+            let item = ArtworkCachePreviewItem(
+                id: "\(ArtworkCacheBucket.remote.rawValue)/\(record.relativePath)",
+                bucket: .remote,
+                pixelWidth: dimensions.width,
+                pixelHeight: dimensions.height,
+                byteSize: record.byteSize,
+                fileURL: record.fileURL
+            )
+            candidates.append(SortablePreview(item: item, modificationDate: record.modificationDate))
+        }
+
+        for record in playlistRecords(cache: cache) {
+            let dimensions = pixelDimensions(of: record.fileURL)
+            let item = ArtworkCachePreviewItem(
+                id: "\(ArtworkCacheBucket.playlists.rawValue)/\(record.relativePath)",
+                bucket: .playlists,
+                pixelWidth: dimensions.width,
+                pixelHeight: dimensions.height,
+                byteSize: record.byteSize,
+                fileURL: record.fileURL
+            )
+            candidates.append(SortablePreview(item: item, modificationDate: record.modificationDate))
+        }
+
+        candidates.sort { lhs, rhs in
+            if lhs.modificationDate != rhs.modificationDate {
+                return lhs.modificationDate > rhs.modificationDate
+            }
+            if lhs.item.bucket.rawValue != rhs.item.bucket.rawValue {
+                return lhs.item.bucket.rawValue < rhs.item.bucket.rawValue
+            }
+            if lhs.item.fileName != rhs.item.fileName {
+                return lhs.item.fileName < rhs.item.fileName
+            }
+            return lhs.item.id < rhs.item.id
+        }
+        return Array(candidates.prefix(limit)).map(\.item)
     }
 }

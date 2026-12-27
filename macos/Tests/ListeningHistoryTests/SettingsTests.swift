@@ -23,6 +23,33 @@ final class SettingsTests: XCTestCase {
         defaults.removePersistentDomain(forName: suite)
     }
 
+    private func syntheticPNGData() -> Data {
+        let rep = NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: 8,
+            pixelsHigh: 8,
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .deviceRGB,
+            bytesPerRow: 0,
+            bitsPerPixel: 0
+        )!
+        return rep.representation(using: .png, properties: [:])!
+    }
+
+    @MainActor
+    private func waitUntil(
+        timeout: TimeInterval = 3,
+        _ condition: @MainActor () -> Bool
+    ) async throws {
+        let deadline = Date().addingTimeInterval(timeout)
+        while !condition() && Date() < deadline {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+    }
+
     // MARK: - Defaults
 
     @MainActor
@@ -491,4 +518,144 @@ final class SettingsTests: XCTestCase {
         }
         return nil
     }
+
+    // MARK: - Artwork cache settings & inspector
+
+    @MainActor
+    func testArtworkCacheLimitDefaultsPersistenceAndInvalidFallback() {
+        let (settings, defaults, suite) = makeSettings()
+        defer { cleanup(defaults, suite: suite) }
+
+        XCTAssertEqual(settings.artworkCacheMaxBytes, 500 * 1024 * 1024)
+        XCTAssertEqual(settings.artworkCacheLimit, .megabytes500)
+        XCTAssertEqual(ArtworkCacheLimit.allCases.map(\.title), ["250 MB", "500 MB", "1 GB", "Unlimited"])
+        XCTAssertEqual(ArtworkCacheLimit.megabytes250.byteCount, 250 * 1024 * 1024)
+        XCTAssertEqual(ArtworkCacheLimit.gigabytes1.byteCount, 1024 * 1024 * 1024)
+        XCTAssertNil(ArtworkCacheLimit.unlimited.byteCount)
+        XCTAssertEqual(ArtworkCacheLimit.unlimited.maxBytesForDefaults, 0)
+        XCTAssertEqual(ArtworkCacheLimit.currentMaxBytes(defaults: defaults), 500 * 1024 * 1024)
+
+        settings.artworkCacheLimit = .gigabytes1
+        XCTAssertEqual(settings.artworkCacheMaxBytes, 1024 * 1024 * 1024)
+        let reloadedGB = AppSettings(defaults: defaults)
+        XCTAssertEqual(reloadedGB.artworkCacheLimit, .gigabytes1)
+        XCTAssertEqual(reloadedGB.artworkCacheMaxBytes, 1024 * 1024 * 1024)
+        XCTAssertEqual(ArtworkCacheLimit.currentMaxBytes(defaults: defaults), 1024 * 1024 * 1024)
+
+        settings.artworkCacheLimit = .unlimited
+        let reloadedUnlimited = AppSettings(defaults: defaults)
+        XCTAssertEqual(reloadedUnlimited.artworkCacheLimit, .unlimited)
+        XCTAssertEqual(reloadedUnlimited.artworkCacheMaxBytes, 0)
+        XCTAssertNil(ArtworkCacheLimit.currentMaxBytes(defaults: defaults))
+
+        settings.artworkCacheLimit = .megabytes250
+        XCTAssertEqual(AppSettings(defaults: defaults).artworkCacheMaxBytes, 250 * 1024 * 1024)
+
+        // Unknown persisted values fall back to the 500 MB default rather than 0/unlimited.
+        defaults.set(12_345, forKey: AppSettings.Key.artworkCacheMaxBytes)
+        XCTAssertEqual(settings.artworkCacheLimit, .megabytes500)
+        XCTAssertEqual(settings.artworkCacheMaxBytes, 500 * 1024 * 1024)
+        XCTAssertEqual(ArtworkCacheLimit.currentMaxBytes(defaults: defaults), 500 * 1024 * 1024)
+    }
+
+    @MainActor
+    func testArtworkCacheInspectorModelRefreshFilterClearAndPrefetchMessage() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("settings-artwork-cache-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let cache = AppArtworkCache(directoryURL: root)
+        try cache.ensureDirectories()
+        let png = syntheticPNGData()
+        let remoteFile = cache.remoteDirectoryURL.appendingPathComponent("remote.img")
+        try png.write(to: remoteFile)
+        let playlistFile = cache.playlistsDirectoryURL.appendingPathComponent("playlist.png")
+        try png.write(to: playlistFile)
+
+        let model = ArtworkCacheInspectorModel(inspector: ArtworkCacheInspector(cache: cache))
+        XCTAssertEqual(model.filter, .all)
+        XCTAssertFalse(model.isInspectorPresented)
+        XCTAssertEqual(model.cacheDirectoryURL, root.standardizedFileURL)
+
+        await model.refresh()
+        XCTAssertFalse(model.isLoading)
+        XCTAssertNil(model.errorMessage)
+        let stats = try XCTUnwrap(model.stats)
+        XCTAssertEqual(stats.remoteCount, 1)
+        XCTAssertEqual(stats.playlistsCount, 1)
+        XCTAssertEqual(stats.localCount, 0)
+        XCTAssertEqual(stats.totalBytes, Int64(png.count * 2))
+        XCTAssertEqual(model.entries.count, 2)
+        XCTAssertEqual(model.filteredEntries.count, 2)
+
+        model.filter = .remote
+        XCTAssertEqual(model.filteredEntries.map(\.bucket), [.remote])
+        model.filter = .playlists
+        XCTAssertEqual(model.filteredEntries.map(\.bucket), [.playlists])
+        model.filter = .local
+        XCTAssertTrue(model.filteredEntries.isEmpty)
+        model.filter = .all
+        XCTAssertEqual(ArtworkCacheFilter.allCases.map(\.title), ["All", "Music.app", "Apple CDN", "Playlists"])
+
+        await model.clearRemoteCache()
+        XCTAssertNil(model.errorMessage)
+        XCTAssertEqual(model.stats?.remoteCount, 0)
+        XCTAssertEqual(model.stats?.playlistsCount, 1)
+        XCTAssertEqual(model.entries.map(\.bucket), [.playlists])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: remoteFile.path))
+
+        await model.clearAllCache()
+        XCTAssertNil(model.errorMessage)
+        XCTAssertEqual(model.stats?.totalCount, 0)
+        XCTAssertTrue(model.entries.isEmpty)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: playlistFile.path))
+
+        // Under XCTest live artwork fetching is disabled, so Settings explains why nothing was prefetched.
+        let summary = await model.prefetchTopCovers(beside: nil)
+        XCTAssertTrue(summary.warmedCatalogIDs.isEmpty)
+        XCTAssertEqual(model.prefetchMessage?.contains("Artwork lookup is off"), true)
+    }
+
+    @MainActor
+    func testSettingsWindowArtworkCacheSectionInspectorStateAndPrefetchTrigger() async throws {
+        _ = NSApplication.shared
+        let (settings, defaults, suite) = makeSettings()
+        defer { cleanup(defaults, suite: suite) }
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("settings-window-artwork-cache-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let cache = AppArtworkCache(directoryURL: root)
+        try cache.ensureDirectories()
+        try syntheticPNGData().write(to: cache.remoteDirectoryURL.appendingPathComponent("cached.img"))
+
+        let store = DashboardStore.load(path: fixtureURL.path)
+        let controller = SettingsWindowController(
+            store: store,
+            settings: settings,
+            artworkCache: ArtworkCacheInspector(cache: cache)
+        )
+        let window = try XCTUnwrap(controller.window)
+        XCTAssertEqual(window.appearance?.name, .darkAqua)
+
+        controller.selectSection(.data)
+        try await waitUntil { controller.artworkCacheModel.stats?.remoteCount == 1 }
+        XCTAssertEqual(controller.artworkCacheModel.stats?.remoteCount, 1)
+        XCTAssertEqual(controller.artworkCacheModel.stats?.totalCount, 1)
+
+        controller.showArtworkCacheInspector()
+        XCTAssertTrue(controller.artworkCacheModel.isInspectorPresented)
+        try await waitUntil { controller.artworkCacheModel.entries.count == 1 }
+        XCTAssertEqual(controller.artworkCacheModel.entries.first?.bucket, .remote)
+        XCTAssertEqual(controller.artworkCacheModel.entries.first?.byteSize, Int64(syntheticPNGData().count))
+
+        // Triggering Prefetch from Settings surfaces feedback without live network access under XCTest.
+        controller.requestTopCoversPrefetch()
+        try await waitUntil { controller.artworkCacheModel.prefetchMessage != nil }
+        XCTAssertEqual(controller.artworkCacheModel.prefetchMessage?.contains("Artwork lookup is off"), true)
+
+        // Persisted max cache size updates through the same settings object used by the Data tab.
+        settings.artworkCacheLimit = .megabytes250
+        XCTAssertEqual(AppSettings(defaults: defaults).artworkCacheLimit, .megabytes250)
+        XCTAssertEqual(controller.settings.artworkCacheLimit, .megabytes250)
+    }
+
 }

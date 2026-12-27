@@ -98,46 +98,31 @@ extension DashboardWindowController {
     }
 
     func prefetchTopArtwork(stats: StatisticsArchive?, songsData: SongExplorerPreparedData?) {
-        guard let covers, covers.canFetchRemotely, let songs = songsData?.archive.songs, !songs.isEmpty else {
-            return
-        }
-        var catalogIDs: [String] = []
-        var seen = Set<String>()
-        func addID(_ raw: String?) {
-            guard let id = AppleArtworkFetcher.validatedCatalogID(raw), seen.insert(id).inserted else { return }
-            catalogIDs.append(id)
-        }
+        _ = stats; _ = songsData
+        guard let covers, covers.canFetchRemotely, let path = store.sourcePath else { return }
+        ArtworkPrefetchCoordinator.shared.scheduleTier1(
+            beside: path,
+            covers: covers,
+            landingYear: ListeningPeriod.latestListeningYear(in: store)?.startYear
+        )
+    }
 
-        // Top 10 songs by all-time plays
-        for song in songs.sorted(by: { $0.totalPlays > $1.totalPlays }).prefix(10) {
-            addID(song.id)
-        }
+    func scheduleTier1ArtworkPrefetch() {
+        guard let covers, let path = store.sourcePath else { return }
+        ArtworkPrefetchCoordinator.shared.scheduleTier1(
+            beside: path,
+            covers: covers,
+            landingYear: ListeningPeriod.latestListeningYear(in: store)?.startYear
+        )
+    }
 
-        // Top 5 artists' top songs (from Statistics "all" period, falling back to Songs totals)
-        if let allPeriod = stats?.periods.first(where: { $0.key == "all" }) ?? stats?.periods.first {
-            for artist in allPeriod.artists.prefix(5) {
-                let target = artist.name.lowercased()
-                if let match = songs
-                    .filter({ ($0.displayArtist ?? "").lowercased() == target })
-                    .max(by: { $0.totalPlays < $1.totalPlays }) {
-                    addID(match.id)
-                }
-            }
-        }
-        // Also warm top 5 songs by total listening time (covers albums heavily played)
-        for song in songs.sorted(by: { $0.totalMilliseconds > $1.totalMilliseconds }).prefix(5) {
-            addID(song.id)
-        }
-
-        guard !catalogIDs.isEmpty else { return }
-        let idsToFetch = catalogIDs
-        Task.detached(priority: .utility) { [weak covers] in
-            guard let covers else { return }
-            for id in idsToFetch {
-                guard !Task.isCancelled else { return }
-                _ = await covers.fetchRemoteImage(catalogID: id)
-            }
-        }
+    func scheduleTier2ArtworkPrefetch() {
+        guard let covers, let path = store.sourcePath else { return }
+        ArtworkPrefetchCoordinator.shared.scheduleTier2(
+            beside: path,
+            covers: covers,
+            landingYear: ListeningPeriod.latestListeningYear(in: store)?.startYear
+        )
     }
 
     func show(section requestedSection: HistorySection) {

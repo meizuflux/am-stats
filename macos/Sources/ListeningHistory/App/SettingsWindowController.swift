@@ -38,6 +38,8 @@ struct SettingsActions {
     var reveal: @MainActor (SnapshotDataControls.Item) -> Void = { _ in }
     var remove: @MainActor (SnapshotDataControls.Item) -> Void = { _ in }
     var removeAll: @MainActor () -> Void = {}
+    var inspectArtworkCache: @MainActor () -> Void = {}
+    var prefetchTopCovers: @MainActor () -> Void = {}
 }
 
 // MARK: - Liquid Glass SwiftUI helpers
@@ -72,13 +74,13 @@ private struct SettingsLiquidGlassBackground: NSViewRepresentable {
     }
 }
 
-private enum SettingsGlassButtonVariant {
+enum SettingsGlassButtonVariant {
     case neutral
     case prominent
     case destructive
 }
 
-private struct SettingsGlassButtonStyle: ButtonStyle {
+struct SettingsGlassButtonStyle: ButtonStyle {
     var variant: SettingsGlassButtonVariant = .neutral
     var compact: Bool = false
     @Environment(\.isEnabled) private var isEnabled
@@ -164,7 +166,7 @@ private struct SettingsGlassButtonStyle: ButtonStyle {
     }
 }
 
-private struct SettingsGlassMenuPicker<Selection: Hashable>: View {
+struct SettingsGlassMenuPicker<Selection: Hashable>: View {
     let title: String
     let options: [Selection]
     let selection: Binding<Selection>
@@ -224,7 +226,7 @@ private struct SettingsGlassMenuPicker<Selection: Hashable>: View {
     }
 }
 
-private struct SettingsStatusBadge: View {
+struct SettingsStatusBadge: View {
     let text: String
     var tint: Color = Color(nsColor: Theme.textSecondary)
     var background: Color = Color.white.opacity(0.08)
@@ -244,6 +246,7 @@ private struct SettingsStatusBadge: View {
 @MainActor
 struct SettingsRootView: View {
     @ObservedObject var settings: AppSettings
+    @ObservedObject var artworkCache: ArtworkCacheInspectorModel
     let section: SettingsSection
     let store: DashboardStore
     let actions: SettingsActions
@@ -254,7 +257,12 @@ struct SettingsRootView: View {
             case .general:
                 GeneralSettingsSection(settings: settings)
             case .data:
-                DataSettingsSection(store: store, actions: actions)
+                DataSettingsSection(
+                    settings: settings,
+                    artworkCache: artworkCache,
+                    store: store,
+                    actions: actions
+                )
             case .diagnostics:
                 DiagnosticsSettingsSection(store: store, actions: actions)
             }
@@ -265,6 +273,9 @@ struct SettingsRootView: View {
         .tint(Color(nsColor: .systemRed))
         .frame(minWidth: 560, idealWidth: 640, minHeight: 280, idealHeight: 444)
         .accessibilityElement(children: .contain)
+        .sheet(isPresented: $artworkCache.isInspectorPresented) {
+            ArtworkCacheInspectorSheet(model: artworkCache)
+        }
     }
 }
 
@@ -379,6 +390,9 @@ private struct GeneralSettingsSection: View {
 
 @MainActor
 private struct DataSettingsSection: View {
+    @ObservedObject var settings: AppSettings
+    @ObservedObject var artworkCache: ArtworkCacheInspectorModel
+    @State private var showClearAllConfirmation = false
     let store: DashboardStore
     let actions: SettingsActions
 
@@ -446,6 +460,136 @@ private struct DataSettingsSection: View {
             Text(actions.current?.removable == false
                  ? "An unsafe legacy dashboard prevents deletion. You can still reimport."
                  : "Reimport creates a fresh snapshot. Your original export stays untouched.")
+        }
+
+        Section {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                if let stats = artworkCache.stats {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(ByteCountFormatter.string(fromByteCount: stats.totalBytes, countStyle: .file))
+                            .font(.body.weight(.semibold).monospacedDigit())
+                        Text("\(stats.totalCount) cached \(stats.totalCount == 1 ? "cover" : "covers")")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                    }
+                } else if let errorMessage = artworkCache.errorMessage {
+                    Text(errorMessage)
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                } else {
+                    Text("Calculating…")
+                        .foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 8)
+            }
+
+            if let stats = artworkCache.stats {
+                ForEach(ArtworkCacheBucket.allCases) { bucket in
+                    let count = stats.count(for: bucket)
+                    let bytes = ByteCountFormatter.string(fromByteCount: stats.bytes(for: bucket), countStyle: .file)
+                    HStack(spacing: 8) {
+                        SettingsStatusBadge(text: bucket.title)
+                        Spacer(minLength: 8)
+                        Text("\(count)")
+                            .font(.callout.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                        Text(bytes)
+                            .font(.callout.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                    .accessibilityElement(children: .combine)
+                    .accessibilityLabel("\(bucket.title), \(count) \(count == 1 ? "cover" : "covers"), \(bytes)")
+                }
+            }
+
+            if let errorMessage = artworkCache.errorMessage, artworkCache.stats != nil {
+                Text(errorMessage)
+                    .font(.callout)
+                    .foregroundStyle(Color(nsColor: Theme.raspberryDeep))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            SettingsGlassMenuPicker(
+                title: "Max cache size",
+                options: ArtworkCacheLimit.allCases,
+                selection: Binding(
+                    get: { settings.artworkCacheLimit },
+                    set: { settings.artworkCacheLimit = $0 }
+                ),
+                label: \.title,
+                accessibilityHint: "Limits disk space used by downloaded Apple CDN covers. Oldest covers are evicted first."
+            )
+
+            HStack(spacing: 8) {
+                Button {
+                    actions.inspectArtworkCache()
+                } label: {
+                    Label("Inspect Cache…", systemImage: "photo.on.rectangle.angled")
+                }
+                .buttonStyle(SettingsGlassButtonStyle(variant: .prominent))
+                .accessibilityLabel("Inspect artwork cache")
+
+                Button {
+                    actions.prefetchTopCovers()
+                } label: {
+                    Label("Prefetch Top Covers", systemImage: "arrow.down.circle")
+                }
+                .buttonStyle(SettingsGlassButtonStyle(variant: .neutral))
+                .accessibilityLabel("Prefetch top covers")
+
+                Spacer(minLength: 8)
+            }
+            .padding(.top, 2)
+
+            HStack(spacing: 8) {
+                Button {
+                    Task { @MainActor in
+                        await artworkCache.clearRemoteCache()
+                    }
+                } label: {
+                    Label("Clear Remote Cache", systemImage: "trash")
+                }
+                .buttonStyle(SettingsGlassButtonStyle(variant: .neutral))
+                .accessibilityLabel("Clear remote artwork cache")
+
+                Button(role: .destructive) {
+                    showClearAllConfirmation = true
+                } label: {
+                    Label("Clear All…", systemImage: "trash.fill")
+                }
+                .buttonStyle(SettingsGlassButtonStyle(variant: .destructive))
+                .accessibilityLabel("Clear all artwork cache")
+
+                Spacer(minLength: 8)
+            }
+
+            if let prefetchMessage = artworkCache.prefetchMessage {
+                Text(prefetchMessage)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityLabel(prefetchMessage)
+            }
+        } header: {
+            Text("Artwork cache")
+        } footer: {
+            Text("Covers are stored once in an app-wide cache. Apple CDN covers are only fetched when Fetch missing artwork from Apple is on.")
+                .foregroundStyle(.secondary)
+        }
+        .task {
+            if artworkCache.stats == nil {
+                await artworkCache.refresh()
+            }
+        }
+        .alert("Clear all cached artwork?", isPresented: $showClearAllConfirmation) {
+            Button("Clear All", role: .destructive) {
+                Task { @MainActor in
+                    await artworkCache.clearAllCache()
+                }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Cached covers from Music.app, Apple CDN, and playlists will be removed. Your listening history and snapshots are not affected.")
         }
 
         if !actions.items.isEmpty {
@@ -670,6 +814,7 @@ final class SettingsWindowController: NSWindowController {
     static let snapshotFooterText = "Loads the DuckDB snapshot and verified aggregate sibling files from this directory."
 
     let settings: AppSettings
+    private(set) var artworkCacheModel: ArtworkCacheInspectorModel
     private(set) var store: DashboardStore
 
     private var hostingView: NSHostingView<SettingsRootView>!
@@ -691,6 +836,9 @@ final class SettingsWindowController: NSWindowController {
         self.opened = opened
         self.controls = controls
         reload()
+        Task { [weak self] in
+            await self?.artworkCacheModel.refresh()
+        }
     }
 
     private func reload() {
@@ -776,9 +924,14 @@ final class SettingsWindowController: NSWindowController {
     private let contentContainer = NSView()
     private(set) var selectedSection: SettingsSection = .general
 
-    init(store: DashboardStore, settings: AppSettings = .shared) {
+    init(
+        store: DashboardStore,
+        settings: AppSettings = .shared,
+        artworkCache: ArtworkCacheInspector = .shared
+    ) {
         self.store = store
         self.settings = settings
+        self.artworkCacheModel = ArtworkCacheInspectorModel(inspector: artworkCache)
 
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 640, height: 500),
@@ -810,6 +963,10 @@ final class SettingsWindowController: NSWindowController {
 
         tabBar.onSelect = { [weak self] section in
             self?.selectSection(section)
+        }
+
+        Task { [weak self] in
+            await self?.artworkCacheModel.refresh()
         }
     }
 
@@ -846,6 +1003,7 @@ final class SettingsWindowController: NSWindowController {
     func makeRootView() -> SettingsRootView {
         SettingsRootView(
             settings: settings,
+            artworkCache: artworkCacheModel,
             section: selectedSection,
             store: store,
             actions: SettingsActions(
@@ -862,7 +1020,9 @@ final class SettingsWindowController: NSWindowController {
                     NSWorkspace.shared.activateFileViewerSelecting([url])
                 },
                 remove: { [weak self] in self?.confirm($0) },
-                removeAll: { [weak self] in self?.confirmDeleteAll() }
+                removeAll: { [weak self] in self?.confirmDeleteAll() },
+                inspectArtworkCache: { [weak self] in self?.showArtworkCacheInspector() },
+                prefetchTopCovers: { [weak self] in self?.requestTopCoversPrefetch() }
             )
         )
     }
@@ -873,6 +1033,27 @@ final class SettingsWindowController: NSWindowController {
         selectedSection = section
         tabBar.setSelectedSection(section)
         hostingView?.rootView = makeRootView()
+        if section == .data {
+            Task { [weak self] in
+                await self?.artworkCacheModel.refresh()
+            }
+        }
+    }
+
+    // MARK: Artwork cache
+
+    func showArtworkCacheInspector() {
+        artworkCacheModel.isInspectorPresented = true
+        Task { [weak self] in
+            await self?.artworkCacheModel.refresh()
+        }
+    }
+
+    func requestTopCoversPrefetch() {
+        let path = store.sourcePath
+        Task { [weak self] in
+            _ = await self?.artworkCacheModel.prefetchTopCovers(beside: path)
+        }
     }
 
     // MARK: Actions
