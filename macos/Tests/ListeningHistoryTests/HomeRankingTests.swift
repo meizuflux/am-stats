@@ -106,4 +106,31 @@ final class HomeRankingTests: XCTestCase {
         last.performClick(nil)
         XCTAssertEqual(route, .song(id: "1", title: "Same title", artist: "Artist"))
     }
+
+    @MainActor
+    func testUnwiredColumnHidesSeeAllAndMakesRowsNonInteractive() throws {
+        _ = NSApplication.shared
+        let songs = (1...6).map { recording(String($0), artist: "Artist", previous: 0, current: $0) }
+        let archive = SongsArchive(schemaVersion: 1, through: "2025-01-15", songs: songs)
+        let items = HomeSongScope.all.ranked(archive)
+        let column = HomeRankingColumn(title: "Top songs")
+        column.update(items: items, limit: 5, covers: nil)
+
+        let seeAllButtons = InsightTestSupport.allViews(column).compactMap { $0 as? NSButton }.filter { $0.title == "See all" }
+        XCTAssertTrue(seeAllButtons.allSatisfy(\.isHidden))
+
+        let rows = column.arrangedSubviews.compactMap { $0 as? HomeRankButton }
+        XCTAssertEqual(rows.count, 5)
+        for row in rows {
+            XCTAssertFalse(row.isInteractive)
+            XCTAssertFalse(row.acceptsFirstResponder)
+            XCTAssertEqual(row.accessibilityRole(), .staticText)
+        }
+
+        var selected: MusicRoute?
+        column.onSelect = { selected = $0 }
+        XCTAssertTrue(rows[0].isInteractive)
+        rows[0].performClick(nil)
+        XCTAssertEqual(selected, .song(id: "6", title: "Same title", artist: "Artist"))
+    }
 }

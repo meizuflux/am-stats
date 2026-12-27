@@ -416,7 +416,9 @@ enum HomeActivitySeriesBuilder {
 
 @MainActor
 final class HomeActivityChartView: NSView {
-    var onSelectBucket: ((HomeActivityBucket) -> Void)?
+    var onSelectBucket: ((HomeActivityBucket) -> Void)? {
+        didSet { window?.invalidateCursorRects(for: self) }
+    }
     var onOpenCalendar: (() -> Void)?
     var onToggleTrim: (() -> Void)?
 
@@ -428,9 +430,10 @@ final class HomeActivityChartView: NSView {
     private var selectedKey: String?
     private var trackingArea: NSTrackingArea?
     private var isKeyboardFocused = false
-    private let calendarButton = HomeLinkButton(title: "Calendar", target: nil, action: nil)
     private let trimButton = HomeLinkButton(title: "Show all", target: nil, action: nil)
     private let tooltip = HomeGlassTooltipView()
+    private let loadingWell = ObsidianLoadingWellView(pattern: .activityChart, accessibilityLabel: "Loading listening activity")
+    private var isLoading = false
     var environmentOverride: HomeInteractionEnvironment?
     private var interactionEnvironment: HomeInteractionEnvironment { environmentOverride ?? .current }
 
@@ -444,23 +447,7 @@ final class HomeActivityChartView: NSView {
         setAccessibilityElement(true)
         setAccessibilityRole(.group)
         setAccessibilityLabel("Listening activity chart")
-        setAccessibilityHelp("Use Left and Right arrow keys to inspect periods, and Return to open in Calendar.")
-
-        calendarButton.isBordered = false
-        calendarButton.font = FontSupport.system(size: 12, weight: .medium)
-        calendarButton.contentTintColor = Theme.raspberryDeep
-        calendarButton.imagePosition = .imageTrailing
-        calendarButton.imageHugsTitle = true
-        calendarButton.focusRingType = .exterior
-        if let chevron = NSImage(systemSymbolName: "chevron.right", accessibilityDescription: nil)?
-            .withSymbolConfiguration(.init(pointSize: 9.5, weight: .semibold)) {
-            chevron.isTemplate = true
-            calendarButton.image = chevron
-        }
-        calendarButton.target = self
-        calendarButton.action = #selector(calendarPressed)
-        calendarButton.setAccessibilityLabel("Open Calendar")
-        calendarButton.translatesAutoresizingMaskIntoConstraints = false
+        setAccessibilityHelp("Use Left and Right arrow keys to inspect periods.")
 
         trimButton.isBordered = false
         trimButton.font = FontSupport.system(size: 11.5, weight: .medium)
@@ -472,17 +459,15 @@ final class HomeActivityChartView: NSView {
         trimButton.translatesAutoresizingMaskIntoConstraints = false
 
         addSubview(trimButton)
-        addSubview(calendarButton)
+        loadingWell.isHidden = true
+        addSubview(loadingWell)
         addSubview(tooltip)
         NSLayoutConstraint.activate([
-            calendarButton.trailingAnchor.constraint(equalTo: trailingAnchor),
-            calendarButton.topAnchor.constraint(equalTo: topAnchor, constant: 1),
-            trimButton.trailingAnchor.constraint(equalTo: calendarButton.leadingAnchor, constant: -14),
-            trimButton.centerYAnchor.constraint(equalTo: calendarButton.centerYAnchor)
+            trimButton.trailingAnchor.constraint(equalTo: trailingAnchor),
+            trimButton.topAnchor.constraint(equalTo: topAnchor, constant: 2)
         ])
     }
 
-    @objc private func calendarPressed() { onOpenCalendar?() }
     @objc private func trimPressed() { onToggleTrim?() }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -510,6 +495,8 @@ final class HomeActivityChartView: NSView {
 
     override func layout() {
         super.layout()
+        loadingWell.frame = plotRect()
+        loadingWell.needsLayout = true
         if presentation.width != plotRect().width { rebuildPresentation() }
         syncTooltip()
     }
@@ -549,14 +536,26 @@ final class HomeActivityChartView: NSView {
         }
     }
 
-    func update(series next: HomeActivitySeries, selectedArtist: String?, selectedKey: String? = nil) {
+    func update(series next: HomeActivitySeries, selectedArtist: String?, selectedKey: String? = nil, loading: Bool = false) {
         self.selectedKey = selectedKey
         let changed = self.inputSeries != next
         self.inputSeries = next
         rebuildPresentation()
+        let shouldShowLoading = loading && next.buckets.isEmpty
+        if shouldShowLoading != isLoading || loadingWell.isHidden == shouldShowLoading {
+            isLoading = shouldShowLoading
+            loadingWell.isHidden = !shouldShowLoading
+            loadingWell.setLoading(shouldShowLoading)
+            if shouldShowLoading {
+                loadingWell.frame = plotRect()
+                loadingWell.needsLayout = true
+                tooltip.hide()
+                hoveredIndex = nil
+            }
+        }
         let artistNote = selectedArtist.map { " for \($0)" } ?? ""
         setAccessibilityLabel("Listening activity\(artistNote), \(presentation.resolution.title.lowercased())")
-        if changed {
+        if changed && !shouldShowLoading {
             revealChartUpdate()
         }
         updateAccessibilityValue()
@@ -625,6 +624,8 @@ final class HomeActivityChartView: NSView {
 
     var suspendHover = false
 
+    var isLoadingForTesting: Bool { isLoading }
+    var loadingViewForTesting: ObsidianLoadingWellView { loadingWell }
     var hoveredIndexForTesting: Int? { hoveredIndex }
     var tooltipViewForTesting: HomeGlassTooltipView { tooltip }
     func plotRectForTesting() -> NSRect { plotRect() }
@@ -678,8 +679,12 @@ final class HomeActivityChartView: NSView {
         let pt = convert(event.locationInWindow, from: nil)
         guard let index = nearestBucketIndex(at: pt), series.buckets.indices.contains(index) else { return }
         activeIndex = index
-        let bucket = series.buckets[index]
-        onSelectBucket?(bucket)
+        if let onSelectBucket {
+            onSelectBucket(series.buckets[index])
+        } else {
+            announceActiveBucket()
+            syncTooltip()
+        }
         needsDisplay = true
     }
 
@@ -733,12 +738,16 @@ final class HomeActivityChartView: NSView {
     }
 
     override func resetCursorRects() {
-        if !series.buckets.isEmpty && series.hasAnyListening {
+        if !isLoading && onSelectBucket != nil && !series.buckets.isEmpty && series.hasAnyListening {
             addCursorRect(plotRect(), cursor: .pointingHand)
         }
     }
 
     private func updateAccessibilityValue() {
+        if isLoading {
+            setAccessibilityValue("Loading listening activity")
+            return
+        }
         if let idx = hoveredIndex ?? (isKeyboardFocused ? activeIndex : nil),
            series.buckets.indices.contains(idx) {
             let b = series.buckets[idx]
@@ -767,6 +776,10 @@ final class HomeActivityChartView: NSView {
 
         drawHeader()
         let plot = plotRect()
+
+        if isLoading {
+            return
+        }
 
         guard !series.buckets.isEmpty else {
             drawCenteredEmptyMessage("No listening activity in this period", in: plot)
@@ -981,14 +994,13 @@ final class HomeActivityChartView: NSView {
         let subtitleText = series.buckets.isEmpty ? "" : subParts.joined(separator: " · ")
 
         // Keep header controls visible during mouse sweep to avoid layout flicker.
-        calendarButton.isHidden = false
         trimButton.isHidden = !series.canTrimLeading
         if series.canTrimLeading {
             trimButton.title = series.trimmedNote != nil ? "Show all" : "Trim empty"
             trimButton.setAccessibilityLabel(series.trimmedNote != nil ? "Show full time span" : "Trim empty leading years")
         }
 
-        let controlsWidth = calendarButton.intrinsicContentSize.width + (trimButton.isHidden ? 12 : trimButton.intrinsicContentSize.width + 24)
+        let controlsWidth = trimButton.isHidden ? 12 : trimButton.intrinsicContentSize.width + 14
         let maxSubWidth = max(60, bounds.width - min(controlsWidth, bounds.width * 0.48))
         let style = NSMutableParagraphStyle()
         style.lineBreakMode = .byTruncatingTail
@@ -1094,6 +1106,7 @@ final class HomeHeatmapView: NSView {
         case available([[Int64?]], maxMs: Int64)
         case missingArchive
         case scopedUnavailable(reason: String, showAllTimeAction: Bool)
+        case loading
     }
 
     private var availability: Availability = .missingArchive
@@ -1104,6 +1117,7 @@ final class HomeHeatmapView: NSView {
     private var isKeyboardFocused = false
     private var trackingArea: NSTrackingArea?
     private let tooltip = HomeGlassTooltipView()
+    private let loadingWell = ObsidianLoadingWellView(pattern: .heatmapGrid, accessibilityLabel: "Loading when you listen heatmap")
     var environmentOverride: HomeInteractionEnvironment?
     private var interactionEnvironment: HomeInteractionEnvironment { environmentOverride ?? .current }
 
@@ -1130,6 +1144,8 @@ final class HomeHeatmapView: NSView {
         allTimeButton.isHidden = true
         allTimeButton.translatesAutoresizingMaskIntoConstraints = false
         addSubview(allTimeButton)
+        loadingWell.isHidden = true
+        addSubview(loadingWell)
         addSubview(tooltip)
         NSLayoutConstraint.activate([
             allTimeButton.centerXAnchor.constraint(equalTo: centerXAnchor, constant: 14),
@@ -1153,7 +1169,8 @@ final class HomeHeatmapView: NSView {
         snapshot: DashboardSnapshot,
         period: ListeningPeriod?,
         archive: TopographyArchive?,
-        database: HomeDatabaseState? = nil
+        database: HomeDatabaseState? = nil,
+        loading: Bool = false
     ) {
         let nextSubtitle: String
         if let period {
@@ -1194,17 +1211,8 @@ final class HomeHeatmapView: NSView {
                 reason: "Weekday × hour isn’t broken down by artist.",
                 showAllTimeAction: false
             )
-        } else if let period, period.kind == .era {
-            next = .scopedUnavailable(
-                reason: "Weekday × hour is available for All Time, years, and months.",
-                showAllTimeAction: true
-            )
-        } else if period == nil && snapshot.range != .allTime {
-            next = .scopedUnavailable(
-                reason: "Weekday × hour is available for All Time, years, and months.",
-                showAllTimeAction: true
-            )
-        } else if let archive, archive.hasUsableShape {
+        } else if archiveGridIsApplicable(period: period, snapshot: snapshot),
+                  let archive, archive.hasUsableShape {
             let grid: [[Int64]]?
             if let period {
                 grid = archive.weekdayHourGrid(for: period)
@@ -1220,6 +1228,8 @@ final class HomeHeatmapView: NSView {
                         reason: "No local-hour listening recorded for \(period.title).",
                         showAllTimeAction: false
                     )
+                } else if loading {
+                    next = .loading
                 } else {
                     next = .missingArchive
                 }
@@ -1228,13 +1238,35 @@ final class HomeHeatmapView: NSView {
                     reason: "Re-export topography for \(period.title) weekday × hour data.",
                     showAllTimeAction: true
                 )
+            } else if loading {
+                next = .loading
             } else {
                 next = .missingArchive
             }
+        } else if loading {
+            // A database or topography read is genuinely in flight for this scope;
+            // keep a quiet obsidian loading well instead of unavailable fallback copy.
+            next = .loading
+        } else if let period, period.kind == .era {
+            next = .scopedUnavailable(
+                reason: "Weekday × hour is available for All Time, years, and months.",
+                showAllTimeAction: true
+            )
+        } else if period == nil && snapshot.range != .allTime {
+            next = .scopedUnavailable(
+                reason: "Weekday × hour is available for All Time, years, and months.",
+                showAllTimeAction: true
+            )
         } else {
             next = .missingArchive
         }
         apply(availability: next, subtitle: nextSubtitle, partial: false)
+    }
+
+    /// Archive weekday×hour grids only describe all-time or calendar period scopes.
+    private func archiveGridIsApplicable(period: ListeningPeriod?, snapshot: DashboardSnapshot) -> Bool {
+        if let period { return period.kind != .era }
+        return snapshot.range == .allTime
     }
 
     private func apply(availability next: Availability, subtitle nextSubtitle: String, partial: Bool) {
@@ -1246,6 +1278,14 @@ final class HomeHeatmapView: NSView {
         scopeSubtitle = subtitle
         if availabilityChanged {
             availability = next
+            let isLoadingNow: Bool
+            if case .loading = next { isLoadingNow = true } else { isLoadingNow = false }
+            loadingWell.setLoading(isLoadingNow)
+            loadingWell.isHidden = !isLoadingNow
+            if isLoadingNow {
+                loadingWell.frame = gridRect()
+                loadingWell.needsLayout = true
+            }
             if case .scopedUnavailable(_, let showAction) = next {
                 allTimeButton.isHidden = !showAction
             } else {
@@ -1272,6 +1312,10 @@ final class HomeHeatmapView: NSView {
 
     override func layout() {
         super.layout()
+        if !loadingWell.isHidden {
+            loadingWell.frame = gridRect()
+            loadingWell.needsLayout = true
+        }
         syncTooltip()
     }
 
@@ -1333,17 +1377,27 @@ final class HomeHeatmapView: NSView {
         return (day, hour)
     }
 
-    private func hourLabel(_ hour: Int) -> String {
+    private func hourComponents(_ hour: Int) -> (number: Int, period: String) {
         let h = ((hour % 24) + 24) % 24
-        switch h {
-        case 0: return "12 AM"
-        case 12: return "12 PM"
-        case 1...11: return "\(h) AM"
-        default: return "\(h - 12) PM"
-        }
+        if h == 0 { return (12, "AM") }
+        if h == 12 { return (12, "PM") }
+        if h < 12 { return (h, "AM") }
+        return (h - 12, "PM")
     }
 
-    private func hourRangeLabel(_ hour: Int) -> String { "\(hourLabel(hour))–\(hourLabel((hour + 1) % 24))" }
+    private func hourLabel(_ hour: Int) -> String {
+        let c = hourComponents(hour)
+        return "\(c.number) \(c.period)"
+    }
+
+    private func hourRangeLabel(_ hour: Int) -> String {
+        let start = hourComponents(hour)
+        let end = hourComponents(hour + 1)
+        if start.period == end.period {
+            return "\(start.number)–\(end.number) \(end.period)"
+        }
+        return "\(start.number) \(start.period)–\(end.number) \(end.period)"
+    }
     private func durationLabel(for value: Int64?) -> String {
         guard let value else { return "No coverage" }
         return value > 0 ? FormatSupport.formatDuration(milliseconds: value) : "No listening"
@@ -1379,6 +1433,11 @@ final class HomeHeatmapView: NSView {
 
     var suspendHover = false
 
+    var isLoadingForTesting: Bool {
+        if case .loading = availability { return true }
+        return false
+    }
+    var loadingViewForTesting: ObsidianLoadingWellView { loadingWell }
     var hoveredCellForTesting: (day: Int, hour: Int)? { hoveredCell }
     var tooltipViewForTesting: HomeGlassTooltipView { tooltip }
     func gridRectForTesting() -> NSRect { gridRect() }
@@ -1465,6 +1524,8 @@ final class HomeHeatmapView: NSView {
                 setAccessibilityValue("Schedule data unavailable in this snapshot.")
             case .scopedUnavailable(let reason, _):
                 setAccessibilityValue(reason)
+            case .loading:
+                setAccessibilityValue("Loading when you listen heatmap")
             case .available:
                 break
             }
@@ -1611,6 +1672,10 @@ final class HomeHeatmapView: NSView {
         case .scopedUnavailable(let reason, let showAction):
             drawQuietLattice(in: grid, baseColor: neutralBase.withAlphaComponent(0.28))
             drawOverlayMessage(reason, in: grid, offsetY: showAction ? -14 : 0)
+
+        case .loading:
+            // The obsidian shimmer well child view owns the loading grid.
+            break
         }
     }
 
@@ -1740,13 +1805,15 @@ final class HomeChartsPairView: NSView {
         activityChart.update(
             series: series,
             selectedArtist: snapshot.selectedArtist,
-            selectedKey: lastSelectedDayISO
+            selectedKey: lastSelectedDayISO,
+            loading: lastLoading
         )
     }
     private var lastSnapshot: DashboardSnapshot?
     private var lastPeriod: ListeningPeriod?
     private var lastSelectedDayISO: String?
     private var lastDatabaseState: HomeDatabaseState?
+    private var lastLoading = false
 
     private var wideConstraints: [NSLayoutConstraint] = []
     private var stackedConstraints: [NSLayoutConstraint] = []
@@ -1824,25 +1891,39 @@ final class HomeChartsPairView: NSView {
         snapshot: DashboardSnapshot,
         period: ListeningPeriod?,
         selectedDayISO: String?,
-        database: HomeDatabaseState? = nil
+        database: HomeDatabaseState? = nil,
+        loading: Bool = false
     ) {
         lastSnapshot = snapshot
         lastPeriod = period
         lastSelectedDayISO = selectedDayISO
         lastDatabaseState = database
+        lastLoading = loading
         let series = HomeActivitySeriesBuilder.build(
             snapshot: snapshot,
             period: period,
             trimLeadingSparse: trimLeadingSparse,
             dailyActivity: dailyActivityOverride()
         )
-        activityChart.update(series: series, selectedArtist: snapshot.selectedArtist, selectedKey: selectedDayISO)
-        heatmap.update(snapshot: snapshot, period: period, archive: topographyArchive, database: database)
+        activityChart.update(
+            series: series,
+            selectedArtist: snapshot.selectedArtist,
+            selectedKey: selectedDayISO,
+            loading: loading
+        )
+        heatmap.update(
+            snapshot: snapshot,
+            period: period,
+            archive: topographyArchive,
+            database: database,
+            loading: loading
+        )
     }
 
-    func applyDatabase(_ state: HomeDatabaseState?) {
-        guard lastDatabaseState != state else { return }
+    func applyDatabase(_ state: HomeDatabaseState?, loading: Bool = false) {
+        guard lastDatabaseState != state || lastLoading != loading else { return }
         lastDatabaseState = state
+        lastLoading = loading
         guard let snapshot = lastSnapshot else { return }
         let series = HomeActivitySeriesBuilder.build(
             snapshot: snapshot,
@@ -1853,13 +1934,15 @@ final class HomeChartsPairView: NSView {
         activityChart.update(
             series: series,
             selectedArtist: snapshot.selectedArtist,
-            selectedKey: lastSelectedDayISO
+            selectedKey: lastSelectedDayISO,
+            loading: loading
         )
         heatmap.update(
             snapshot: snapshot,
             period: lastPeriod,
             archive: topographyArchive,
-            database: state
+            database: state,
+            loading: loading
         )
     }
 

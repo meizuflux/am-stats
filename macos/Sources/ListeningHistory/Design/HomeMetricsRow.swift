@@ -460,6 +460,26 @@ final class HomeMetricButton: NSControl {
 
 // MARK: - Quiet Editorial Context Header Above KPIs
 
+private final class OverviewDatePopUpButton: NSPopUpButton {
+    override func resetCursorRects() {
+        if isEnabled && !isHidden {
+            addCursorRect(bounds, cursor: .pointingHand)
+        }
+    }
+
+    override var isEnabled: Bool {
+        didSet {
+            if oldValue != isEnabled { window?.invalidateCursorRects(for: self) }
+        }
+    }
+
+    override var isHidden: Bool {
+        didSet {
+            if oldValue != isHidden { window?.invalidateCursorRects(for: self) }
+        }
+    }
+}
+
 @MainActor
 final class HomeHeaderView: NSView {
     var onClearArtistFilter: (() -> Void)?
@@ -468,6 +488,18 @@ final class HomeHeaderView: NSView {
     private let spanLabel = NSTextField(labelWithString: "")
     private let coverageLabel = NSTextField(labelWithString: "")
     private let filterChip = FilterChipButton()
+    private let datePill = LiquidGlassSurfaceView(configuration: .init(
+        style: .regular,
+        cornerRadius: 9,
+        tintColor: Theme.controlGlassTint,
+        interactive: true,
+        fallbackMaterial: .hudWindow,
+        fallbackColor: Theme.surfaceSubtle,
+        fallbackBorderColor: Theme.border,
+        fallbackBorderWidth: 0.75,
+        groupingSpacing: nil
+    ))
+    let dateButton: NSPopUpButton = OverviewDatePopUpButton(frame: .zero, pullsDown: true)
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -494,13 +526,32 @@ final class HomeHeaderView: NSView {
         filterChip.isHidden = true
         filterChip.translatesAutoresizingMaskIntoConstraints = false
 
+        datePill.translatesAutoresizingMaskIntoConstraints = false
+        datePill.setContentHuggingPriority(.required, for: .horizontal)
+        dateButton.controlSize = .regular
+        dateButton.isBordered = false
+        dateButton.font = FontSupport.system(size: 12.5, weight: .medium)
+        dateButton.contentTintColor = Theme.textPrimary
+        dateButton.imagePosition = .imageLeading
+        dateButton.setAccessibilityLabel("Listening period")
+        dateButton.toolTip = "Choose a year, rolling range, or custom days"
+        dateButton.setContentCompressionResistancePriority(.required, for: .horizontal)
+        dateButton.translatesAutoresizingMaskIntoConstraints = false
+        dateButton.addItem(withTitle: "All Time")
+        if let symbol = NSImage(systemSymbolName: "calendar", accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 12, weight: .medium)) {
+            symbol.isTemplate = true
+            dateButton.item(at: 0)?.image = symbol
+        }
+        datePill.addSubview(dateButton)
+
         let left = NSStackView(views: [titleLabel, spanLabel])
         left.orientation = .horizontal
         left.alignment = .firstBaseline
         left.spacing = 10
         left.translatesAutoresizingMaskIntoConstraints = false
 
-        let right = NSStackView(views: [coverageLabel, filterChip])
+        let right = NSStackView(views: [coverageLabel, filterChip, datePill])
         right.orientation = .horizontal
         right.alignment = .centerY
         right.spacing = 10
@@ -510,12 +561,17 @@ final class HomeHeaderView: NSView {
         addSubview(left)
         addSubview(right)
         NSLayoutConstraint.activate([
-            heightAnchor.constraint(greaterThanOrEqualToConstant: 30),
+            heightAnchor.constraint(greaterThanOrEqualToConstant: 32),
             left.leadingAnchor.constraint(equalTo: leadingAnchor),
             left.centerYAnchor.constraint(equalTo: centerYAnchor),
             left.trailingAnchor.constraint(lessThanOrEqualTo: right.leadingAnchor, constant: -12),
             right.trailingAnchor.constraint(equalTo: trailingAnchor),
-            right.centerYAnchor.constraint(equalTo: centerYAnchor)
+            right.centerYAnchor.constraint(equalTo: centerYAnchor),
+
+            datePill.heightAnchor.constraint(equalToConstant: 28),
+            dateButton.leadingAnchor.constraint(equalTo: datePill.leadingAnchor, constant: 8),
+            dateButton.trailingAnchor.constraint(equalTo: datePill.trailingAnchor, constant: -5),
+            dateButton.centerYAnchor.constraint(equalTo: datePill.centerYAnchor)
         ])
     }
 
@@ -542,6 +598,23 @@ final class HomeHeaderView: NSView {
         } else {
             filterChip.isHidden = true
         }
+    }
+
+    func updateDate(title: String, activeTag: Int) {
+        dateButton.item(at: 0)?.title = title
+        dateButton.setAccessibilityValue(title)
+        for item in dateButton.itemArray.dropFirst() where !item.isSeparatorItem {
+            item.state = item.tag == activeTag ? .on : .off
+        }
+        needsLayout = true
+    }
+
+    func refreshAppearance() {
+        titleLabel.textColor = Theme.textPrimary
+        spanLabel.textColor = Theme.textTertiary
+        coverageLabel.textColor = Theme.textTertiary
+        dateButton.contentTintColor = Theme.textPrimary
+        datePill.refreshSurface()
     }
 }
 
@@ -690,7 +763,7 @@ final class HomeMetricsRow: NSView {
             value: data.totalPlays,
             footnote: data.playsFootnote,
             delta: data.playsDelta,
-            interactive: data.playsAvailable,
+            interactive: onOpenPlays != nil && data.playsAvailable,
             help: data.playsHelp,
             isDimmed: !data.playsAvailable
         )
@@ -699,7 +772,7 @@ final class HomeMetricsRow: NSView {
             value: data.uniqueArtists,
             footnote: data.artistsFootnote,
             delta: data.artistsDelta,
-            interactive: true,
+            interactive: onOpenArtists != nil,
             help: data.artistsHelp
         )
         songsMetric.configure(
@@ -707,7 +780,7 @@ final class HomeMetricsRow: NSView {
             value: data.uniqueSongs,
             footnote: data.songsFootnote,
             delta: data.songsDelta,
-            interactive: data.songsAvailable,
+            interactive: onOpenSongs != nil && data.songsAvailable,
             help: data.songsHelp,
             isDimmed: !data.songsAvailable
         )

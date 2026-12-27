@@ -232,11 +232,13 @@ final class HomeGlassTooltipView: NSView {
         let font = Self.primaryFont
         let pHeight = renderedPrimaryLines.reduce(0) { $0 + Self.textHeight($1, font: font) }
             + CGFloat(max(0, renderedPrimaryLines.count - 1)) * lineGap
-        primaryFrameForTesting = NSRect(x: Self.padH, y: padV, width: max(0, bounds.width - Self.padH * 2), height: ceil(pHeight))
+        // Offset by NSTextFieldCell's 2pt default horizontal padding so measured lines
+        // never wrap a trailing token (e.g. "PM") onto a clipped second line.
+        primaryFrameForTesting = NSRect(x: Self.padH - 2, y: padV, width: max(0, bounds.width - Self.padH * 2 + 4), height: ceil(pHeight))
         primaryLabel.frame = primaryFrameForTesting
         if secondaryText.isEmpty { secondaryLabel.frame = .zero; return }
         let sHeight = Self.textHeight(secondaryText, font: Self.secondaryFont)
-        secondaryLabel.frame = NSRect(x: Self.padH, y: padV + ceil(pHeight) + lineGap, width: max(0, bounds.width - Self.padH * 2), height: sHeight)
+        secondaryLabel.frame = NSRect(x: Self.padH - 2, y: padV + ceil(pHeight) + lineGap, width: max(0, bounds.width - Self.padH * 2 + 4), height: sHeight)
     }
 
     override func layout() { super.layout(); layoutLabels() }

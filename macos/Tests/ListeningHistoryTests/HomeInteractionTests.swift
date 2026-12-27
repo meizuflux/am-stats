@@ -202,7 +202,7 @@ final class HomeInteractionTests: XCTestCase {
         view.mouseMoved(with: try event(.mouseMoved, try XCTUnwrap(view.cellCenterForTesting(day: 0, hour: 0)), view, window))
         XCTAssertEqual(view.hoveredCellForTesting?.day, 0)
         XCTAssertEqual(view.hoveredCellForTesting?.hour, 0)
-        XCTAssertEqual(tooltip.primaryText, "Monday · 12 AM–1 AM")
+        XCTAssertEqual(tooltip.primaryText, "Monday · 12–1 AM")
         XCTAssertEqual(tooltip.secondaryText, "No coverage")
         XCTAssertTrue((view.accessibilityValue() as? String)?.contains("No coverage") == true)
         let firstCell = try XCTUnwrap(view.cellRectForTesting(day: 0, hour: 0))
@@ -213,9 +213,13 @@ final class HomeInteractionTests: XCTestCase {
         XCTAssertEqual(tooltip.secondaryText, "No listening")
         XCTAssertTrue((view.accessibilityValue() as? String)?.contains("No listening") == true)
         view.mouseMoved(with: try event(.mouseMoved, try XCTUnwrap(view.cellCenterForTesting(day: 2, hour: 14)), view, window))
-        XCTAssertEqual(tooltip.primaryText, "Wednesday · 2 PM–3 PM")
+        XCTAssertEqual(tooltip.primaryText, "Wednesday · 2–3 PM")
         XCTAssertEqual(tooltip.secondaryText, "1h")
         XCTAssertTrue((view.accessibilityValue() as? String)?.contains("Wednesday") == true)
+        view.mouseMoved(with: try event(.mouseMoved, try XCTUnwrap(view.cellCenterForTesting(day: 2, hour: 11)), view, window))
+        XCTAssertEqual(tooltip.primaryText, "Wednesday · 11 AM–12 PM")
+        view.mouseMoved(with: try event(.mouseMoved, try XCTUnwrap(view.cellCenterForTesting(day: 2, hour: 23)), view, window))
+        XCTAssertEqual(tooltip.primaryText, "Wednesday · 11 PM–12 AM")
         for (day, hour) in [(0, 0), (0, 23), (6, 0), (6, 23)] {
             let cell = try XCTUnwrap(view.cellRectForTesting(day: day, hour: hour))
             view.mouseMoved(with: try event(.mouseMoved, NSPoint(x: cell.midX, y: cell.midY), view, window))
@@ -371,5 +375,114 @@ final class HomeInteractionTests: XCTestCase {
         button.mouseEntered(with: try event(.mouseEntered, center, button, window))
         XCTAssertEqual(button.backingOpacityForTesting, 0)
         XCTAssertTrue(button.isChevronHiddenForTesting)
+    }
+
+    func testOverviewHomeIsIsolatedWithoutOutboundNavigationOrLinks() async throws {
+        _ = NSApplication.shared
+        let suiteName = "HomeIsolationTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let store = DashboardStore.load(path: InsightTestSupport.dashboardFixtureURL.path)
+        let controller = DashboardWindowController(store: store, sessionStore: SessionStateStore(defaults: defaults))
+        defer { controller.window?.close() }
+        controller.setRange(.allTime)
+
+        // Populate rankings with >5 songs so "See all" would appear if enabled.
+        let songs = (1...6).map { i in
+            SongRecord(id: "s\(i)", title: "Song \(i)", artist: "Artist \(i)", months: [
+                SongMonth(month: "2024-03", plays: i * 2, skips: 0, milliseconds: 60_000)
+            ])
+        }
+        controller.homeRankings.load(SongsArchive(schemaVersion: 1, through: "2024-03-15", songs: songs))
+        for _ in 0..<100 {
+            let rows = InsightTestSupport.allViews(controller.homeRankings).compactMap { $0 as? HomeRankButton }
+            if rows.count >= 5 { break }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+
+        // Populate playlists so "Library" link would appear if enabled and a row exists.
+        let summary = ListeningSummary(
+            query: ListeningQuery(startDate: "2024-01-01", endDate: "2024-03-15"),
+            coverage: ListeningDatabaseCoverage(activityStartDate: "2024-01-01", activityEndDate: "2024-03-15", dailyTracksAvailable: false, dailyTracksStartDate: nil, dailyTracksThroughDate: nil),
+            activityCoverage: .full, dailyTracksCoverage: .none, durationMilliseconds: 600_000, plays: nil,
+            distinctArtists: 1, distinctSongs: 1, topSongs: [], topArtists: [], dailyActivity: [],
+            heatmap: ListeningHeatmap(values: Array(repeating: Array<Int64?>(repeating: 0, count: 24), count: 7), coverage: .full)
+        )
+        let req = HomeDatabaseRequest(sourcePath: "synthetic", startDate: "2024-01-01", endDate: "2024-03-15", priorStartDate: nil, priorEndDate: nil, priorLabel: nil, priorSuffix: nil, artist: nil)
+        let dbState = HomeDatabaseState(request: req, current: summary, prior: nil, playlists: [HomePlaylist(title: "Mix One", listenedMs: 300_000)])
+        controller.homePlaylistsView.apply(dbState, loading: false, covers: nil)
+        let libraryInsights = LibraryInsights(
+            schemaVersion: 1,
+            throughDate: "2024-03-15",
+            summary: .init(tracks: 1, albums: 1, artists: 1, playlists: 2, importedTracks: 0, favoritePlaylists: 0, favorites: 0, tracksInPlaylists: 1, tracksInNoPlaylist: 0, playlistOnlyTracks: 0, playlistItemReferences: 1, playlistsWithItems: 1),
+            additions: .init(tracksByYear: [], tracksByMonth: [], albumsByYear: [], albumsByMonth: [], artistsByYear: [], playlistsByYear: [], playlistsByMonth: [], earliestTrackAdded: nil, latestTrackAdded: nil, earliestAlbumAdded: nil, latestAlbumAdded: nil),
+            playlists: .init(total: 2, withItems: 1, totalItems: 1, averageItems: 1, byType: [], largest: [], recentlyAdded: [], topByPlayTime: nil),
+            favorites: .init(total: 0, byType: [], byYear: [], byMonth: []),
+            activity: .init(byYear: [], byMonth: [], firstDate: nil, lastDate: nil, transactionTypes: [], addedTracks: 0, removedTracks: 0, addedPlaylists: 0, removedPlaylists: 0),
+            listening: .init(inLibraryMs: 0, notInLibraryMs: 0, inLibraryShare: 0, topArtists: [], libraryTracksPlayed: 0, libraryTracksUnplayed: 0),
+            limitations: [],
+            extended: nil
+        )
+        controller.homePlaylistsView.update(insights: libraryInsights, covers: nil, resolved: true)
+
+        // 1. Metric cards are unwired and non-interactive while preserving labels.
+        XCTAssertNil(controller.homeMetricsRow.onOpenPlays)
+        XCTAssertNil(controller.homeMetricsRow.onOpenArtists)
+        XCTAssertNil(controller.homeMetricsRow.onOpenSongs)
+        let metrics = controller.homeMetricsRow.metricsForTesting
+        XCTAssertEqual(metrics.count, 4)
+        for metric in metrics {
+            XCTAssertFalse(metric.acceptsFirstResponder)
+            XCTAssertEqual(metric.accessibilityRole(), .staticText)
+            XCTAssertFalse((metric.accessibilityLabel() ?? "").isEmpty)
+            XCTAssertTrue(metric.isChevronHiddenForTesting)
+            XCTAssertTrue(metric.isBackingHiddenForTesting)
+        }
+
+        // 2. Activity chart has no Calendar button or outbound handlers and inspection-only help.
+        let chart = controller.homeChartsPair.activityChart
+        XCTAssertNil(chart.onSelectBucket)
+        XCTAssertNil(chart.onOpenCalendar)
+        XCTAssertFalse((chart.accessibilityHelp() ?? "").localizedCaseInsensitiveContains("Calendar"))
+        let chartButtons = InsightTestSupport.allViews(chart).compactMap { $0 as? NSButton }
+        XCTAssertFalse(chartButtons.contains { !$0.isHidden && ($0.title == "Calendar" || $0.accessibilityLabel() == "Open Calendar") })
+
+        // 3. Rankings have no "See all" links and rows are non-navigating.
+        XCTAssertNil(controller.homeRankings.onOpen)
+        let rankingButtons = InsightTestSupport.allViews(controller.homeRankings).compactMap { $0 as? NSButton }
+        XCTAssertFalse(rankingButtons.contains { !$0.isHidden && $0.title == "See all" })
+        let rankRows = rankingButtons.compactMap { $0 as? HomeRankButton }
+        XCTAssertGreaterThanOrEqual(rankRows.count, 5)
+        for row in rankRows {
+            XCTAssertFalse(row.isInteractive)
+            XCTAssertFalse(row.acceptsFirstResponder)
+            XCTAssertEqual(row.accessibilityRole(), .staticText)
+        }
+
+        // 4. Playlists section has no "Library" link and rows are non-navigating.
+        XCTAssertNil(controller.homePlaylistsView.onSeeAll)
+        let playlistButtons = InsightTestSupport.allViews(controller.homePlaylistsView).compactMap { $0 as? NSButton }
+        XCTAssertFalse(playlistButtons.contains { !$0.isHidden && $0.title == "Library" })
+        let playlistRows = playlistButtons.compactMap { $0 as? HomePlaylistRowButton }
+        XCTAssertEqual(playlistRows.count, 1)
+        for row in playlistRows {
+            XCTAssertFalse(row.isInteractive)
+            XCTAssertFalse(row.acceptsFirstResponder)
+            XCTAssertEqual(row.accessibilityRole(), .staticText)
+            row.performClick(nil)
+        }
+        XCTAssertEqual(controller.currentSection, .overview)
+
+        // 5. Genre rows on Home do not navigate away.
+        for genreRow in controller.genreRowViews {
+            XCTAssertNil(genreRow.onSelectGenre)
+        }
+
+        // 6. Sidebar navigation still works for every destination.
+        for section in [HistorySection.years, .songs, .artists, .albums, .library, .overview] {
+            controller.navigation.select(section)
+            XCTAssertEqual(controller.currentSection, section)
+        }
     }
 }

@@ -94,6 +94,12 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
     let store: DashboardStore
     let sessionStore: SessionStateStore
     let settings: AppSettings
+    private let launchedAfterImport: Bool
+    /// Overrides system Reduce Motion for deterministic tests or previews.
+    var reduceMotionOverride: Bool?
+    private var hasPerformedImportExpandMorph = false
+    private(set) var isImportMorphAnimating = false
+    private static let importMorphAnimationKey = "motion.importMorph"
     var restoredSession: SessionState?
     var didBuildDashboard = false
     var isRestoringSession = false
@@ -233,6 +239,7 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
         self.store = store
         self.sessionStore = sessionStore
         self.settings = settings
+        self.launchedAfterImport = afterImport
         let savedSession = sessionStore.load()
         self.restoredSession = afterImport ? nil : savedSession
         latestYear = ListeningPeriod.latestListeningYear(in: store)
@@ -330,6 +337,7 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
             guard let self else { return false }
             switch command {
             case .range(let range):
+                guard self.currentSection == .overview else { return false }
                 self.setRange(range)
                 return true
             case .reset:
@@ -378,6 +386,70 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
 
     @objc func appWillTerminate(_ notification: Notification) {
         saveSessionState()
+    }
+
+    // MARK: - Import → Home expand-morph
+
+    override func showWindow(_ sender: Any?) {
+        guard launchedAfterImport, !hasPerformedImportExpandMorph, let window else {
+            super.showWindow(sender)
+            return
+        }
+        hasPerformedImportExpandMorph = true
+        guard !Motion.reducedMotion(reduceMotionOverride) else {
+            window.alphaValue = 1
+            window.contentView?.layer?.removeAnimation(forKey: Self.importMorphAnimationKey)
+            super.showWindow(sender)
+            return
+        }
+        let finalFrame = window.frame
+        let startFrame = Self.importMorphStartFrame(from: finalFrame)
+        isImportMorphAnimating = true
+        window.alphaValue = 0
+        window.setFrame(startFrame, display: false)
+        super.showWindow(sender)
+        if let contentView = window.contentView {
+            if contentView.layer == nil { contentView.wantsLayer = true }
+            let fade = CABasicAnimation(keyPath: "opacity")
+            fade.fromValue = Motion.softFadeFrom
+            fade.toValue = 1
+            fade.duration = Motion.emphasis
+            fade.timingFunction = Motion.timingFunction(.enter)
+            contentView.layer?.add(fade, forKey: Self.importMorphAnimationKey)
+        }
+        NSAnimationContext.runAnimationGroup({ context in
+            context.duration = Motion.emphasis
+            context.timingFunction = Motion.timingFunction(.enter)
+            window.animator().setFrame(finalFrame, display: true)
+            window.animator().alphaValue = 1
+        }, completionHandler: { [weak self] in
+            Task { @MainActor in
+                guard let self else { return }
+                self.isImportMorphAnimating = false
+                if let window = self.window {
+                    window.setFrame(finalFrame, display: true)
+                    window.alphaValue = 1
+                    window.contentView?.layer?.removeAnimation(forKey: Self.importMorphAnimationKey)
+                }
+                self.saveSessionState()
+            }
+        })
+    }
+
+    /// Inset start frame for the window's expand-morph reveal, centered on its final frame.
+    static func importMorphStartFrame(from finalFrame: NSRect, scale: CGFloat = 0.86) -> NSRect {
+        let width = finalFrame.width * scale
+        let height = finalFrame.height * scale
+        return NSRect(
+            x: finalFrame.midX - width * 0.5,
+            y: finalFrame.midY - height * 0.5,
+            width: width,
+            height: height
+        )
+    }
+
+    var importMorphAnimationForTesting: CAAnimation? {
+        window?.contentView?.layer?.animation(forKey: Self.importMorphAnimationKey)
     }
 
     @objc func appDidResignActive(_ notification: Notification) {
@@ -498,7 +570,7 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
     /// deactivation, section/range/sidebar changes, and window close.
     func saveSessionState() {
         // Headless previews also change section and frame, independently of sidebar callbacks.
-        guard !isRestoringSession, !usesSynchronousStatisticsCapture else { return }
+        guard !isRestoringSession, !usesSynchronousStatisticsCapture, !isImportMorphAnimating else { return }
         guard let state = currentSessionState() else { return }
         sessionStore.save(state)
     }
@@ -521,6 +593,7 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
     }
 
     func windowWillClose(_ notification: Notification) {
+        isImportMorphAnimating = false
         saveSessionState()
     }
 
@@ -542,6 +615,7 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
         }
         navigation.refreshAppearance()
         unifiedTopBar?.refreshAppearance()
+        homeHeaderView.refreshAppearance()
         calendarJournalView.refreshAppearance()
         songsView?.refreshAppearance()
         artistsView?.refreshAppearance()
@@ -667,7 +741,7 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
         popover.delegate = self
         customRangeController = editor
         customRangePopover = popover
-        guard let anchor = unifiedTopBar?.dateButton ?? window?.contentView else { return }
+        guard let anchor = (!homeHeaderView.isHidden ? homeHeaderView.dateButton : nil) ?? window?.contentView else { return }
         popover.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: .maxY)
     }
 

@@ -707,7 +707,6 @@ private final class CalendarMonthWheelView: NSView {
 }
 
 /// Calendar destination (`years` route):
-/// - Clean top bar with Calendar title, active artist filter chip, and hover readout
 /// - Full-width reverse-chronological infinite-scroll virtualized Metal journal across all active listening years
 /// - Right-hand floating controls: `2026 ⌄` year dropdown pill directly above a fixed-center 12-month infinite wheel,
 ///   plus a compact bottom-right `Less … More` intensity legend pill
@@ -737,10 +736,6 @@ final class CalendarJournalView: NSView {
     private let viewportContainer = FlippedView()
     private let documentSpacer = CalendarJournalDocumentSpacer()
     private let stickyHeader = CalendarStickyMonthHeader()
-    private let topBar = LayerSurfaceView()
-    private let topDivider = HairlineView(axis: .horizontal, color: Theme.hairline)
-    private let titleLabel = NSTextField(labelWithString: "Calendar")
-    private let hoverLabel = NSTextField(labelWithString: "")
     private let filterChip = FilterChipButton()
 
     // Right-hand floating navigation stack: [ 2026 ⌄ ] above fixed-center 12-month infinite wheel + bottom-right legend
@@ -762,6 +757,21 @@ final class CalendarJournalView: NSView {
     ))
     private let legendStack = NSStackView()
     private var legendSwatches: [NSView] = []
+
+    // Subtle bottom-left floating Liquid Glass hover readout pill (hidden when empty)
+    private let floatingHoverPill = NSView()
+    private let hoverBackdrop = LiquidGlassSurfaceView(configuration: .init(
+        style: .regular,
+        cornerRadius: 10,
+        tintColor: Theme.sidebarGlassTint,
+        interactive: false,
+        fallbackMaterial: .hudWindow,
+        fallbackColor: Theme.surface,
+        fallbackBorderColor: Theme.borderSubtle,
+        fallbackBorderWidth: 0.75,
+        groupingSpacing: nil
+    ))
+    private let hoverLabel = NSTextField(labelWithString: "")
 
     // Display-synced smooth scroll animation (clicking a month on the wheel or switching years)
     nonisolated(unsafe) private var scrollDisplayLink: CADisplayLink?
@@ -824,6 +834,11 @@ final class CalendarJournalView: NSView {
         viewportContainer.convert(monthWheel.bounds, from: monthWheel)
     }
     var floatingLegendPillFrame: NSRect { floatingLegendPill.frame }
+    var floatingHoverPillFrame: NSRect { floatingHoverPill.frame }
+    var isHoverPillVisible: Bool { !floatingHoverPill.isHidden }
+    var hoverReadoutText: String { hoverLabel.stringValue }
+    var isFilterChipVisible: Bool { !filterChip.isHidden }
+    var filterChipFrame: NSRect { filterChip.frame }
 
     override var isFlipped: Bool { true }
 
@@ -856,8 +871,12 @@ final class CalendarJournalView: NSView {
         setAccessibilityRole(.group)
         setAccessibilityLabel("Calendar journal")
 
-        buildTopBar()
         buildFloatingControls()
+
+        filterChip.target = self
+        filterChip.action = #selector(clearArtistPressed)
+        filterChip.isHidden = true
+        filterChip.translatesAutoresizingMaskIntoConstraints = false
 
         viewportContainer.translatesAutoresizingMaskIntoConstraints = false
         viewportContainer.wantsLayer = true
@@ -885,8 +904,7 @@ final class CalendarJournalView: NSView {
             self?.onSelectMonth?(year, month)
         }
         metalView.onHoverText = { [weak self] text in
-            self?.hoverLabel.stringValue = text ?? ""
-            self?.hoverLabel.toolTip = text
+            self?.updateHoverReadout(text)
         }
         metalView.onEscape = { [weak self] in
             self?.onEscape?()
@@ -922,7 +940,9 @@ final class CalendarJournalView: NSView {
         viewportContainer.addSubview(scrollView)
         viewportContainer.addSubview(metalView)
         viewportContainer.addSubview(stickyHeader)
+        viewportContainer.addSubview(filterChip)
         viewportContainer.addSubview(rightDockStack)
+        viewportContainer.addSubview(floatingHoverPill)
         viewportContainer.addSubview(floatingLegendPill)
 
         inspectorView.translatesAutoresizingMaskIntoConstraints = false
@@ -965,11 +985,6 @@ final class CalendarJournalView: NSView {
             self?.syncLayoutAndMetal(force: false)
         }
 
-        topBar.translatesAutoresizingMaskIntoConstraints = false
-        topDivider.translatesAutoresizingMaskIntoConstraints = false
-
-        addSubview(topBar)
-        addSubview(topDivider)
         addSubview(viewportContainer)
         addSubview(inspectorView)
 
@@ -1002,19 +1017,13 @@ final class CalendarJournalView: NSView {
         legendBottom.priority = NSLayoutConstraint.Priority(270)
 
         NSLayoutConstraint.activate([
-            topBar.leadingAnchor.constraint(equalTo: leadingAnchor),
-            topBar.trailingAnchor.constraint(equalTo: trailingAnchor),
-            topBar.topAnchor.constraint(equalTo: topAnchor),
-            topBar.heightAnchor.constraint(equalToConstant: 48),
-
-            topDivider.leadingAnchor.constraint(equalTo: leadingAnchor),
-            topDivider.trailingAnchor.constraint(equalTo: trailingAnchor),
-            topDivider.topAnchor.constraint(equalTo: topBar.bottomAnchor),
-
             viewportContainer.leadingAnchor.constraint(equalTo: leadingAnchor),
             viewportContainer.trailingAnchor.constraint(equalTo: trailingAnchor),
-            viewportContainer.topAnchor.constraint(equalTo: topDivider.bottomAnchor),
+            viewportContainer.topAnchor.constraint(equalTo: topAnchor),
             bottomToContainer,
+
+            filterChip.leadingAnchor.constraint(equalTo: viewportContainer.leadingAnchor, constant: 24),
+            filterChip.topAnchor.constraint(equalTo: viewportContainer.topAnchor, constant: 10),
 
             scrollView.leadingAnchor.constraint(equalTo: viewportContainer.leadingAnchor),
             scrollView.trailingAnchor.constraint(equalTo: viewportContainer.trailingAnchor),
@@ -1040,6 +1049,11 @@ final class CalendarJournalView: NSView {
             legendBottom,
             floatingLegendPill.heightAnchor.constraint(equalToConstant: 26),
 
+            floatingHoverPill.leadingAnchor.constraint(equalTo: viewportContainer.leadingAnchor, constant: Self.floatingRightMargin),
+            floatingHoverPill.bottomAnchor.constraint(equalTo: floatingLegendPill.bottomAnchor),
+            floatingHoverPill.heightAnchor.constraint(equalToConstant: 26),
+            floatingHoverPill.trailingAnchor.constraint(lessThanOrEqualTo: floatingLegendPill.leadingAnchor, constant: -12),
+
             inspectorView.leadingAnchor.constraint(equalTo: leadingAnchor),
             inspectorView.trailingAnchor.constraint(equalTo: trailingAnchor),
             inspectorView.bottomAnchor.constraint(equalTo: bottomAnchor),
@@ -1061,42 +1075,6 @@ final class CalendarJournalView: NSView {
         scrollView.scrollWheel(with: event)
     }
 
-    private func buildTopBar() {
-        topBar.backgroundColorProvider = { Theme.canvas }
-
-        titleLabel.font = FontSupport.system(size: 16, weight: .semibold)
-        titleLabel.textColor = Theme.textPrimary
-
-        filterChip.target = self
-        filterChip.action = #selector(clearArtistPressed)
-        filterChip.isHidden = true
-
-        hoverLabel.font = FontSupport.monospacedDigit(size: 11.5, weight: .medium)
-        hoverLabel.textColor = Theme.textSecondary
-        hoverLabel.alignment = .right
-        hoverLabel.lineBreakMode = .byTruncatingTail
-        hoverLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        hoverLabel.translatesAutoresizingMaskIntoConstraints = false
-
-        let leftStack = NSStackView(views: [titleLabel, filterChip])
-        leftStack.orientation = .horizontal
-        leftStack.alignment = .centerY
-        leftStack.spacing = 12
-        leftStack.translatesAutoresizingMaskIntoConstraints = false
-
-        topBar.addSubview(leftStack)
-        topBar.addSubview(hoverLabel)
-
-        NSLayoutConstraint.activate([
-            leftStack.leadingAnchor.constraint(equalTo: topBar.leadingAnchor, constant: 18),
-            leftStack.centerYAnchor.constraint(equalTo: topBar.centerYAnchor),
-            leftStack.trailingAnchor.constraint(lessThanOrEqualTo: hoverLabel.leadingAnchor, constant: -16),
-
-            hoverLabel.trailingAnchor.constraint(equalTo: topBar.trailingAnchor, constant: -18),
-            hoverLabel.centerYAnchor.constraint(equalTo: topBar.centerYAnchor)
-        ])
-    }
-
     private func buildFloatingControls() {
         yearPill.onSelectYear = { [weak self] year in
             self?.jumpToYearFromPill(year)
@@ -1116,11 +1094,9 @@ final class CalendarJournalView: NSView {
                 let summary = m.totalMilliseconds > 0
                     ? "\(m.title) · \(FormatSupport.formatDuration(milliseconds: m.totalMilliseconds)) · \(m.activeDays)d"
                     : "\(m.title) · No data"
-                self.hoverLabel.stringValue = summary
-                self.hoverLabel.toolTip = summary
+                self.updateHoverReadout(summary)
             } else {
-                self.hoverLabel.stringValue = ""
-                self.hoverLabel.toolTip = nil
+                self.updateHoverReadout(nil)
             }
         }
 
@@ -1182,6 +1158,53 @@ final class CalendarJournalView: NSView {
             legendStack.trailingAnchor.constraint(equalTo: floatingLegendPill.trailingAnchor, constant: -8),
             legendStack.centerYAnchor.constraint(equalTo: floatingLegendPill.centerYAnchor)
         ])
+
+        // Bottom-left floating Liquid Glass hover readout pill aligned with the legend pill (hidden at rest).
+        floatingHoverPill.translatesAutoresizingMaskIntoConstraints = false
+        floatingHoverPill.wantsLayer = true
+        floatingHoverPill.layer?.masksToBounds = false
+        floatingHoverPill.layer?.shadowColor = Theme.cardShadowColor.cgColor
+        floatingHoverPill.layer?.shadowOpacity = 0.22
+        floatingHoverPill.layer?.shadowRadius = 10
+        floatingHoverPill.layer?.shadowOffset = CGSize(width: 0, height: -2)
+        floatingHoverPill.isHidden = true
+
+        hoverBackdrop.translatesAutoresizingMaskIntoConstraints = false
+        floatingHoverPill.addSubview(hoverBackdrop)
+
+        hoverLabel.font = FontSupport.monospacedDigit(size: 11.5, weight: .medium)
+        hoverLabel.textColor = Theme.textSecondary
+        hoverLabel.lineBreakMode = .byTruncatingTail
+        hoverLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        hoverLabel.setAccessibilityRole(.staticText)
+        hoverLabel.translatesAutoresizingMaskIntoConstraints = false
+        floatingHoverPill.addSubview(hoverLabel)
+
+        NSLayoutConstraint.activate([
+            hoverBackdrop.leadingAnchor.constraint(equalTo: floatingHoverPill.leadingAnchor),
+            hoverBackdrop.trailingAnchor.constraint(equalTo: floatingHoverPill.trailingAnchor),
+            hoverBackdrop.topAnchor.constraint(equalTo: floatingHoverPill.topAnchor),
+            hoverBackdrop.bottomAnchor.constraint(equalTo: floatingHoverPill.bottomAnchor),
+
+            hoverLabel.leadingAnchor.constraint(equalTo: floatingHoverPill.leadingAnchor, constant: 10),
+            hoverLabel.trailingAnchor.constraint(equalTo: floatingHoverPill.trailingAnchor, constant: -10),
+            hoverLabel.centerYAnchor.constraint(equalTo: floatingHoverPill.centerYAnchor)
+        ])
+    }
+
+    private func updateHoverReadout(_ text: String?) {
+        let trimmed = text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if trimmed.isEmpty {
+            hoverLabel.stringValue = ""
+            hoverLabel.toolTip = nil
+            hoverLabel.setAccessibilityLabel(nil)
+            floatingHoverPill.isHidden = true
+        } else {
+            hoverLabel.stringValue = trimmed
+            hoverLabel.toolTip = trimmed
+            hoverLabel.setAccessibilityLabel(trimmed)
+            floatingHoverPill.isHidden = false
+        }
     }
 
     // MARK: - Configuration
@@ -1597,12 +1620,13 @@ final class CalendarJournalView: NSView {
 
     func refreshAppearance() {
         setLayerBackground(Theme.canvas)
-        topBar.setLayerBackground(Theme.canvas)
         yearPill.refreshAppearance()
         monthWheel.refreshAppearance()
         legendBackdrop.refreshSurface()
-        titleLabel.textColor = Theme.textPrimary
+        hoverBackdrop.refreshSurface()
         hoverLabel.textColor = Theme.textSecondary
+        floatingLegendPill.layer?.shadowColor = Theme.cardShadowColor.cgColor
+        floatingHoverPill.layer?.shadowColor = Theme.cardShadowColor.cgColor
         let colors = Theme.calendarLegendColors
         for (idx, dot) in legendSwatches.enumerated() where colors.indices.contains(idx) {
             dot.layer?.backgroundColor = colors[idx].cgColor

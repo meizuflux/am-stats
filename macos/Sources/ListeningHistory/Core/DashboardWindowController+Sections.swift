@@ -1,5 +1,36 @@
 import AppKit
 
+/// Test seam for the full Songs Explorer index preload. Production always
+/// forwards directly to `SongsArchive.loadPrepared`.
+enum HomeBackgroundPreloadHooks {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var preparedSongsLoader:
+        (@Sendable (String) async -> SongExplorerLoadResult)?
+
+    static func setPreparedSongsLoader(
+        _ loader: (@Sendable (String) async -> SongExplorerLoadResult)?
+    ) {
+        lock.withLock { preparedSongsLoader = loader }
+    }
+
+    static func loadPreparedSongs(beside path: String) async -> SongExplorerLoadResult {
+        let loader = lock.withLock { preparedSongsLoader }
+        if let loader { return await loader(path) }
+        return await SongsArchive.loadPrepared(beside: path)
+    }
+}
+
+private func loadLegacyRankingsArchive(
+    beside sourcePath: String,
+    hasDatabase: Bool
+) async -> SongsArchive? {
+    guard !hasDatabase else { return nil }
+    return await Task.detached(priority: .userInitiated) {
+        guard !Task.isCancelled else { return nil }
+        return SongsArchive.load(beside: sourcePath)
+    }.value
+}
+
 extension DashboardWindowController {
     // MARK: - Sections
 
@@ -17,11 +48,13 @@ extension DashboardWindowController {
 
     func applyTopography(_ archive: TopographyArchive?) {
         homeChartsPair.topographyArchive = archive
+        let database = currentHomeDatabaseState(for: store.snapshot)
         homeChartsPair.update(
             snapshot: store.snapshot,
             period: effectiveHomePeriod(for: store.snapshot),
             selectedDayISO: selectedDayISO,
-            database: currentHomeDatabaseState(for: store.snapshot)
+            database: database,
+            loading: currentSection == .overview && database == nil && homeDatabaseCoordinator.isLoading
         )
     }
 
@@ -50,9 +83,25 @@ extension DashboardWindowController {
         // Songs stays instant and never blocks UI clicks on JSON decode/sort.
         // Day detail stays lazy and loads through CalendarDayInspectorView + DayDetailLoadCache
         // only when a day is selected; no eager days.json decode blocks startup.
+        let hasDatabase = ListeningDatabaseLocation.url(beside: sourcePath) != nil
         statisticsPreloadTask = Task { [weak self] in
             async let statsTask = StatisticsArchive.loadPrepared(beside: sourcePath)
-            async let songsTask = SongsArchive.loadPrepared(beside: sourcePath)
+            async let songsTask = HomeBackgroundPreloadHooks.loadPreparedSongs(beside: sourcePath)
+            // Legacy snapshots without DuckDB can feed Top Songs from the plain
+            // songs archive immediately, without waiting for the full search index.
+            async let rankingsArchiveTask = loadLegacyRankingsArchive(
+                beside: sourcePath, hasDatabase: hasDatabase)
+            if let rankingsArchive = await rankingsArchiveTask,
+               !Task.isCancelled, let self {
+                self.homeRankings.load(rankingsArchive)
+                if self.homeSongsArchive == nil {
+                    self.homeSongsArchive = rankingsArchive
+                    self.updateHomeMetrics(
+                        for: self.store.snapshot,
+                        scope: self.currentHomeSongScope(for: self.store.snapshot)
+                    )
+                }
+            }
             let songsResult = await songsTask
             guard !Task.isCancelled else { return }
             let songsData: SongExplorerPreparedData?
@@ -98,46 +147,31 @@ extension DashboardWindowController {
     }
 
     func prefetchTopArtwork(stats: StatisticsArchive?, songsData: SongExplorerPreparedData?) {
-        guard let covers, covers.canFetchRemotely, let songs = songsData?.archive.songs, !songs.isEmpty else {
-            return
-        }
-        var catalogIDs: [String] = []
-        var seen = Set<String>()
-        func addID(_ raw: String?) {
-            guard let id = AppleArtworkFetcher.validatedCatalogID(raw), seen.insert(id).inserted else { return }
-            catalogIDs.append(id)
-        }
+        _ = stats; _ = songsData
+        guard let covers, covers.canFetchRemotely, let path = store.sourcePath else { return }
+        ArtworkPrefetchCoordinator.shared.scheduleTier1(
+            beside: path,
+            covers: covers,
+            landingYear: ListeningPeriod.latestListeningYear(in: store)?.startYear
+        )
+    }
 
-        // Top 10 songs by all-time plays
-        for song in songs.sorted(by: { $0.totalPlays > $1.totalPlays }).prefix(10) {
-            addID(song.id)
-        }
+    func scheduleTier1ArtworkPrefetch() {
+        guard let covers, let path = store.sourcePath else { return }
+        ArtworkPrefetchCoordinator.shared.scheduleTier1(
+            beside: path,
+            covers: covers,
+            landingYear: ListeningPeriod.latestListeningYear(in: store)?.startYear
+        )
+    }
 
-        // Top 5 artists' top songs (from Statistics "all" period, falling back to Songs totals)
-        if let allPeriod = stats?.periods.first(where: { $0.key == "all" }) ?? stats?.periods.first {
-            for artist in allPeriod.artists.prefix(5) {
-                let target = artist.name.lowercased()
-                if let match = songs
-                    .filter({ ($0.displayArtist ?? "").lowercased() == target })
-                    .max(by: { $0.totalPlays < $1.totalPlays }) {
-                    addID(match.id)
-                }
-            }
-        }
-        // Also warm top 5 songs by total listening time (covers albums heavily played)
-        for song in songs.sorted(by: { $0.totalMilliseconds > $1.totalMilliseconds }).prefix(5) {
-            addID(song.id)
-        }
-
-        guard !catalogIDs.isEmpty else { return }
-        let idsToFetch = catalogIDs
-        Task.detached(priority: .utility) { [weak covers] in
-            guard let covers else { return }
-            for id in idsToFetch {
-                guard !Task.isCancelled else { return }
-                _ = await covers.fetchRemoteImage(catalogID: id)
-            }
-        }
+    func scheduleTier2ArtworkPrefetch() {
+        guard let covers, let path = store.sourcePath else { return }
+        ArtworkPrefetchCoordinator.shared.scheduleTier2(
+            beside: path,
+            covers: covers,
+            landingYear: ListeningPeriod.latestListeningYear(in: store)?.startYear
+        )
     }
 
     func show(section requestedSection: HistorySection) {
@@ -155,6 +189,7 @@ extension DashboardWindowController {
         }
         captureOverviewContextIfNeeded()
         currentSection = section
+        unifiedTopBar?.setSectionTitle(section.title, animated: sectionChanged)
         if previousSection == .songs && section != .songs {
             songsView?.cancelPendingLoads()
         }

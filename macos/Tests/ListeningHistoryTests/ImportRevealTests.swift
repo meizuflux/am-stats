@@ -14,7 +14,7 @@ final class ImportRevealTests: XCTestCase {
         let controller = DashboardWindowController(store: store, afterImport: true)
         defer { controller.window?.close() }
         XCTAssertEqual(store.period, latest)
-        let dateButton = try XCTUnwrap(controller.unifiedTopBar?.dateButton)
+        let dateButton = controller.homeHeaderView.dateButton
         XCTAssertFalse(dateButton.isHidden)
         XCTAssertEqual(dateButton.item(at: 0)?.title, latest.title)
         controller.chooseDateRange(try XCTUnwrap(dateButton.item(at: 1)))

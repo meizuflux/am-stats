@@ -240,7 +240,11 @@ struct SnapshotDataControls: Sendable {
 
     func verifiedURL(_ item: Item) throws -> URL {
         guard try inspect(item.id, state: context()) == item else { throw Failure.unsafe }
-        return directory(item.id)
+        let folder = directory(item.id)
+        // Listing/open validation stays cheap (manifest structure and exact sizes);
+        // reveal and destructive actions explicitly re-verify content digests.
+        try SnapshotGeneration.verifyIntegrity(in: folder, matching: nil)
+        return folder
     }
 
     func moveToTrash(_ item: Item, trash: (URL) throws -> Void = {

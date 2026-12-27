@@ -22,10 +22,21 @@ final class HomeLinkButton: NSButton {
 }
 
 final class HomeRankingColumn: NSStackView {
-    var onSelect: ((MusicRoute) -> Void)?
-    var onSeeAll: (() -> Void)?
+    var onSelect: ((MusicRoute) -> Void)? {
+        didSet {
+            let interactive = onSelect != nil
+            for row in rowViews { row.isInteractive = interactive }
+        }
+    }
+    var onSeeAll: (() -> Void)? {
+        didSet {
+            seeAll.isHidden = isShowingLoading || onSeeAll == nil || totalItemCount <= currentLimit
+        }
+    }
     var environmentOverride: HomeInteractionEnvironment? { didSet { for row in rowViews { row.environmentOverride = environmentOverride } } }
 
+    private var totalItemCount = 0
+    private var currentLimit = 5
     private var visibleItems: [HomeRankItem] = []
     private var rowViews: [HomeRankButton] = []
     private weak var hoveredRow: HomeRankButton?
@@ -33,11 +44,17 @@ final class HomeRankingColumn: NSStackView {
     private let subtitleLabel = NSTextField(labelWithString: "")
     private let emptyLabel = NSTextField(wrappingLabelWithString: "")
     private let emptyActionButton = HomeLinkButton(title: "", target: nil, action: nil)
+    private let loadingView: ObsidianLoadingWellView
+    private var isShowingLoading = false
     private var onEmptyAction: (() -> Void)?
     private let artworkStyle: AlbumArtView.CornerStyle
 
     init(title: String, artworkStyle: AlbumArtView.CornerStyle = .rounded(radius: 6)) {
         self.artworkStyle = artworkStyle
+        loadingView = ObsidianLoadingWellView(
+            pattern: .rankingRows(count: 5, artworkCircular: artworkStyle == .circular),
+            accessibilityLabel: "Loading \(title.lowercased())"
+        )
         super.init(frame: .zero)
         orientation = .vertical
         alignment = .leading
@@ -57,6 +74,7 @@ final class HomeRankingColumn: NSStackView {
         seeAll.target = self
         seeAll.action = #selector(showAll)
         seeAll.setAccessibilityLabel("See all \(title)")
+        seeAll.isHidden = true
 
         subtitleLabel.font = FontSupport.system(size: 11, weight: .regular)
         subtitleLabel.textColor = Theme.textTertiary
@@ -72,6 +90,11 @@ final class HomeRankingColumn: NSStackView {
         header.widthAnchor.constraint(equalTo: widthAnchor).isActive = true
         header.heightAnchor.constraint(equalToConstant: 24).isActive = true
         setCustomSpacing(8, after: header)
+
+        loadingView.translatesAutoresizingMaskIntoConstraints = false
+        loadingView.isHidden = true
+        addArrangedSubview(loadingView)
+        loadingView.widthAnchor.constraint(equalTo: widthAnchor).isActive = true
 
         emptyLabel.font = FontSupport.system(size: 12, weight: .regular)
         emptyLabel.textColor = Theme.textTertiary
@@ -100,6 +123,14 @@ final class HomeRankingColumn: NSStackView {
         hoveredRow = nil
     }
 
+    private static func isLoadingMessage(_ message: String?) -> Bool {
+        guard let trimmed = message?.trimmingCharacters(in: .whitespacesAndNewlines) else { return false }
+        return trimmed.hasPrefix("Loading ")
+    }
+
+    var isLoadingForTesting: Bool { isShowingLoading }
+    var loadingViewForTesting: ObsidianLoadingWellView { loadingView }
+
     func setSubtitle(_ text: String?) {
         let trimmed = text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         subtitleLabel.stringValue = trimmed
@@ -112,10 +143,41 @@ final class HomeRankingColumn: NSStackView {
         covers: CoverLibrary?,
         emptyMessage: String? = nil,
         emptyActionTitle: String? = nil,
-        onEmptyAction: (() -> Void)? = nil
+        onEmptyAction: (() -> Void)? = nil,
+        loading: Bool = false
     ) {
-        seeAll.isHidden = items.count <= limit
+        totalItemCount = items.count
+        currentLimit = limit
         let visible = Array(items.prefix(max(0, limit)))
+        let effectiveLoading = visible.isEmpty && (loading || Self.isLoadingMessage(emptyMessage))
+        if effectiveLoading != isShowingLoading || loadingView.isHidden == effectiveLoading {
+            isShowingLoading = effectiveLoading
+            loadingView.isHidden = !effectiveLoading
+            loadingView.setLoading(effectiveLoading)
+        }
+        if effectiveLoading {
+            seeAll.isHidden = true
+            emptyLabel.isHidden = true
+            self.onEmptyAction = nil
+            emptyActionButton.isHidden = true
+            if emptyActionButton.superview === self {
+                removeArrangedSubview(emptyActionButton)
+                emptyActionButton.removeFromSuperview()
+            }
+            hoveredRow?.setHovered(false)
+            hoveredRow = nil
+            guard !visibleItems.isEmpty || rowViews.contains(where: { $0.superview === self }) else { return }
+            visibleItems = []
+            for row in rowViews {
+                row.isHidden = true
+                if row.superview === self {
+                    removeArrangedSubview(row)
+                    row.removeFromSuperview()
+                }
+            }
+            return
+        }
+        seeAll.isHidden = onSeeAll == nil || items.count <= limit
         if let emptyMessage, visible.isEmpty {
             emptyLabel.stringValue = emptyMessage
             emptyLabel.isHidden = false
@@ -153,6 +215,7 @@ final class HomeRankingColumn: NSStackView {
         // Pool HomeRankButton rows in memory while keeping only visible rows arranged.
         while rowViews.count < visible.count {
             let row = HomeRankButton(artworkStyle: artworkStyle)
+            row.isInteractive = onSelect != nil
             row.environmentOverride = environmentOverride
             row.target = self
             row.action = #selector(selectRow(_:))
@@ -196,6 +259,14 @@ final class HomeRankingColumn: NSStackView {
 
 final class HomeRankButton: NSButton {
     private(set) var route: MusicRoute?
+    var isInteractive: Bool = true {
+        didSet {
+            guard oldValue != isInteractive else { return }
+            focusRingType = isInteractive ? .exterior : .none
+            setAccessibilityRole(isInteractive ? .button : .staticText)
+            window?.invalidateCursorRects(for: self)
+        }
+    }
     var onHoverChange: ((Bool) -> Void)?
     var environmentOverride: HomeInteractionEnvironment?
     private let number = NSTextField(labelWithString: "")
@@ -419,8 +490,27 @@ final class HomeRankButton: NSButton {
         onHoverChange?(false)
     }
 
+    override var acceptsFirstResponder: Bool { isInteractive }
+
+    override func mouseDown(with event: NSEvent) {
+        guard isInteractive else { return }
+        super.mouseDown(with: event)
+    }
+
+    override func performClick(_ sender: Any?) {
+        guard isInteractive else { return }
+        super.performClick(sender)
+    }
+
+    override func accessibilityPerformPress() -> Bool {
+        guard isInteractive else { return false }
+        return super.accessibilityPerformPress()
+    }
+
     override func resetCursorRects() {
-        addCursorRect(bounds, cursor: .pointingHand)
+        if isInteractive {
+            addCursorRect(bounds, cursor: .pointingHand)
+        }
     }
 
     override func hitTest(_ point: NSPoint) -> NSView? {
@@ -428,7 +518,7 @@ final class HomeRankButton: NSButton {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        guard isHighlighted else { return }
+        guard isInteractive && isHighlighted else { return }
         Theme.raspberryTint.setFill()
         NSBezierPath(roundedRect: bounds, xRadius: 7, yRadius: 7).fill()
     }

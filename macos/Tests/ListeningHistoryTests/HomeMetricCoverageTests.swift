@@ -118,6 +118,7 @@ final class HomeMetricCoverageTests: XCTestCase {
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 820, height: 78), styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         let row = HomeMetricsRow(frame: NSRect(x: 0, y: 0, width: 820, height: 78))
+        row.onOpenPlays = {}
         row.translatesAutoresizingMaskIntoConstraints = true
         window.contentView?.addSubview(row)
         defer { window.close() }

@@ -201,6 +201,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             Motion.pulse(controller.detailContainer, duration: Motion.emphasis)
             controller.saveSessionState()
         }
+        controller.scheduleTier1ArtworkPrefetch()
+        controller.scheduleTier2ArtworkPrefetch()
         NSApp.activate(ignoringOtherApps: true)
         refreshRecentMenu()
     }
@@ -472,6 +474,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                 }
             }
             importView?.apply(.succeeded(dataDir: published.path))
+            ArtworkPrefetchCoordinator.shared.scheduleTier1(beside: dashboardURL.path)
         case .failure(let failure):
             importView?.setHasExistingDashboard(windowController != nil)
             if failure == .cancelled {
@@ -840,6 +843,15 @@ if options.verify {
         let message = (error as? ImportFailure)?.message ?? error.localizedDescription
         fputs("ERROR: \(message)\n", stderr)
         exit(1)
+    }
+    if SnapshotGeneration.isGeneration(snapshotURL.deletingLastPathComponent()) {
+        do {
+            try SnapshotGeneration.verifyIntegrity(in: snapshotURL.deletingLastPathComponent())
+        } catch {
+            let message = (error as? ImportFailure)?.message ?? error.localizedDescription
+            fputs("ERROR: \(message)\n", stderr)
+            exit(1)
+        }
     }
     let store = DashboardStore.load(path: snapshotURL.path)
     if let err = store.loadError {
