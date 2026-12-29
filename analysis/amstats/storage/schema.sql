@@ -171,7 +171,8 @@ CREATE TABLE field_evidence (
   evidence_row BIGINT REFERENCES source_rows(row_id), rule_code VARCHAR,
   direction VARCHAR CHECK (direction IN ('supports','conflicts','missing')),
   selected BOOLEAN NOT NULL, origin VARCHAR NOT NULL,
-  PRIMARY KEY (row_id, field_name, evidence_row, rule_code, direction),
+  external_id VARCHAR NOT NULL DEFAULT '',
+  PRIMARY KEY (row_id, field_name, evidence_row, rule_code, direction, external_id),
   CHECK (NOT selected OR direction = 'supports')
 );
 CREATE TABLE duplicate_candidates (

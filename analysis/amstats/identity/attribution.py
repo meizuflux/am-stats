@@ -126,8 +126,8 @@ def favorites(db):
           JOIN favorite_labels l ON l.label=o.artist_key||' - '||o.title_key
           WHERE f.row_id=l.row_id AND lower(f.favorite_type) IN ('song','track')
             AND a.namespace='apple_music' AND a.external_id=f.target_ref;
-        INSERT INTO st_field_evidence
-          SELECT row_id,'track_id',track_id,'favorite_catalog_credit','supports',true,'tracks'
+        INSERT INTO st_field_evidence (row_id, field_name, evidence_row, rule_code, direction, selected, origin, external_id)
+          SELECT row_id,'track_id',track_id,'favorite_catalog_credit','supports',true,'tracks',''
           FROM st_favorites WHERE track_id IS NOT NULL;
     """)
     for entity, key, origin in (("artist","name_key","artists"), ("album","title_key","albums"),
@@ -140,8 +140,8 @@ def favorites(db):
                     FROM st_{origin} GROUP BY {ref} HAVING count(*)=1) c
               JOIN favorite_labels l ON c.label=l.label
               WHERE f.row_id=l.row_id AND lower(f.favorite_type)='{entity}' AND f.target_ref=c.external_id;
-            INSERT INTO st_field_evidence
-              SELECT row_id,'{entity}_id',{entity}_id,'favorite_reference_label','supports',true,'{origin}'
+            INSERT INTO st_field_evidence (row_id, field_name, evidence_row, rule_code, direction, selected, origin, external_id)
+              SELECT row_id,'{entity}_id',{entity}_id,'favorite_reference_label','supports',true,'{origin}',''
               FROM st_favorites WHERE {entity}_id IS NOT NULL;
         """)
 
@@ -166,16 +166,16 @@ def library_links(db):
           WHERE t.playlist_ref=p.playlist_ref;
         UPDATE st_activity_events a SET playlist_id=p.playlist_id FROM playlist_refs p
           WHERE a.playlist_ref=p.playlist_ref AND upper(a.context_type) LIKE '%PLAYLIST%';
-        INSERT INTO st_field_evidence
-          SELECT row_id,'item_id',item_id,'library_ref','supports',true,'tracks'
+        INSERT INTO st_field_evidence (row_id, field_name, evidence_row, rule_code, direction, selected, origin, external_id)
+          SELECT row_id,'item_id',item_id,'library_ref','supports',true,'tracks',''
           FROM st_playlist_items WHERE item_id IS NOT NULL UNION ALL
-          SELECT row_id,'track_id',item_id,'library_ref','supports',true,'tracks'
+          SELECT row_id,'track_id',item_id,'library_ref','supports',true,'tracks',''
           FROM st_playlist_items WHERE track_id IS NOT NULL UNION ALL
-          SELECT row_id,'item_id',item_id,'library_ref','supports',true,'tracks'
+          SELECT row_id,'item_id',item_id,'library_ref','supports',true,'tracks',''
           FROM st_transaction_items WHERE item_id IS NOT NULL UNION ALL
-          SELECT row_id,'playlist_id',playlist_id,'playlist_ref','supports',true,'playlists'
+          SELECT row_id,'playlist_id',playlist_id,'playlist_ref','supports',true,'playlists',''
           FROM st_library_transactions WHERE playlist_id IS NOT NULL UNION ALL
-          SELECT event_id,'playlist_id',playlist_id,'playlist_context','supports',true,'playlists'
+          SELECT event_id,'playlist_id',playlist_id,'playlist_context','supports',true,'playlists',''
           FROM st_activity_events WHERE playlist_id IS NOT NULL;
     """)
 
@@ -220,8 +220,8 @@ def daily_links(db):
           JOIN st_observations y ON y.artist_key=x.artist_key AND y.title_key=x.title_key
           JOIN st_tracks b ON b.source_row=y.row_id
           WHERE a.recording_reason='daily_only' AND a.track_id<>b.track_id;
-        INSERT INTO st_field_evidence
-          SELECT anchor,'credit',anchor,'original_description','supports',true,'daily'
+        INSERT INTO st_field_evidence (row_id, field_name, evidence_row, rule_code, direction, selected, origin, external_id)
+          SELECT anchor,'credit',anchor,'original_description','supports',true,'daily',''
           FROM daily_map m JOIN st_observations o ON o.row_id=m.anchor
           WHERE rule='daily_only' AND o.artist IS NOT NULL;
         UPDATE st_daily_track_counts d SET match_reason=m.rule,
@@ -236,20 +236,22 @@ def daily_links(db):
           match_status=CASE WHEN d.track_id IS NULL THEN 'ambiguous'
                             WHEN d.match_reason='daily_only' THEN 'source_only' ELSE 'confirmed' END
           FROM st_daily_track_counts d WHERE d.count_id=i.row_id;
-        INSERT INTO st_field_evidence
+        INSERT INTO st_field_evidence (row_id, field_name, evidence_row, rule_code, direction, selected, origin, external_id)
           SELECT count_id,'track_id',track_id,match_reason,'supports',true,
-            CASE WHEN match_reason='daily_only' THEN 'daily' ELSE 'tracks' END
+            CASE WHEN match_reason='daily_only' THEN 'daily' ELSE 'tracks' END,''
           FROM st_daily_track_counts WHERE track_id IS NOT NULL UNION ALL
-          SELECT count_id,'artist_id',track_id,'track_credit','supports',true,'tracks'
+          SELECT count_id,'artist_id',track_id,'track_credit','supports',true,'tracks',''
           FROM st_daily_track_counts WHERE artist_id IS NOT NULL UNION ALL
-          SELECT DISTINCT d.count_id,'track_id',i.row_id,d.match_reason,'conflicts',false,'tracks'
+          SELECT DISTINCT d.count_id,'track_id',i.row_id,d.match_reason,'conflicts',false,'tracks',''
           FROM st_daily_track_counts d JOIN st_track_identifiers i ON i.external_id=d.raw_track_id
           JOIN st_library_items l ON i.row_id=l.row_id
           WHERE d.track_id IS NULL AND i.namespace IN ('apple_music','purchased');
-        INSERT INTO st_field_evidence
+        INSERT INTO st_field_evidence (row_id, field_name, evidence_row, rule_code, direction, selected, origin, external_id)
           SELECT i.row_id,'identifier.'||i.namespace,coalesce(i.track_id,i.row_id),i.reason,
-             CASE WHEN i.match_status='ambiguous' THEN 'conflicts' ELSE 'supports' END,
-             i.track_id IS NOT NULL,s.source_kind
+             CASE WHEN i.track_id IS NOT NULL THEN 'supports'
+                  WHEN i.match_status='ambiguous' THEN 'conflicts'
+                  ELSE 'missing' END,
+             i.track_id IS NOT NULL,s.source_kind,i.external_id
           FROM st_track_identifiers i JOIN st_source_rows r ON r.row_id=coalesce(i.track_id,i.row_id)
           JOIN st_sources s USING(source_id);
     """)
@@ -257,9 +259,9 @@ def daily_links(db):
         db.execute("CREATE TEMP TABLE shadow_conflicts(raw_track_id VARCHAR, shadow_row BIGINT)")
         insert_rows(db, "shadow_conflicts", shadows, threshold=1)
         db.execute("""
-            INSERT INTO st_field_evidence
+            INSERT INTO st_field_evidence (row_id, field_name, evidence_row, rule_code, direction, selected, origin, external_id)
               SELECT DISTINCT d.count_id,'track_id',s.shadow_row,
-                     'unpurchased_apple_music_shadow','conflicts',false,'tracks'
+                     'unpurchased_apple_music_shadow','conflicts',false,'tracks',''
               FROM st_daily_track_counts d JOIN shadow_conflicts s USING(raw_track_id);
         """)
 
@@ -356,26 +358,30 @@ def activity_links(db):
           WHEN event_id IN (SELECT event_id FROM event_candidates) THEN 'metadata_conflict'
           WHEN library_match='unavailable' THEN 'no_library' ELSE 'no_release_match' END
           WHERE match_reason='pending';
-        INSERT INTO st_field_evidence
-          SELECT e.event_id, f.field_name, e.item_id, a.match_reason,
-            CASE WHEN e.ok THEN 'supports' ELSE 'conflicts' END,
-            coalesce(e.ok AND CASE f.field_name
-              WHEN 'track_id' THEN a.track_id IS NOT NULL
-              WHEN 'direct_recording_id' THEN a.direct_recording_id IS NOT NULL
-              WHEN 'artist_id' THEN a.artist_id IS NOT NULL
-              WHEN 'resolved_artist' THEN a.resolved_artist IS NOT NULL
-              WHEN 'resolved_genre' THEN a.resolved_genre IS NOT NULL
-              WHEN 'item_id' THEN a.item_id IS NOT NULL
-              ELSE a.library_match IN ('unique','shared') END,false),'tracks'
-          FROM event_candidates e JOIN st_activity_events a USING(event_id)
-          CROSS JOIN (VALUES ('track_id'),('direct_recording_id'),('artist_id'),('resolved_artist'),
-             ('resolved_genre'),('item_id'),('library_match')) f(field_name)
-          WHERE f.field_name IN ('track_id','library_match') OR
-            (f.field_name='direct_recording_id' AND a.direct_recording_id IS NOT NULL) OR
-            (f.field_name='artist_id' AND a.artist_id IS NOT NULL) OR
-            (f.field_name='resolved_artist' AND a.resolved_artist IS NOT NULL) OR
-            (f.field_name='resolved_genre' AND a.resolved_genre IS NOT NULL) OR
-            (f.field_name='item_id' AND a.item_id IS NOT NULL);
+        INSERT INTO st_field_evidence (row_id, field_name, evidence_row, rule_code, direction, selected, origin, external_id)
+          SELECT event_id, field_name, item_id, match_reason,
+            CASE WHEN selected THEN 'supports' ELSE 'conflicts' END,
+            selected, 'tracks', ''
+          FROM (
+            SELECT e.event_id, f.field_name, e.item_id, a.match_reason,
+              coalesce(e.ok AND CASE f.field_name
+                WHEN 'track_id' THEN a.track_id IS NOT NULL
+                WHEN 'direct_recording_id' THEN a.direct_recording_id IS NOT NULL
+                WHEN 'artist_id' THEN a.artist_id IS NOT NULL
+                WHEN 'resolved_artist' THEN a.resolved_artist IS NOT NULL
+                WHEN 'resolved_genre' THEN a.resolved_genre IS NOT NULL
+                WHEN 'item_id' THEN a.item_id IS NOT NULL
+                ELSE a.library_match IN ('unique','shared') END,false) AS selected
+            FROM event_candidates e JOIN st_activity_events a USING(event_id)
+            CROSS JOIN (VALUES ('track_id'),('direct_recording_id'),('artist_id'),('resolved_artist'),
+               ('resolved_genre'),('item_id'),('library_match')) f(field_name)
+            WHERE f.field_name IN ('track_id','library_match') OR
+              (f.field_name='direct_recording_id' AND a.direct_recording_id IS NOT NULL) OR
+              (f.field_name='artist_id' AND a.artist_id IS NOT NULL) OR
+              (f.field_name='resolved_artist' AND a.resolved_artist IS NOT NULL) OR
+              (f.field_name='resolved_genre' AND a.resolved_genre IS NOT NULL) OR
+              (f.field_name='item_id' AND a.item_id IS NOT NULL)
+          );
     """)
 
 def allocate_days(db, utc_end):
@@ -408,8 +414,12 @@ def allocate_days(db, utc_end):
         UPDATE st_daily_track_counts SET day_status='unmatched',
           day_reason=CASE WHEN track_id IS NULL THEN 'no_identity' ELSE 'no_matching_end' END
           WHERE day_reason='pending';
-        INSERT INTO st_field_evidence
-          SELECT count_id,'local_day',event_id,'utc_end_hour','supports',decision='unique' AND resolved,'activity'
+        INSERT INTO st_field_evidence (row_id, field_name, evidence_row, rule_code, direction, selected, origin, external_id)
+          SELECT count_id,'local_day',event_id,'utc_end_hour',
+            CASE WHEN decision='unique' AND resolved THEN 'supports'
+                 WHEN decision='ambiguous' THEN 'conflicts'
+                 ELSE 'missing' END,
+            decision='unique' AND resolved,'activity',''
           FROM day_candidates JOIN day_choices USING(count_id);
     """)
 

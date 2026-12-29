@@ -286,3 +286,105 @@ class ResolutionTests(MusicFixture):
         self.resolve()
         self.assertEqual(self.query("SELECT match_reason, track_id FROM daily_track_counts"),
                          [("identifier_conflict", None)])
+
+    def test_multiple_distinct_matched_ids_preserve_individual_evidence(self):
+        self.music(["Record", "Other"], [20000, 20000], ids=["100", "101"])
+        self.archive(lib.IMPORT_TRACKS_ZIP, [{
+            "Track Name": "Test", "Track Artist Name": "Credit",
+            "Album Name": "Record", "Track Duration": 20000,
+            "ISRC ID": "USABC2300001", "Match State": "MATCHED_BY_SERVICE",
+            "Library State": "ADDED", "Matched IDs": ["100", "101"],
+            "Imported Library Track ID": "1",
+        }])
+        self.resolve()
+        self.assertEqual(self.query("SELECT count(recording_id) FROM tracks"), [(0,)])
+        self.assertEqual(self.query("""SELECT count(*) FROM track_identifiers
+            WHERE namespace='service_matched'"""), [(2,)])
+        self.assertEqual(self.query("""SELECT external_id, field_name, direction, selected, origin
+            FROM field_evidence WHERE field_name='identifier.service_matched'
+            ORDER BY external_id"""), [
+            ("100", "identifier.service_matched", "missing", False, "imports"),
+            ("101", "identifier.service_matched", "missing", False, "imports"),
+        ])
+
+    def test_validate_evidence_origin_supports_multipart_sources(self):
+        from amstats.validation import snapshot
+
+        self.music(["Record", "Record (Deluxe)"], [20000, 20000])
+        self.resolve()
+        next_source = self.query("SELECT max(source_id) + 1 FROM sources")[0][0]
+        next_row = self.query("SELECT max(row_id) + 1 FROM source_rows")[0][0]
+        self.db.execute(
+            "INSERT INTO sources VALUES (?, 'tracks', 1, 'available', 'utc', NULL, NULL, 1)",
+            [next_source],
+        )
+        self.db.execute(
+            "INSERT INTO source_rows VALUES (?, ?, 1, 0, 'included', NULL)",
+            [next_row, next_source],
+        )
+        self.db.execute("""INSERT INTO field_evidence
+            (row_id, field_name, evidence_row, rule_code, direction, selected, origin)
+            VALUES (?, 'genre', ?, 'multipart_fixture', 'supports', true, 'tracks')""",
+            [next_row, next_row])
+        snapshot.validate(self.db)
+        self.db.execute("""INSERT INTO field_evidence
+            (row_id, field_name, evidence_row, rule_code, direction, selected, origin)
+            VALUES (?, 'genre', ?, 'wrong_origin_fixture', 'supports', true, 'imports')""",
+            [next_row, next_row])
+        with self.assertRaisesRegex(ValueError, "Incorrect evidence origin"):
+            snapshot.validate(self.db)
+
+    def test_evidence_direction_for_unselected_identifier_activity_and_day_rows(self):
+        self.music(["Record", "Record"], [20000, 20000], ids=["100", "101"], codes=[None, None])
+        self.archive(lib.IMPORT_TRACKS_ZIP, [{
+            "Track Name": "Test", "Track Artist Name": "Credit",
+            "Album Name": "Record", "Track Duration": 20000,
+            "Match State": "NO_MATCH", "Library State": "ADDED",
+            "Imported Library Track ID": "9",
+        }])
+        self.csv(library.PLAY_ACTIVITY_CSV, [
+            dict(self.event, **{"UTC Offset In Seconds": "0"}),
+            dict(self.event, **{"UTC Offset In Seconds": "3600"}),
+        ])
+        daily = {"Media type": "AUDIO", "Date Played": "20250102", "Hours": "0",
+                 "Track Description": "Credit - Test", "Track Identifier": "100", "Play Count": "2"}
+        self.csv(library.DAILY_TRACKS_CSV, [daily, dict(daily, Hours="0,1")])
+        self.resolve()
+        self.assertEqual(self.query("""SELECT count(*) FROM field_evidence
+            WHERE NOT selected AND direction='supports'"""), [(0,)])
+        self.assertEqual(self.query("""SELECT direction, selected FROM field_evidence
+            WHERE field_name='identifier.import_library'"""), [("missing", False)])
+        self.assertEqual(self.query("""SELECT DISTINCT field_name, direction, selected
+            FROM field_evidence WHERE rule_code='multiple_placements'
+              AND field_name IN ('track_id', 'library_match')
+            ORDER BY field_name"""), [
+            ("library_match", "conflicts", False),
+            ("track_id", "conflicts", False),
+        ])
+        self.assertEqual(self.query("""SELECT d.day_status, e.direction, e.selected
+            FROM field_evidence e JOIN daily_track_counts d ON d.count_id=e.row_id
+            WHERE e.field_name='local_day'
+            GROUP BY ALL ORDER BY d.day_status"""), [
+            ("ambiguous", "conflicts", False),
+            ("unmatched", "missing", False),
+        ])
+
+    def test_edition_reason_and_recording_display_are_order_independent(self):
+        pair = [
+            ("Record Deluxe", 20000, "Test", "100", "USABC2300001"),
+            ("Record Expanded", 20500, "test", "101", "USABC2300001"),
+        ]
+        results = []
+        for ordered in (pair, list(reversed(pair))):
+            self.db = duckdb.connect()
+            self.addCleanup(self.db.close)
+            albums, lengths, titles, ids, codes = map(list, zip(*ordered))
+            self.music(albums, lengths, titles=titles, ids=ids, codes=codes)
+            self.resolve()
+            results.append((
+                self.query("SELECT status, reason, duration_delta_ms FROM duplicate_candidates"),
+                self.query("SELECT title, title_key, isrc, duration_ms FROM recordings"),
+            ))
+        self.assertEqual(results[0], results[1])
+        self.assertEqual(results[0][0], [("confirmed", "corroborated_isrc:deluxe", 500)])
+        self.assertEqual(results[0][1], [("Test", "test", "USABC2300001", 20000)])

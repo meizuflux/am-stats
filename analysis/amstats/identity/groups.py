@@ -39,10 +39,10 @@ def compatible(group, *, release):
     return not lengths or max(lengths) - min(lengths) <= DURATION_TOLERANCE_MS
 
 
-def evidence(stage, subject, field, ref, rule, origin, selected=True):
+def evidence(stage, subject, field, ref, rule, origin, selected=True, external_id=""):
     stage.add("field_evidence", row_id=subject, field_name=field, evidence_row=ref,
               rule_code=rule, direction="supports" if selected else "conflicts",
-              selected=selected, origin=origin)
+              selected=selected, origin=origin, external_id=external_id)
 
 
 def release_groups(tracks, ids):
@@ -151,7 +151,8 @@ def entities(stage, items, tracks):
 def edition_reason(a, b):
     if a.album_key == b.album_key:
         return "same_release_label"
-    match = EDITION.search((a.album_key or "") + " " + (b.album_key or ""))
+    left_album, right_album = sorted((a.album_key or "", b.album_key or ""))
+    match = EDITION.search(left_album + " " + right_album)
     return match[0].lower() if match else "different_release"
 
 
@@ -174,8 +175,9 @@ def recordings(stage, tracks, corroboration, observations, placements):
             collision.update(members)
             continue
         first = group[0]
-        stage.add("recordings", recording_id=first.row_id, title=first.title, title_key=first.title_key,
-                  isrc=code, duration_ms=first.duration_ms)
+        display = min(group, key=lambda x: (x.title or "", x.duration_ms, x.album_key or "", x.row_id))
+        stage.add("recordings", recording_id=first.row_id, title=display.title, title_key=display.title_key,
+                  isrc=code, duration_ms=display.duration_ms)
         for k in members:
             confirmed[k] = first.row_id
     for tid, refs in corroboration.items():

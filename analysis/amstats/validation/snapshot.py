@@ -46,11 +46,16 @@ def validate(db):
     if db.execute("""SELECT 1 FROM playlist_items p JOIN library_items i USING(item_id)
         WHERE p.track_id IS DISTINCT FROM i.track_id""").fetchone():
         raise ValueError("Inconsistent playlist membership")
-    if db.execute("""SELECT 1 FROM field_evidence e LEFT JOIN sources s ON s.source_kind=e.origin
+    if db.execute("""SELECT 1 FROM field_evidence e
         JOIN source_rows r ON r.row_id=e.evidence_row
-        WHERE r.source_id IS DISTINCT FROM s.source_id OR (e.selected AND e.field_name='recording_id'
-          AND (e.origin<>'imports' OR e.row_id=e.evidence_row))""").fetchone():
+        JOIN sources s ON s.source_id=r.source_id
+        WHERE s.source_kind IS DISTINCT FROM e.origin
+          OR (e.selected AND e.field_name='recording_id'
+              AND (e.origin<>'imports' OR e.row_id=e.evidence_row))""").fetchone():
         raise ValueError("Incorrect evidence origin")
+    if db.execute("""SELECT 1 FROM field_evidence
+        WHERE NOT selected AND direction='supports' LIMIT 1""").fetchone():
+        raise ValueError("Unselected supporting evidence")
 
 
 def summary(db):
