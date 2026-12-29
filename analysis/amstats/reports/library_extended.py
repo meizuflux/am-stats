@@ -82,7 +82,7 @@ def _parse_user_agent(ua: Any) -> tuple[str, str]:
     if text.startswith("Internal"):
         return "Internal", "Internal"
     model_match = _MODEL_RE.search(text)
-    model = model_match.group(1) if model_match else text.split()[0][:28]
+    model = model_match.group(1) if model_match else "Other"
     ios_match = _IOS_RE.search(text)
     macos_match = _MACOS_RE.search(text)
     if ios_match:

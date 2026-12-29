@@ -83,7 +83,7 @@ class FactImportTests(FactFixture):
         self.assertEqual(self.query("""SELECT count(*),count(track_id) FROM track_identifiers
             WHERE external_id='001' AND namespace='apple_music'"""), [(2,0)])
         self.assertEqual(self.query("SELECT sum(plays),sum(skips) FROM daily_track_counts"), [(0,9)])
-        self.assertEqual(self.query("SELECT device_model FROM library_transactions"), [(None,)])
+        self.assertEqual(self.query("SELECT device_model FROM library_transactions"), [("Other",)])
         self.assertEqual(self.query("SELECT count(*) FROM tracks"), [(0,)])
 
     def test_unreadable_optional_input(self):
@@ -122,10 +122,36 @@ class FactImportTests(FactFixture):
             facts.compare(report, {"inventory": inventory})
 
     def test_only_structured_device_fields_survive(self):
-        self.archive(lib.ACTIVITY_ZIP, [{"UserAgent": "secret model/iPhone14,2 iOS/17.1"}])
+        self.archive(lib.ACTIVITY_ZIP, [
+            {"UserAgent": "secret model/iPhone14,2 iOS/17.1"},
+            {"UserAgent": "unparsed-private-token/1.0"},
+            {"UserAgent": ""},
+            {"UserAgent": "Internal test"},
+        ])
         self.build()
-        self.assertEqual(self.query("SELECT device_model, os_family, os_version FROM library_transactions"),
-                         [("iPhone14,2", "iOS", "17.1")])
+        self.assertEqual(self.query("""SELECT device_model, os_family, os_version
+            FROM library_transactions ORDER BY row_id"""), [
+            ("iPhone14,2", "iOS", "17.1"),
+            ("Other", "Other", None),
+            ("Unknown", "Unknown", None),
+            ("Internal", "Internal", None),
+        ])
+
+    def test_playlist_modified_at_falls_back_to_name_or_description_modified_date(self):
+        self.archive(library.PLAYLISTS_ZIP, [
+            {"Container Identifier": "p1", "Title": "One",
+             "Playlist Items Modified Date": "2024-03-01T00:00:00Z",
+             "Name or Description Modified Date": "2024-04-01T00:00:00Z"},
+            {"Container Identifier": "p2", "Title": "Two",
+             "Name or Description Modified Date": "2024-05-02T12:00:00Z"},
+        ])
+        self.build()
+        import datetime as dt
+        self.assertEqual(self.query("""SELECT playlist_ref, modified_at
+            FROM playlists ORDER BY playlist_ref"""), [
+            ("p1", dt.datetime(2024, 3, 1, 0, 0)),
+            ("p2", dt.datetime(2024, 5, 2, 12, 0)),
+        ])
 
     def test_album_contract_and_array_identifiers(self):
         self.archive(lib.ALBUMS_ZIP, [{"Title":"Release","Album ID":"01",

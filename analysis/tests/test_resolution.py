@@ -777,3 +777,32 @@ class ResolutionTests(MusicFixture):
             FROM activity_events a JOIN source_rows r ON r.row_id=a.event_id
             CROSS JOIN daily_track_counts d"""),
             [("end_before_start", "unmatched", None, "no_matching_end")])
+
+    def test_favorites_matches_any_entry_in_catalog_refs_array(self):
+        self.archive(lib.ALBUMS_ZIP, [
+            {"Title": "Multi Catalog", "Album ID": "a1",
+             "Catalog Identifiers - Album": ["100", "200"]},
+            {"Title": "Shared Conflict", "Album ID": "a2",
+             "Catalog Identifiers - Album": ["300", "400"]},
+            {"Title": "Shared Conflict", "Album ID": "a3",
+             "Catalog Identifiers - Album": ["300"]},
+        ])
+        self.archive(lib.ARTISTS_ZIP, [
+            {"Artist Name": "Multi Artist", "Artist Identifier": "r1",
+             "Catalog Identifiers - Artist": ["500", "600"]},
+        ])
+        self.csv(lib.FAVORITES_CSV, [
+            {"Favorite Type": "Album", "Item Reference": "200",
+             "Item Description": "Multi Catalog"},
+            {"Favorite Type": "Album", "Item Reference": "300",
+             "Item Description": "Shared Conflict"},
+            {"Favorite Type": "Artist", "Item Reference": "600",
+             "Item Description": "Multi Artist"},
+        ])
+        self.resolve()
+        self.assertEqual(self.query("""SELECT target_ref, album_id IS NOT NULL, artist_id IS NOT NULL
+            FROM favorites ORDER BY target_ref"""), [
+            ("200", True, False),
+            ("300", False, False),
+            ("600", False, True),
+        ])

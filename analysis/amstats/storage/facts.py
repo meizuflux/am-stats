@@ -278,7 +278,14 @@ def playlist(stage, rid, row, imported):
               exported_ref=text(get("Exported Playlist ID")), parent_ref=text(get("Parent Folder Identifier")),
               title=text(get("Playlist Name" if imported else "Title")), container_type=text(get("Container Type")),
               added_at=added,
-              modified_at=utc_naive(lib.parse_datetime(get("Last Modified Date" if imported else "Playlist Items Modified Date"))),
+              modified_at=utc_naive(
+                  lib.parse_datetime(get("Last Modified Date"))
+                  if imported
+                  else (
+                      lib.parse_datetime(get("Playlist Items Modified Date"))
+                      or lib.parse_datetime(get("Name or Description Modified Date"))
+                  )
+              ),
               last_played_at=utc_naive(lib.parse_datetime(get("Last Played Date"))), favorite=flag(get("Favorite Status - Playlist")),
               shared=flag(get("Playlist Is Shared")), collaboration_type=text(get("Collaboration Type")),
               items_available=isinstance(refs, list))
@@ -301,14 +308,21 @@ def transaction(stage, rid, row):
     stage.day(date_of(instant))
     # Never fall back to a raw user-agent token for unknown devices.
     agent = text(row.get("UserAgent")) or ""
-    internal = agent.startswith("Internal")
-    model = re.search(r"\bmodel/((?:iPhone|iPad|iPod|Mac\w*|Watch|AppleTV)\d+,\d+)\b", agent)
-    os = re.search(r"\b(iOS|macOS|watchOS|tvOS|iPadOS)/(\d+(?:\.\d+)*)\b", agent)
+    if not agent:
+        device_model, os_family, os_version = "Unknown", "Unknown", None
+    elif agent.startswith("Internal"):
+        device_model, os_family, os_version = "Internal", "Internal", None
+    else:
+        model = re.search(r"\bmodel/((?:iPhone|iPad|iPod|Mac\w*|Watch|AppleTV)\d+,\d+)\b", agent)
+        os_match = re.search(r"\b(iOS|macOS|watchOS|tvOS|iPadOS)/(\d+(?:\.\d+)*)\b", agent)
+        device_model = model[1] if model else "Other"
+        os_family = os_match[1] if os_match else "Other"
+        os_version = os_match[2] if os_match else None
     stage.add("library_transactions", row_id=rid, playlist_ref=text(row.get("Playlist Identifier")),
               transaction_type=text(row.get("Transaction Type")) or "unknown",
-              device_model="Internal" if internal else model[1] if model else None,
-              os_family="Internal" if internal else os[1] if os else None,
-              os_version=os[2] if os and not internal else None,
+              device_model=device_model,
+              os_family=os_family,
+              os_version=os_version,
               occurred_at=instant, transaction_day=date_of(instant))
     subrow = 0
     for field, operation in OPERATIONS.items():

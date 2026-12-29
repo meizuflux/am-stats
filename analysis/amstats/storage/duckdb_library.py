@@ -1,11 +1,22 @@
-"""Typed DuckDB tables for library additions, growth and playlist rankings.
-``write_library(connection, report)`` accepts an open DuckDB connection and the
-decoded mapping from ``amstats.reports.library_insights``, replacing only the
-``library_``-prefixed tables below; the caller owns connection/transaction.
+"""Writer ownership for Library Extended staged DuckDB tables.
+
+Contract (#7):
+- Core library track membership and matched activity live in SQL views
+  (``v_library_membership``, ``v_library_track_activity`` in ``views.sql``).
+- All 7 Library Extended chart families (historical playlist reconstruction,
+  edit deltas, overlap matrices, age distributions, purge months, genre ratios,
+  and device timelines) are Python-computed staged tables written exclusively
+  by ``duckdb_library.write_library(connection, report)`` (delegating the
+  ``extended`` and detail tables to ``duckdb_library_details``) — never live
+  Swift reconstruction.
+- ``write_library_extended(connection, extended)`` exposes the extended-only
+  entrypoint for v2 cutover (#8/#14) while preserving the full
+  ``write_library`` entrypoint until ``LibraryDatabaseReader.swift`` migrates.
+
 Dated per-bucket additions stay separate from reconstructed cumulative growth
-(``library_growth_monthly``, only when ``extended.growth`` exists).  Playlist
+(``library_growth_monthly``, only when ``extended.growth`` exists). Playlist
 rankings preserve report order as keys; representative playback fields and any
-provided ``artworkKey`` are nullable.  No file IO or ``duckdb`` import occurs.
+provided ``artworkKey`` are nullable. No file IO or ``duckdb`` import occurs.
 """
 from __future__ import annotations
 from typing import Any, Mapping
@@ -195,6 +206,11 @@ def _rows(report: Mapping[str, Any]) -> list[list[tuple[Any, ...]]]:
         growth_monthly_rows, playlist_summary_rows, type_rows, largest_rows,
         recent_rows, playback_rows,
     ]
+def write_library_extended(connection: Any, extended: Mapping[str, Any] | None) -> None:
+    """Single entrypoint for the 7 Python-computed Library Extended chart families."""
+    duckdb_library_details.write_extended(connection, extended)
+
+
 def write_library(connection: Any, report: Mapping[str, Any]) -> None:
     batches = _rows(report)
     extra = _extra_rows(report)
@@ -206,4 +222,4 @@ def write_library(connection: Any, report: Mapping[str, Any]) -> None:
     duckdb_library_details.write_specs(
         connection, [(name, columns, extra[name]) for name, columns in _EXTRA_SCHEMA]
     )
-    duckdb_library_details.write_extended(connection, report.get("extended"))
+    write_library_extended(connection, report.get("extended"))

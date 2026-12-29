@@ -131,11 +131,19 @@ def favorites(db):
           FROM st_favorites WHERE track_id IS NOT NULL;
     """)
     for entity, key, origin in (("artist","name_key","artists"), ("album","title_key","albums")):
-        ref = "catalog_" + entity + "_id"
         db.execute(f"""
             UPDATE st_favorites f SET {entity}_id=c.target
-              FROM (SELECT {ref} AS external_id, min({entity}_id) AS target, min({key}) AS label
-                    FROM st_{origin} GROUP BY {ref} HAVING count(*)=1) c
+              FROM (
+                SELECT external_id, min(target) AS target, min(label) AS label
+                FROM (
+                  SELECT DISTINCT unnest(coalesce(i.catalog_refs, [])) AS external_id,
+                         e.{entity}_id AS target, e.{key} AS label
+                  FROM st_{origin} e
+                  JOIN st_library_items i ON i.row_id=e.source_row
+                  WHERE i.catalog_refs IS NOT NULL
+                )
+                GROUP BY external_id HAVING count(*)=1
+              ) c
               JOIN favorite_labels l ON c.label=l.label
               WHERE f.row_id=l.row_id AND lower(f.favorite_type)='{entity}' AND f.target_ref=c.external_id;
             INSERT INTO st_field_evidence (row_id, field_name, evidence_row, rule_code, direction, selected, origin, external_id)
