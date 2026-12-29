@@ -139,10 +139,10 @@ struct SongBehaviorHeatmap: Equatable, Sendable {
                         monthIndex: monthIndex,
                         monthKey: key,
                         hasData: true,
-                        plays: entry.plays,
-                        skips: entry.skips,
+                        plays: entry.plays ?? 0,
+                        skips: entry.skips ?? 0,
                         replays: entry.repeatPlays ?? 0,
-                        milliseconds: entry.milliseconds,
+                        milliseconds: entry.milliseconds ?? 0,
                         naturalEndDays: entry.naturalEndDays ?? 0
                     )
                     cells.append(cell)

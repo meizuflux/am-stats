@@ -124,7 +124,7 @@ final class SongBehaviorSectionView: NSView {
         guard let archive else {
             switch loadState {
             case .invalid:
-                applyPlaceholder("Behavior file could not be read · expected song_behavior.json schema version 1")
+                applyPlaceholder("Behavior file could not be read · expected song_behavior.json schema version 2")
             case .missing:
                 applyPlaceholder("Behavior data not available · reimport your export to include playback behavior")
             case .loaded:
@@ -179,7 +179,7 @@ final class SongBehaviorSectionView: NSView {
 
         let heatmap = SongBehaviorHeatmap(song: behavior, through: archive.through)
         behaviorHeatmap = heatmap
-        let hasSkips = (behavior.months ?? []).contains { $0.skips > 0 }
+        let hasSkips = (behavior.months ?? []).contains { ($0.skips ?? 0) > 0 }
         modeControl.isHidden = heatmap == nil
         heatmapView.isHidden = heatmap == nil
         if let heatmap {

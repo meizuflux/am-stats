@@ -8,18 +8,18 @@ final class SongBehaviorModelTests: XCTestCase {
             ? #"{"segments":40,"naturalEndSegments":34,"completionRate":0.85,"skippedForwardSegments":3,"skippedBackwardSegments":3,"repeatPlaySegments":8,"averageListenShare":0.91}"#
             : "null"
         let outliers = includeOutliers
-            ? #"{"mostSkipped":[{"id":"s1","value":0.4,"skipRate":0.4,"skips":8,"plays":12,"attempts":20}],"mostReplayed":[{"id":"s2","value":15,"repeatPlays":15,"repeatRate":0.5,"plays":30,"attempts":30}],"heldToEnd":[{"id":"s2","value":0.9,"completionRate":0.9,"naturalEndSegments":36,"segments":40,"attempts":30}],"skipBacks":[{"id":"s1","value":3,"skippedBackwardSegments":3,"segments":40,"attempts":20}],"recentShifts":[]}"#
+            ? #"{"mostSkipped":[{"id":"recording:1","value":0.4,"skipRate":0.4,"skips":8,"plays":12,"attempts":20}],"mostReplayed":[{"id":"track:2","value":15,"repeatPlays":15,"repeatRate":0.5,"plays":30,"attempts":30}],"heldToEnd":[{"id":"track:2","value":0.9,"completionRate":0.9,"naturalEndSegments":36,"segments":40,"attempts":30}],"skipBacks":[{"id":"recording:1","value":3,"skippedBackwardSegments":3,"segments":40,"attempts":20}],"recentShifts":[]}"#
             : #"{"mostSkipped":[],"mostReplayed":[],"heldToEnd":[],"skipBacks":[],"recentShifts":[]}"#
         return Data("""
-        {"schemaVersion":1,"through":"2024-06-30",
+        {"schemaVersion":2,"through":"2024-06-30","hoursBasis":"utc_end",
          "playActivity":{"available":\(includeActivity),"matchedRows":80,"unmatchedRows":4},
          "thresholds":{"minOutlierAttempts":10,"minOutlierSkips":3,"minReplayPlays":10,"minReplayRepeatPlays":2,"minCompletionSegments":10,"minSkipBackSegments":5,"minSkipBackCount":2,"minRecentAttemptsPerWindow":5,"recentWindowDays":30,"minSkipRateShift":0.25,"maxOutliersPerCategory":8},
          "outliers":\(outliers),
          "songs":[
-          {"id":"s1","summary":{"totalPlays":12,"totalSkips":8,"attempts":20,"skipRate":0.4,"repeatPlays":2,"repeatDays":1,"repeatRate":0.166667,"naturalEndDays":4,"completionEvidenceDays":6,"naturalEndDayRate":0.666667,"milliseconds":2400000,"avgPlayDurationMs":200000,"activeDays":7,"firstDay":"2023-01-05","lastDay":"2024-06-01","confidence":"medium","playActivity":\(activity)},
+          {"id":"recording:1","recording_id":1,"standalone_track_id":null,"summary":{"totalPlays":12,"totalSkips":8,"attempts":20,"skipRate":0.4,"repeatPlays":2,"repeatDays":1,"repeatRate":0.166667,"naturalEndDays":4,"completionEvidenceDays":6,"naturalEndDayRate":0.666667,"milliseconds":2400000,"avgPlayDurationMs":200000,"activeDays":7,"firstDay":"2023-01-05","lastDay":"2024-06-01","confidence":"medium","playActivity":\(activity)},
            "months":[{"month":"2023-01","plays":5,"skips":2,"milliseconds":900000,"repeatPlays":1,"naturalEndDays":2},{"month":"2024-03","plays":7,"skips":6,"milliseconds":1500000,"repeatPlays":1,"naturalEndDays":2}]},
-          {"id":"s2","summary":{"totalPlays":30,"totalSkips":0,"attempts":30,"skipRate":0.0,"repeatPlays":15,"repeatDays":9,"repeatRate":0.5,"naturalEndDays":10,"completionEvidenceDays":10,"naturalEndDayRate":1.0,"milliseconds":6000000,"avgPlayDurationMs":200000,"activeDays":12,"firstDay":"2022-04-01","lastDay":"2024-06-02","confidence":"high","playActivity":\(activity)},
-           "months":[{"month":"2022-04","plays":10,"skips":0,"milliseconds":2000000,"repeatPlays":5,"naturalEndDays":3},{"month":"2024-06","plays":20,"skips":0,"milliseconds":4000000,"repeatPlays":10,"naturalEndDays":7}]}
+          {"id":"track:2","recording_id":null,"standalone_track_id":2,"summary":{"totalPlays":30,"totalSkips":0,"attempts":30,"skipRate":0.0,"repeatPlays":15,"repeatDays":9,"repeatRate":0.5,"naturalEndDays":10,"completionEvidenceDays":10,"naturalEndDayRate":1.0,"milliseconds":6000000,"avgPlayDurationMs":200000,"activeDays":12,"firstDay":"2022-04-01","lastDay":"2024-06-02","confidence":"high","playActivity":\(activity)},
+           "months":[{"month":"2022-04","plays":10,"skips":null,"milliseconds":null,"repeatPlays":5,"naturalEndDays":3},{"month":"2024-06","plays":20,"skips":0,"milliseconds":4000000,"repeatPlays":10,"naturalEndDays":7}]}
          ]}
         """.utf8)
     }
@@ -27,17 +27,23 @@ final class SongBehaviorModelTests: XCTestCase {
     func testDecodesValidatesAndDistinguishesLoadStates() throws {
         let archive = try XCTUnwrap(SongBehaviorArchive.decode(behaviorJSON()))
         XCTAssertEqual(archive.songs.count, 2)
-        XCTAssertEqual(archive.song(id: "s1")?.summary?.totalPlays, 12)
+        XCTAssertEqual(archive.hoursBasis, "utc_end")
+        XCTAssertEqual(archive.song(id: "recording:1")?.summary?.totalPlays, 12)
+        XCTAssertEqual(archive.song(recordingID: 1, standaloneTrackID: nil)?.id, "recording:1")
+        XCTAssertEqual(archive.song(recordingID: nil, standaloneTrackID: 2)?.id, "track:2")
+        XCTAssertNil(archive.song(recordingID: nil, standaloneTrackID: 2)?.months?.first?.skips)
         XCTAssertTrue(archive.playActivityAvailable)
-        XCTAssertEqual(archive.outliers(.mostSkipped).first?.id, "s1")
-        XCTAssertEqual(archive.outliers(.heldToEnd).first?.id, "s2")
-        XCTAssertEqual(archive.outliers(.skipBacks).first?.id, "s1")
+        XCTAssertEqual(archive.outliers(.mostSkipped).first?.id, "recording:1")
+        XCTAssertEqual(archive.outliers(.heldToEnd).first?.id, "track:2")
+        XCTAssertEqual(archive.outliers(.skipBacks).first?.id, "recording:1")
 
-        // Invalid schema / malformed data stays distinct from missing.
+        // Invalid schema / malformed data / v1 / wrong hoursBasis / mismatched key stays distinct from missing.
         XCTAssertNil(SongBehaviorArchive.decode(Data("not json".utf8)))
-        XCTAssertNil(SongBehaviorArchive.decode(Data(#"{"schemaVersion":2,"through":"2024-06-30","songs":[]}"#.utf8)))
-        XCTAssertNil(SongBehaviorArchive.decode(Data(#"{"schemaVersion":1,"through":"2024-06-30","songs":[{"id":"x","months":[{"month":"2024-07","plays":1,"skips":0,"milliseconds":1}]}]}"#.utf8)))
-        XCTAssertNotNil(SongBehaviorArchive.decode(Data(#"{"schemaVersion":1,"through":"2024-06-30","songs":[]}"#.utf8)))
+        XCTAssertNil(SongBehaviorArchive.decode(Data(#"{"schemaVersion":1,"through":"2024-06-30","songs":[]}"#.utf8)))
+        XCTAssertNil(SongBehaviorArchive.decode(Data(#"{"schemaVersion":2,"through":"2024-06-30","hoursBasis":"local","songs":[]}"#.utf8)))
+        XCTAssertNil(SongBehaviorArchive.decode(Data(#"{"schemaVersion":2,"through":"2024-06-30","songs":[{"id":"track:9","recording_id":1,"standalone_track_id":null}]}"#.utf8)))
+        XCTAssertNil(SongBehaviorArchive.decode(Data(#"{"schemaVersion":2,"through":"2024-06-30","songs":[{"id":"track:1","months":[{"month":"2024-07","plays":1,"skips":0,"milliseconds":1}]}]}"#.utf8)))
+        XCTAssertNotNil(SongBehaviorArchive.decode(Data(#"{"schemaVersion":2,"through":"2024-06-30","hoursBasis":"utc_end","songs":[]}"#.utf8)))
 
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("behavior-load-\(UUID().uuidString)", isDirectory: true)
@@ -58,7 +64,7 @@ final class SongBehaviorModelTests: XCTestCase {
 
     func testHeatmapCellsMissingMonthsAndAccessibilitySummary() throws {
         let archive = try XCTUnwrap(SongBehaviorArchive.decode(behaviorJSON()))
-        let song = try XCTUnwrap(archive.song(id: "s1"))
+        let song = try XCTUnwrap(archive.song(id: "recording:1"))
         let heatmap = try XCTUnwrap(SongBehaviorHeatmap(song: song, through: archive.through))
         XCTAssertEqual(heatmap.years, [2023, 2024])
         XCTAssertEqual(heatmap.cells.count, 24)
@@ -106,7 +112,7 @@ final class SongBehaviorModelTests: XCTestCase {
 final class SongBehaviorViewTests: XCTestCase {
     private func behaviorArchive() -> SongBehaviorArchive {
         let data = Data("""
-        {"schemaVersion":1,"through":"2024-06-30",
+        {"schemaVersion":2,"through":"2024-06-30","hoursBasis":"utc_end",
          "playActivity":{"available":true},
          "thresholds":{"minOutlierAttempts":10,"minOutlierSkips":3,"minReplayPlays":10,"minReplayRepeatPlays":2,"minCompletionSegments":10,"minSkipBackSegments":5,"minSkipBackCount":2,"minRecentAttemptsPerWindow":5,"recentWindowDays":30,"minSkipRateShift":0.25,"maxOutliersPerCategory":8},
          "outliers":{"mostSkipped":[{"id":"song-099","value":0.4,"skipRate":0.4,"skips":8,"plays":12,"attempts":20}],"mostReplayed":[{"id":"song-002","value":15,"repeatPlays":15,"repeatRate":0.5,"plays":30,"attempts":30}],"heldToEnd":[{"id":"song-003","value":0.9,"completionRate":0.9,"naturalEndSegments":36,"segments":40,"attempts":30}],"skipBacks":[{"id":"song-001","value":3,"skippedBackwardSegments":3,"segments":40,"attempts":20}],"recentShifts":[]},

@@ -612,7 +612,7 @@ final class MusicDetailNavigationTests: XCTestCase {
             days: days
         )
         let behaviorURL = dir.appendingPathComponent("song_behavior.json")
-        let v1 = #"{"schemaVersion":1,"through":"2024-03-15","songs":[{"id":"s1","months":[{"month":"2024-03","plays":5,"skips":1,"milliseconds":2500}]}]}"#
+        let v1 = #"{"schemaVersion":2,"through":"2024-03-15","hoursBasis":"utc_end","songs":[{"id":"track:1","recording_id":null,"standalone_track_id":1,"months":[{"month":"2024-03","plays":5,"skips":1,"milliseconds":2500}]}]}"#
         try Data(v1.utf8).write(to: behaviorURL, options: .atomic)
 
         let store = DashboardStore.load(path: snapshot.dashboardPath)
@@ -624,14 +624,14 @@ final class MusicDetailNavigationTests: XCTestCase {
         view.cancelPendingBehaviorLoad()
         view.show(index: index, route: .song(id: "s1", title: nil, artist: nil), canGoBack: true)
         await waitUntil { view.songPageView.behaviorSectionView.behaviorArchive != nil }
-        XCTAssertEqual(view.songPageView.behaviorSectionView.behaviorArchive?.songs.map(\.id), ["s1"])
+        XCTAssertEqual(view.songPageView.behaviorSectionView.behaviorArchive?.songs.map(\.id), ["track:1"])
 
         // Atomic replacement changes inode/stamp and triggers reload on next song render.
-        let v2 = #"{"schemaVersion":1,"through":"2024-03-15","songs":[{"id":"s2","months":[{"month":"2024-03","plays":2,"skips":0,"milliseconds":1000}]}]}"#
+        let v2 = #"{"schemaVersion":2,"through":"2024-03-15","hoursBasis":"utc_end","songs":[{"id":"track:2","recording_id":null,"standalone_track_id":2,"months":[{"month":"2024-03","plays":2,"skips":0,"milliseconds":1000}]}]}"#
         try Data(v2.utf8).write(to: behaviorURL, options: .atomic)
         view.show(index: index, route: .song(id: "s1", title: nil, artist: nil), canGoBack: true)
-        await waitUntil { view.songPageView.behaviorSectionView.behaviorArchive?.songs.map(\.id) == ["s2"] }
-        XCTAssertEqual(view.songPageView.behaviorSectionView.behaviorArchive?.songs.map(\.id), ["s2"])
+        await waitUntil { view.songPageView.behaviorSectionView.behaviorArchive?.songs.map(\.id) == ["track:2"] }
+        XCTAssertEqual(view.songPageView.behaviorSectionView.behaviorArchive?.songs.map(\.id), ["track:2"])
     }
 
     @MainActor

@@ -4,6 +4,7 @@ import Foundation
 struct SongBehaviorArchive: Codable, Sendable, Equatable {
     let schemaVersion: Int
     let through: String
+    let hoursBasis: String?
     let playActivity: SongBehaviorCoverage?
     let thresholds: SongBehaviorThresholds?
     let songs: [SongBehavior]
@@ -12,6 +13,7 @@ struct SongBehaviorArchive: Codable, Sendable, Equatable {
     static let fileName = "song_behavior.json"
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.schemaVersion == rhs.schemaVersion && lhs.through == rhs.through
+            && lhs.hoursBasis == rhs.hoursBasis
             && lhs.songs == rhs.songs && lhs.outliers == rhs.outliers
     }
 
@@ -32,10 +34,12 @@ struct SongBehaviorArchive: Codable, Sendable, Equatable {
         return archive.validated()
     }
 
-    /// Validates schema v1, ISO through date, unique non-empty ids, valid
-    /// months on or before `through`, and non-negative counters/outlier samples.
+    /// Validates schema v2, UTC-end hours basis, ISO through date, unique
+    /// canonical v2 song keys (`recording:<id>` / `track:<id>`), valid months
+    /// on or before `through`, and non-negative nullable counters/outlier samples.
     func validated() -> SongBehaviorArchive? {
-        guard schemaVersion == 1,
+        guard schemaVersion == 2,
+              hoursBasis == nil || hoursBasis == "utc_end",
               let throughDay = CivilDate.parseISO(through),
               CivilDate.isSupported(throughDay) else { return nil }
         let throughMonth = String(through.prefix(7))
@@ -43,13 +47,18 @@ struct SongBehaviorArchive: Codable, Sendable, Equatable {
         for song in songs {
             guard !song.id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                   ids.insert(song.id).inserted else { return nil }
+            if let recID = song.recordingID, song.id != "recording:\(recID)" { return nil }
+            if let trackID = song.standaloneTrackID {
+                guard song.recordingID == nil, song.id == "track:\(trackID)" else { return nil }
+            }
             for month in song.months ?? [] {
                 guard SongsArchive.validMonth(month.month), month.month <= throughMonth,
-                      month.plays >= 0, month.skips >= 0, month.milliseconds >= 0,
+                      (month.plays ?? 0) >= 0, (month.skips ?? 0) >= 0,
+                      (month.milliseconds ?? 0) >= 0,
                       (month.repeatPlays ?? 0) >= 0, (month.naturalEndDays ?? 0) >= 0 else { return nil }
             }
             if let summary = song.summary {
-                guard summary.totalPlays >= 0, summary.totalSkips >= 0,
+                guard (summary.totalPlays ?? 0) >= 0, (summary.totalSkips ?? 0) >= 0,
                       (summary.repeatPlays ?? 0) >= 0, (summary.activeDays ?? 0) >= 0,
                       (summary.milliseconds ?? 0) >= 0 else { return nil }
                 if let rate = summary.skipRate, !(0...1).contains(rate) { return nil }
@@ -66,9 +75,19 @@ struct SongBehaviorArchive: Codable, Sendable, Equatable {
         return self
     }
 
+    static func songKey(recordingID: Int64?, standaloneTrackID: Int64?) -> String? {
+        if let recordingID { return "recording:\(recordingID)" }
+        if let standaloneTrackID { return "track:\(standaloneTrackID)" }
+        return nil
+    }
+
     func song(id: String?) -> SongBehavior? {
         guard let id else { return nil }
         return songs.first { $0.id == id }
+    }
+
+    func song(recordingID: Int64?, standaloneTrackID: Int64?) -> SongBehavior? {
+        song(id: Self.songKey(recordingID: recordingID, standaloneTrackID: standaloneTrackID))
     }
 
     func outliers(_ category: SongBehaviorOutlierCategory) -> [SongBehaviorOutlier] {
@@ -116,20 +135,50 @@ struct SongBehaviorThresholds: Codable, Sendable, Equatable {
 
 struct SongBehavior: Codable, Sendable, Equatable {
     let id: String
+    let recordingID: Int64?
+    let standaloneTrackID: Int64?
     let summary: SongBehaviorSummary?
     let months: [SongBehaviorMonth]?
     let hours: [String: Int]?
     let monthsTruncated: Bool?
 
+    private enum CodingKeys: String, CodingKey {
+        case id
+        case recordingID = "recording_id"
+        case standaloneTrackID = "standalone_track_id"
+        case summary, months, hours, monthsTruncated
+    }
+
+    init(
+        id: String,
+        recordingID: Int64? = nil,
+        standaloneTrackID: Int64? = nil,
+        summary: SongBehaviorSummary?,
+        months: [SongBehaviorMonth]?,
+        hours: [String: Int]?,
+        monthsTruncated: Bool?
+    ) {
+        self.id = id
+        self.recordingID = recordingID
+        self.standaloneTrackID = standaloneTrackID
+        self.summary = summary
+        self.months = months
+        self.hours = hours
+        self.monthsTruncated = monthsTruncated
+    }
+
     var hasAnyData: Bool {
         guard let summary else { return !(months ?? []).isEmpty }
-        return summary.totalPlays > 0 || summary.totalSkips > 0 || !(months ?? []).isEmpty
+        return (summary.totalPlays ?? 0) > 0
+            || (summary.totalSkips ?? 0) > 0
+            || (summary.milliseconds ?? 0) > 0
+            || !(months ?? []).isEmpty
     }
 }
 
 struct SongBehaviorSummary: Codable, Sendable, Equatable {
-    let totalPlays: Int
-    let totalSkips: Int
+    let totalPlays: Int?
+    let totalSkips: Int?
     let attempts: Int?
     let skipRate: Double?
     let repeatPlays: Int?
@@ -146,7 +195,11 @@ struct SongBehaviorSummary: Codable, Sendable, Equatable {
     let confidence: String?
     let playActivity: SongBehaviorPlayActivity?
 
-    var resolvedAttempts: Int { attempts ?? (totalPlays + totalSkips) }
+    var resolvedAttempts: Int {
+        if let attempts { return attempts }
+        guard let totalPlays, let totalSkips else { return 0 }
+        return totalPlays + totalSkips
+    }
     var evidenceGrade: String {
         switch confidence?.lowercased() {
         case "high": return "High confidence"
@@ -170,9 +223,9 @@ struct SongBehaviorPlayActivity: Codable, Sendable, Equatable {
 
 struct SongBehaviorMonth: Codable, Sendable, Equatable {
     let month: String
-    let plays: Int
-    let skips: Int
-    let milliseconds: Int64
+    let plays: Int?
+    let skips: Int?
+    let milliseconds: Int64?
     let repeatPlays: Int?
     let naturalEndDays: Int?
 }
