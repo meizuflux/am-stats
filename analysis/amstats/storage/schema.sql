@@ -1,0 +1,190 @@
+SET TimeZone = 'UTC';
+CREATE TABLE metadata (key VARCHAR PRIMARY KEY, value VARCHAR NOT NULL);
+CREATE TABLE sources (
+  source_id BIGINT PRIMARY KEY, source_kind VARCHAR NOT NULL,
+  part INTEGER NOT NULL CHECK (part >= 0),
+  availability VARCHAR NOT NULL CHECK (availability IN
+    ('available','partial','missing','unreadable','unsupported')),
+  date_rule VARCHAR NOT NULL, first_day DATE, last_day DATE,
+  rows_seen BIGINT CHECK (rows_seen >= 0),
+  UNIQUE (source_kind, part), CHECK (first_day <= last_day)
+);
+CREATE TABLE source_rows (
+  row_id BIGINT PRIMARY KEY, source_id BIGINT NOT NULL REFERENCES sources(source_id),
+  ordinal BIGINT NOT NULL CHECK (ordinal >= 1), subrow INTEGER NOT NULL DEFAULT 0,
+  disposition VARCHAR NOT NULL CHECK (disposition IN ('included','excluded','invalid')),
+  reason VARCHAR, UNIQUE (source_id, ordinal, subrow),
+  CHECK (subrow >= 0 AND (disposition = 'included' OR reason IS NOT NULL))
+);
+CREATE TABLE observations (
+  row_id BIGINT PRIMARY KEY REFERENCES source_rows(row_id),
+  description VARCHAR, title VARCHAR, artist VARCHAR, album VARCHAR,
+  album_artist VARCHAR, genre VARCHAR, version_label VARCHAR, isrc VARCHAR,
+  duration_ms BIGINT CHECK (duration_ms >= 0), explicit_flag BOOLEAN,
+  disc_no INTEGER, track_no INTEGER, release_date DATE,
+  title_key VARCHAR, artist_key VARCHAR, album_key VARCHAR
+);
+
+CREATE TABLE artists (
+  artist_id BIGINT PRIMARY KEY, source_row BIGINT NOT NULL REFERENCES source_rows(row_id),
+  catalog_artist_id VARCHAR, name VARCHAR NOT NULL, name_key VARCHAR NOT NULL
+);
+CREATE TABLE albums (
+  album_id BIGINT PRIMARY KEY, source_row BIGINT NOT NULL REFERENCES source_rows(row_id),
+  catalog_album_id VARCHAR, title VARCHAR NOT NULL, title_key VARCHAR NOT NULL,
+  edition VARCHAR, release_year INTEGER, release_date DATE, compilation BOOLEAN
+);
+CREATE TABLE recordings (
+  recording_id BIGINT PRIMARY KEY, title VARCHAR NOT NULL, title_key VARCHAR NOT NULL,
+  isrc VARCHAR, duration_ms BIGINT CHECK (duration_ms >= 0)
+);
+CREATE TABLE tracks (
+  track_id BIGINT PRIMARY KEY, source_row BIGINT NOT NULL REFERENCES source_rows(row_id),
+  album_id BIGINT REFERENCES albums(album_id),
+  recording_id BIGINT REFERENCES recordings(recording_id),
+  title VARCHAR, title_key VARCHAR, version_label VARCHAR, genre VARCHAR,
+  disc_no INTEGER, track_no INTEGER, duration_ms BIGINT CHECK (duration_ms >= 0),
+  explicit_flag BOOLEAN, recording_status VARCHAR NOT NULL CHECK
+    (recording_status IN ('confirmed','probable','ambiguous','unresolved')),
+  recording_reason VARCHAR NOT NULL,
+  CHECK ((recording_status = 'confirmed') = (recording_id IS NOT NULL))
+);
+CREATE TABLE track_artists (
+  track_id BIGINT REFERENCES tracks(track_id), credit_no INTEGER,
+  artist_id BIGINT REFERENCES artists(artist_id), credited_as VARCHAR,
+  credit_role VARCHAR NOT NULL, PRIMARY KEY (track_id, credit_no),
+  CHECK (artist_id IS NOT NULL OR credited_as IS NOT NULL)
+);
+CREATE TABLE album_artists (
+  album_id BIGINT REFERENCES albums(album_id), credit_no INTEGER,
+  artist_id BIGINT REFERENCES artists(artist_id), credited_as VARCHAR,
+  credit_role VARCHAR NOT NULL, PRIMARY KEY (album_id, credit_no),
+  CHECK (artist_id IS NOT NULL OR credited_as IS NOT NULL)
+);
+CREATE TABLE track_identifiers (
+  row_id BIGINT REFERENCES source_rows(row_id), namespace VARCHAR,
+  external_id VARCHAR CHECK (length(external_id) > 0),
+  track_id BIGINT REFERENCES tracks(track_id),
+  match_status VARCHAR NOT NULL CHECK (match_status IN ('confirmed','source_only','ambiguous','unresolved')),
+  reason VARCHAR NOT NULL,
+  CHECK ((track_id IS NOT NULL) = (match_status IN ('confirmed','source_only'))),
+  PRIMARY KEY (row_id, namespace, external_id)
+);
+
+CREATE TABLE library_items (
+  item_id BIGINT PRIMARY KEY,
+  row_id BIGINT NOT NULL UNIQUE REFERENCES source_rows(row_id),
+  item_kind VARCHAR NOT NULL CHECK (item_kind IN ('track','album','artist','import_track')),
+  library_ref VARCHAR, catalog_ref VARCHAR, catalog_refs VARCHAR[], match_state VARCHAR, library_state VARCHAR,
+  matched_id_count INTEGER CHECK (matched_id_count >= 0),
+  track_id BIGINT REFERENCES tracks(track_id),
+  artist_id BIGINT REFERENCES artists(artist_id), album_id BIGINT REFERENCES albums(album_id),
+  added_at TIMESTAMPTZ, added_day DATE, last_played_at TIMESTAMPTZ,
+  release_year INTEGER, file_format VARCHAR, purchased BOOLEAN,
+  playlist_only BOOLEAN, compilation BOOLEAN, checked_flag BOOLEAN, favorite BOOLEAN,
+  metadata_plays BIGINT CHECK (metadata_plays >= 0),
+  metadata_skips BIGINT CHECK (metadata_skips >= 0),
+  CHECK (track_id IS NULL OR item_kind IN ('track','import_track')),
+  CHECK (album_id IS NULL OR item_kind='album'),
+  CHECK (artist_id IS NULL OR item_kind='artist')
+);
+CREATE TABLE playlists (
+  playlist_id BIGINT PRIMARY KEY,
+  row_id BIGINT NOT NULL UNIQUE REFERENCES source_rows(row_id),
+  playlist_ref VARCHAR, exported_ref VARCHAR, parent_ref VARCHAR, title VARCHAR, container_type VARCHAR, imported BOOLEAN NOT NULL,
+  added_at TIMESTAMPTZ, modified_at TIMESTAMPTZ, last_played_at TIMESTAMPTZ,
+  favorite BOOLEAN, shared BOOLEAN, collaboration_type VARCHAR, items_available BOOLEAN
+);
+CREATE TABLE playlist_items (
+  row_id BIGINT PRIMARY KEY REFERENCES source_rows(row_id),
+  playlist_id BIGINT NOT NULL REFERENCES playlists(playlist_id),
+  position INTEGER NOT NULL CHECK (position >= 1),
+  item_ref VARCHAR, item_id BIGINT REFERENCES library_items(item_id),
+  track_id BIGINT REFERENCES tracks(track_id), match_reason VARCHAR NOT NULL,
+  UNIQUE (playlist_id, position)
+);
+CREATE TABLE favorites (
+  row_id BIGINT PRIMARY KEY REFERENCES source_rows(row_id),
+  target_ref VARCHAR, track_id BIGINT REFERENCES tracks(track_id),
+  artist_id BIGINT REFERENCES artists(artist_id), album_id BIGINT REFERENCES albums(album_id),
+  playlist_id BIGINT REFERENCES playlists(playlist_id),
+  favorite_type VARCHAR NOT NULL, preference VARCHAR, modified_at TIMESTAMPTZ, modified_day DATE,
+  CHECK ((track_id IS NOT NULL)::INT + (artist_id IS NOT NULL)::INT +
+         (album_id IS NOT NULL)::INT + (playlist_id IS NOT NULL)::INT <= 1)
+);
+CREATE TABLE library_transactions (
+  row_id BIGINT PRIMARY KEY REFERENCES source_rows(row_id),
+  playlist_id BIGINT REFERENCES playlists(playlist_id),
+  playlist_ref VARCHAR, transaction_type VARCHAR NOT NULL, occurred_at TIMESTAMPTZ, transaction_day DATE,
+  device_model VARCHAR, os_family VARCHAR, os_version VARCHAR
+);
+CREATE TABLE transaction_items (
+  row_id BIGINT PRIMARY KEY REFERENCES source_rows(row_id),
+  transaction_id BIGINT NOT NULL REFERENCES library_transactions(row_id),
+  operation VARCHAR NOT NULL, position INTEGER NOT NULL CHECK (position >= 1),
+  parent_subrow INTEGER NOT NULL CHECK (parent_subrow >= 0),
+  item_ref VARCHAR, item_id BIGINT REFERENCES library_items(item_id),
+  UNIQUE (transaction_id, parent_subrow, operation, position)
+);
+
+CREATE TABLE activity_events (
+  event_id BIGINT PRIMARY KEY REFERENCES source_rows(row_id),
+  start_utc TIMESTAMPTZ NOT NULL, end_utc TIMESTAMPTZ,
+  offset_s INTEGER NOT NULL CHECK (offset_s BETWEEN -50400 AND 50400),
+  local_start TIMESTAMP NOT NULL, local_end TIMESTAMP,
+  duration_ms BIGINT NOT NULL CHECK (duration_ms > 0),
+  event_type VARCHAR, media_type VARCHAR, item_type VARCHAR, end_reason VARCHAR,
+  context_type VARCHAR, container_ref VARCHAR, container_title VARCHAR, playlist_ref VARCHAR, playlist_title VARCHAR, device_class VARCHAR,
+  shuffle BOOLEAN, autoplay BOOLEAN, crossfade BOOLEAN,
+  artist_id BIGINT REFERENCES artists(artist_id), resolved_artist VARCHAR, resolved_genre VARCHAR,
+  track_id BIGINT REFERENCES tracks(track_id),
+  direct_recording_id BIGINT REFERENCES recordings(recording_id),
+  playlist_id BIGINT REFERENCES playlists(playlist_id),
+  item_id BIGINT REFERENCES library_items(item_id),
+  library_match VARCHAR NOT NULL CHECK (library_match IN
+    ('unique','shared','ambiguous','unmatched','unavailable')),
+  match_reason VARCHAR NOT NULL,
+  CHECK (track_id IS NULL OR direct_recording_id IS NULL),
+  CHECK ((library_match = 'unique') = (item_id IS NOT NULL)),
+  CHECK ((end_utc IS NULL) = (local_end IS NULL))
+);
+CREATE TABLE daily_track_counts (
+  count_id BIGINT PRIMARY KEY REFERENCES source_rows(row_id),
+  source_day DATE NOT NULL, raw_track_id VARCHAR, track_reference VARCHAR,
+  reported_hours UTINYINT[], end_reason VARCHAR, source_type VARCHAR,
+  plays BIGINT CHECK (plays >= 0), skips BIGINT CHECK (skips >= 0),
+  reported_ms BIGINT CHECK (reported_ms >= 0),
+  artist_id BIGINT REFERENCES artists(artist_id),
+  track_id BIGINT REFERENCES tracks(track_id),
+  direct_recording_id BIGINT REFERENCES recordings(recording_id),
+  match_reason VARCHAR NOT NULL,
+  local_day DATE, day_status VARCHAR NOT NULL CHECK (day_status IN
+    ('unique','ambiguous','unmatched','unsupported')),
+  day_reason VARCHAR NOT NULL,
+  CHECK ((day_status = 'unique') = (local_day IS NOT NULL)),
+  CHECK (track_id IS NULL OR direct_recording_id IS NULL),
+  CHECK (plays IS NOT NULL OR skips IS NOT NULL OR reported_ms IS NOT NULL)
+);
+
+CREATE TABLE field_evidence (
+  row_id BIGINT REFERENCES source_rows(row_id), field_name VARCHAR,
+  evidence_row BIGINT REFERENCES source_rows(row_id), rule_code VARCHAR,
+  direction VARCHAR CHECK (direction IN ('supports','conflicts','missing')),
+  selected BOOLEAN NOT NULL, origin VARCHAR NOT NULL,
+  PRIMARY KEY (row_id, field_name, evidence_row, rule_code, direction),
+  CHECK (NOT selected OR direction = 'supports')
+);
+CREATE TABLE duplicate_candidates (
+  left_track BIGINT REFERENCES tracks(track_id), right_track BIGINT REFERENCES tracks(track_id),
+  status VARCHAR NOT NULL CHECK (status IN ('confirmed','probable','ambiguous','rejected')),
+  reason VARCHAR NOT NULL, duration_delta_ms BIGINT CHECK (duration_delta_ms >= 0),
+  PRIMARY KEY (left_track, right_track), CHECK (left_track < right_track)
+);
+
+CREATE TABLE coverage (
+  day DATE, basis VARCHAR CHECK (basis IN ('source','local')),
+  measure VARCHAR CHECK (measure IN ('plays','skips','reported_ms','activity_ms')),
+  CHECK (basis IS NOT NULL AND measure IS NOT NULL AND (basis='local' OR measure<>'activity_ms')),
+  state VARCHAR NOT NULL CHECK (state IN ('complete','partial','unknown')),
+  reason VARCHAR NOT NULL, PRIMARY KEY (day, basis, measure)
+);

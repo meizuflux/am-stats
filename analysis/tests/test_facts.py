@@ -1,0 +1,171 @@
+import csv
+import json
+import tempfile
+import unittest
+import zipfile
+from pathlib import Path
+
+import duckdb
+
+from amstats.storage import facts
+from amstats.ingestion import library
+from amstats.reports import library_insights as lib
+
+
+class FactFixture(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.db = duckdb.connect()
+        self.addCleanup(self.db.close)
+        event = {"Event Type": "PLAY_END", "Media Type": "AUDIO",
+                 "Event Start Timestamp": "2025-01-01T01:00:00Z",
+                 "UTC Offset In Seconds": "-7200", "Play Duration Milliseconds": "123",
+                 "Device Identifier": "secret", "Media Duration In Milliseconds": "500"}
+        daily = {"Media type": "AUDIO", "Date Played": "20250101",
+                 "Track Identifier": "001", "Track Description": "",
+                 "Play Count": "0", "Skip Count": "bad", "Hours": "1,2"}
+        self.csv(library.PLAY_ACTIVITY_CSV, [event, event, dict(event, **{"Event Type": "OTHER"})])
+        self.csv(library.DAILY_TRACKS_CSV, [
+            daily, dict(daily, Hours="24", **{"Play Count": "", "Skip Count": "9"}),
+            dict(daily, **{"Play Count": "-1"}), dict(daily, **{"Date Played": ""})])
+
+    def csv(self, name, rows):
+        with (self.root / name).open("w", newline="") as out:
+            writer = csv.DictWriter(out, fieldnames=rows[0])
+            writer.writeheader()
+            writer.writerows(rows)
+
+    def archive(self, name, rows):
+        with zipfile.ZipFile(self.root / name, "w") as out:
+            out.writestr("data.json", json.dumps(rows))
+
+    def query(self, sql):
+        return self.db.execute(sql).fetchall()
+
+    def build(self):
+        return facts.build(self.db, self.root, "synthetic")
+
+
+class FactImportTests(FactFixture):
+    def test_conservation_without_library(self):
+        report = self.build()
+        self.assertEqual(report["activity_ms"], 246)
+        self.assertEqual(self.query("""SELECT day(local_start), hour(start_utc), end_utc,
+            library_match FROM activity_events"""), [(31, 1, None, "unavailable")] * 2)
+        self.assertEqual(self.query("""SELECT plays, skips, reported_ms, reported_hours,
+            raw_track_id FROM daily_track_counts ORDER BY count_id"""),
+            [(0, None, None, [1, 2], "001"), (None, 9, None, None, "001")])
+        self.assertEqual(self.query("SELECT count(*) FROM source_rows"), [(7,)])
+        self.assertEqual(self.query("SELECT count(*) FROM sources WHERE availability='missing'"), [(8,)])
+        self.assertEqual(self.query("SELECT count(*) FROM observations WHERE duration_ms=500"), [(2,)])
+        self.assertIn("malformed_hours", self.query(
+            "SELECT day_reason FROM daily_track_counts ORDER BY count_id DESC LIMIT 1")[0][0])
+        with self.assertRaises(duckdb.ConstraintException):
+            self.db.execute("INSERT INTO source_rows SELECT * REPLACE (999 AS row_id) FROM source_rows LIMIT 1")
+
+    def test_conflicts_and_children(self):
+        self.archive(library.TRACKS_ZIP, [{"Apple Music Track Identifier": "001",
+            "Track Identifier": 8, "Title": name, "Track Play Count": 500}
+            for name in ("First", "Second")])
+        self.archive(library.PLAYLISTS_ZIP, [{"Playlist Item Identifiers": [8, 8]}, {}, None])
+        self.archive(lib.ACTIVITY_ZIP, [{"Transaction Type": "addItems",
+            "Tracks": [{"Track Identifier": 8}], "Track Identifiers": [8, 8],
+            "Playlists": [{"Playlist Item Identifiers": [8]}], "UserAgent": "secret"}])
+        self.archive(lib.IMPORT_TRACKS_ZIP, [{"Matched IDs": ["001","002"]}])
+        self.build()
+        self.assertEqual(self.query("SELECT position,item_ref FROM playlist_items ORDER BY position"),
+                         [(1,"8"), (2,"8")])
+        self.assertEqual(self.query("SELECT count(*) FROM transaction_items"), [(5,)])
+        self.assertEqual(self.query("SELECT count(*) FROM source_rows WHERE subrow>0"), [(7,)])
+        self.assertEqual(self.query("""SELECT count(*),count(track_id) FROM track_identifiers
+            WHERE external_id='001' AND namespace='apple_music'"""), [(2,0)])
+        self.assertEqual(self.query("SELECT sum(plays),sum(skips) FROM daily_track_counts"), [(0,9)])
+        self.assertEqual(self.query("SELECT device_model FROM library_transactions"), [(None,)])
+        self.assertEqual(self.query("SELECT count(*) FROM tracks"), [(0,)])
+
+    def test_unreadable_optional_input(self):
+        (self.root / lib.ARTISTS_ZIP).write_bytes(b"broken")
+        self.build()
+        self.assertEqual(self.query("SELECT availability FROM sources WHERE source_kind='artists'"),
+                         [("unreadable",)])
+
+    def test_historical_playlists_are_separate_and_restart_positions(self):
+        self.archive(lib.ACTIVITY_ZIP, [
+            {"Playlist": {"Container Identifier": "x", "Playlist Item Identifiers": [5, 5]},
+             "Playlists": [{"Container Identifier": "y", "Playlist Item Identifiers": [8]}]}])
+        report = self.build()
+        self.assertEqual(report["sources"]["transactions"]["children"], 5)
+        self.assertEqual(self.query("""SELECT parent_subrow, position, item_ref FROM transaction_items
+            WHERE operation='playlist_item' ORDER BY parent_subrow, position"""),
+            [(1, 1, "5"), (1, 2, "5"), (4, 1, "8")])
+        self.assertEqual(self.query("SELECT count(*) FROM playlist_items"), [(0,)])
+
+    def test_counter_without_observations_is_unknown(self):
+        self.csv(library.DAILY_TRACKS_CSV, [
+            {"Date Played": "20250101", "Media type": "AUDIO", "Play Count": "0"}])
+        result = self.build()
+        self.assertEqual(result["plays"], 0)
+        self.assertIsNone(result["skips"])
+        self.assertIsNone(result["reported_ms"])
+
+    def test_mismatched_baseline_stops_comparison(self):
+        report = self.build()
+        inventory = {kind: {"rows": info["rows"]} for kind, info in report["sources"].items()}
+        inventory["activity"]["eligibility"] = {"ms": 246, "included": 2}
+        inventory["daily"]["eligible"] = {"rows": 2, "plays": 0, "skips": 9, "ms": None}
+        facts.compare(report, {"inventory": inventory})
+        inventory["daily"]["eligible"]["ms"] = 0
+        with self.assertRaisesRegex(ValueError, "measure mismatch"):
+            facts.compare(report, {"inventory": inventory})
+
+    def test_only_structured_device_fields_survive(self):
+        self.archive(lib.ACTIVITY_ZIP, [{"UserAgent": "secret model/iPhone14,2 iOS/17.1"}])
+        self.build()
+        self.assertEqual(self.query("SELECT device_model, os_family, os_version FROM library_transactions"),
+                         [("iPhone14,2", "iOS", "17.1")])
+
+    def test_album_contract_and_array_identifiers(self):
+        self.archive(lib.ALBUMS_ZIP, [{"Title":"Release","Album ID":"01",
+            "Catalog Identifiers - Album":["001","002"]}])
+        self.archive(lib.ARTISTS_ZIP, [{"Artist Name":"Credit","Catalog Identifiers - Artist":["003"]}])
+        self.archive(lib.ACTIVITY_ZIP, [{"Albums":[{"Album Identifier":"01"}],"UserAgent":"Internal test"}])
+        self.build()
+        self.assertEqual(self.query("""SELECT album,library_ref,catalog_refs FROM observations
+            JOIN library_items USING(row_id) WHERE item_kind='album'"""), [("Release","01",["001","002"])])
+        self.assertEqual(self.query("SELECT catalog_ref FROM library_items WHERE item_kind='artist'"), [("003",)])
+        self.assertEqual(self.query("SELECT item_ref FROM transaction_items"), [("01",)])
+        self.assertEqual(self.query("SELECT os_family FROM library_transactions"), [("Internal",)])
+
+    def test_missing_daily(self):
+        (self.root / library.DAILY_TRACKS_CSV).unlink()
+        report = facts.build(self.db,self.root,"test",resolve=True)
+        self.assertIsNone(report["plays"])
+        self.assertEqual(report["activity_ms"],246)
+
+    def test_constraints(self):
+        self.build()
+        for sql in [
+            "INSERT INTO coverage VALUES ('2025-01-01','source','activity_ms','complete','test')",
+            "INSERT INTO track_identifiers VALUES (1,'library','x',NULL,'confirmed','test')",
+            "INSERT INTO track_identifiers VALUES (1,'library','x',NULL,'unexpected','test')"]:
+            with self.assertRaises(duckdb.ConstraintException):
+                self.db.execute(sql)
+
+    def test_supplement_observations_never_add_facts(self):
+        from amstats.ingestion import recording_sources as rs
+        self.csv(rs.TRACK_PLAY_HISTORY_CSV,[{"Track Name":"A - B"}]*2)
+        bridge = self.root / "bridge.json"
+        bridge.write_text(json.dumps({"schemaVersion":1,"tracks":[{"title":"B","artist":"A"}]}))
+        result = facts.build(self.db,self.root,"test",resolve=True,supplements={"music_library":bridge})
+        self.assertEqual(result["sources"]["track_play_history"]["included"],2)
+        self.assertEqual(result["sources"]["music_library"]["included"],1)
+        self.assertEqual(result["activity_ms"],246)
+        self.assertEqual(self.query("SELECT count(track_id) FROM activity_events"),[(0,)])
+
+    def test_unreadable_daily(self):
+        (self.root / library.DAILY_TRACKS_CSV).write_bytes(b"broken")
+        report = self.build()
+        self.assertEqual(report["sources"]["daily"]["availability"],"unreadable")
+        self.assertIsNone(report["plays"])
