@@ -29,8 +29,9 @@ import sys
 import tempfile
 import time
 import zipfile
+from collections.abc import Mapping
 from pathlib import Path
-from typing import Any, Iterable, Mapping, Sequence
+from typing import Any, Iterable, Sequence
 
 from amstats import pipeline_stages
 from amstats.pipeline_stages import CORE_PROFILE
@@ -561,24 +562,28 @@ def _collect_source_digests(
     activity_dir: Path | None,
     extra_paths: Sequence[Path | None] = (),
 ) -> dict[Any, tuple[int, str]]:
-    from amstats.storage import private_io
-
     digests: dict[Any, tuple[int, str]] = {}
     if activity_dir is None:
         return digests
-    candidates: list[Path] = [
-        activity_dir / name
+    candidates: list[tuple[Path, bool]] = [
+        (activity_dir / name, False)
         for name in (*EXPECTED_EXPORT_FILES, *_SHARED_EXTRA_FILES)
     ]
-    candidates.extend(path for path in extra_paths if path is not None)
-    for path in candidates:
+    candidates.extend((path, True) for path in extra_paths if path is not None)
+    for path, content_digest in candidates:
         try:
             if not path.is_file() or path.is_symlink():
                 continue
-            size, digest = private_io.file_digest_cached(path)
+            if content_digest:
+                from amstats.storage import private_io
+
+                size, digest = private_io.file_digest_cached(path)
+                entry = (size, digest)
+            else:
+                status = path.stat()
+                entry = (int(status.st_size), f"stat:{int(status.st_mtime_ns)}")
         except OSError:
             continue
-        entry = (size, digest)
         digests[path] = entry
         digests[str(path)] = entry
         digests[path.name] = entry
@@ -702,6 +707,15 @@ class _SharedSources:
         self._tracks: Any = _UNSET
         self._play_activity: Any = _UNSET
         self._daily_tracks: Any = _UNSET
+        self._candidates: Any = _UNSET
+
+    def set_candidates(self, candidates: list[dict[str, Any]]) -> None:
+        self._candidates = candidates
+
+    def candidates(self) -> list[dict[str, Any]] | None:
+        if self._candidates is _UNSET:
+            return None
+        return self._candidates
 
     def tracks(self) -> Any:
         if self._tracks is _UNSET:
@@ -1113,37 +1127,6 @@ def _stage_duckdb_reports(
     _validate_staged_database(database, items)
 
 
-def _completion_stats_from_dashboard(payload: Any) -> dict[str, Any]:
-    rows = payload.get("rows") if isinstance(payload, Mapping) else None
-    rows = rows if isinstance(rows, list) else []
-    row_dates: list[str] = []
-    artists: set[str] = set()
-    total_milliseconds = 0
-    for row in rows:
-        if not isinstance(row, Mapping):
-            continue
-        date_iso = row.get("date")
-        if isinstance(date_iso, str) and date_iso:
-            row_dates.append(date_iso)
-        artist = row.get("artist")
-        if isinstance(artist, str) and artist:
-            artists.add(artist)
-        milliseconds = row.get("milliseconds")
-        if isinstance(milliseconds, int) and not isinstance(milliseconds, bool):
-            total_milliseconds += milliseconds
-    start_date = min(row_dates) if row_dates else None
-    end_date = payload.get("endDate") if isinstance(payload, Mapping) else None
-    if not isinstance(end_date, str) or not end_date:
-        end_date = max(row_dates) if row_dates else None
-    return {
-        "totalMilliseconds": int(total_milliseconds),
-        "distinctArtists": len(artists),
-        "distinctDays": len(set(row_dates)),
-        "startDate": start_date,
-        "endDate": end_date,
-    }
-
-
 def _completion_summary(
     *,
     stats: Mapping[str, Any],
@@ -1268,8 +1251,11 @@ def run_pipeline(
         reconcile_finalize_cache: Any = None
         completion_stats: dict[str, Any] = {}
         songs_payload: Any = None
+        songs_reload: Any = None
+        distinct_songs_count: int | None = None
         songs_enriched = False
         library_payload: Any = None
+        library_reload: Any = None
         stage_cached_map: dict[str, bool] = {}
 
         for stage in stages:
@@ -1425,9 +1411,13 @@ def run_pipeline(
                         return_cached_document=False,
                         write_json_reports=False,
                     )
-                    completion_stats = _completion_stats_from_dashboard(
-                        result.get("dashboard")
-                    )
+                    cached_stats = result.get("completionStats")
+                    if isinstance(cached_stats, Mapping):
+                        completion_stats = dict(cached_stats)
+                    else:
+                        completion_stats = reconcile_module.dashboard_completion_stats(
+                            result.get("dashboard")
+                        )
                     open_builder = result.pop("_snapshot_builder", None)
                     reconcile_finalize_cache = result.pop("_finalize_cache", None)
                     if result.get("document") is not None:
@@ -1476,8 +1466,10 @@ def run_pipeline(
                             resolved_input,
                             output_path / "songs.json",
                             daily_tracks_provider=shared_sources.daily_tracks,
+                            candidates_provider=shared_sources.candidates,
                             precomputed_digests=file_digests,
                             write_json=False,
+                            load_payload=not reconcile_cached,
                         )
                         stage_ok = result["exit_code"] == 0
                         output_text = result.get("stdout", "")
@@ -1485,7 +1477,11 @@ def run_pipeline(
                         cached = bool(result.get("cached"))
                         if stage_ok:
                             songs_payload = result.get("payload")
+                            songs_reload = result.get("reload_payload")
                             songs_enriched = bool(result.get("enriched"))
+                            raw_count = result.get("distinct_songs")
+                            if type(raw_count) is int:
+                                distinct_songs_count = raw_count
                     except Exception as exc:  # privacy-safe unexpected failure
                         stage_ok = False
                         error_text = f"{type(exc).__name__}\n"
@@ -1500,6 +1496,7 @@ def run_pipeline(
                         play_activity_provider=shared_sources.play_activity,
                         precomputed_digests=file_digests,
                         write_json=False,
+                        load_payload=not reconcile_cached,
                     )
                     stage_ok = result["exit_code"] == 0
                     output_text = result.get("stdout", "")
@@ -1507,6 +1504,7 @@ def run_pipeline(
                     cached = bool(result.get("cached"))
                     if stage_ok:
                         library_payload = result.get("payload")
+                        library_reload = result.get("reload_payload")
                 except Exception as exc:  # privacy-safe unexpected failure
                     stage_ok = False
                     error_text = f"{type(exc).__name__}\n"
@@ -1644,7 +1642,11 @@ def run_pipeline(
             if songs_payload is not None and not songs_enriched:
                 from amstats.metrics import song_explorer
 
-                song_explorer.enrich_song_report(resolved_input, songs_payload)
+                song_explorer.enrich_song_report(
+                    resolved_input,
+                    songs_payload,
+                    candidates=shared_sources.candidates(),
+                )
             database_path = output_path / "listening.duckdb"
             writer_stages = [
                 stage for stage in completed if stage.duckdb_writer
@@ -1662,6 +1664,10 @@ def run_pipeline(
                         code="staged_database_invalid",
                     )
             else:
+                if songs_payload is None and songs_reload is not None:
+                    songs_payload = songs_reload()
+                if library_payload is None and library_reload is not None:
+                    library_payload = library_reload()
                 in_memory_reports = {
                     "songs": songs_payload,
                     "library_insights": library_payload,
@@ -1743,9 +1749,11 @@ def run_pipeline(
             "Staged listening database written, checkpointed, and validated.",
         )
 
+        if distinct_songs_count is None:
+            distinct_songs_count = len((songs_payload or {}).get("songs") or [])
         summary = _completion_summary(
             stats=completion_stats,
-            distinct_songs=len((songs_payload or {}).get("songs") or []),
+            distinct_songs=distinct_songs_count,
             skipped_stages=skipped_stages,
             disabled_wip=pipeline_stages.disabled_wip_ids(
                 [stage.id for stage in stages]

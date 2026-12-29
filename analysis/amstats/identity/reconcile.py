@@ -1327,6 +1327,8 @@ def _resolve_file_digest(
                 text = item.strip().lower()
                 if len(text) == 64 and all(c in "0123456789abcdef" for c in text):
                     digest = text
+                elif text.startswith("stat:") and text[5:].isdigit():
+                    digest = text
                 elif text.isdigit() and size is None:
                     size = int(text)
     else:
@@ -1373,6 +1375,40 @@ def _fingerprint_inputs_with_file_hashes(
         size, file_digest = resolved
         digest.update(f"file\x00{size}\x00{file_digest}\x00".encode())
     return digest.hexdigest()
+
+
+def dashboard_completion_stats(payload: Any) -> dict[str, Any]:
+    is_mapping = isinstance(payload, Mapping)
+    rows = payload.get("rows") if is_mapping else None
+    rows = rows if isinstance(rows, list) else []
+    row_dates: set[str] = set()
+    artists: set[str] = set()
+    total_milliseconds = 0
+    start_date: str | None = None
+    for row in rows:
+        if type(row) is not dict and not isinstance(row, Mapping):
+            continue
+        date_iso = row.get("date")
+        if type(date_iso) is str and date_iso:
+            row_dates.add(date_iso)
+            if start_date is None or date_iso < start_date:
+                start_date = date_iso
+        artist = row.get("artist")
+        if type(artist) is str and artist:
+            artists.add(artist)
+        milliseconds = row.get("milliseconds")
+        if type(milliseconds) is int:
+            total_milliseconds += milliseconds
+    end_date = payload.get("endDate") if is_mapping else None
+    if type(end_date) is not str or not end_date:
+        end_date = max(row_dates) if row_dates else None
+    return {
+        "totalMilliseconds": int(total_milliseconds),
+        "distinctArtists": len(artists),
+        "distinctDays": len(row_dates),
+        "startDate": start_date,
+        "endDate": end_date,
+    }
 
 
 def _compute_cache_key(
@@ -1512,6 +1548,37 @@ def run_reconciliation(
                     cache_destinations["duckdb"] = database_destination
             if days_output_path is not None:
                 cache_names.append("days")
+            fast_summary_only = (
+                not return_cached_document
+                and not write_json_reports
+                and dashboard_output_path is not None
+                and days_output_path is None
+            )
+            if fast_summary_only:
+                cached_summary: dict[str, Any] = {}
+                cached_fast = export_cache.restore_cached_files(
+                    "reconcile",
+                    cache_version,
+                    cache_key,
+                    cache_names,
+                    cache_destinations,
+                    skip_names=("reconciliation", "dashboard", "report"),
+                    summary_out=cached_summary,
+                )
+                if cached_fast is not None and type(
+                    cached_summary.get("totalMilliseconds")
+                ) is int:
+                    result_fast: dict[str, Any] = {
+                        "document": None,
+                        "outputPath": Path(output_path),
+                        "dashboard": None,
+                        "dashboardSummary": None,
+                        "completionStats": cached_summary,
+                    }
+                    if database_destination is not None:
+                        result_fast["duckdbOutputPath"] = database_destination
+                    _notify_progress(progress_callback, 0, None)
+                    return result_fast
             cached = export_cache.restore_cached_files(
                 "reconcile",
                 cache_version,
@@ -1590,6 +1657,8 @@ def run_reconciliation(
             candidates = load_candidates(Path(input_path), **candidate_kwargs)
         else:
             candidates = load_candidates(Path(input_path))
+        if shared_sources is not None and hasattr(shared_sources, "set_candidates"):
+            shared_sources.set_candidates(candidates)
         if music_library_path is not None or itunes_cache is not None:
             candidates = candidates + load_supplemental(
                 music_library_path=music_library_path,
@@ -1817,6 +1886,12 @@ def run_reconciliation(
         if database_destination is not None:
             cache_source_paths["duckdb"] = database_destination
 
+        cache_summary = (
+            dashboard_completion_stats(dashboard_payload)
+            if dashboard_output_path is not None and dashboard_payload is not None
+            else None
+        )
+
         def _store_cache() -> None:
             if cache_key is None:
                 return
@@ -1827,6 +1902,7 @@ def run_reconciliation(
                     cache_key,
                     cache_outputs_bytes,
                     source_paths=cache_source_paths,
+                    summary=cache_summary,
                 )
             except (OSError, KeyError, TypeError, ValueError):
                 pass

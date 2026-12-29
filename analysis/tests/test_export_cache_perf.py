@@ -210,6 +210,56 @@ class ExportCachePerformanceTests(unittest.TestCase):
         )
         self.assertEqual(destination.read_bytes(), b"sentinel")
 
+    def test_skip_names_and_manifest_summary(self) -> None:
+        source = self.tmp / "input.csv"
+        source.write_text("col\nval\n", encoding="utf-8")
+        key = export_cache.compute_key(
+            "summary_test", 1, inputs=[("src", source)], options={}, modules=[]
+        )
+        self.assertTrue(
+            export_cache.store_cached(
+                "summary_test",
+                1,
+                key,
+                {"big": b"x" * 1024, "small": b"ok"},
+                summary={"count": 7},
+                root=self.root,
+            )
+        )
+        summary: dict[str, object] = {}
+        entry = self.root / "summary_test" / key
+        real_read_bytes = Path.read_bytes
+
+        def guarded_read_bytes(path: Path) -> bytes:
+            if path.name == "big.gz":
+                raise AssertionError("skip_names should not read big.gz")
+            return real_read_bytes(path)
+
+        with mock.patch.object(Path, "read_bytes", guarded_read_bytes):
+            loaded = export_cache.load_cached(
+                "summary_test",
+                1,
+                key,
+                ["big", "small"],
+                root=self.root,
+                skip_names=("big",),
+                summary_out=summary,
+            )
+        self.assertEqual(loaded, {"small": b"ok"})
+        self.assertEqual(summary, {"count": 7})
+
+        (entry / "big.gz").unlink()
+        self.assertIsNone(
+            export_cache.load_cached(
+                "summary_test",
+                1,
+                key,
+                ["big", "small"],
+                root=self.root,
+                skip_names=("big",),
+            )
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

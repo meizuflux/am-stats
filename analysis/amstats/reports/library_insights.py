@@ -2087,6 +2087,7 @@ def run_pipeline_stage(
     play_activity_provider: Any | None = None,
     precomputed_digests: Any | None = None,
     write_json: bool = True,
+    load_payload: bool = True,
 ) -> dict[str, Any]:
     from amstats.storage import export_cache
 
@@ -2097,6 +2098,33 @@ def run_pipeline_stage(
         key = _stage_cache_key(
             export_dir, DEFAULT_TOP_ARTISTS, precomputed_digests=precomputed_digests
         )
+        if not load_payload and not write_json:
+            cached_meta = export_cache.load_cached(
+                "library_insights",
+                1,
+                key,
+                ["json"],
+                skip_names=("json",),
+            )
+            if cached_meta is not None:
+                cache_key_captured = key
+
+                def _reload_payload() -> Any:
+                    data = export_cache.load_cached(
+                        "library_insights", 1, cache_key_captured, ["json"]
+                    )
+                    if data is None:
+                        return {}
+                    return json.loads(data["json"].decode("utf-8"))
+
+                return {
+                    "exit_code": 0,
+                    "stdout": "",
+                    "stderr": "",
+                    "payload": None,
+                    "reload_payload": _reload_payload,
+                    "cached": True,
+                }
         cached = export_cache.load_cached("library_insights", 1, key, ["json"])
         if cached is not None:
             payload = json.loads(cached["json"].decode("utf-8"))

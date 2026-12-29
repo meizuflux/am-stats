@@ -606,18 +606,29 @@ def _enrich_one(
     )
 
 
-def enrich_songs(input_root: Path, songs: list[dict]) -> None:
+def enrich_songs(
+    input_root: Path,
+    songs: list[dict],
+    *,
+    candidates: list[dict[str, Any]] | None = None,
+) -> None:
     root = Path(input_root)
-    raw_candidates = recording_sources.load_candidates(root)
+    raw_candidates = (
+        candidates
+        if candidates is not None
+        else recording_sources.load_candidates(root)
+    )
     raw_library_rows = _load_raw_library_rows(root)
     namespace_index = _LibraryNamespaceIndex(raw_library_rows)
-    candidates = [candidate for candidate in raw_candidates if isinstance(candidate, dict)]
+    filtered_candidates = [
+        candidate for candidate in raw_candidates if isinstance(candidate, dict)
+    ]
     views_by_id: dict[str, list[_CandidateView]] = defaultdict(list)
-    for candidate in candidates:
+    for candidate in filtered_candidates:
         view = _CandidateView(candidate)
         if view.catalog_id:
             views_by_id[view.catalog_id].append(view)
-    resolver = Resolver(candidates)
+    resolver = Resolver(filtered_candidates)
     for song in songs:
         _enrich_one(
             song,

@@ -525,6 +525,8 @@ def _load_enrich_songs() -> Any | None:
 def enrich_song_report(
     input_path: str | os.PathLike[str],
     report: Mapping[str, Any],
+    *,
+    candidates: Any | None = None,
 ) -> bool:
     songs = report.get("songs")
     if not isinstance(songs, list) or not songs:
@@ -538,7 +540,18 @@ def enrich_song_report(
     enrich_songs = _load_enrich_songs()
     if enrich_songs is None:
         return False
-    enrich_songs(root, songs)
+    if candidates is not None:
+        import inspect
+
+        params = inspect.signature(enrich_songs).parameters
+        if "candidates" in params or any(
+            p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values()
+        ):
+            enrich_songs(root, songs, candidates=candidates)
+        else:
+            enrich_songs(root, songs)
+    else:
+        enrich_songs(root, songs)
     return True
 
 
@@ -659,9 +672,12 @@ def run_pipeline_stage(
     *,
     daily_tracks_df: Any | None = None,
     daily_tracks_provider: Any | None = None,
+    candidates: Any | None = None,
+    candidates_provider: Any | None = None,
     precomputed_digests: Any | None = None,
     write_json: bool = True,
     enrich: bool = True,
+    load_payload: bool = True,
 ) -> dict[str, Any]:
     from amstats.storage import export_cache
 
@@ -674,6 +690,44 @@ def run_pipeline_stage(
                 precomputed_digests=precomputed_digests,
                 enrich=enrich,
             )
+            if not load_payload and not write_json:
+                cached_summary: dict[str, Any] = {}
+                cached_meta = export_cache.load_cached(
+                    "song_explorer",
+                    _CACHE_VERSION,
+                    key,
+                    ["json", "stdout"],
+                    skip_names=("json",),
+                    summary_out=cached_summary,
+                )
+                if (
+                    cached_meta is not None
+                    and type(cached_summary.get("distinctSongs")) is int
+                    and cached_summary["distinctSongs"] >= 0
+                ):
+                    cache_key_captured = key
+
+                    def _reload_payload() -> Any:
+                        data = export_cache.load_cached(
+                            "song_explorer",
+                            _CACHE_VERSION,
+                            cache_key_captured,
+                            ["json", "stdout"],
+                        )
+                        if data is None:
+                            return {}
+                        return json.loads(data["json"])
+
+                    return {
+                        "exit_code": 0,
+                        "stdout": cached_meta["stdout"].decode("utf-8"),
+                        "stderr": "",
+                        "payload": None,
+                        "reload_payload": _reload_payload,
+                        "distinct_songs": cached_summary["distinctSongs"],
+                        "cached": True,
+                        "enriched": bool(enrich),
+                    }
             cached = export_cache.load_cached(
                 "song_explorer", _CACHE_VERSION, key, ["json", "stdout"]
             )
@@ -686,6 +740,7 @@ def run_pipeline_stage(
                     "stdout": cached["stdout"].decode("utf-8"),
                     "stderr": "",
                     "payload": payload,
+                    "distinct_songs": len(payload.get("songs") or []),
                     "cached": True,
                     "enriched": bool(enrich),
                 }
@@ -697,8 +752,11 @@ def run_pipeline_stage(
             input_path, daily_tracks_df=daily_tracks_df
         )
         if enrich:
-            enrich_song_report(input_path, payload)
+            if candidates is None and candidates_provider is not None:
+                candidates = candidates_provider()
+            enrich_song_report(input_path, payload, candidates=candidates)
         stdout_text = format_summary(stats) + "\n"
+        distinct_songs = len(payload.get("songs") or [])
         if write_json:
             statistics_export.write_json_atomic(output_path, payload, indent=None)
             json_bytes = Path(destination).read_bytes()
@@ -716,6 +774,7 @@ def run_pipeline_stage(
                         "json": json_bytes,
                         "stdout": stdout_text.encode("utf-8"),
                     },
+                    summary={"distinctSongs": distinct_songs},
                 )
             except OSError:
                 pass
@@ -724,6 +783,7 @@ def run_pipeline_stage(
             "stdout": stdout_text,
             "stderr": "",
             "payload": payload,
+            "distinct_songs": distinct_songs,
             "cached": False,
             "enriched": bool(enrich),
         }

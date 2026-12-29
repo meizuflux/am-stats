@@ -699,5 +699,163 @@ class FailsafeTests(unittest.TestCase):
         )
 
 
+class PerformanceRegressionTests(unittest.TestCase):
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def test_shared_candidates_reused_without_global_stale_cache(self) -> None:
+        from amstats.ingestion import recording_sources
+
+        # Supplied candidate inputs must never return stale results from a
+        # previous call with different inputs.
+        isolated = self.root / "isolated"
+        isolated.mkdir()
+        (isolated / "Apple Music Library Tracks.json").write_text("[]", encoding="utf-8")
+        first = recording_sources.load_candidates(
+            isolated,
+            tracks=[{"Title": "Song A", "Artist": "Artist A", "Track Duration": 120000}],
+        )
+        second = recording_sources.load_candidates(isolated, tracks=[])
+        self.assertEqual(len(first), 1)
+        self.assertEqual(len(second), 0)
+
+        # Within a single pipeline run, reconcile's parsed export candidates
+        # are shared with song_catalog.enrich_songs via _SharedSources.
+        export = test_events.write_export(
+            self.root / "export",
+            [test_events.make_row()],
+        )
+        activity = export / "Apple Music Activity"
+        daily = activity / library.DAILY_TRACKS_CSV
+        daily.write_text(
+            "Track Identifier,Track Description,Media type,Date Played,"
+            "Play Count,Skip Count,Play Duration Milliseconds\n"
+            "1,Artist 1 - Track 1,AUDIO,20240101,1,0,120000\n",
+            encoding="utf-8",
+        )
+        env = {"AM_STATS_EXPORT_CACHE": str(self.root / "cache")}
+        with (
+            mock.patch.dict(os.environ, env, clear=False),
+            mock.patch.object(
+                recording_sources,
+                "load_candidates",
+                wraps=recording_sources.load_candidates,
+            ) as spy,
+        ):
+            rc = import_pipeline.run_pipeline(
+                input_path=export,
+                output_dir=self.root / "out",
+                progress_jsonl=str(self.root / "progress.jsonl"),
+            )
+        self.assertEqual(rc, 0)
+        self.assertEqual(spy.call_count, 1)
+
+    def test_warm_cache_uses_manifest_summary_and_falls_back_without_it(self) -> None:
+        export = test_events.write_export(
+            self.root / "export",
+            [test_events.make_row()],
+        )
+        activity = export / "Apple Music Activity"
+        daily = activity / library.DAILY_TRACKS_CSV
+        daily.write_text(
+            "Track Identifier,Track Description,Media type,Date Played,"
+            "Play Count,Skip Count,Play Duration Milliseconds\n"
+            "1,Artist 1 - Track 1,AUDIO,20240101,1,0,120000\n",
+            encoding="utf-8",
+        )
+        cache_root = self.root / "cache"
+        env = {"AM_STATS_EXPORT_CACHE": str(cache_root)}
+
+        def read_complete(progress_path: Path) -> dict:
+            events = [
+                json.loads(line)
+                for line in progress_path.read_text(encoding="utf-8").splitlines()
+                if line.strip()
+            ]
+            return [event for event in events if event["type"] == "complete"][-1]["summary"]
+
+        with mock.patch.dict(os.environ, env, clear=False):
+            p_cold = self.root / "cold.jsonl"
+            p_warm = self.root / "warm.jsonl"
+            p_legacy = self.root / "legacy.jsonl"
+            self.assertEqual(
+                import_pipeline.run_pipeline(
+                    input_path=export,
+                    output_dir=self.root / "out-cold",
+                    progress_jsonl=str(p_cold),
+                ),
+                0,
+            )
+            cold_summary = read_complete(p_cold)
+            self.assertEqual(cold_summary["cacheHits"], 0)
+
+            reconcile_manifest_paths = list((cache_root / "reconcile").rglob("manifest.json"))
+            songs_manifest_paths = list((cache_root / "song_explorer").rglob("manifest.json"))
+            self.assertEqual(len(reconcile_manifest_paths), 1)
+            self.assertEqual(len(songs_manifest_paths), 1)
+            reconcile_manifest = json.loads(
+                reconcile_manifest_paths[0].read_text(encoding="utf-8")
+            )
+            songs_manifest = json.loads(
+                songs_manifest_paths[0].read_text(encoding="utf-8")
+            )
+            self.assertIn("summary", reconcile_manifest)
+            self.assertIn("distinctSongs", songs_manifest.get("summary", {}))
+
+            self.assertEqual(
+                import_pipeline.run_pipeline(
+                    input_path=export,
+                    output_dir=self.root / "out-warm",
+                    progress_jsonl=str(p_warm),
+                ),
+                0,
+            )
+            warm_summary = read_complete(p_warm)
+            self.assertEqual(warm_summary["cacheHits"], 3)
+            for field in (
+                "totalMilliseconds",
+                "distinctArtists",
+                "distinctSongs",
+                "distinctDays",
+                "startDate",
+                "endDate",
+            ):
+                self.assertEqual(warm_summary[field], cold_summary[field])
+
+            # Older manifests without summary still fall back cleanly.
+            reconcile_manifest.pop("summary", None)
+            reconcile_manifest_paths[0].write_text(
+                json.dumps(reconcile_manifest), encoding="utf-8"
+            )
+            songs_manifest.pop("summary", None)
+            songs_manifest_paths[0].write_text(
+                json.dumps(songs_manifest), encoding="utf-8"
+            )
+            self.assertEqual(
+                import_pipeline.run_pipeline(
+                    input_path=export,
+                    output_dir=self.root / "out-legacy",
+                    progress_jsonl=str(p_legacy),
+                ),
+                0,
+            )
+            legacy_summary = read_complete(p_legacy)
+            self.assertEqual(legacy_summary["cacheHits"], 3)
+            for field in (
+                "totalMilliseconds",
+                "distinctArtists",
+                "distinctSongs",
+                "distinctDays",
+                "startDate",
+                "endDate",
+            ):
+                self.assertEqual(legacy_summary[field], cold_summary[field])
+
+
 if __name__ == "__main__":
     unittest.main()

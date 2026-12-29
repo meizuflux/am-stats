@@ -99,7 +99,14 @@ def _insert_arrow_rows(
     table: str,
     chunk: list[tuple[Any, ...]],
 ) -> int:
-    frame = pl.DataFrame(chunk, orient="row", infer_schema_length=None)
+    try:
+        columns = {
+            f"column_{index}": list(values)
+            for index, values in enumerate(zip(*chunk))
+        }
+        frame = pl.DataFrame(columns)
+    except Exception:
+        frame = pl.DataFrame(chunk, orient="row", infer_schema_length=None)
     return insert_polars(connection, table, frame)
 
 

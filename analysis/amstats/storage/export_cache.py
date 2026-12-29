@@ -397,6 +397,8 @@ def load_cached(
     names: Sequence[str],
     *,
     root: str | os.PathLike[str] | None = None,
+    skip_names: Sequence[str] = (),
+    summary_out: dict[str, Any] | None = None,
 ) -> dict[str, bytes] | None:
     _record_hit(False)
     if not cache_enabled() or refresh_requested():
@@ -430,6 +432,9 @@ def load_cached(
         requested = list(names)
         if set(files) != set(requested):
             return None
+        skipped = set(skip_names)
+        if not skipped.issubset(set(requested)):
+            return None
         outputs: dict[str, bytes] = {}
         for name in requested:
             _validate_name(name)
@@ -451,6 +456,8 @@ def load_cached(
             data_path = entry / (name + ".gz")
             if data_path.is_symlink() or not data_path.is_file():
                 return None
+            if name in skipped:
+                continue
             compressed = data_path.read_bytes()
             data = compressed if encoding == "raw" else gzip.decompress(compressed)
             if len(data) != size:
@@ -458,6 +465,9 @@ def load_cached(
             if hashlib.sha256(data).hexdigest() != expected_digest:
                 return None
             outputs[name] = data
+        if summary_out is not None and isinstance(manifest.get("summary"), Mapping):
+            summary_out.clear()
+            summary_out.update(manifest["summary"])
         _record_hit(True)
         return outputs
     except _CACHE_FAILURES:
@@ -472,6 +482,8 @@ def restore_cached_files(
     destinations: Mapping[str, str | os.PathLike[str]],
     *,
     root: str | os.PathLike[str] | None = None,
+    skip_names: Sequence[str] = (),
+    summary_out: dict[str, Any] | None = None,
 ) -> dict[str, bytes] | None:
     """Restore cached outputs, streaming selected names to file destinations.
 
@@ -517,6 +529,9 @@ def restore_cached_files(
             return None
         if not set(destinations).issubset(set(requested)):
             return None
+        skipped = set(skip_names)
+        if not skipped.issubset(set(requested)) or skipped & set(destinations):
+            return None
         outputs: dict[str, bytes] = {}
         for name in requested:
             _validate_name(name)
@@ -548,6 +563,8 @@ def restore_cached_files(
                     encoding=encoding,
                 )
                 staged.append((temporary, destination))
+            elif name in skipped:
+                continue
             else:
                 compressed = data_path.read_bytes()
                 data = (
@@ -571,6 +588,9 @@ def restore_cached_files(
         staged = []
         for directory in {destination.parent for _, destination in published}:
             _fsync_directory(directory)
+        if summary_out is not None and isinstance(manifest.get("summary"), Mapping):
+            summary_out.clear()
+            summary_out.update(manifest["summary"])
         _record_hit(True)
         return outputs
     except _CACHE_FAILURES:
@@ -587,6 +607,7 @@ def store_cached(
     outputs: Mapping[str, bytes],
     *,
     source_paths: Mapping[str, str | os.PathLike[str]] | None = None,
+    summary: Mapping[str, Any] | None = None,
     root: str | os.PathLike[str] | None = None,
 ) -> bool:
     """Best-effort atomic cache write; never raises to callers.
@@ -653,13 +674,15 @@ def store_cached(
             for name in names:
                 key_name, metadata = store_one(name)
                 manifest_files[key_name] = metadata
-        manifest = {
+        manifest: dict[str, Any] = {
             "schemaVersion": CACHE_SCHEMA_VERSION,
             "component": component,
             "version": int(version),
             "key": key,
             "files": manifest_files,
         }
+        if isinstance(summary, Mapping):
+            manifest["summary"] = dict(summary)
         encoded = json.dumps(
             manifest, ensure_ascii=True, sort_keys=True, separators=(",", ":")
         ).encode("utf-8")
