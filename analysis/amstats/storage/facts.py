@@ -119,6 +119,10 @@ def number(value, bits=64):
     return n if n is not None and n < 2**(bits - 1) else None
 
 
+def duration(value):
+    return library.parse_duration_ms(value)[0]
+
+
 def date_of(instant):
     return instant.date() if instant else None
 
@@ -167,7 +171,7 @@ def activity(stage, row):
     stage.expected["activity_ms_rows"] += 1
     stage.day(local.date())
     observe(stage, rid, get("Song Name"), get("Artist Name"), get("Album Name"),
-            duration_ms=number(get("Media Duration In Milliseconds")))
+            duration_ms=duration(get("Media Duration In Milliseconds")))
     context = text(get("Container Type"))
     playlist = "PLAYLIST" in (context or "").upper()
     transition = get("Transition Type") or get("User's Transition Type")
@@ -177,7 +181,7 @@ def activity(stage, row):
               item_type=text(get("Item Type")), end_reason=text(get("End Reason Type")),
               context_type=context, container_ref=text(get("Container ID")),
               container_title=text(get("Container Name")), device_class=text(get("Device Type")),
-              playlist_ref=text(get("Container Playlist ID")) or (text(get("Container ID")) if playlist else None),
+              playlist_ref=text(get("Container iTunes Playlist ID")) or (text(get("Container ID")) if playlist else None),
               playlist_title=text(get("Container Name")) if playlist else None,
               shuffle=events.parse_flag(get("Shuffle Play"), "SHUFFLE_ON", "SHUFFLE_OFF"),
               autoplay=events.parse_flag(get("Auto Play"), "AUTO_ON", "AUTO_OFF"),
@@ -204,16 +208,18 @@ def daily(stage, row):
               track_reference=text(row.get("Track Reference")),
               end_reason=text(row.get("End Reason Type")), source_type=text(row.get("Source Type")))
 
-def track(stage, rid, row, imported=False):
+def track(stage, rid, row, imported=False, emit_identifiers=True):
     get = row.get
     observe(stage, rid, get("Track Name" if imported else "Title"),
             get("Track Artist Name" if imported else "Artist"),
             get("Album Name" if imported else "Album"),
             album_artist=text(get("Album Artist Name" if imported else "Album Artist")),
             genre=text(get("Genre")), isrc=text(get("ISRC ID")),
-            duration_ms=number(get("Track Duration")), disc_no=number(get("Disc Number Of Album"), 32),
+            duration_ms=duration(get("Track Duration")), disc_no=number(get("Disc Number Of Album"), 32),
             track_no=number(get("Track Number On Album"), 32),
             release_date=date_of(lib.parse_datetime(get("Release Date"))))
+    if not emit_identifiers:
+        return
     if imported:
         identifier(stage, rid, "import_track", get("Track ID"))
         identifier(stage, rid, "external_track", get("External Track ID"))
@@ -319,7 +325,7 @@ def transaction(stage, rid, row):
                              "artist": "Artist Identifier", "album": "Album Identifier"}
                 ref = text(child.get(ref_field.get(operation, "Track Identifier")))
                 if operation == "track":
-                    track(stage, cid, child)
+                    track(stage, cid, child, emit_identifiers=False)
                 elif operation in ("playlist", "single_playlist"):
                     observe(stage, cid, child.get("Title"))
             stage.add("transaction_items", row_id=cid, transaction_id=rid, operation=operation,
@@ -418,9 +424,10 @@ def supplemental_observation(stage, kind, row):
     if kind in ("music_library","itunes_lookup_us"):
         rid = stage.source_row()
         observe(stage,rid,text(row.get("title")),text(row.get("artist")),text(row.get("album")),
-                genre=text(row.get("genre")),duration_ms=number(row.get("duration_ms")),
+                genre=text(row.get("genre")),duration_ms=duration(row.get("duration_ms")),
                 isrc=text(row.get("isrc")))
-        identifier(stage,rid,kind,row.get("catalog_id"))
+        if kind != "itunes_lookup_us":
+            identifier(stage,rid,kind,row.get("catalog_id"))
         return
     if kind == "container_details_album":
         if (text(row.get("Container Type")) or "").upper() != "ALBUM":
@@ -433,8 +440,9 @@ def supplemental_observation(stage, kind, row):
     desc = text(row.get("Track Name" if kind=="track_play_history" else "Track Description"))
     artist, title = stats.split_description(desc) or (None,None)
     rid = stage.source_row()
-    observe(stage,rid,title,artist,description=desc,duration_ms=number(row.get("Media duration in millis")))
-    identifier(stage,rid,"recent_track_reference",row.get("Track Reference"))
+    observe(stage,rid,title,artist,description=desc,duration_ms=duration(row.get("Media duration in millis")))
+    if kind != "recently_played_tracks":
+        identifier(stage,rid,"recent_track_reference",row.get("Track Reference"))
 
 
 def ingest(stage, root, supplements=None):

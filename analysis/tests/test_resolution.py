@@ -1,5 +1,5 @@
 import duckdb
-import test_facts as fixtures
+from tests import test_facts as fixtures
 from amstats.storage import facts
 from amstats.ingestion import library
 from amstats.reports import library_insights as lib
@@ -268,6 +268,25 @@ class ResolutionTests(MusicFixture):
             [("purchased_id_and_credit", True, "unique", 1, 3)])
         self.assertTrue(self.query("""SELECT 1 FROM field_evidence
             WHERE rule_code='unpurchased_apple_music_shadow' AND NOT selected"""))
+
+    def test_zero_media_duration_is_unknown_and_still_matches(self):
+        self.music(["Record"], [20000])
+        self.csv(library.PLAY_ACTIVITY_CSV, [dict(self.event, **{
+            "Media Duration In Milliseconds": "0"})])
+        self.resolve()
+        self.assertEqual(self.query("""SELECT a.match_reason, a.track_id IS NOT NULL,
+            o.duration_ms FROM activity_events a JOIN observations o ON o.row_id=a.event_id"""),
+            [("release_match", True, None)])
+
+    def test_zero_library_track_duration_is_unknown_for_release_grouping(self):
+        self.music(["Record", "Record"], [20000, 20000], ids=["100", "100"], codes=[None, None])
+        tracks = library.load_json_zip(self.root / library.TRACKS_ZIP)
+        tracks[0]["Track Duration"] = "0"
+        self.archive(library.TRACKS_ZIP, tracks)
+        self.resolve()
+        self.assertEqual(self.query("SELECT count(*) FROM tracks"), [(1,)])
+        self.assertEqual(self.query("""SELECT count(duration_ms) FROM observations
+            JOIN library_items USING(row_id) WHERE item_kind='track'"""), [(1,)])
 
     def test_unpurchased_shadow_with_large_duration_delta_or_two_purchased_stays_unlinked(self):
         self.music(["Record", "Custom Upload"], [20000, 25000], ids=["100", "100"], codes=[None, None])
