@@ -6,9 +6,10 @@ import AppKit
 final class CoverLibrary {
     let sourcePath: String
     private let artworkCache: AppArtworkCache
-    private lazy var loading = Task { [artworkCache] in
-        await Task.detached(priority: .utility) {
-            ArtworkStore.load(manifestURL: artworkCache.localManifestURL)
+    private lazy var loading = Task { [sourcePath] in
+        let manifestURL = ArtworkStore.manifestURL(beside: URL(fileURLWithPath: sourcePath))
+        return await Task.detached(priority: .utility) {
+            ArtworkStore.load(manifestURL: manifestURL)
         }.value
     }
     private let playlistStore: PlaylistArtworkStore
@@ -35,12 +36,10 @@ final class CoverLibrary {
         let snapshotURL = URL(fileURLWithPath: sourcePath)
         self.artworkCache = artworkCache
         self.playlistStore = PlaylistArtworkStore(
-            directoryURL: artworkCache.playlistsDirectoryURL,
-            fallbackDirectoryURL: PlaylistArtworkStore.directoryURL(beside: snapshotURL)
+            directoryURL: PlaylistArtworkStore.directoryURL(beside: snapshotURL)
         )
         self.artistStore = PlaylistArtworkStore(
-            directoryURL: artworkCache.artistsDirectoryURL,
-            fallbackDirectoryURL: PlaylistArtworkStore.directoryURL(beside: snapshotURL, subdirectory: "artists"),
+            directoryURL: PlaylistArtworkStore.directoryURL(beside: snapshotURL, subdirectory: "artists"),
             keyBuilder: ArtworkKeyHasher.artist(name:),
             cacheEntryLimit: 64,
             cacheByteLimit: 32 * 1024 * 1024
@@ -109,8 +108,8 @@ final class CoverLibrary {
            let portrait = await artistStore.image(title: artist) {
             return portrait
         }
-        guard let primaryStore = await loading.value, !Task.isCancelled else { return nil }
-        let orderedStores = [primaryStore]
+        guard let localStore = await loading.value, !Task.isCancelled else { return nil }
+        let orderedStores = [localStore]
         var matched = firstMatchingEntry(
             in: orderedStores,
             catalogID: id,

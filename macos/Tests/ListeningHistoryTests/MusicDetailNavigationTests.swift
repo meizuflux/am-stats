@@ -917,8 +917,10 @@ final class MusicDetailNavigationTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: dir) }
         let appCache = AppArtworkCache(directoryURL: dir.appendingPathComponent("app-cache", isDirectory: true))
         try appCache.ensureDirectories()
+        let snapshotURL = dir.appendingPathComponent("listening.duckdb")
+        let artworkRoot = ArtworkStore.artworkRootURL(beside: snapshotURL)
         let imageData = makeDetailPNG(width: 24, height: 24, red: 0.8, green: 0.2, blue: 0.1)
-        let imageURL = appCache.localDirectoryURL.appendingPathComponent("images/chooser.png")
+        let imageURL = artworkRoot.appendingPathComponent("images/chooser.png")
         try FileManager.default.createDirectory(at: imageURL.deletingLastPathComponent(), withIntermediateDirectories: true)
         try imageData.write(to: imageURL)
         let entry = ArtworkEntry(
@@ -940,9 +942,9 @@ final class MusicDetailNavigationTests: XCTestCase {
                 catalogId: [try XCTUnwrap(ArtworkKeyHasher.catalogID("123456")): entry.id]
             )
         )
-        try JSONEncoder().encode(manifest).write(to: appCache.localManifestURL)
+        try JSONEncoder().encode(manifest).write(to: ArtworkStore.manifestURL(beside: snapshotURL))
         let library = try XCTUnwrap(CoverLibrary(
-            sourcePath: dir.appendingPathComponent("dashboard.json").path,
+            sourcePath: snapshotURL.path,
             isRemoteFetchEnabled: { false },
             artworkCache: appCache
         ))

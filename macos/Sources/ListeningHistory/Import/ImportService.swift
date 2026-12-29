@@ -1098,15 +1098,15 @@ struct ImportService: Sendable {
         let environment = processEnvironment
         if exportPlaylistArtwork {
             if runner.isCancelled { throw ImportFailure.cancelled }
-            let optionalArtworkJobs: [(id: String, title: String, module: String, subdirectory: String, skipNote: String)] = [
+            let optionalArtworkJobs: [(id: String, title: String, module: String, subdirectory: String?, skipNote: String)] = [
+                ("library_artwork", "Extract local album artwork", "amstats.discovery.library_artwork", nil, "Local album artwork unavailable; continuing import."),
                 ("playlist_artwork", "Extract playlist covers", "amstats.discovery.playlist_artwork", "playlists", "Playlist covers unavailable; continuing import."),
                 ("artist_artwork", "Extract artist portraits", "amstats.discovery.artist_artwork", "artists", "Artist portraits unavailable; continuing import.")
             ]
             for job in optionalArtworkJobs {
                 if runner.isCancelled { throw ImportFailure.cancelled }
-                let outputDir = dataURL
-                    .appendingPathComponent("artwork", isDirectory: true)
-                    .appendingPathComponent(job.subdirectory, isDirectory: true)
+                let artworkRoot = dataURL.appendingPathComponent("artwork", isDirectory: true)
+                let outputDir = job.subdirectory.map { artworkRoot.appendingPathComponent($0, isDirectory: true) } ?? artworkRoot
                 let artworkCommand = makeCommand(
                     id: job.id,
                     title: job.title,

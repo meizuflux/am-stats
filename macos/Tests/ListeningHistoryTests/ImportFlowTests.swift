@@ -742,8 +742,8 @@ final class ImportServiceTests: XCTestCase {
             onEvent: { event in events.withValue { $0.append(event) } }
         )
         let invokedIDs = runner.invocations.map { $0.command.id }
-        XCTAssertEqual(invokedIDs, ["playlist_artwork", "artist_artwork", "import"])
-        let artCmd = runner.invocations[0].command
+        XCTAssertEqual(invokedIDs, ["library_artwork", "playlist_artwork", "artist_artwork", "import"])
+        let artCmd = runner.invocations[1].command
         XCTAssertTrue(artCmd.arguments.contains("amstats.discovery.playlist_artwork"))
         let outDir = try XCTUnwrap(flagValue("--output-dir", in: artCmd))
         XCTAssertTrue(outDir.hasSuffix("/artwork/playlists"))
@@ -1372,7 +1372,7 @@ final class SnapshotPreparerTests: XCTestCase {
         for name in ["dashboard.json", "days.json", "songs.json", "library_insights.json", "discovery.json"] {
             XCTAssertFalse(FileManager.default.fileExists(atPath: generationDir.appendingPathComponent(name).path))
         }
-        XCTAssertEqual(runner.invocations.map(\.command.id), ["playlist_artwork", "artist_artwork", "import"])
+        XCTAssertEqual(runner.invocations.map(\.command.id), ["library_artwork", "playlist_artwork", "artist_artwork", "import"])
         let importCommand = try XCTUnwrap(runner.invocations.last?.command)
         XCTAssertEqual(
             flagValue("--output-dir", in: importCommand),
