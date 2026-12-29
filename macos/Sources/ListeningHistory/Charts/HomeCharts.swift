@@ -1,5 +1,15 @@
 import AppKit
 
+@MainActor
+private func clampedTooltipFrame(_ frame: NSRect, within bounds: NSRect) -> NSRect {
+    var result = frame
+    let maxX = max(bounds.minX, bounds.maxX - result.width)
+    let maxY = max(bounds.minY, bounds.maxY - result.height)
+    result.origin.x = min(max(result.minX, bounds.minX), maxX)
+    result.origin.y = min(max(result.minY, bounds.minY), maxY)
+    return result
+}
+
 
 @MainActor
 final class HomeActivityChartView: NSView {
@@ -266,7 +276,8 @@ final class HomeActivityChartView: NSView {
         let dotX = xPosition(for: idx, in: plot)
         let dotY = bucket.isGap ? plot.maxY : yPosition(for: bucket.minutes, in: plot)
         let halo = CGRect(x: dotX - 6, y: dotY - 6, width: 12, height: 12)
-        tooltip.frame = HomeTooltipPlacement.frame(cell: halo, pointer: CGPoint(x: dotX, y: dotY), size: size, bounds: plot, clearance: InteractionMetrics.activityTooltipClearance)
+        let placed = HomeTooltipPlacement.frame(cell: halo, pointer: CGPoint(x: dotX, y: dotY), size: size, bounds: plot, clearance: InteractionMetrics.activityTooltipClearance)
+        tooltip.frame = clampedTooltipFrame(placed, within: bounds)
     }
 
     override func mouseMoved(with event: NSEvent) {
@@ -1084,7 +1095,8 @@ final class HomeHeatmapView: NSView {
         let primary = "\(fullWeekdayLabels[cell.day]) · \(hourRangeLabel(cell.hour))"
         let size = tooltip.update(primary: primary, secondary: durationLabel(for: matrix[cell.day][cell.hour]), maxWidth: grid.width - 4, environment: interactionEnvironment)
         let pointer = hoverPointer ?? NSPoint(x: cellRect.midX, y: cellRect.midY)
-        tooltip.frame = HomeTooltipPlacement.frame(cell: cellRect, pointer: pointer, size: size, bounds: grid, clearance: InteractionMetrics.tooltipCellClearance)
+        let placed = HomeTooltipPlacement.frame(cell: cellRect, pointer: pointer, size: size, bounds: grid, clearance: InteractionMetrics.tooltipCellClearance)
+        tooltip.frame = clampedTooltipFrame(placed, within: bounds)
     }
 
     override func mouseMoved(with event: NSEvent) {
@@ -1473,12 +1485,19 @@ final class HomeChartsPairView: NSView {
     private var wideConstraints: [NSLayoutConstraint] = []
     private var stackedConstraints: [NSLayoutConstraint] = []
     private var isStacked = false
-    static let stackThreshold: CGFloat = HomeLayout.chartsStackThreshold
+    static let stackThreshold: CGFloat = HomeChartsLayout.stackBreakpoint
     static let chartHeight: CGFloat = HomeLayout.chartsHeight
+    static let stackedChartHeight: CGFloat = 196
+    static let stackedGap: CGFloat = 20
+    static var stackedHeight: CGFloat { stackedChartHeight * 2 + stackedGap }
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         translatesAutoresizingMaskIntoConstraints = false
+        setAccessibilityElement(true)
+        setAccessibilityRole(.group)
+        setAccessibilityLabel("Listening activity and rhythm charts")
+        setAccessibilityHelp("Listening activity chart first, followed by the when-you-listen heatmap.")
         activityChart.translatesAutoresizingMaskIntoConstraints = false
         heatmap.translatesAutoresizingMaskIntoConstraints = false
         activityChart.onToggleTrim = { [weak self] in
@@ -1486,6 +1505,7 @@ final class HomeChartsPairView: NSView {
         }
         addSubview(activityChart)
         addSubview(heatmap)
+        activityChart.nextKeyView = heatmap
 
         wideConstraints = [
             activityChart.leadingAnchor.constraint(equalTo: leadingAnchor),
@@ -1493,26 +1513,26 @@ final class HomeChartsPairView: NSView {
             activityChart.bottomAnchor.constraint(equalTo: bottomAnchor),
             activityChart.heightAnchor.constraint(equalToConstant: Self.chartHeight),
 
-            heatmap.leadingAnchor.constraint(equalTo: activityChart.trailingAnchor, constant: HomeLayout.chartsGutter),
+            heatmap.leadingAnchor.constraint(equalTo: activityChart.trailingAnchor, constant: HomeChartsLayout.gutter),
             heatmap.trailingAnchor.constraint(equalTo: trailingAnchor),
             heatmap.topAnchor.constraint(equalTo: topAnchor),
             heatmap.bottomAnchor.constraint(equalTo: bottomAnchor),
             heatmap.heightAnchor.constraint(equalToConstant: Self.chartHeight),
 
-            activityChart.widthAnchor.constraint(equalTo: heatmap.widthAnchor, multiplier: 56.0 / 44.0)
+            activityChart.widthAnchor.constraint(equalTo: heatmap.widthAnchor, multiplier: HomeChartsLayout.activityToHeatmapWidthRatio)
         ]
 
         stackedConstraints = [
             activityChart.leadingAnchor.constraint(equalTo: leadingAnchor),
             activityChart.trailingAnchor.constraint(equalTo: trailingAnchor),
             activityChart.topAnchor.constraint(equalTo: topAnchor),
-            activityChart.heightAnchor.constraint(equalToConstant: 196),
+            activityChart.heightAnchor.constraint(equalToConstant: Self.stackedChartHeight),
 
             heatmap.leadingAnchor.constraint(equalTo: leadingAnchor),
             heatmap.trailingAnchor.constraint(equalTo: trailingAnchor),
-            heatmap.topAnchor.constraint(equalTo: activityChart.bottomAnchor, constant: 20),
+            heatmap.topAnchor.constraint(equalTo: activityChart.bottomAnchor, constant: Self.stackedGap),
             heatmap.bottomAnchor.constraint(equalTo: bottomAnchor),
-            heatmap.heightAnchor.constraint(equalToConstant: 196)
+            heatmap.heightAnchor.constraint(equalToConstant: Self.stackedChartHeight)
         ]
 
         NSLayoutConstraint.activate(wideConstraints)
@@ -1523,13 +1543,16 @@ final class HomeChartsPairView: NSView {
     override func layout() {
         super.layout()
         guard bounds.width > 0 else { return }
-        let shouldStack = bounds.width < Self.stackThreshold
+        let shouldStack = HomeChartsLayout.isStacked(width: bounds.width)
         if shouldStack != isStacked {
             isStacked = shouldStack
             NSLayoutConstraint.deactivate(shouldStack ? wideConstraints : stackedConstraints)
             NSLayoutConstraint.activate(shouldStack ? stackedConstraints : wideConstraints)
             superview?.needsLayout = true
             return
+        }
+        if activityChart.nextKeyView !== heatmap {
+            activityChart.nextKeyView = heatmap
         }
         if let openingOverlay, openingOverlay.frame != bounds { openingOverlay.removeFromSuperview() }
         revealIfReady()

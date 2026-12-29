@@ -68,4 +68,136 @@ final class HomeRhythmTests: XCTestCase {
         view.store.setQuery("Artist 24")
         XCTAssertEqual(view.store.visible.map(\.name), ["Artist 24"])
     }
+
+    @MainActor
+    private func hostCharts(_ charts: HomeChartsPairView, width: CGFloat) -> NSWindow {
+        _ = NSApplication.shared
+        let size = NSSize(width: width, height: 500)
+        let window = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let container = FlippedView(frame: NSRect(origin: .zero, size: size))
+        charts.translatesAutoresizingMaskIntoConstraints = false
+        container.addSubview(charts)
+        NSLayoutConstraint.activate([
+            charts.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            charts.topAnchor.constraint(equalTo: container.topAnchor),
+            charts.widthAnchor.constraint(equalToConstant: width)
+        ])
+        window.contentView = container
+        window.orderFrontRegardless()
+        container.layoutSubtreeIfNeeded()
+        window.displayIfNeeded()
+        return window
+    }
+
+    @MainActor
+    func testChartsPairBreakpointLayoutReadingOrderAndTooltipBounds() throws {
+        let (dir, store, archive) = try fixture()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        store.setRange(.allTime)
+
+        let cases: [(name: String, width: CGFloat)] = [
+            ("minimum supported", 684),
+            ("minimum collapsed", 796),
+            ("typical laptop", 1224),
+            ("wide", 1704)
+        ]
+        for item in cases {
+            let stacked = HomeChartsLayout.isStacked(width: item.width)
+            XCTAssertEqual(stacked, item.width < HomeChartsLayout.stackBreakpoint, item.name)
+            if item.name == "minimum supported" || item.name == "minimum collapsed" {
+                XCTAssertTrue(stacked, item.name)
+            } else {
+                XCTAssertFalse(stacked, item.name)
+            }
+
+            let charts = HomeChartsPairView(frame: .zero)
+            charts.topographyArchive = archive
+            let window = hostCharts(charts, width: item.width)
+            defer { window.close() }
+
+            charts.update(snapshot: store.snapshot, period: nil, selectedDayISO: nil, database: nil, loading: false)
+            charts.layoutSubtreeIfNeeded()
+            window.contentView?.layoutSubtreeIfNeeded()
+            charts.layoutSubtreeIfNeeded()
+
+            let bounds = charts.bounds
+            XCTAssertEqual(bounds.width, item.width, accuracy: 0.5, item.name)
+            XCTAssertEqual(bounds.height, stacked ? HomeChartsPairView.stackedHeight : HomeChartsPairView.chartHeight, accuracy: 0.5, item.name)
+            let activity = charts.activityChart.frame
+            let heat = charts.heatmap.frame
+            for (label, frame) in [("activity", activity), ("heatmap", heat)] {
+                XCTAssertGreaterThanOrEqual(frame.minX, -0.5, "\(item.name) \(label) minX")
+                XCTAssertGreaterThanOrEqual(frame.minY, -0.5, "\(item.name) \(label) minY")
+                XCTAssertLessThanOrEqual(frame.maxX, bounds.width + 0.5, "\(item.name) \(label) maxX")
+                XCTAssertLessThanOrEqual(frame.maxY, bounds.height + 0.5, "\(item.name) \(label) maxY")
+                XCTAssertGreaterThan(frame.width, 0, "\(item.name) \(label) width")
+                XCTAssertGreaterThan(frame.height, 0, "\(item.name) \(label) height")
+            }
+
+            if stacked {
+                XCTAssertEqual(activity.minX, 0, accuracy: 0.5, item.name)
+                XCTAssertEqual(heat.minX, 0, accuracy: 0.5, item.name)
+                XCTAssertEqual(activity.width, bounds.width, accuracy: 0.5, item.name)
+                XCTAssertEqual(heat.width, bounds.width, accuracy: 0.5, item.name)
+                func verticalRange(_ frame: NSRect) -> (top: CGFloat, bottom: CGFloat) {
+                    charts.isFlipped
+                        ? (frame.minY, frame.maxY)
+                        : (bounds.maxY - frame.maxY, bounds.maxY - frame.minY)
+                }
+                let activityRange = verticalRange(activity)
+                let heatRange = verticalRange(heat)
+                XCTAssertGreaterThanOrEqual(heatRange.top - activityRange.bottom, HomeChartsPairView.stackedGap - 0.5, item.name)
+                XCTAssertEqual(activity.height, HomeChartsPairView.stackedChartHeight, accuracy: 0.5, item.name)
+                XCTAssertEqual(heat.height, HomeChartsPairView.stackedChartHeight, accuracy: 0.5, item.name)
+            } else {
+                XCTAssertEqual(activity.minY, heat.minY, accuracy: 0.5, item.name)
+                XCTAssertEqual(heat.minX - activity.maxX, HomeChartsLayout.gutter, accuracy: 0.5, item.name)
+                XCTAssertEqual(activity.minX, 0, accuracy: 0.5, item.name)
+                XCTAssertEqual(heat.maxX, bounds.width, accuracy: 0.5, item.name)
+                let fraction = activity.width / bounds.width
+                XCTAssertGreaterThanOrEqual(fraction, 0.64, item.name)
+                XCTAssertLessThanOrEqual(fraction, 0.67, item.name)
+                XCTAssertEqual(activity.width / (activity.width + heat.width), HomeChartsLayout.activityWidthRatio, accuracy: 0.001, item.name)
+                XCTAssertGreaterThanOrEqual(heat.width, HomeChartsLayout.minimumSideBySideHeatmapWidth, item.name)
+            }
+
+            XCTAssertLessThan(
+                try XCTUnwrap(charts.subviews.firstIndex(of: charts.activityChart)),
+                try XCTUnwrap(charts.subviews.firstIndex(of: charts.heatmap)),
+                item.name
+            )
+            XCTAssertEqual(charts.accessibilityLabel(), "Listening activity and rhythm charts", item.name)
+            XCTAssertEqual(charts.activityChart.nextKeyView, charts.heatmap, item.name)
+            XCTAssertFalse((charts.activityChart.accessibilityLabel() ?? "").isEmpty, item.name)
+            XCTAssertFalse((charts.heatmap.accessibilityLabel() ?? "").isEmpty, item.name)
+
+            XCTAssertTrue(window.makeFirstResponder(charts.activityChart), item.name)
+            charts.activityChart.keyDown(with: keyEvent(124))
+            charts.activityChart.layoutSubtreeIfNeeded()
+            let activityTooltip = charts.activityChart.tooltipViewForTesting
+            XCTAssertFalse(activityTooltip.isHidden, item.name)
+            let activityBounds = charts.activityChart.bounds
+            let activityTip = activityTooltip.frame
+            XCTAssertGreaterThanOrEqual(activityTip.minX, activityBounds.minX - 0.5, item.name)
+            XCTAssertGreaterThanOrEqual(activityTip.minY, activityBounds.minY - 0.5, item.name)
+            XCTAssertLessThanOrEqual(activityTip.maxX, activityBounds.maxX + 0.5, item.name)
+            XCTAssertLessThanOrEqual(activityTip.maxY, activityBounds.maxY + 0.5, item.name)
+
+            XCTAssertTrue(window.makeFirstResponder(charts.heatmap), item.name)
+            charts.heatmap.keyDown(with: keyEvent(124))
+            charts.heatmap.layoutSubtreeIfNeeded()
+            let heatTooltip = charts.heatmap.tooltipViewForTesting
+            XCTAssertFalse(heatTooltip.isHidden, item.name)
+            let heatBounds = charts.heatmap.bounds
+            let heatTip = heatTooltip.frame
+            XCTAssertGreaterThanOrEqual(heatTip.minX, heatBounds.minX - 0.5, item.name)
+            XCTAssertGreaterThanOrEqual(heatTip.minY, heatBounds.minY - 0.5, item.name)
+            XCTAssertLessThanOrEqual(heatTip.maxX, heatBounds.maxX + 0.5, item.name)
+            XCTAssertLessThanOrEqual(heatTip.maxY, heatBounds.maxY + 0.5, item.name)
+
+            charts.activityChart.clearHover()
+            charts.heatmap.clearHover()
+        }
+    }
 }

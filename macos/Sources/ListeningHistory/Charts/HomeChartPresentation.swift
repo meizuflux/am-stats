@@ -350,3 +350,69 @@ struct HomeChartPresentation: Sendable, Equatable {
         }
     }
 }
+
+/// Deterministic responsive layout rules for the side-by-side Activity + Rhythm charts.
+/// The breakpoint is derived from the minimum heatmap cell hit target and hour-label spacing
+/// so both charts stay legible without horizontal overflow.
+enum HomeChartsLayout {
+    /// Activity receives roughly two thirds of the chart row (after the gutter); rhythm gets one third.
+    static let activityWidthRatio: CGFloat = 2.0 / 3.0
+    static let gutter: CGFloat = 24
+    static let heatmapLabelInset: CGFloat = 32
+    static let heatmapCellGap: CGFloat = 2.2
+    static let heatmapCompactLabelThreshold: CGFloat = 340
+    static let cellsPerDay: CGFloat = 24
+    static let cellGapsPerDay: CGFloat = 23
+    static let hourTickCount: CGFloat = 8
+    static let compactHourTickCount: CGFloat = 4
+    static let minimumHeatmapCellWidth: CGFloat = 9.5
+    static let minimumHourTickSpacing: CGFloat = 36
+    static let activityHorizontalInsets: CGFloat = 60
+    static let minimumActivityPlotWidth: CGFloat = 360
+
+    static var activityToHeatmapWidthRatio: CGFloat {
+        activityWidthRatio / (1 - activityWidthRatio)
+    }
+
+    static var minimumHeatmapWidthForHitTargets: CGFloat {
+        cellsPerDay * minimumHeatmapCellWidth + cellGapsPerDay * heatmapCellGap + heatmapLabelInset
+    }
+
+    static var minimumHeatmapWidthForHourLabels: CGFloat {
+        let compactGrid = compactHourTickCount * minimumHourTickSpacing - heatmapCellGap
+        let compactWidth = compactGrid + heatmapLabelInset
+        if compactWidth < heatmapCompactLabelThreshold { return compactWidth }
+        let fullGrid = hourTickCount * minimumHourTickSpacing - heatmapCellGap
+        return max(fullGrid + heatmapLabelInset, heatmapCompactLabelThreshold)
+    }
+
+    static var minimumSideBySideHeatmapWidth: CGFloat {
+        max(minimumHeatmapWidthForHitTargets, minimumHeatmapWidthForHourLabels)
+    }
+
+    static var minimumActivityWidth: CGFloat {
+        activityHorizontalInsets + minimumActivityPlotWidth
+    }
+
+    static var stackBreakpoint: CGFloat {
+        let fromHeatmap = minimumSideBySideHeatmapWidth / (1 - activityWidthRatio) + gutter
+        let fromActivity = minimumActivityWidth / activityWidthRatio + gutter
+        return ceil(max(fromHeatmap, fromActivity))
+    }
+
+    static func isStacked(width: CGFloat) -> Bool {
+        width < stackBreakpoint
+    }
+
+    static func activityWidth(for totalWidth: CGFloat, stacked: Bool? = nil) -> CGFloat {
+        let width = max(0, totalWidth)
+        if stacked ?? isStacked(width: width) { return width }
+        return max(0, width - gutter) * activityWidthRatio
+    }
+
+    static func heatmapWidth(for totalWidth: CGFloat, stacked: Bool? = nil) -> CGFloat {
+        let width = max(0, totalWidth)
+        if stacked ?? isStacked(width: width) { return width }
+        return max(0, max(0, width - gutter) * (1 - activityWidthRatio))
+    }
+}

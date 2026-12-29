@@ -191,4 +191,43 @@ final class HomeChartPresentationTests: XCTestCase {
         XCTAssertEqual(single.layouts[0].centerX, 120); XCTAssertEqual(single.bucketIndex(atX: 239), 0)
         XCTAssertEqual(single.segments, [[0]])
     }
+
+    func testChartPairBreakpointProportionAndBounds() {
+        // Pair widths after sidebar and page insets: min window 900pt, typical laptop 1440pt, wide 1920pt.
+        let minSupportedWidth: CGFloat = 684
+        let typicalLaptopWidth: CGFloat = 1224
+        let wideWidth: CGFloat = 1704
+
+        XCTAssertEqual(HomeChartsLayout.stackBreakpoint, 956)
+        XCTAssertTrue(HomeChartsLayout.isStacked(width: minSupportedWidth))
+        XCTAssertTrue(HomeChartsLayout.isStacked(width: HomeChartsLayout.stackBreakpoint - 0.01))
+        XCTAssertFalse(HomeChartsLayout.isStacked(width: HomeChartsLayout.stackBreakpoint))
+        XCTAssertFalse(HomeChartsLayout.isStacked(width: typicalLaptopWidth))
+        XCTAssertFalse(HomeChartsLayout.isStacked(width: wideWidth))
+
+        for stackedWidth in [minSupportedWidth, HomeChartsLayout.stackBreakpoint - 0.01] {
+            XCTAssertEqual(HomeChartsLayout.activityWidth(for: stackedWidth), stackedWidth)
+            XCTAssertEqual(HomeChartsLayout.heatmapWidth(for: stackedWidth), stackedWidth)
+        }
+
+        let buckets = daily("2025-01-01", "2025-01-30")
+        for width in [HomeChartsLayout.stackBreakpoint, typicalLaptopWidth, wideWidth] {
+            let activity = HomeChartsLayout.activityWidth(for: width)
+            let heatmap = HomeChartsLayout.heatmapWidth(for: width)
+            XCTAssertEqual(activity + HomeChartsLayout.gutter + heatmap, width, accuracy: 0.001)
+            XCTAssertEqual(activity / (activity + heatmap), HomeChartsLayout.activityWidthRatio, accuracy: 0.001)
+            let share = activity / width
+            XCTAssertGreaterThanOrEqual(share, 0.64)
+            XCTAssertLessThanOrEqual(share, 0.67)
+            XCTAssertGreaterThanOrEqual(heatmap, HomeChartsLayout.minimumSideBySideHeatmapWidth)
+
+            let grid = heatmap - HomeChartsLayout.heatmapLabelInset
+            let cellWidth = (grid - HomeChartsLayout.heatmapCellGap * HomeChartsLayout.cellGapsPerDay) / HomeChartsLayout.cellsPerDay
+            XCTAssertGreaterThanOrEqual(cellWidth, HomeChartsLayout.minimumHeatmapCellWidth)
+
+            let plotWidth = activity - HomeChartsLayout.activityHorizontalInsets
+            XCTAssertGreaterThanOrEqual(plotWidth, HomeChartsLayout.minimumActivityPlotWidth)
+            assertLabels(make(buckets, width: plotWidth))
+        }
+    }
 }
