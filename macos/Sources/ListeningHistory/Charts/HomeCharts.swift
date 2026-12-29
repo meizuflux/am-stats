@@ -21,8 +21,8 @@ final class HomeActivityChartView: NSView {
     private let tooltip = HomeGlassTooltipView()
     private let loadingWell = ObsidianLoadingWellView(pattern: .activityChart, accessibilityLabel: "Loading listening activity")
     private var isLoading = false
-    var environmentOverride: HomeInteractionEnvironment?
-    private var interactionEnvironment: HomeInteractionEnvironment { environmentOverride ?? .current }
+    var environmentOverride: InteractionEnvironment?
+    private var interactionEnvironment: InteractionEnvironment { environmentOverride ?? .current }
 
     private let plotInsets = NSEdgeInsets(top: 10, left: 48, bottom: 24, right: 12)
     private let headerHeight: CGFloat = 38
@@ -198,7 +198,7 @@ final class HomeActivityChartView: NSView {
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        let inside = HomeHoverTracker.refresh(
+        let inside = HoverTracker.refresh(
             on: self,
             replacing: &trackingArea,
             options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect]
@@ -261,12 +261,12 @@ final class HomeActivityChartView: NSView {
         let duration = bucket.isGap ? "No records" : FormatSupport.formatDuration(milliseconds: bucket.milliseconds)
         var parts: [String] = []
         if !bucket.isGap, let artist = bucket.topArtist { parts.append("Top: \(artist)") }
-        if let plays = bucket.plays { parts.append(HomeInteraction.playsLabel(plays)) }
+        if let plays = bucket.plays { parts.append(Interaction.playsLabel(plays)) }
         let size = tooltip.update(primary: "\(bucket.tooltipLabel) · \(duration)", secondary: parts.isEmpty ? nil : parts.joined(separator: " · "), maxWidth: plot.width - 4, environment: interactionEnvironment)
         let dotX = xPosition(for: idx, in: plot)
         let dotY = bucket.isGap ? plot.maxY : yPosition(for: bucket.minutes, in: plot)
         let halo = CGRect(x: dotX - 6, y: dotY - 6, width: 12, height: 12)
-        tooltip.frame = HomeTooltipPlacement.frame(cell: halo, pointer: CGPoint(x: dotX, y: dotY), size: size, bounds: plot, clearance: HomeInteractionMetrics.activityTooltipClearance)
+        tooltip.frame = HomeTooltipPlacement.frame(cell: halo, pointer: CGPoint(x: dotX, y: dotY), size: size, bounds: plot, clearance: InteractionMetrics.activityTooltipClearance)
     }
 
     override func mouseMoved(with event: NSEvent) {
@@ -506,8 +506,8 @@ final class HomeActivityChartView: NSView {
             local.move(to: seg[0].point)
             for item in seg.dropFirst() { local.addLine(to: item.point) }
             let bright = accent.blended(withFraction: 0.16, of: .white) ?? accent
-            let radius = HomeInteractionMetrics.activityFeatherRadius
-            let bands = HomeInteractionMetrics.activityFeatherBands
+            let radius = InteractionMetrics.activityFeatherRadius
+            let bands = InteractionMetrics.activityFeatherBands
             ctx.saveGState()
             ctx.setStrokeColor(resolvedCGColor(bright))
             ctx.setLineWidth(2.6)
@@ -518,7 +518,7 @@ final class HomeActivityChartView: NSView {
                 ctx.saveGState()
                 ctx.clip(to: CGRect(x: activeX - r, y: plot.minY - 4, width: r * 2, height: plot.height + 8))
                 ctx.addPath(local)
-                ctx.setAlpha(HomeInteractionMetrics.activityFeatherAlpha)
+                ctx.setAlpha(InteractionMetrics.activityFeatherAlpha)
                 ctx.strokePath()
                 ctx.restoreGState()
             }
@@ -721,8 +721,8 @@ final class HomeHeatmapView: NSView {
     private var trackingArea: NSTrackingArea?
     private let tooltip = HomeGlassTooltipView()
     private let loadingWell = ObsidianLoadingWellView(pattern: .heatmapGrid, accessibilityLabel: "Loading when you listen heatmap")
-    var environmentOverride: HomeInteractionEnvironment?
-    private var interactionEnvironment: HomeInteractionEnvironment { environmentOverride ?? .current }
+    var environmentOverride: InteractionEnvironment?
+    private var interactionEnvironment: InteractionEnvironment { environmentOverride ?? .current }
 
     private let allTimeButton = AccentButton(title: "View All Time")
     private let weekdayLabels = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
@@ -1026,7 +1026,7 @@ final class HomeHeatmapView: NSView {
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        let inside = HomeHoverTracker.refresh(
+        let inside = HoverTracker.refresh(
             on: self,
             replacing: &trackingArea,
             options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect]
@@ -1084,7 +1084,7 @@ final class HomeHeatmapView: NSView {
         let primary = "\(fullWeekdayLabels[cell.day]) · \(hourRangeLabel(cell.hour))"
         let size = tooltip.update(primary: primary, secondary: durationLabel(for: matrix[cell.day][cell.hour]), maxWidth: grid.width - 4, environment: interactionEnvironment)
         let pointer = hoverPointer ?? NSPoint(x: cellRect.midX, y: cellRect.midY)
-        tooltip.frame = HomeTooltipPlacement.frame(cell: cellRect, pointer: pointer, size: size, bounds: grid, clearance: HomeInteractionMetrics.tooltipCellClearance)
+        tooltip.frame = HomeTooltipPlacement.frame(cell: cellRect, pointer: pointer, size: size, bounds: grid, clearance: InteractionMetrics.tooltipCellClearance)
     }
 
     override func mouseMoved(with event: NSEvent) {
@@ -1280,7 +1280,7 @@ final class HomeHeatmapView: NSView {
                     }
                     if isActive {
                         let rim = NSBezierPath(roundedRect: rect.insetBy(dx: 1, dy: 1), xRadius: max(0, radius - 0.7), yRadius: max(0, radius - 0.7))
-                        (value != nil ? HomeInteraction.contrastingRim(for: color) : Theme.textPrimary).setStroke()
+                        (value != nil ? Interaction.contrastingRim(for: color) : Theme.textPrimary).setStroke()
                         rim.lineWidth = 1; rim.stroke()
                     }
                 }

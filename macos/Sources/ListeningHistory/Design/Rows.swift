@@ -161,7 +161,7 @@ final class GenreRowView: NSView {
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        let inside = HomeHoverTracker.refresh(
+        let inside = HoverTracker.refresh(
             on: self,
             replacing: &trackingArea,
             options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect]
@@ -222,9 +222,9 @@ final class GenreRowView: NSView {
 
     private func updateHoverAppearance() {
         guard genre != nil else { return }
-        let wash = HomeInteractionEnvironment.current.reduceTransparency
+        let wash = InteractionEnvironment.current.reduceTransparency
             ? Theme.surfaceHover
-            : NSColor.white.withAlphaComponent(HomeInteractionMetrics.rowHoverWhite)
+            : NSColor.white.withAlphaComponent(InteractionMetrics.rowHoverWhite)
         layer?.backgroundColor = showsHover ? resolvedCGColor(wash) : NSColor.clear.cgColor
         applyColors()
     }

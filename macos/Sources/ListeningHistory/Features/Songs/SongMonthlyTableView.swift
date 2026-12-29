@@ -318,7 +318,7 @@ final class SongMonthlySparkChartView: NSView {
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        let inside = HomeHoverTracker.refresh(
+        let inside = HoverTracker.refresh(
             on: self,
             replacing: &trackingArea,
             options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect]

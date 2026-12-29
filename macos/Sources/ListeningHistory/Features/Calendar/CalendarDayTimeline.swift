@@ -519,15 +519,11 @@ final class DayHourlyTimelineView: NSView {
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        if let trackingArea { removeTrackingArea(trackingArea) }
-        let area = NSTrackingArea(
-            rect: bounds,
-            options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
-            owner: self,
-            userInfo: nil
+        HoverTracker.refresh(
+            on: self,
+            replacing: &trackingArea,
+            options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect]
         )
-        addTrackingArea(area)
-        trackingArea = area
     }
 
     private func plotRect() -> NSRect {

@@ -596,9 +596,11 @@ final class PlaylistChordDiagramView: NSView {
     }
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        if let tracking { removeTrackingArea(tracking) }
-        let area = NSTrackingArea(rect: bounds, options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self)
-        addTrackingArea(area); tracking = area
+        HoverTracker.refresh(
+            on: self,
+            replacing: &tracking,
+            options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect]
+        )
     }
     override func mouseMoved(with event: NSEvent) {
         guard let chord, !chord.playlists.isEmpty else { return }

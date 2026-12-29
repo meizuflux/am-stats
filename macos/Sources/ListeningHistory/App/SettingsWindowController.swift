@@ -456,15 +456,7 @@ private final class SettingsGlassDropdownButton: NSButton {
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        if let trackingAreaRef { removeTrackingArea(trackingAreaRef) }
-        let area = NSTrackingArea(
-            rect: bounds,
-            options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
-            owner: self,
-            userInfo: nil
-        )
-        addTrackingArea(area)
-        trackingAreaRef = area
+        HoverTracker.refresh(on: self, replacing: &trackingAreaRef)
     }
 
     override func mouseEntered(with event: NSEvent) {

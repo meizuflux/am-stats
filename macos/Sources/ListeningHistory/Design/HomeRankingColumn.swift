@@ -64,7 +64,7 @@ final class HomeRankingColumn: NSView {
             model.showsSeeAll = onSeeAll != nil && totalItemCount > currentLimit
         }
     }
-    var environmentOverride: HomeInteractionEnvironment?
+    var environmentOverride: InteractionEnvironment?
 
     private var totalItemCount = 0
     private var currentLimit = 5
@@ -252,7 +252,7 @@ private struct HomeRankingRowView: View {
                     LinearGradient(
                         stops: [
                             .init(color: Color.white.opacity(0), location: 0),
-                            .init(color: Color.white.opacity(HomeInteractionMetrics.sidebarHoverPeakOpacity), location: peak),
+                            .init(color: Color.white.opacity(InteractionMetrics.sidebarHoverPeakOpacity), location: peak),
                             .init(color: Color.white.opacity(0), location: 1)
                         ],
                         startPoint: .leading,
@@ -263,7 +263,7 @@ private struct HomeRankingRowView: View {
         }
         .opacity(isHovered ? 1 : 0)
         .animation(
-            reduceMotion ? nil : .easeOut(duration: isHovered ? HomeInteractionMetrics.sidebarHoverIn : HomeInteractionMetrics.sidebarHoverOut),
+            reduceMotion ? nil : .easeOut(duration: isHovered ? InteractionMetrics.sidebarHoverIn : InteractionMetrics.sidebarHoverOut),
             value: isHovered
         )
     }

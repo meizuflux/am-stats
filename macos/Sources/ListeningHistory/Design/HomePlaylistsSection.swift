@@ -185,7 +185,7 @@ private struct HomePlaylistRowView: View {
     private var hoverColor: Color {
         reduceTransparency
             ? Color(nsColor: Theme.surfaceHover)
-            : Color.white.opacity(HomeInteractionMetrics.rowHoverWhite)
+            : Color.white.opacity(InteractionMetrics.rowHoverWhite)
     }
 
     private var isHoveredAlpha: CGFloat {

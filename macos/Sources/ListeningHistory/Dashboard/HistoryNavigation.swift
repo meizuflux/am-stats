@@ -9,10 +9,10 @@ final class SidebarItemButton: NSButton {
     private var isPressed = false
     private var trackingArea: NSTrackingArea?
     private let selectionLayer = CALayer()
-    private let hoverLayer = CAGradientLayer()
+    private let hoverLayer = HoverShine.makeLayer(cornerRadius: 8)
     private(set) var hoverPeakFraction: CGFloat = 0.5
-    var environmentOverride: HomeInteractionEnvironment?
-    private var interactionEnvironment: HomeInteractionEnvironment { environmentOverride ?? .current }
+    var environmentOverride: InteractionEnvironment?
+    private var interactionEnvironment: InteractionEnvironment { environmentOverride ?? .current }
 
     var isSelectedItem = false {
         didSet { updateAppearance() }
@@ -78,7 +78,6 @@ final class SidebarItemButton: NSButton {
         addSubview(captionLabel)
 
         selectionLayer.cornerRadius = 8; selectionLayer.cornerCurve = .continuous; selectionLayer.opacity = 0
-        hoverLayer.type = .axial; hoverLayer.startPoint = CGPoint(x: 0, y: 0.5); hoverLayer.endPoint = CGPoint(x: 1, y: 0.5); hoverLayer.opacity = 0
         layer?.insertSublayer(selectionLayer, at: 0); layer?.insertSublayer(hoverLayer, at: 1)
 
         // Leading=10 with 18pt icon places icon center at 28pt in the sidebar
@@ -135,53 +134,46 @@ final class SidebarItemButton: NSButton {
             captionLabel.font = FontSupport.system(size: 13, weight: .regular)
         } else if selected {
             iconView.contentTintColor = Theme.raspberry
-            captionLabel.textColor = HomeInteractionMetrics.warmWhite
+            captionLabel.textColor = InteractionMetrics.warmWhite
             captionLabel.font = FontSupport.system(size: 13, weight: .semibold)
         } else {
             iconView.contentTintColor = Theme.textSecondary
             captionLabel.textColor = Theme.textPrimary.withAlphaComponent(0.88)
             captionLabel.font = FontSupport.system(size: 13, weight: .medium)
         }
-        HomeInteraction.setOpacity(selectionLayer, to: selected ? 1 : 0, inDuration: 0.12, outDuration: 0.12, curve: .enter, key: "home.sidebarSelection", environment: env, windowVisible: window?.isVisible == true)
+        Interaction.setOpacity(selectionLayer, to: selected ? 1 : 0, inDuration: 0.12, outDuration: 0.12, curve: .enter, key: "home.sidebarSelection", environment: env, windowVisible: window?.isVisible == true)
         applyHover()
     }
 
     private func applyHover() {
-        let env = interactionEnvironment
         let active = isEnabled && !section.isWorkInProgress && !isSelectedItem && (isHovered || isPressed)
-        if env.reduceTransparency {
-            let opaque = resolvedCGColor(Theme.sidebarHover)
-            hoverLayer.colors = [opaque, opaque, opaque]; hoverLayer.locations = [0, 0.5, 1]
-        } else {
-            let peak = env.reduceMotion ? 0.5 : hoverPeakFraction
-            let clear = resolvedCGColor(NSColor.white.withAlphaComponent(0))
-            hoverLayer.colors = [clear, resolvedCGColor(NSColor.white.withAlphaComponent(HomeInteractionMetrics.sidebarHoverPeakOpacity)), clear]
-            hoverLayer.locations = [0, NSNumber(value: Double(peak)), 1]
-        }
-        HomeInteraction.setOpacity(hoverLayer, to: active ? 1 : 0, inDuration: HomeInteractionMetrics.sidebarHoverIn, outDuration: HomeInteractionMetrics.sidebarHoverOut, curve: active ? .enter : .exit, key: "home.sidebarHover", environment: env, windowVisible: window?.isVisible == true)
+        HoverShine.apply(
+            to: hoverLayer,
+            in: self,
+            active: active,
+            peakFraction: hoverPeakFraction,
+            key: "home.sidebarHover",
+            environment: interactionEnvironment
+        )
     }
 
     private func updateHoverPeak(with event: NSEvent) {
-        let env = interactionEnvironment
-        guard !env.reduceMotion, !env.reduceTransparency, bounds.width > 0 else { hoverPeakFraction = 0.5; return }
-        let fraction = min(0.98, max(0.02, (convert(event.locationInWindow, from: nil).x - bounds.minX) / bounds.width))
-        hoverPeakFraction = fraction
-        CATransaction.begin(); CATransaction.setDisableActions(true)
-        hoverLayer.locations = [0, NSNumber(value: Double(fraction)), 1]
-        CATransaction.commit()
+        HoverShine.updatePeak(
+            in: self,
+            layer: hoverLayer,
+            event: event,
+            peakFraction: &hoverPeakFraction,
+            environment: interactionEnvironment
+        )
     }
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        if let trackingArea { removeTrackingArea(trackingArea) }
-        let area = NSTrackingArea(
-            rect: .zero,
-            options: [.mouseEnteredAndExited, .mouseMoved, .activeInKeyWindow, .inVisibleRect],
-            owner: self,
-            userInfo: nil
+        HoverTracker.refresh(
+            on: self,
+            replacing: &trackingArea,
+            options: [.mouseEnteredAndExited, .mouseMoved, .activeInKeyWindow, .inVisibleRect]
         )
-        addTrackingArea(area)
-        trackingArea = area
     }
 
     override func mouseEntered(with event: NSEvent) {
@@ -368,15 +360,7 @@ final class SidebarFooterButton: NSButton {
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        if let trackingArea { removeTrackingArea(trackingArea) }
-        let area = NSTrackingArea(
-            rect: .zero,
-            options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
-            owner: self,
-            userInfo: nil
-        )
-        addTrackingArea(area)
-        trackingArea = area
+        HoverTracker.refresh(on: self, replacing: &trackingArea)
     }
 
     override func mouseEntered(with event: NSEvent) {

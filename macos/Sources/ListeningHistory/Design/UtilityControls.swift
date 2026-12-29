@@ -148,15 +148,11 @@ final class UtilityRangeControl: NSSegmentedControl {
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        if let hoverTrackingArea { removeTrackingArea(hoverTrackingArea) }
-        let area = NSTrackingArea(
-            rect: .zero,
-            options: [.mouseEnteredAndExited, .mouseMoved, .activeInKeyWindow, .inVisibleRect],
-            owner: self,
-            userInfo: nil
+        HoverTracker.refresh(
+            on: self,
+            replacing: &hoverTrackingArea,
+            options: [.mouseEnteredAndExited, .mouseMoved, .activeInKeyWindow, .inVisibleRect]
         )
-        addTrackingArea(area)
-        hoverTrackingArea = area
     }
 
     override func mouseEntered(with event: NSEvent) {

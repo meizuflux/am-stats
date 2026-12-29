@@ -173,15 +173,7 @@ final class SettingsTabButton: NSButton {
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        if let trackingArea { removeTrackingArea(trackingArea) }
-        let area = NSTrackingArea(
-            rect: bounds,
-            options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
-            owner: self,
-            userInfo: nil
-        )
-        addTrackingArea(area)
-        trackingArea = area
+        HoverTracker.refresh(on: self, replacing: &trackingArea)
     }
 
     override func mouseEntered(with event: NSEvent) {

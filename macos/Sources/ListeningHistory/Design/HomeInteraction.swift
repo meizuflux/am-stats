@@ -1,18 +1,18 @@
 import AppKit
 import QuartzCore
 
-struct HomeInteractionEnvironment: Equatable, Sendable {
+struct InteractionEnvironment: Equatable, Sendable {
     var reduceMotion: Bool
     var reduceTransparency: Bool
     var increaseContrast: Bool
-    @MainActor static var current: HomeInteractionEnvironment {
+    @MainActor static var current: InteractionEnvironment {
         .init(reduceMotion: AppSettings.shared.shouldReduceMotion(),
               reduceTransparency: NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency,
               increaseContrast: NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast)
     }
 }
 
-enum HomeInteractionMetrics {
+enum InteractionMetrics {
     static let sidebarHoverIn: TimeInterval = 0.12
     static let sidebarHoverOut: TimeInterval = 0.16
     static let sidebarHoverPeakOpacity: CGFloat = 0.05
@@ -76,9 +76,9 @@ enum HomeTooltipPlacement {
 }
 
 @MainActor
-enum HomeInteraction {
+enum Interaction {
     static func setOpacity(_ layer: CALayer, to target: Float, inDuration: TimeInterval, outDuration: TimeInterval,
-                           curve: Motion.Curve, key: String, environment: HomeInteractionEnvironment, windowVisible: Bool) {
+                           curve: Motion.Curve, key: String, environment: InteractionEnvironment, windowVisible: Bool) {
         let duration = target > 0 ? inDuration : outDuration
         CATransaction.begin(); CATransaction.setDisableActions(true)
         layer.removeAnimation(forKey: key)
@@ -99,10 +99,10 @@ enum HomeInteraction {
     }
 
     /// Scales only artwork; hover enters over 180ms and returns with a soft spring, never changing layout.
-    static func setArtworkScale(_ view: NSView, hovered: Bool, environment: HomeInteractionEnvironment, key: String = "home.artworkScale") {
+    static func setArtworkScale(_ view: NSView, hovered: Bool, environment: InteractionEnvironment, key: String = "home.artworkScale") {
         guard let layer = view.layer else { return }
         let center = CGPoint(x: view.bounds.midX, y: view.bounds.midY)
-        let target = hovered && !environment.reduceMotion ? scaleTransform(HomeInteractionMetrics.rankingScale, around: center) : CATransform3DIdentity
+        let target = hovered && !environment.reduceMotion ? scaleTransform(InteractionMetrics.rankingScale, around: center) : CATransform3DIdentity
         CATransaction.begin(); CATransaction.setDisableActions(true)
         layer.removeAnimation(forKey: key)
         let from = layer.presentation()?.transform ?? layer.transform
@@ -111,7 +111,7 @@ enum HomeInteraction {
             if hovered {
                 let animation = CABasicAnimation(keyPath: "transform")
                 animation.fromValue = NSValue(caTransform3D: from); animation.toValue = NSValue(caTransform3D: target)
-                animation.duration = HomeInteractionMetrics.rankingScaleDuration
+                animation.duration = InteractionMetrics.rankingScaleDuration
                 animation.timingFunction = Motion.timingFunction(.enter)
                 layer.add(animation, forKey: key)
             } else if from.m11 != 1 || from.m22 != 1 || from.m12 != 0 || from.m21 != 0 {
@@ -161,8 +161,8 @@ final class HomeGlassTooltipView: NSView {
 
     init() {
         glass = LiquidGlassSurfaceView(configuration: .init(style: .regular, cornerRadius: 10,
-            tintColor: HomeInteractionMetrics.tooltipGlassTint, interactive: false,
-            fallbackColor: Theme.surfaceRaised, fallbackBorderColor: HomeInteractionMetrics.tooltipGlassBorder, fallbackBorderWidth: 0.75, groupingSpacing: nil))
+            tintColor: InteractionMetrics.tooltipGlassTint, interactive: false,
+            fallbackColor: Theme.surfaceRaised, fallbackBorderColor: InteractionMetrics.tooltipGlassBorder, fallbackBorderWidth: 0.75, groupingSpacing: nil))
         super.init(frame: .zero)
         wantsLayer = true; setAccessibilityElement(false)
         addSubview(glass); glass.pin(to: self)
@@ -179,7 +179,7 @@ final class HomeGlassTooltipView: NSView {
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
     var surfaceKind: LiquidGlassSurfaceKind { glass.effectiveSurfaceKind }
 
-    func apply(environment: HomeInteractionEnvironment) {
+    func apply(environment: InteractionEnvironment) {
         glass.apply(
             reduceTransparency: environment.reduceTransparency,
             increaseContrast: environment.increaseContrast
@@ -206,7 +206,7 @@ final class HomeGlassTooltipView: NSView {
     }
 
     @discardableResult
-    func update(primary: String, secondary: String?, maxWidth: CGFloat, environment: HomeInteractionEnvironment) -> CGSize {
+    func update(primary: String, secondary: String?, maxWidth: CGFloat, environment: InteractionEnvironment) -> CGSize {
         primaryText = primary; secondaryText = secondary ?? ""
         let limit = max(48, maxWidth)
         let maxTextWidth = max(24, limit - Self.padH * 2)
@@ -254,7 +254,7 @@ final class HomeArtworkSheenView: NSView {
         if let shape = layer as? CAShapeLayer {
             shape.fillColor = NSColor.clear.cgColor
             shape.lineWidth = 1
-            shape.strokeColor = NSColor.white.withAlphaComponent(HomeInteractionMetrics.artworkEdgeGlintWhite).cgColor
+            shape.strokeColor = NSColor.white.withAlphaComponent(InteractionMetrics.artworkEdgeGlintWhite).cgColor
         }
     }
 
@@ -276,12 +276,12 @@ final class HomeArtworkSheenView: NSView {
             let r = max(0, min(radius, min(rect.width, rect.height) * 0.5))
             shape.path = CGPath(roundedRect: rect, cornerWidth: r, cornerHeight: r, transform: nil)
         }
-        shape.strokeColor = resolvedCGColor(NSColor.white.withAlphaComponent(HomeInteractionMetrics.artworkEdgeGlintWhite))
+        shape.strokeColor = resolvedCGColor(NSColor.white.withAlphaComponent(InteractionMetrics.artworkEdgeGlintWhite))
     }
 
-    func setVisible(_ visible: Bool, environment: HomeInteractionEnvironment) {
+    func setVisible(_ visible: Bool, environment: InteractionEnvironment) {
         guard let layer else { return }
-        HomeInteraction.setOpacity(layer, to: visible && !environment.reduceTransparency ? 1 : 0,
+        Interaction.setOpacity(layer, to: visible && !environment.reduceTransparency ? 1 : 0,
             inDuration: 0.16, outDuration: 0.20, curve: .enter, key: "home.sheen",
             environment: environment, windowVisible: window?.isVisible == true)
     }
