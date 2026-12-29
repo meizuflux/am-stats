@@ -28,6 +28,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private var currentImportJob: ImportJob?
     private var pendingDashboardURL: URL?
     private var openDashboardWhenReady = false
+    private var pendingInspectionID: UUID?
 
     private struct ImportJob {
         let input: URL
@@ -130,12 +131,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                 showWelcome(error: "The export folder could not be found at \(inputURL.path). Choose an Apple Music export folder to continue.")
                 return
             }
+            var inputIsDirectory: ObjCBool = false
+            _ = fm.fileExists(atPath: inputURL.path, isDirectory: &inputIsDirectory)
+            if !inputIsDirectory.boolValue {
+                showWelcome(error: nil)
+                inspectExportAndStartImport(inputURL, dataDir: dataDir)
+                return
+            }
             let inspection = ExportFolderInspector.inspect(inputURL)
             guard inspection.isValid else {
                 showWelcome(error: inspection.message)
                 return
             }
-            startImport(input: inputURL, dataDir: dataDir)
+            startImport(input: inputURL, dataDir: dataDir, inspection: inspection)
             return
         }
 
@@ -247,6 +255,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         currentImportJob = nil
         pendingDashboardURL = nil
         openDashboardWhenReady = false
+        pendingInspectionID = nil
         importView = nil
 
         let view = WelcomeView()
@@ -302,19 +311,61 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
 
     private func handleImportFolder(_ url: URL) {
-        let inspection = ExportFolderInspector.inspect(url)
+        inspectExportAndStartImport(url)
+    }
+
+    private func reportImportSetupFailure(_ message: String) {
+        if welcomeView != nil {
+            welcomeView?.setState(.error(message))
+        } else if windowController != nil {
+            importSetupFailed(message)
+        } else {
+            showWelcome(error: message)
+        }
+    }
+
+    private func inspectExportAndStartImport(_ url: URL, dataDir: URL? = nil) {
+        let standardized = url.standardizedFileURL
+        var isDirectory: ObjCBool = false
+        let exists = FileManager.default.fileExists(atPath: standardized.path, isDirectory: &isDirectory)
+        let isArchive = exists && !isDirectory.boolValue
+        if isArchive {
+            let token = UUID()
+            pendingInspectionID = token
+            if welcomeView != nil {
+                welcomeView?.setState(.working("Inspecting export archive…"))
+            }
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                let inspection = ExportFolderInspector.inspect(standardized)
+                DispatchQueue.main.async {
+                    guard let self, self.pendingInspectionID == token else { return }
+                    self.pendingInspectionID = nil
+                    self.completeExportInspection(inspection, input: standardized, dataDir: dataDir)
+                }
+            }
+        } else {
+            pendingInspectionID = nil
+            completeExportInspection(ExportFolderInspector.inspect(standardized), input: standardized, dataDir: dataDir)
+        }
+    }
+
+    private func completeExportInspection(_ inspection: ExportFolderInspection, input: URL, dataDir: URL?) {
         guard inspection.isValid else {
-            showWelcome(error: inspection.message)
+            reportImportSetupFailure(inspection.message)
             return
         }
-        let dataDir: URL
-        do {
-            dataDir = try resolveAppDataDirectory()
-        } catch {
-            showWelcome(error: error.localizedDescription)
-            return
+        let destination: URL
+        if let dataDir {
+            destination = dataDir
+        } else {
+            do {
+                destination = try resolveAppDataDirectory()
+            } catch {
+                reportImportSetupFailure(error.localizedDescription)
+                return
+            }
         }
-        startImport(input: url, dataDir: dataDir)
+        startImport(input: input, dataDir: destination, inspection: inspection)
     }
 
     private func returnToExistingDashboard() {
@@ -344,12 +395,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             ? settingsWindowController?.window ?? window : window)
     }
 
-    private func startImport(input: URL, dataDir: URL) {
+    private func startImport(input: URL, dataDir: URL, inspection: ExportFolderInspection) {
         guard FileManager.default.fileExists(atPath: input.path) else {
             importSetupFailed(ImportFailure.missingExport(input.path).message)
             return
         }
-        let inspection = ExportFolderInspector.inspect(input)
         guard inspection.isValid else {
             importSetupFailed(inspection.message)
             return
@@ -377,6 +427,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             inputPath: input.path,
             dataDir: dataDir.path
         )
+        view.gatesReadyOnPublication = true
         view.onCancel = { [weak self] in self?.cancelCurrentImport() }
         view.onRetry = { [weak self] in self?.retryCurrentImport() }
         view.onChooseAnotherFolder = { [weak self] in self?.chooseExportFolder() }
@@ -451,7 +502,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
     private func retryCurrentImport() {
         guard let job = currentImportJob else { return }
-        startImport(input: job.input, dataDir: job.dataDir)
+        inspectExportAndStartImport(job.input, dataDir: job.dataDir)
     }
 
     private func finishImport(_ result: Result<URL, ImportFailure>, input: URL, dataDir: URL) {
@@ -510,7 +561,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         if let reimport {
             guard currentImportRunner == nil else { return }
             reimport.reimport(selection: selection) { input, destination in
-                startImport(input: input, dataDir: destination)
+                inspectExportAndStartImport(input, dataDir: destination)
             }
         } else if let selection {
             handleImportFolder(selection)
@@ -574,7 +625,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                 openDashboard(snapshotURL: dashboard)
             } else {
                 let root = pinned ? dataDir.deletingLastPathComponent().deletingLastPathComponent() : dataDir
-                startImport(input: url, dataDir: root)
+                inspectExportAndStartImport(url, dataDir: root)
             }
         }
     }

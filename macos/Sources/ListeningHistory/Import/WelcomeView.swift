@@ -13,6 +13,13 @@ enum OnboardingPalette {
 }
 
 
+enum ExportHelpCopy {
+    static let buttonLabel = "How to get your export"
+    static let summary = "Request your Apple Music Activity from Apple’s Privacy Portal."
+    static let details = "Go to privacy.apple.com, sign in with your Apple Account, and request a copy of your data. Select Apple Music Activity. Apple emails you a download link when the export is ready. Unzip the download and choose the extracted export folder (or its .zip archive) here."
+}
+
+
 enum RecentSourceKind: String, Codable, Sendable {
     case exportFolder
     case snapshot
@@ -372,6 +379,7 @@ final class RecentSourcesStore {
     weak var owner: WelcomeView?
 
     @State private var showsArtworkHelp = false
+    @State private var showsExportHelp = false
 
     private var isWorking: Bool {
         if case .working = store.state { return true }
@@ -387,8 +395,27 @@ final class RecentSourcesStore {
                     VStack(spacing: 6) {
                         WelcomeWrappingLabel(label: owner.titleLabel)
                             .frame(maxWidth: 640)
-                        Text("Apple Music export folder or ZIP")
-                            .welcomeFont(14, color: Theme.textSecondary)
+                        HStack(spacing: 6) {
+                            Text("Apple Music export folder or ZIP")
+                                .welcomeFont(14, color: Theme.textSecondary)
+                            Button {
+                                showsExportHelp.toggle()
+                            } label: {
+                                Image(systemName: "questionmark.circle")
+                                    .foregroundStyle(.secondary)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(ExportHelpCopy.buttonLabel)
+                            .accessibilityIdentifier("welcome.exportHelp")
+                            .help(ExportHelpCopy.summary)
+                            .popover(isPresented: $showsExportHelp) {
+                                Text(ExportHelpCopy.details)
+                                    .font(.callout)
+                                    .frame(width: 320, alignment: .leading)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                    .padding(14)
+                            }
+                        }
                     }
 
                     WelcomeAppKitView(view: owner.dropZone)

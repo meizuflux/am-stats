@@ -496,6 +496,9 @@ final class ImportView: NSView {
     var onReturnToDashboard: (() -> Void)?
     /// Overrides system Reduce Motion for deterministic tests or previews.
     var reduceMotionOverride: Bool?
+    /// When true, Python's ready/complete events are buffered in the finalizing
+    /// state until the host calls apply(.succeeded) after publication.
+    var gatesReadyOnPublication = false
 
     let titleLabel = NSTextField(labelWithString: "Importing your listening history")
     let statusLabel = NSTextField(wrappingLabelWithString: "Preparing…")
@@ -505,6 +508,7 @@ final class ImportView: NSView {
     let errorBox = NSView()
     let errorLabel = NSTextField(wrappingLabelWithString: "")
     let errorDetailsLabel = NSTextField(wrappingLabelWithString: "")
+    let errorDetailsToggleButton = NSButton(title: "Show details", target: nil, action: nil)
     let cancelButton = ImportGlassButton(title: "Cancel Import", variant: .neutral)
     let retryButton = ImportGlassButton(title: "Retry Import", variant: .prominent)
     let chooseFolderButton = ImportGlassButton(title: "Choose Another Folder", variant: .neutral)
@@ -530,6 +534,7 @@ final class ImportView: NSView {
     private var lastFraction: Double = 0
     private var wasShowingSoloReady = false
     private var isOpeningDashboard = false
+    private var isErrorDetailsExpanded = false
 
     private static let integerFormatter: NumberFormatter = {
         let formatter = NumberFormatter()
@@ -595,6 +600,7 @@ final class ImportView: NSView {
         metricLabel.isHidden = true
         determinateProgressBar.doubleValue = 0
         summaryStack.isHidden = true
+        resetErrorDetails()
         refreshStatusPills()
         apply(.idle)
     }
@@ -746,17 +752,33 @@ final class ImportView: NSView {
         errorDetailsLabel.maximumNumberOfLines = 0
         errorDetailsLabel.isSelectable = true
         errorDetailsLabel.translatesAutoresizingMaskIntoConstraints = false
+        errorDetailsLabel.setAccessibilityIdentifier("import.errorDetails")
 
-        errorBox.addSubview(errorLabel)
-        errorBox.addSubview(errorDetailsLabel)
+        errorDetailsToggleButton.target = self
+        errorDetailsToggleButton.action = #selector(toggleErrorDetails)
+        errorDetailsToggleButton.isBordered = false
+        errorDetailsToggleButton.setButtonType(.momentaryChange)
+        errorDetailsToggleButton.font = FontSupport.system(size: 12, weight: .semibold)
+        errorDetailsToggleButton.contentTintColor = Theme.raspberry
+        errorDetailsToggleButton.alignment = .left
+        errorDetailsToggleButton.translatesAutoresizingMaskIntoConstraints = false
+        errorDetailsToggleButton.setAccessibilityIdentifier("import.errorDetailsToggle")
+        errorDetailsToggleButton.isHidden = true
+
+        let errorStack = NSStackView(views: [errorLabel, errorDetailsToggleButton, errorDetailsLabel])
+        errorStack.orientation = .vertical
+        errorStack.alignment = .leading
+        errorStack.spacing = 4
+        errorStack.detachesHiddenViews = true
+        errorStack.translatesAutoresizingMaskIntoConstraints = false
+        errorBox.addSubview(errorStack)
         NSLayoutConstraint.activate([
-            errorLabel.leadingAnchor.constraint(equalTo: errorBox.leadingAnchor, constant: 14),
-            errorLabel.trailingAnchor.constraint(equalTo: errorBox.trailingAnchor, constant: -14),
-            errorLabel.topAnchor.constraint(equalTo: errorBox.topAnchor, constant: 12),
-            errorDetailsLabel.leadingAnchor.constraint(equalTo: errorLabel.leadingAnchor),
-            errorDetailsLabel.trailingAnchor.constraint(equalTo: errorLabel.trailingAnchor),
-            errorDetailsLabel.topAnchor.constraint(equalTo: errorLabel.bottomAnchor, constant: 4),
-            errorDetailsLabel.bottomAnchor.constraint(equalTo: errorBox.bottomAnchor, constant: -12)
+            errorStack.leadingAnchor.constraint(equalTo: errorBox.leadingAnchor, constant: 14),
+            errorStack.trailingAnchor.constraint(equalTo: errorBox.trailingAnchor, constant: -14),
+            errorStack.topAnchor.constraint(equalTo: errorBox.topAnchor, constant: 12),
+            errorStack.bottomAnchor.constraint(equalTo: errorBox.bottomAnchor, constant: -12),
+            errorLabel.widthAnchor.constraint(equalTo: errorStack.widthAnchor),
+            errorDetailsLabel.widthAnchor.constraint(equalTo: errorStack.widthAnchor)
         ])
 
         cancelButton.onPress = { [weak self] in self?.onCancel?() }
@@ -897,6 +919,47 @@ final class ImportView: NSView {
     }
 
 
+    private static func detailsShouldCollapse(_ details: String) -> Bool {
+        details.contains("\n") || details.count > 100
+    }
+
+    private func resetErrorDetails() {
+        isErrorDetailsExpanded = false
+        errorDetailsLabel.stringValue = ""
+        errorDetailsLabel.isHidden = true
+        errorDetailsToggleButton.isHidden = true
+        errorDetailsToggleButton.title = "Show details"
+        errorDetailsToggleButton.setAccessibilityLabel("Show details")
+    }
+
+    private func showErrorDetails(_ details: String) {
+        errorDetailsLabel.stringValue = details
+        isErrorDetailsExpanded = false
+        let hasDetails = !details.isEmpty
+        guard hasDetails else {
+            errorDetailsLabel.isHidden = true
+            errorDetailsToggleButton.isHidden = true
+            return
+        }
+        if Self.detailsShouldCollapse(details) {
+            errorDetailsLabel.isHidden = true
+            errorDetailsToggleButton.isHidden = false
+            errorDetailsToggleButton.title = "Show details"
+            errorDetailsToggleButton.setAccessibilityLabel("Show details")
+        } else {
+            errorDetailsLabel.isHidden = false
+            errorDetailsToggleButton.isHidden = true
+        }
+    }
+
+    @objc private func toggleErrorDetails() {
+        isErrorDetailsExpanded.toggle()
+        errorDetailsLabel.isHidden = !isErrorDetailsExpanded
+        let title = isErrorDetailsExpanded ? "Hide details" : "Show details"
+        errorDetailsToggleButton.title = title
+        errorDetailsToggleButton.setAccessibilityLabel(title)
+    }
+
     func apply(event: ImportProgressEvent) {
         switch event.type {
         case .plan:
@@ -912,8 +975,12 @@ final class ImportView: NSView {
 
         case .phase:
             guard let phase = event.phase else { return }
-            currentPhase = phase
             let status = event.phaseStatus ?? .active
+            if gatesReadyOnPublication && phase == .ready && status != .failed {
+                showPublicationFinalizingState()
+                return
+            }
+            currentPhase = phase
 
             switch status {
             case .done:
@@ -958,7 +1025,8 @@ final class ImportView: NSView {
             refreshStatusPills()
 
         case .progress:
-            let phase = event.phase ?? currentPhase
+            let requestedPhase = event.phase ?? currentPhase
+            let phase = (gatesReadyOnPublication && requestedPhase == .ready) ? .build : requestedPhase
             currentPhase = phase
             let rawFraction = event.overallFraction ?? event.fraction ?? lastFraction
             let clamped = min(max(rawFraction, 0), 1)
@@ -1007,6 +1075,11 @@ final class ImportView: NSView {
             break
 
         case .complete:
+            if gatesReadyOnPublication {
+                lastSummary = event.summary
+                showPublicationFinalizingState()
+                return
+            }
             guard let summary = event.summary else {
                 apply(.succeeded(dataDir: lastDataDir))
                 return
@@ -1016,7 +1089,6 @@ final class ImportView: NSView {
             currentPhase = .ready
             lastFraction = 1.0
             determinateProgressBar.doubleValue = 1.0
-            populateSummaryStack(with: summary)
             apply(.succeeded(dataDir: lastDataDir))
             statusLabel.stringValue = "Explore the music you've lived with."
             metricLabel.stringValue = ""
@@ -1042,6 +1114,30 @@ final class ImportView: NSView {
     }
 
 
+    private func showPublicationFinalizingState() {
+        currentPhase = .build
+        lastFraction = 1.0
+        determinateProgressBar.doubleValue = 1.0
+        titleLabel.stringValue = "Finishing your import"
+        statusLabel.stringValue = "Validating and publishing your dashboard…"
+        progressIndicator.isHidden = false
+        progressIndicator.startAnimation(nil)
+        statusPillsStack.isHidden = true
+        summaryStack.isHidden = true
+        errorBox.isHidden = true
+        cancelButton.isHidden = false
+        cancelButton.isEnabled = true
+        retryButton.isHidden = true
+        chooseFolderButton.isHidden = true
+        backToWelcomeButton.isHidden = true
+        returnToDashboardButton.isHidden = true
+        openDashboardButton.isHidden = true
+        openDashboardButton.keyEquivalent = ""
+        syncPresentationLayout()
+        heroView.setPhase(.build, progress: 1, running: !heroView.isHidden, failed: false)
+        refreshStatusPills()
+    }
+
     func apply(_ newState: State) {
         state = newState
         switch newState {
@@ -1058,7 +1154,7 @@ final class ImportView: NSView {
             summaryStack.isHidden = true
             errorBox.isHidden = true
             errorLabel.stringValue = ""
-            errorDetailsLabel.stringValue = ""
+            resetErrorDetails()
             cancelButton.isHidden = true
             retryButton.isHidden = true
             chooseFolderButton.isHidden = true
@@ -1083,7 +1179,7 @@ final class ImportView: NSView {
             summaryStack.isHidden = true
             errorBox.isHidden = true
             errorLabel.stringValue = ""
-            errorDetailsLabel.stringValue = ""
+            resetErrorDetails()
             cancelButton.isHidden = false
             cancelButton.isEnabled = true
             retryButton.isHidden = true
@@ -1104,9 +1200,9 @@ final class ImportView: NSView {
             progressIndicator.stopAnimation(nil)
             progressIndicator.isHidden = true
             summaryStack.isHidden = true
+            lastSummary = nil
             errorLabel.stringValue = message
-            errorDetailsLabel.stringValue = details
-            errorDetailsLabel.isHidden = details.isEmpty
+            showErrorDetails(details)
             errorBox.isHidden = false
             cancelButton.isHidden = true
             retryButton.isHidden = false
@@ -1122,7 +1218,8 @@ final class ImportView: NSView {
             titleLabel.stringValue = "Your history is ready"
             heroView.setPhase(.ready, progress: 1, running: false, failed: false)
             stepperView.setPhase(.ready)
-            if lastSummary != nil {
+            if let summary = lastSummary {
+                populateSummaryStack(with: summary)
                 statusLabel.stringValue = "Explore the music you've lived with."
                 summaryStack.isHidden = false
             } else {
@@ -1142,10 +1239,11 @@ final class ImportView: NSView {
             openDashboardButton.title = "Explore history"
             openDashboardButton.keyEquivalent = "\r"
             errorLabel.stringValue = ""
-            errorDetailsLabel.stringValue = ""
+            resetErrorDetails()
 
         case .cancelled:
             titleLabel.stringValue = "Import cancelled"
+            lastSummary = nil
             heroView.setPhase(currentPhase, progress: Float(lastFraction), running: false, failed: false)
             statusLabel.stringValue = "No dashboard was changed."
             progressIndicator.stopAnimation(nil)

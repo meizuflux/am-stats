@@ -113,6 +113,14 @@ private func flagValue(_ flag: String, in command: ImportCommand) -> String? {
     return command.arguments[index + 1]
 }
 
+@MainActor private func findButton(in view: NSView, title: String) -> NSButton? {
+    if let button = view as? NSButton, button.title == title { return button }
+    for subview in view.subviews {
+        if let found = findButton(in: subview, title: title) { return found }
+    }
+    return nil
+}
+
 private func writeJSONObject(_ object: [String: Any], to path: String) throws {
     let data = try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
     let url = URL(fileURLWithPath: path)
@@ -208,7 +216,7 @@ private func writeCoreGeneration(
         try writeCoreDatabase(
             to: directory.appendingPathComponent("listening.duckdb"),
             includeSongs: !malformedSongs,
-            includeLibrary: includeLibraryInsights && !malformedLibraryInsights && !malformedSongs,
+            includeLibrary: includeLibraryInsights && !malformedSongs,
             schemaVersion: databaseSchemaVersion
         )
     }
@@ -938,6 +946,66 @@ final class ImportServiceTests: XCTestCase {
         XCTAssertTrue(SnapshotValidator.isValid(database))
     }
 
+    func testStagedValidationIgnoresLegacyJSONCountsWhenDuckDBIsAuthoritative() throws {
+        let repo = try makeFakeRepo()
+        let input = try makeTempDirectory("input")
+        let dataDir = try makeTempDirectory("data")
+        defer {
+            try? FileManager.default.removeItem(at: repo)
+            try? FileManager.default.removeItem(at: input)
+            try? FileManager.default.removeItem(at: dataDir)
+        }
+        let service = try makeService(repo: repo)
+        let runner = MockImportRunner { command, onOutput in
+            guard let outputDir = flagValue("--output-dir", in: command) else { return 1 }
+            let directory = URL(fileURLWithPath: outputDir)
+            emitCoreEvents(onOutput: onOutput)
+            try writeCoreGeneration(to: directory)
+            // Legacy JSON reports are no longer written by core DuckDB-only imports;
+            // mismatched stale copies must not invalidate the staged database.
+            try writeJSONObject(
+                ["schemaVersion": 1, "through": "2024-03-15",
+                 "songs": [["months": [Any]()], ["months": [Any]()]]],
+                to: directory.appendingPathComponent("songs.json").path
+            )
+            try writeJSONObject(
+                ["schemaVersion": 1, "throughDate": "2024-03-15", "summary": ["tracks": 999]],
+                to: directory.appendingPathComponent("library_insights.json").path
+            )
+            return 0
+        }
+        let dashboard = try service.runPipeline(input: input, dataDir: dataDir, runner: runner)
+        try assertPublishedGeneration(dashboard, in: dataDir, matching: input)
+    }
+
+    func testStagedValidationRequiresLibraryTablesWhenLibraryStageSucceeded() throws {
+        let repo = try makeFakeRepo()
+        let input = try makeTempDirectory("input")
+        let dataDir = try makeTempDirectory("data")
+        defer {
+            try? FileManager.default.removeItem(at: repo)
+            try? FileManager.default.removeItem(at: input)
+            try? FileManager.default.removeItem(at: dataDir)
+        }
+        let service = try makeService(repo: repo)
+        let runner = MockImportRunner { command, onOutput in
+            guard let outputDir = flagValue("--output-dir", in: command) else { return 1 }
+            let directory = URL(fileURLWithPath: outputDir)
+            emitCoreEvents(onOutput: onOutput)
+            try writeCoreGeneration(
+                to: directory,
+                includeLibraryInsights: false,
+                includeCoreJSON: false
+            )
+            return 0
+        }
+        XCTAssertThrowsError(try service.runPipeline(input: input, dataDir: dataDir, runner: runner)) { error in
+            guard case .validationFailed = error as? ImportFailure else {
+                return XCTFail("Expected validationFailed for missing library tables, got \(error)")
+            }
+        }
+    }
+
     func testFailedRequiredMalformedSiblingAndCancellationPreservePreviousPointer() throws {
         let repo = try makeFakeRepo()
         let inputA = try makeTempDirectory("input-a")
@@ -1152,6 +1220,32 @@ final class ImportServiceTests: XCTestCase {
             return XCTFail("Expected cancellation failure, got \(String(describing: result.current))")
         }
         XCTAssertEqual(error as? ImportFailure, .cancelled)
+    }
+
+    func testProcessImportRunnerSeparatesStderrFromJSONLStdout() throws {
+        let runner = ProcessImportRunner(terminationGraceSeconds: 0.2)
+        let lines = LockedBox<[String]>([])
+        let script = "printf '{\"v\":1,\"type\":\"log\",\"tsMs\":1,\"message\":\"syn'; printf 'synthetic duckdb warning\\n' >&2; printf 'thetic\"}\\n'"
+        let command = ImportCommand(
+            id: "stderr-separation",
+            title: "Stderr separation",
+            executable: "/bin/sh",
+            arguments: ["-c", script],
+            isOptional: false
+        )
+        let code = try runner.run(command, environment: ["PATH": "/usr/bin:/bin"]) { line in
+            lines.withValue { $0.append(line) }
+        }
+        XCTAssertEqual(code, 0)
+        let captured = lines.current
+        XCTAssertTrue(
+            captured.contains(#"{"v":1,"type":"log","tsMs":1,"message":"synthetic"}"#),
+            "Expected intact JSONL frame on stdout, got \(captured)"
+        )
+        XCTAssertTrue(
+            captured.contains("synthetic duckdb warning"),
+            "Expected stderr line to remain available for diagnostics, got \(captured)"
+        )
     }
 }
 
@@ -1663,6 +1757,91 @@ final class WelcomeImportViewTests: XCTestCase {
             dataDir: "/tmp/data"
         )
         return view
+    }
+
+    func testImportViewGatesReadyUntilPublicationSucceeds() throws {
+        let view = configuredImportView()
+        view.gatesReadyOnPublication = true
+        let summary = ImportSummary(
+            totalMilliseconds: 60_000,
+            totalHours: 12,
+            distinctArtists: 3,
+            distinctSongs: 4,
+            distinctDays: 2,
+            startDate: "2024-03-01",
+            endDate: "2024-03-15",
+            cacheHits: 0,
+            skippedStages: [],
+            disabledWipStages: []
+        )
+        view.apply(.running(stepIndex: 0, total: 1, stepTitle: "Import listening history"))
+        view.apply(event: .phase(
+            tsMs: 10, phase: .ready, status: .active,
+            headline: "Your history is ready", detail: "All views ready"
+        ))
+        view.apply(event: .complete(tsMs: 20, summary: summary))
+
+        XCTAssertEqual(view.state, .running(stepIndex: 0, total: 1, stepTitle: "Import listening history"))
+        XCTAssertEqual(view.currentPhase, .build)
+        XCTAssertEqual(view.lastSummary, summary)
+        XCTAssertTrue(view.openDashboardButton.isHidden)
+        XCTAssertNotEqual(view.titleLabel.stringValue, "Your history is ready")
+        XCTAssertTrue(view.summaryStack.isHidden)
+
+        view.apply(.succeeded(dataDir: "/tmp/data"))
+        XCTAssertEqual(view.state, .succeeded(dataDir: "/tmp/data"))
+        XCTAssertEqual(view.currentPhase, .ready)
+        XCTAssertFalse(view.openDashboardButton.isHidden)
+        XCTAssertEqual(view.titleLabel.stringValue, "Your history is ready")
+        XCTAssertFalse(view.summaryStack.isHidden)
+    }
+
+    func testImportViewDirectCompleteStillTransitionsWhenNotGated() throws {
+        let view = configuredImportView()
+        let summary = ImportSummary(
+            totalMilliseconds: 60_000,
+            totalHours: 12,
+            distinctArtists: 3,
+            distinctSongs: 4,
+            distinctDays: 2,
+            startDate: "2024-03-01",
+            endDate: "2024-03-15",
+            cacheHits: 0,
+            skippedStages: [],
+            disabledWipStages: []
+        )
+        view.apply(.running(stepIndex: 0, total: 1, stepTitle: "Import listening history"))
+        view.apply(event: .complete(tsMs: 20, summary: summary))
+        XCTAssertEqual(view.state, .succeeded(dataDir: "/tmp/data"))
+        XCTAssertFalse(view.openDashboardButton.isHidden)
+        XCTAssertFalse(view.summaryStack.isHidden)
+    }
+
+    func testWelcomeExportHelpCopyReferencesPrivacyPortal() {
+        XCTAssertEqual(ExportHelpCopy.buttonLabel, "How to get your export")
+        XCTAssertTrue(ExportHelpCopy.details.contains("privacy.apple.com"))
+        XCTAssertTrue(ExportHelpCopy.details.contains("Apple Music Activity"))
+    }
+
+    func testImportViewErrorDetailsDisclosureCollapsesLongDetails() throws {
+        let view = configuredImportView()
+        let longDetails = "Step: Import listening history (import)\nExit status: 2\nline one\nline two"
+        view.apply(.failed(message: "Import failed.", details: longDetails))
+        XCTAssertEqual(view.errorDetailsLabel.stringValue, longDetails)
+        XCTAssertTrue(view.errorDetailsLabel.isHidden, "Multiline details should be collapsed by default")
+        let toggle = try XCTUnwrap(findButton(in: view, title: "Show details"))
+        XCTAssertEqual(toggle.accessibilityIdentifier(), "import.errorDetailsToggle")
+        toggle.performClick(nil)
+        XCTAssertFalse(view.errorDetailsLabel.isHidden)
+        XCTAssertEqual(toggle.title, "Hide details")
+        toggle.performClick(nil)
+        XCTAssertTrue(view.errorDetailsLabel.isHidden)
+        XCTAssertEqual(toggle.title, "Show details")
+
+        view.apply(.failed(message: "Import failed.", details: "exit 1"))
+        XCTAssertFalse(view.errorDetailsLabel.isHidden, "Short single-line details should stay visible")
+        XCTAssertTrue(findButton(in: view, title: "Show details")?.isHidden ?? true)
+        XCTAssertNil(findButton(in: view, title: "Hide details"))
     }
 
     func testImportFailedAndCancelledOfferRecoveryActionsAndCallbacks() throws {

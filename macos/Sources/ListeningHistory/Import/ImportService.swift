@@ -380,6 +380,26 @@ private final class ImportLineBuffer: @unchecked Sendable {
     }
 }
 
+private final class ImportLineStore: @unchecked Sendable {
+    private let lock = NSLock()
+    private var lines: [String] = []
+
+    func append(contentsOf newLines: [String]) {
+        guard !newLines.isEmpty else { return }
+        lock.lock()
+        lines.append(contentsOf: newLines)
+        lock.unlock()
+    }
+
+    func takeAll() -> [String] {
+        lock.lock()
+        defer { lock.unlock() }
+        let result = lines
+        lines.removeAll(keepingCapacity: false)
+        return result
+    }
+}
+
 final class ProcessImportRunner: ImportProcessRunning, @unchecked Sendable {
     private let lock = NSLock()
     private var activePID: pid_t?
@@ -420,12 +440,20 @@ final class ProcessImportRunner: ImportProcessRunning, @unchecked Sendable {
         }
         lock.unlock()
 
-        var pipeFDs: [Int32] = [-1, -1]
-        guard pipe(&pipeFDs) == 0, pipeFDs[0] >= 0, pipeFDs[1] >= 0 else {
+        var stdoutFDs: [Int32] = [-1, -1]
+        guard pipe(&stdoutFDs) == 0, stdoutFDs[0] >= 0, stdoutFDs[1] >= 0 else {
             throw ImportFailure.launchFailed(stepID: command.id, message: "Could not create output pipe.")
         }
-        let readFD = pipeFDs[0]
-        let writeFD = pipeFDs[1]
+        let stdoutReadFD = stdoutFDs[0]
+        let stdoutWriteFD = stdoutFDs[1]
+        var stderrFDs: [Int32] = [-1, -1]
+        guard pipe(&stderrFDs) == 0, stderrFDs[0] >= 0, stderrFDs[1] >= 0 else {
+            close(stdoutReadFD)
+            close(stdoutWriteFD)
+            throw ImportFailure.launchFailed(stepID: command.id, message: "Could not create error pipe.")
+        }
+        let stderrReadFD = stderrFDs[0]
+        let stderrWriteFD = stderrFDs[1]
 
         var actions: posix_spawn_file_actions_t? = nil
         posix_spawn_file_actions_init(&actions)
@@ -440,10 +468,12 @@ final class ProcessImportRunner: ImportProcessRunning, @unchecked Sendable {
         // equals the child pid, so cancellation can signal the whole tree.
         posix_spawnattr_setpgroup(&attributes, 0)
         posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, "/dev/null", O_RDONLY, 0)
-        posix_spawn_file_actions_adddup2(&actions, writeFD, STDOUT_FILENO)
-        posix_spawn_file_actions_adddup2(&actions, writeFD, STDERR_FILENO)
-        posix_spawn_file_actions_addclose(&actions, readFD)
-        posix_spawn_file_actions_addclose(&actions, writeFD)
+        posix_spawn_file_actions_adddup2(&actions, stdoutWriteFD, STDOUT_FILENO)
+        posix_spawn_file_actions_adddup2(&actions, stderrWriteFD, STDERR_FILENO)
+        posix_spawn_file_actions_addclose(&actions, stdoutReadFD)
+        posix_spawn_file_actions_addclose(&actions, stdoutWriteFD)
+        posix_spawn_file_actions_addclose(&actions, stderrReadFD)
+        posix_spawn_file_actions_addclose(&actions, stderrWriteFD)
 
         let argvStrings = [command.executable] + command.arguments
         let envStrings = environment.map { "\($0.key)=\($0.value)" }
@@ -467,9 +497,11 @@ final class ProcessImportRunner: ImportProcessRunning, @unchecked Sendable {
                 )
             }
         }
-        close(writeFD)
+        close(stdoutWriteFD)
+        close(stderrWriteFD)
         guard spawnResult == 0, pid > 0 else {
-            close(readFD)
+            close(stdoutReadFD)
+            close(stderrReadFD)
             if isCancelled { throw ImportFailure.cancelled }
             throw ImportFailure.launchFailed(
                 stepID: command.id,
@@ -485,25 +517,42 @@ final class ProcessImportRunner: ImportProcessRunning, @unchecked Sendable {
             terminateGroup(pid: pid, signal: SIGTERM)
         }
 
-        let readHandle = FileHandle(fileDescriptor: readFD, closeOnDealloc: true)
-        let buffer = ImportLineBuffer()
-        readHandle.readabilityHandler = { handle in
+        let stdoutHandle = FileHandle(fileDescriptor: stdoutReadFD, closeOnDealloc: true)
+        let stderrHandle = FileHandle(fileDescriptor: stderrReadFD, closeOnDealloc: true)
+        let stdoutBuffer = ImportLineBuffer()
+        let stderrBuffer = ImportLineBuffer()
+        let stderrLines = ImportLineStore()
+        stdoutHandle.readabilityHandler = { handle in
             let data = handle.availableData
             guard !data.isEmpty else { return }
-            for line in buffer.append(data) {
+            for line in stdoutBuffer.append(data) {
                 onOutput(line)
             }
+        }
+        stderrHandle.readabilityHandler = { handle in
+            let data = handle.availableData
+            guard !data.isEmpty else { return }
+            stderrLines.append(contentsOf: stderrBuffer.append(data))
         }
 
         var status: Int32 = 0
         while waitpid(pid, &status, 0) == -1 && errno == EINTR {}
 
-        readHandle.readabilityHandler = nil
-        let remainder = readHandle.readDataToEndOfFile()
-        for line in buffer.append(remainder) + buffer.flush() {
+        stdoutHandle.readabilityHandler = nil
+        stderrHandle.readabilityHandler = nil
+        let stdoutRemainder = stdoutHandle.readDataToEndOfFile()
+        for line in stdoutBuffer.append(stdoutRemainder) + stdoutBuffer.flush() {
             onOutput(line)
         }
-        try? readHandle.close()
+        let stderrRemainder = stderrHandle.readDataToEndOfFile()
+        stderrLines.append(contentsOf: stderrBuffer.append(stderrRemainder) + stderrBuffer.flush())
+        try? stdoutHandle.close()
+        try? stderrHandle.close()
+        // Deliver stderr diagnostics only after stdout is fully drained so
+        // compiler/library warnings can never interleave with JSONL frames.
+        for line in stderrLines.takeAll() {
+            onOutput(line)
+        }
 
         lock.lock()
         if activePID == pid { activePID = nil }
@@ -718,15 +767,7 @@ private enum StagedDatabaseValidator {
                 }
                 return value
             }
-            let songsURL = directory.appendingPathComponent("songs.json")
-            let songsReport: [[String: Any]]? = {
-                guard fm.fileExists(atPath: songsURL.path),
-                      let data = try? Data(contentsOf: songsURL),
-                      let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                      let songs = object["songs"] as? [[String: Any]] else { return nil }
-                return songs
-            }()
-            if songsReport != nil || successful.contains("songs") {
+            if successful.contains("songs") {
                 for table in ["songs_metadata", "songs_catalog", "songs_monthly"] {
                     guard tables.contains(table) else {
                         throw ImportFailure.validationFailed("Invalid staged Songs tables.")
@@ -735,27 +776,8 @@ private enum StagedDatabaseValidator {
                 guard try count("songs_metadata") == 1 else {
                     throw ImportFailure.validationFailed("Invalid staged Songs tables.")
                 }
-                if let songs = songsReport {
-                    let months = songs.reduce(0) { partial, song in
-                        partial + ((song["months"] as? [[String: Any]])?.count ?? 0)
-                    }
-                    guard try count("songs_catalog") == Int64(songs.count),
-                          try count("songs_monthly") == Int64(months) else {
-                        throw ImportFailure.validationFailed("Invalid staged Songs tables.")
-                    }
-                }
             }
-            let libraryURL = directory.appendingPathComponent("library_insights.json")
-            let expectedTracks: Int64? = {
-                guard fm.fileExists(atPath: libraryURL.path),
-                      let data = try? Data(contentsOf: libraryURL),
-                      let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                      let summary = object["summary"] as? [String: Any],
-                      let tracks = (summary["tracks"] as? NSNumber)?.int64Value else { return nil }
-                return tracks
-            }()
-            let hasLibraryTables = tables.contains("library_summary")
-            if expectedTracks != nil || hasLibraryTables {
+            if successful.contains("library_insights") {
                 for table in ["library_summary", "library_playlist_summary", "library_listening_summary"] {
                     guard tables.contains(table) else {
                         throw ImportFailure.validationFailed("Invalid staged Library tables.")
@@ -764,10 +786,7 @@ private enum StagedDatabaseValidator {
                 let rows = try connection.query("SELECT tracks FROM library_summary")
                 guard try count("library_summary") == 1,
                       rows.rowCount == 1,
-                      let storedTracks = rows[0].cast(to: Int64.self)[0] else {
-                    throw ImportFailure.validationFailed("Invalid staged Library tables.")
-                }
-                if let expectedTracks, storedTracks != expectedTracks {
+                      rows[0].cast(to: Int64.self)[0] != nil else {
                     throw ImportFailure.validationFailed("Invalid staged Library tables.")
                 }
             }
