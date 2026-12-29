@@ -57,8 +57,8 @@ explicit opt-in `--strict-baseline` flag. Output is aggregate counts and timings
 by launch instructions:
 
 ```sh
-macos/run.command "$PWD/analysis/local/demo/data/dashboard.json"
-macos/run.command --verify "$PWD/analysis/local/demo/data/dashboard.json"
+macos/run.command "$PWD/analysis/local/demo/data/listening.duckdb"
+macos/run.command --verify "$PWD/analysis/local/demo/data/listening.duckdb"
 ```
 
 `--input`/`--data-dir` importing is supported by the app (see `macos/README.md`); the demo snapshot can also be passed
