@@ -169,3 +169,83 @@ class FactImportTests(FactFixture):
         report = self.build()
         self.assertEqual(report["sources"]["daily"]["availability"],"unreadable")
         self.assertIsNone(report["plays"])
+
+    def test_dst_and_travel_offsets_use_recorded_value(self):
+        event = {"Event Type": "PLAY_END", "Media Type": "AUDIO",
+                 "Event Start Timestamp": "2025-03-09T06:30:00Z",
+                 "Event End Timestamp": "2025-03-09T06:30:30Z",
+                 "UTC Offset In Seconds": "-18000",
+                 "Play Duration Milliseconds": "100",
+                 "Media Duration In Milliseconds": "500"}
+        self.csv(library.PLAY_ACTIVITY_CSV, [
+            event,
+            dict(event, **{"Event Start Timestamp": "2025-03-09T07:30:00Z",
+                           "Event End Timestamp": "2025-03-09T07:30:30Z",
+                           "UTC Offset In Seconds": "-14400",
+                           "Play Duration Milliseconds": "200"}),
+            dict(event, **{"Event Start Timestamp": "2025-03-10T02:15:00Z",
+                           "Event End Timestamp": "2025-03-10T02:15:30Z",
+                           "UTC Offset In Seconds": "3600",
+                           "Play Duration Milliseconds": "300"}),
+            dict(event, **{"Event Start Timestamp": "2025-03-10T02:15:00Z",
+                           "Event End Timestamp": "2025-03-10T02:15:30Z",
+                           "UTC Offset In Seconds": "-18000",
+                           "Play Duration Milliseconds": "400"}),
+        ])
+        report = self.build()
+        self.assertEqual(report["activity_ms"], 1000)
+        self.assertEqual(self.query("""SELECT day(local_start), hour(local_start),
+            minute(local_start), offset_s, duration_ms FROM activity_events
+            ORDER BY duration_ms"""),
+            [(9, 1, 30, -18000, 100), (9, 3, 30, -14400, 200),
+             (10, 3, 15, 3600, 300), (9, 21, 15, -18000, 400)])
+        self.assertEqual(self.query("""SELECT count(DISTINCT start_utc)
+            FROM activity_events WHERE duration_ms IN (300, 400)"""), [(1,)])
+        self.assertEqual(self.query("SELECT count(*) FROM activity_events WHERE local_end IS NOT NULL"), [(4,)])
+
+    def test_missing_bridge_snapshot_is_recorded_optional(self):
+        missing = self.root / "missing-bridge.json"
+        report = facts.build(self.db, self.root, "test", resolve=True,
+                             supplements={"music_library": missing})
+        self.assertEqual(self.query("""SELECT availability, rows_seen, date_rule
+            FROM sources WHERE source_kind='music_library'"""),
+            [("missing", None, "evidence_only")])
+        self.assertEqual(report["sources"]["music_library"]["availability"], "missing")
+        self.assertIsNone(report["sources"]["music_library"]["rows"])
+        self.assertEqual(report["activity_ms"], 246)
+        self.assertEqual(self.query("""SELECT count(*) FROM source_rows JOIN sources
+            USING(source_id) WHERE source_kind='music_library'"""), [(0,)])
+
+    def test_unreadable_bridge_snapshot_is_recorded_optional(self):
+        bridge = self.root / "bridge.json"
+        bridge.write_bytes(b"broken")
+        report = facts.build(self.db, self.root, "test", resolve=True,
+                             supplements={"music_library": bridge})
+        self.assertEqual(self.query("""SELECT availability, rows_seen, date_rule
+            FROM sources WHERE source_kind='music_library'"""),
+            [("unreadable", None, "evidence_only")])
+        self.assertEqual(report["sources"]["music_library"]["availability"], "unreadable")
+        self.assertIsNone(report["sources"]["music_library"]["rows"])
+        self.assertEqual(report["activity_ms"], 246)
+
+    def test_null_markers_are_unknown_not_zero(self):
+        self.csv(library.DAILY_TRACKS_CSV, [{
+            "Media type": "AUDIO", "Date Played": "20250101",
+            "Track Identifier": "001", "Play Count": "0",
+            "Skip Count": "N/A", "Play Duration Milliseconds": "",
+            "Hours": "1"}])
+        self.archive(library.TRACKS_ZIP, [{
+            "Title": "Synthetic", "Artist": "Credit", "Album": "Release",
+            "Track Duration": "N/A", "Track Play Count": "0",
+            "Match State": "N/A", "Is Purchased": "N/A",
+            "Apple Music Track Identifier": "001"}])
+        report = self.build()
+        self.assertEqual(report["plays"], 0)
+        self.assertIsNone(report["skips"])
+        self.assertIsNone(report["reported_ms"])
+        self.assertEqual(self.query("SELECT plays, skips, reported_ms FROM daily_track_counts"),
+                         [(0, None, None)])
+        self.assertEqual(self.query("""SELECT o.duration_ms, i.metadata_plays,
+            i.match_state, i.purchased FROM library_items i
+            JOIN observations o USING(row_id) WHERE i.item_kind='track'"""),
+            [(None, 0, None, None)])

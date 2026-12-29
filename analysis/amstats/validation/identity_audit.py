@@ -26,13 +26,105 @@ from amstats.storage import private_io
 
 norm = library.normalize_text
 LOCAL = Path(__file__).resolve().parents[2] / "local"
+DEFAULT_REPORT = Path(__file__).resolve().parents[2] / "local" / "identity-audit.json"
 MEASURES = ("plays", "skips", "ms")
 COUNTERS = ("Play Count", "Skip Count", "Play Duration Milliseconds")
-ACTIVITY = ("Event Type", "Media Type", "Event Start Timestamp", "Event End Timestamp",
-            "UTC Offset In Seconds", "Play Duration Milliseconds", "Song Name",
-            "Album Name", "Media Duration In Milliseconds", "Container ID")
-DAILY = ("Media type", "Date Played", "Track Description", "Track Identifier",
-         "Track Reference", "Hours", "End Reason Type", "Source Type", *COUNTERS)
+ACTIVITY = (
+    "Event Type", "Media Type", "Event Start Timestamp", "Event End Timestamp",
+    "UTC Offset In Seconds", "Play Duration Milliseconds", "Song Name",
+    "Artist Name", "Container Artist Name", "Album Name",
+    "Media Duration In Milliseconds", "Container Type", "Container ID",
+    "Container Name", "Container Playlist ID", "Container iTunes Playlist ID",
+    "Device Type", "Shuffle Play", "Auto Play", "Transition Type",
+    "User's Transition Type", "Item Type", "End Reason Type",
+)
+DAILY = (
+    "Media type", "Date Played", "Track Description", "Track Identifier",
+    "Track Reference", "Hours", "End Reason Type", "Source Type", *COUNTERS,
+)
+TRACKS = (
+    "Title", "Album", "Artist", "Album Artist", "Genre", "Track Duration",
+    "Apple Music Track Identifier", "Purchased Track Identifier",
+    "Track Identifier", "Tag Matched Track Identifier", "Playlist Only Track",
+    "ISRC ID", "Disc Number Of Album", "Track Number On Album", "Release Date",
+    "Favorite Status - Track", "Date Added To Library", "Date Created In Library",
+    "Catalog Identifiers - Track", "Match State", "Library State",
+    "Last Played Date", "Track Year", "Audio File Extension", "Is Purchased",
+    "Is Part of Compilation", "Is Checked", "Track Play Count", "Skip Count",
+    "Matched IDs",
+)
+IMPORTS = (
+    "Track Name", "Track Artist Name", "Album Name", "Album Artist Name",
+    "Genre", "ISRC ID", "Track Duration", "Disc Number Of Album",
+    "Track Number On Album", "Release Date", "Track ID", "External Track ID",
+    "Imported Library Track ID", "Matched IDs", "Favorite Status - Track",
+    "Date Added To Library", "Date Created In Library",
+    "Catalog Identifiers - Import_Track", "Match State", "Library State",
+    "Last Played Date", "Track Year", "Audio File Extension", "Is Purchased",
+    "Playlist Only Track", "Is Part of Compilation", "Is Checked",
+    "Track Play Count", "Skip Count",
+)
+PLAYLISTS = (
+    "Container Identifier", "Parent Folder Identifier", "Title",
+    "Container Type", "Added Date", "Playlist Items Modified Date",
+    "Last Played Date",
+    "Favorite Status - Playlist", "Playlist Is Shared", "Collaboration Type",
+    "Playlist Item Identifiers",
+)
+IMPORT_PLAYLISTS = (
+    "Imported Playlist ID", "Exported Playlist ID", "Parent Folder Identifier",
+    "Playlist Name", "Container Type", "Created Date", "Last Modified Date",
+    "Last Played Date", "Favorite Status - Playlist", "Playlist Is Shared",
+    "Collaboration Type", "Playlist Item Identifiers", "Track Count",
+)
+ALBUMS = (
+    "Album ID", "Title", "Artist Name", "Catalog Identifiers - Album",
+    "Date Added To Library", "Date Created In Library", "Last Played Date",
+    "Favorite Status - Album", "Match State", "Library State", "Track Year",
+    "Audio File Extension", "Is Purchased", "Playlist Only Track",
+    "Is Part of Compilation", "Is Checked", "Track Play Count", "Skip Count",
+)
+ARTISTS = (
+    "Artist Identifier", "Artist Name", "Catalog Identifiers - Artist",
+    "Date Added To Library", "Date Created In Library", "Last Played Date",
+    "Favorite Artist - Status", "Match State", "Library State", "Track Year",
+    "Audio File Extension", "Is Purchased", "Playlist Only Track",
+    "Is Part of Compilation", "Is Checked", "Track Play Count", "Skip Count",
+)
+TRANSACTIONS = (
+    "Transaction Date", "Transaction Type", "Track Identifiers",
+    "Playlist Identifier", "UserAgent", "Tracks", "Albums", "Artists",
+    "Playlist", "Playlists", "Playlist Item Identifiers Appended",
+    "Modified Container Identifiers",
+)
+FAVORITES = (
+    "Favorite Type", "Last Modified", "Item Reference", "Item Description",
+    "Preference",
+)
+FIELD_ALLOWLISTS = {
+    "tracks": TRACKS, "imports": IMPORTS, "playlists": PLAYLISTS,
+    "import_playlists": IMPORT_PLAYLISTS, "albums": ALBUMS,
+    "artists": ARTISTS, "transactions": TRANSACTIONS,
+    "favorites": FAVORITES, "activity": ACTIVITY, "daily": DAILY,
+}
+NESTED_NOT_INVENTORIED = {
+    "transactions": (
+        "nested child keys: Track Identifier, Container Identifier, "
+        "Artist Identifier, Album Identifier, Title, Playlist Item Identifiers",
+    ),
+}
+
+
+def field_contract():
+    """Fixed field allowlist and what this audit does or does not inventory."""
+    return {
+        kind: {
+            "inventoried": list(names),
+            "not_inventoried": [],
+            "nested_not_inventoried": list(NESTED_NOT_INVENTORIED.get(kind, ())),
+        }
+        for kind, names in FIELD_ALLOWLISTS.items()
+    }
 
 
 def hours(raw):
@@ -109,15 +201,23 @@ def fields(rows, names, inventory):
             inventory["malformed"] = inventory.get("malformed", 0) + 1
             continue
         for name, count in counts.items():
-            value = row.get(name)
             if name not in row:
                 count["absent"] += 1
-            elif value is None or value == "" or value == []:
+                continue
+            value = row[name]
+            if value is None or value == [] or (
+                    isinstance(value, str) and not value.strip()):
                 count["empty"] += 1
-            elif value == "N/A":
+            elif isinstance(value, str) and value.strip().casefold() == "n/a":
                 count["na"] += 1
             else:
                 count["present"] += 1
+                if (
+                    (isinstance(value, (int, float)) and not isinstance(value, bool)
+                     and value == 0)
+                    or (isinstance(value, str) and value.strip() == "0")
+                ):
+                    count["zero"] += 1
         yield row
 
 
@@ -133,20 +233,14 @@ def csv_rows(path, names, inventory):
 
 def catalog_inputs(root, inventory):
     specs = {
-        "tracks": (library.TRACKS_ZIP, ("Title", "Album", "Artist", "Genre",
-            "Track Duration", "Apple Music Track Identifier", "Purchased Track Identifier",
-            "Track Identifier", "Playlist Only Track")),
-        "imports": (library_insights.IMPORT_TRACKS_ZIP, ("Matched IDs", "ISRC ID",
-            "Library State", "Match State", "Track Duration")),
-        "playlists": (library.PLAYLISTS_ZIP, ("Container Identifier", "Playlist Item Identifiers")),
-        "import_playlists": (library_insights.IMPORT_PLAYLISTS_ZIP,
-                             ("Exported Playlist ID", "Imported Playlist ID", "Track Count")),
-        "albums": (library_insights.ALBUMS_ZIP, ("Album ID", "Title", "Catalog Identifiers - Album")),
-        "artists": (library_insights.ARTISTS_ZIP,
-                    ("Artist Identifier", "Artist Name", "Catalog Identifiers - Artist")),
-        "transactions": (library_insights.ACTIVITY_ZIP, ("Transaction Date", "Transaction Type",
-            "Track Identifiers", "Playlist Identifier")),
-        "favorites": (library_insights.FAVORITES_CSV, ("Favorite Type", "Last Modified")),
+        "tracks": (library.TRACKS_ZIP, TRACKS),
+        "imports": (library_insights.IMPORT_TRACKS_ZIP, IMPORTS),
+        "playlists": (library.PLAYLISTS_ZIP, PLAYLISTS),
+        "import_playlists": (library_insights.IMPORT_PLAYLISTS_ZIP, IMPORT_PLAYLISTS),
+        "albums": (library_insights.ALBUMS_ZIP, ALBUMS),
+        "artists": (library_insights.ARTISTS_ZIP, ARTISTS),
+        "transactions": (library_insights.ACTIVITY_ZIP, TRANSACTIONS),
+        "favorites": (library_insights.FAVORITES_CSV, FAVORITES),
     }
     aliases = defaultdict(list)
     for kind, (filename, names) in specs.items():
@@ -282,11 +376,16 @@ def daily_rows(path, inventory, matches, copies):
         groups[reason].append(values)
         if reason == "accepted" and copies[key] > 1:
             repeated.append(values)
-        n = len(hour_candidates(matches, key, hs))
-        by_rule["utc_end_all_hours"][("unmatched", "unique", "ambiguous")[min(n, 2)]].append(values)
-        for rule in ("local_start", "utc_start", "utc_end"):
-            n = len(matches.get((rule, *key), ())) if key else 0
+        rule_counts = {
+            "utc_end_all_hours": len(hour_candidates(matches, key, hs)),
+            "local_start": len(matches.get(("local_start", *key), ())) if key else 0,
+            "utc_start": len(matches.get(("utc_start", *key), ())) if key else 0,
+            "utc_end": len(matches.get(("utc_end", *key), ())) if key else 0,
+        }
+        for rule, n in rule_counts.items():
             by_rule[rule][("unmatched", "unique", "ambiguous")[min(n, 2)]].append(values)
+            if n:
+                by_rule[rule]["candidate"].append(values)
     inventory["diagnostics"] = counts
     inventory["eligible"] = overall = totals(v for _, _, v, _ in eligible)
     inventory["home_partition"] = {k: totals(v) for k, v in groups.items()}
@@ -363,8 +462,9 @@ def identity(db, aliases):
     candidates = [g for g in groups.values() if len(g) > 1]
     # Sample independently of metadata agreement. These checks are proxies only.
     rng = random.Random(42)
-    checks = Counter()
-    for identifier, artist, title in rng.sample(accepted, min(100, len(accepted))):
+    accepted_sample = rng.sample(accepted, min(100, len(accepted)))
+    checks = Counter(sample_size=len(accepted_sample), population=len(accepted))
+    for identifier, artist, title in accepted_sample:
         hits = set()
         for ns in ("Apple Music Track Identifier", "Purchased Track Identifier"):
             hits.update(aliases.get((ns, identifier), ()))
@@ -372,8 +472,9 @@ def identity(db, aliases):
                "labels_agree" if next(iter(hits))[:2] == (title, artist) else "label_conflict"] += 1
     unlinked = [(a, b) for group in candidates for a, b in combinations(group, 2)
                 if not a[1] or a[1] != b[1]]
-    pairs = Counter()
-    for a, b in rng.sample(unlinked, min(100, len(unlinked))):
+    pair_sample = rng.sample(unlinked, min(100, len(unlinked)))
+    pairs = Counter(sample_size=len(pair_sample), population=len(unlinked))
+    for a, b in pair_sample:
         if a[0] and b[0]:
             pairs["same_isrc" if a[0] == b[0] else "different_isrc"] += 1
         elif a[2] and b[2] and abs(a[2] - b[2]) > 1000:
@@ -389,8 +490,10 @@ def identity(db, aliases):
         "candidate_plays": sum(v[3] for g in candidates for v in g),
         "candidate_reported_ms": sum(v[4] for g in candidates for v in g),
         "accepted_track_link_sample": checks, "unlinked_pair_sample": pairs,
-        "independent_review": {"reviewed": 0, "correct": 0, "incorrect": 0,
-                               "undecided": 0, "accuracy": None},
+        "independent_review": {
+            "reviewed": 0, "correct": 0, "incorrect": 0, "undecided": 0,
+            "denominator": 0, "accuracy": None, "available": False,
+        },
     }
 
 
@@ -432,7 +535,7 @@ def compare(root, db, days, aliases):
 
 def audit(root, database, rebuild):
     root = Path(library.locate_activity_dir(root))
-    inventory = {}
+    inventory = {"field_contract": field_contract()}
     aliases = catalog_inputs(root, inventory)
     inventory["activity"] = {}
     inventory["daily"] = {}
@@ -461,7 +564,7 @@ def main():
             UUID(snapshot_id)
             database = LOCAL / "snapshots" / snapshot_id / "listening.duckdb"
         result = audit(args.input, database, args.compare)
-        private_io.write_json_atomic(LOCAL / "identity-audit.json", result)
+        private_io.write_json_atomic(DEFAULT_REPORT, result)
         print("Aggregate report saved to analysis/local/identity-audit.json")
     except Exception as exc:
         raise SystemExit(f"Audit failed ({type(exc).__name__})") from None

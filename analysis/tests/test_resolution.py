@@ -286,3 +286,34 @@ class ResolutionTests(MusicFixture):
         self.resolve()
         self.assertEqual(self.query("SELECT match_reason, track_id FROM daily_track_counts"),
                          [("identifier_conflict", None)])
+
+    def test_dst_travel_offset_allocates_local_day_from_utc_end(self):
+        self.music(["Record"], [20000])
+        event = dict(self.event, **{
+            "Event Start Timestamp": "2025-03-10T01:59:50Z",
+            "Event End Timestamp": "2025-03-10T02:00:10Z",
+            "UTC Offset In Seconds": "-14400",
+        })
+        self.csv(library.PLAY_ACTIVITY_CSV, [event])
+        daily = {"Media type": "AUDIO", "Date Played": "20250310", "Hours": "2",
+                 "Track Description": "Credit - Test", "Track Identifier": "100",
+                 "Play Count": "3", "Skip Count": "0"}
+        self.csv(library.DAILY_TRACKS_CSV, [daily])
+        self.resolve()
+        self.assertEqual(self.query("SELECT day(local_start), offset_s FROM activity_events"),
+                         [(9, -14400)])
+        self.assertEqual(self.query("""SELECT day(local_day), day_status, day_reason
+            FROM daily_track_counts"""), [(9, "unique", "all_utc_end_hours")])
+
+    def test_repeated_matched_id_is_not_treated_as_single_match(self):
+        self.music(["Record"], [20000], ids=["100"])
+        imports = library.load_json_zip(self.root / lib.IMPORT_TRACKS_ZIP)
+        imports[0]["Matched IDs"] = ["100", "100"]
+        self.archive(lib.IMPORT_TRACKS_ZIP, imports)
+        self.resolve()
+        self.assertEqual(self.query("""SELECT matched_id_count, track_id FROM library_items
+            WHERE item_kind='import_track'"""), [(2, None)])
+        self.assertEqual(self.query("""SELECT external_id, match_status, track_id
+            FROM track_identifiers WHERE namespace='service_matched'"""),
+            [("100", "unresolved", None)])
+        self.assertEqual(self.query("SELECT count(*) FROM recordings"), [(0,)])

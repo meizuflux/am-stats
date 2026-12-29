@@ -1,10 +1,14 @@
 import json
 import tempfile
 import unittest
+import zipfile
 from collections import Counter
 from datetime import datetime
 from pathlib import Path
 
+import duckdb
+
+from amstats.ingestion import library
 from amstats.validation import identity_audit as audit
 
 
@@ -61,3 +65,129 @@ class AuditTests(unittest.TestCase):
         result = audit.contributions({"private": (3, 1)}, {"private": 2})
         self.assertEqual(result["extra_plays"], 3)
         self.assertNotIn("private", json.dumps(result))
+
+    def test_fields_keep_absent_blank_na_and_zero_distinct(self):
+        inventory = {}
+        rows = [
+            {"value": 0, "label": "N/A"},
+            {"value": None, "label": ""},
+            {"value": "", "label": "   "},
+            {"value": "N/A", "label": 0},
+            {"value": "0", "label": "0"},
+            {},
+        ]
+        self.assertEqual(len(list(audit.fields(rows, ("value", "label"), inventory))), 6)
+        value = inventory["fields"]["value"]
+        label = inventory["fields"]["label"]
+        self.assertEqual(value["zero"], 2)
+        self.assertEqual(value["present"], 2)
+        self.assertEqual(value["empty"], 2)
+        self.assertEqual(value["na"], 1)
+        self.assertEqual(value["absent"], 1)
+        self.assertEqual(label["zero"], 2)
+        self.assertEqual(label["present"], 2)
+        self.assertEqual(label["empty"], 2)
+        self.assertEqual(label["na"], 1)
+        self.assertEqual(label["absent"], 1)
+
+    def test_catalog_inventory_documents_all_allowlisted_fields(self):
+        contract = audit.field_contract()
+        self.assertEqual(set(contract), set(audit.FIELD_ALLOWLISTS))
+        self.assertIn("Artist Name", contract["activity"]["inventoried"])
+        self.assertIn("Container Artist Name", contract["activity"]["inventoried"])
+        self.assertIn("Container iTunes Playlist ID", contract["activity"]["inventoried"])
+        self.assertIn("Matched IDs", contract["imports"]["inventoried"])
+        self.assertEqual(contract["activity"]["not_inventoried"], [])
+        self.assertTrue(contract["transactions"]["nested_not_inventoried"])
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with zipfile.ZipFile(root / library.TRACKS_ZIP, "w") as archive:
+                archive.writestr("data.json", json.dumps([{
+                    "Title": "Synthetic", "Artist": "Credit", "Album": "Release",
+                    "Track Play Count": 0, "Match State": "N/A",
+                    "Album Artist": "   ",
+                }]))
+            inventory = {}
+            audit.catalog_inputs(root, inventory)
+            fields = inventory["tracks"]["fields"]
+            self.assertEqual(set(fields), set(audit.TRACKS))
+            self.assertEqual(fields["Track Play Count"]["zero"], 1)
+            self.assertEqual(fields["Track Play Count"]["present"], 1)
+            self.assertEqual(fields["Match State"]["na"], 1)
+            self.assertEqual(fields["Album Artist"]["empty"], 1)
+            self.assertEqual(fields["ISRC ID"]["absent"], 1)
+
+    def test_candidate_unique_ambiguous_unmatched_shares_by_rule(self):
+        key_unique = ("2025-01-01", "a", "secretunique")
+        key_ambiguous = ("2025-01-01", "a", "secretambiguous")
+        matches = {}
+        for rule in ("local_start", "utc_start", "utc_end"):
+            matches[(rule, *key_unique)] = {"2025-01-01"}
+            matches[(rule, *key_ambiguous)] = {"2025-01-01", "2025-01-02"}
+        matches[("hour", *key_unique, 1)] = {"2025-01-01"}
+        matches[("hour", *key_ambiguous, 1)] = {"2025-01-01"}
+        matches[("hour", *key_ambiguous, 2)] = {"2025-01-02"}
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "daily.csv"
+            path.write_text(
+                "Media type,Date Played,Track Description,Track Identifier,Hours,"
+                "Play Count,Skip Count,Play Duration Milliseconds\n"
+                "AUDIO,20250101,A - SecretUnique,1,1,10,0,1000\n"
+                "AUDIO,20250101,A - SecretAmbiguous,2,\"1,2\",20,0,2000\n"
+                "AUDIO,20250101,A - SecretMissing,3,1,30,0,3000\n"
+            )
+            report = {}
+            audit.daily_rows(path, report, matches, Counter())
+            self.assertEqual(report["eligible"]["rows"], 3)
+            self.assertEqual(report["eligible"]["plays"], 60)
+            self.assertEqual(report["eligible"]["ms"], 6000)
+            coverage = report["candidate_local_days"]
+            for rule in ("utc_end_all_hours", "local_start", "utc_start", "utc_end"):
+                buckets = coverage[rule]
+                self.assertEqual(
+                    set(buckets), {"candidate", "unique", "ambiguous", "unmatched"}
+                )
+                self.assertEqual(buckets["candidate"]["rows"], 2)
+                self.assertEqual(buckets["candidate"]["plays"], 30)
+                self.assertEqual(buckets["candidate"]["ms"], 3000)
+                self.assertAlmostEqual(
+                    buckets["candidate"]["shares"]["rows"], 2 / 3, places=6
+                )
+                self.assertAlmostEqual(
+                    buckets["candidate"]["shares"]["plays"], 0.5, places=6
+                )
+                self.assertAlmostEqual(
+                    buckets["candidate"]["shares"]["ms"], 0.5, places=6
+                )
+                self.assertEqual(buckets["unique"]["rows"], 1)
+                self.assertEqual(buckets["ambiguous"]["rows"], 1)
+                self.assertEqual(buckets["unmatched"]["rows"], 1)
+            self.assertNotIn("SecretUnique", json.dumps(report))
+            self.assertNotIn("SecretAmbiguous", json.dumps(report))
+
+    def test_independent_review_reports_zero_denominator_and_unknown_accuracy(self):
+        db = duckdb.connect()
+        self.addCleanup(db.close)
+        db.execute("""CREATE TABLE songs_catalog (
+            id BIGINT, artist VARCHAR, title VARCHAR, isrc VARCHAR,
+            identity_status VARCHAR, recording_key VARCHAR, duration_ms BIGINT)""")
+        db.execute("""CREATE TABLE songs_monthly (
+            song_id BIGINT, plays BIGINT, skips BIGINT, milliseconds BIGINT)""")
+        db.execute("""INSERT INTO songs_catalog VALUES
+            (1,'A','Secret One','USABC2300001','confirmed','key',1000),
+            (2,'A','Secret Two',NULL,'probable',NULL,2000)""")
+        db.execute("INSERT INTO songs_monthly VALUES (1,3,1,1000),(2,4,0,2000)")
+        result = audit.identity(db, {})
+        review = result["independent_review"]
+        self.assertEqual(review["reviewed"], 0)
+        self.assertEqual(review["correct"], 0)
+        self.assertEqual(review["incorrect"], 0)
+        self.assertEqual(review["undecided"], 0)
+        self.assertEqual(review["denominator"], 0)
+        self.assertIsNone(review["accuracy"])
+        self.assertFalse(review["available"])
+        self.assertEqual(result["accepted_track_link_sample"]["sample_size"], 2)
+        self.assertEqual(result["accepted_track_link_sample"]["population"], 2)
+        self.assertEqual(result["unlinked_pair_sample"]["sample_size"], 0)
+        self.assertEqual(result["unlinked_pair_sample"]["population"], 0)
+        self.assertNotIn("Secret One", json.dumps(result))

@@ -26,7 +26,11 @@ from amstats.reports import insights  # noqa: E402
 from amstats.reports import local_recovery  # noqa: E402
 from experiments import ml_benchmark  # noqa: E402
 from experiments import ml_lifecycle  # noqa: E402
+from amstats.validation import identity_audit  # noqa: E402
 from amstats.validation import noncatalog_audit  # noqa: E402
+from amstats.validation import replay_reconciliation  # noqa: E402
+from amstats.validation import song_audit  # noqa: E402
+from amstats.storage import facts  # noqa: E402
 from amstats.reports import replay  # noqa: E402
 from experiments import replication_audit  # noqa: E402
 from amstats.ingestion import segments  # noqa: E402
@@ -144,6 +148,10 @@ class PrivateIOTests(unittest.TestCase):
                 ("enrichment", lambda p: enrichment.write_json_atomic(p, {"ok": True})),
                 ("insights", lambda p: insights.write_atomic_json(p, {"ok": True})),
                 ("local_recovery", lambda p: local_recovery.write_json_atomic(p, {"ok": True})),
+                ("identity_audit", lambda p: identity_audit.private_io.write_json_atomic(p, {"ok": True})),
+                ("facts", lambda p: facts.private_io.write_json_atomic(p, {"ok": True})),
+                ("song_audit", lambda p: song_audit.private_io.write_json_atomic(p, {"ok": True})),
+                ("replay_reconciliation", lambda p: replay_reconciliation.private_io.write_json_atomic(p, {"ok": True})),
                 ("noncatalog", lambda p: noncatalog_audit._write_json_atomic(p, {"ok": True})),
                 ("replay", lambda p: replay.write_json_atomic(p, {"ok": True})),
                 ("statistics", lambda p: statistics_export.write_json_atomic(p, {"ok": True})),
@@ -206,7 +214,7 @@ class PrivacyWriterRootTests(unittest.TestCase):
             failures, checked = privacy_check.check_writer_permissions(
                 alternate_root
             )
-            self.assertEqual(checked, 10)
+            self.assertEqual(checked, 15)
             self.assertGreater(failures.get("writer_file_mode", 0), 0)
             self.assertFalse(
                 any(rule.startswith("writer_error_") for rule in failures),

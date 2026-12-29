@@ -84,6 +84,12 @@ _PRIVATE_OUTPUT_NAMES = {
     "overlay.json",
     "coverage.json",
     "cache.json",
+    "identity-audit.json",
+    "facts-audit.json",
+    "resolution-audit.json",
+    "song-audit.json",
+    "replay-reconciliation.json",
+    "private_drilldown.json",
 }
 _ALLOWED_JSON_PATHS = frozenset({
     "macos/Tests/ListeningHistoryTests/Fixtures/synthetic_snapshot.json",
@@ -115,6 +121,13 @@ _SAMPLE_DESTINATIONS = (
     "analysis/local/history.json",
     "analysis/local/events.json.gz",
     "analysis/local/reconciliation/dashboard.json",
+    "analysis/local/identity-audit.json",
+    "analysis/local/facts-audit.json",
+    "analysis/local/resolution-audit.json",
+    "analysis/local/song-audit.json",
+    "analysis/local/replay-reconciliation.json",
+    "analysis/local/noncatalog-audit/summary.json",
+    "analysis/local/era_check.json",
 )
 _DEFAULT_OUTPUT_NAME = re.compile(
     r"^DEFAULT_.*(?:OUTPUT|CACHE|REPORT|DIR|PREFIX|PATH)$"
@@ -267,7 +280,12 @@ def _import_writers() -> tuple[list[tuple[str, Any]], Any]:
     from amstats.identity import enrichment  # noqa: PLC0415
     from amstats.reports import insights  # noqa: PLC0415
     from amstats.reports import local_recovery  # noqa: PLC0415
+    from amstats.validation import era_check  # noqa: PLC0415
+    from amstats.validation import identity_audit  # noqa: PLC0415
     from amstats.validation import noncatalog_audit  # noqa: PLC0415
+    from amstats.validation import replay_reconciliation  # noqa: PLC0415
+    from amstats.validation import song_audit  # noqa: PLC0415
+    from amstats.storage import facts  # noqa: PLC0415
     from amstats.storage import private_io  # noqa: PLC0415
     from amstats.reports import replay  # noqa: PLC0415
     from amstats.metrics import statistics_export  # noqa: PLC0415
@@ -280,8 +298,13 @@ def _import_writers() -> tuple[list[tuple[str, Any]], Any]:
         ("enrichment_json", lambda p: enrichment.write_json_atomic(p, {"ok": True})),
         ("insights_json", lambda p: insights.write_atomic_json(p, {"ok": True})),
         ("local_recovery_json", lambda p: local_recovery.write_json_atomic(p, {"ok": True})),
+        ("era_check_text", lambda p: era_check.write_atomic(p, "ok\n")),
+        ("facts_json", lambda p: facts.private_io.write_json_atomic(p, {"ok": True})),
+        ("identity_audit_json", lambda p: identity_audit.private_io.write_json_atomic(p, {"ok": True})),
         ("noncatalog_json", lambda p: noncatalog_audit._write_json_atomic(p, {"ok": True})),
         ("replay_json", lambda p: replay.write_json_atomic(p, {"ok": True})),
+        ("replay_reconciliation_json", lambda p: replay_reconciliation.private_io.write_json_atomic(p, {"ok": True})),
+        ("song_audit_json", lambda p: song_audit.private_io.write_json_atomic(p, {"ok": True})),
         ("statistics_json", lambda p: statistics_export.write_json_atomic(p, {"ok": True})),
         ("song_behavior_json", lambda p: song_behavior.write_json_atomic(p, {"ok": True})),
     ]
