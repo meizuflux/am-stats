@@ -166,7 +166,8 @@ def activity(stage, row):
         return
     finish, end, reason = timestamps.parse_event_start(get("Event End Timestamp"), offset)
     start, end = utc_naive(start), utc_naive(end)
-    rid = stage.source_row(reason=None if end else "end_" + reason)
+    row_reason = "end_" + reason if end is None else ("end_before_start" if end < start else None)
+    rid = stage.source_row(reason=row_reason)
     stage.expected["activity_ms"] += ms
     stage.expected["activity_ms_rows"] += 1
     stage.day(local.date())
@@ -409,6 +410,17 @@ EVIDENCE_FILES = {
 }
 
 
+SUPPLEMENT_HEADERS = {
+    "track_play_history": {"Track Name"},
+    "recently_played_tracks": {"Track Description"},
+    "container_details_album": {"Container Type", "Container Description"},
+}
+
+
+class UnsupportedHeaderError(ValueError):
+    pass
+
+
 def supplemental_rows(path, kind):
     # JSON ordinals refer to validated adapter outputs, before candidate deduplication.
     if kind == "music_library":
@@ -417,7 +429,11 @@ def supplemental_rows(path, kind):
         yield from rs._load_itunes_cache(path)
     else:
         with path.open(encoding="utf-8-sig", newline="") as handle:
-            yield from csv.DictReader(handle)
+            reader = csv.DictReader(handle)
+            header = set(reader.fieldnames or ())
+            if not SUPPLEMENT_HEADERS[kind].issubset(header):
+                raise UnsupportedHeaderError(f"Unsupported {kind} header")
+            yield from reader
 
 
 def supplemental_observation(stage, kind, row):
@@ -441,12 +457,13 @@ def supplemental_observation(stage, kind, row):
     artist, title = stats.split_description(desc) or (None,None)
     rid = stage.source_row()
     observe(stage,rid,title,artist,description=desc,duration_ms=duration(row.get("Media duration in millis")))
-    if kind != "recently_played_tracks":
-        identifier(stage,rid,"recent_track_reference",row.get("Track Reference"))
+    if kind == "track_play_history":
+        identifier(stage,rid,"track_play_history_reference",row.get("Track Reference"))
 
 
 def ingest(stage, root, supplements=None):
     files = dict(FILES)
+    explicit = supplements or {}
     if supplements is not None:
         if supplements.keys() - EVIDENCE_FILES.keys():
             raise ValueError("Unsupported evidence source")
@@ -457,7 +474,13 @@ def ingest(stage, root, supplements=None):
         stage.source_id = source_id
         stage.ordinal = stage.children = 0
         stage.first = stage.last = None
-        path = root / filename if filename else None
+        if not filename:
+            path = None
+        elif kind in explicit:
+            candidate = Path(filename)
+            path = candidate if candidate.is_absolute() else candidate.resolve()
+        else:
+            path = root / filename
         state = "available" if path and path.is_file() else "missing"
         if state == "available":
             rows = supplemental_rows(path,kind) if kind in EVIDENCE_FILES else read_rows(path, kind)
@@ -466,6 +489,9 @@ def ingest(stage, root, supplements=None):
                     try:
                         row = next(rows)
                     except StopIteration:
+                        break
+                    except UnsupportedHeaderError:
+                        state = "unsupported"
                         break
                     except (OSError, ValueError, csv.Error, zipfile.BadZipFile):
                         if kind == "activity":

@@ -763,3 +763,17 @@ class ResolutionTests(MusicFixture):
             (2, "100", None, 1, "catalog_ref"),
         ])
         self.assertEqual(self.query("SELECT count(item_id) FROM transaction_items"), [(0,)])
+
+    def test_inverted_activity_end_is_excluded_from_day_allocation(self):
+        self.music(["Record"], [20000])
+        inverted = dict(self.event, **{
+            "Event Start Timestamp": "2025-01-02T00:10:00Z",
+            "Event End Timestamp": "2025-01-02T00:05:00Z",
+            "UTC Offset In Seconds": "0",
+        })
+        self.csv(library.PLAY_ACTIVITY_CSV, [inverted])
+        self.resolve()
+        self.assertEqual(self.query("""SELECT r.reason, d.day_status, d.local_day, d.day_reason
+            FROM activity_events a JOIN source_rows r ON r.row_id=a.event_id
+            CROSS JOIN daily_track_counts d"""),
+            [("end_before_start", "unmatched", None, "no_matching_end")])

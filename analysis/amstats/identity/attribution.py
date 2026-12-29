@@ -453,6 +453,7 @@ def allocate_days(db, utc_end):
             a.track_id IS NOT NULL AS resolved
           FROM hours d JOIN event_candidates e ON d.track_id=e.track_id AND e.ok
           JOIN st_activity_events a ON e.event_id=a.event_id
+            AND a.end_utc IS NOT NULL AND a.end_utc >= a.start_utc
             AND d.source_day=a.end_utc::DATE AND d.h=hour(a.end_utc);
         CREATE TEMP TABLE day_choices AS
           SELECT c.count_id,min(c.local_day) destination,

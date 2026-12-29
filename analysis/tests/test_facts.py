@@ -383,3 +383,66 @@ class FactImportTests(FactFixture):
         ]:
             with self.assertRaises(duckdb.ConstraintException):
                 self.db.execute(sql)
+
+    def test_relative_supplement_path_resolves_against_cwd(self):
+        import os
+        rel_dir = self.root / "rel_sup"
+        rel_dir.mkdir()
+        bridge = rel_dir / "bridge.json"
+        bridge.write_text(json.dumps({"schemaVersion": 1, "tracks": [{"title": "B", "artist": "A"}]}))
+        activity_dir = self.root / "Apple Music Activity"
+        activity_dir.mkdir()
+        for name in (library.PLAY_ACTIVITY_CSV, library.DAILY_TRACKS_CSV):
+            (self.root / name).rename(activity_dir / name)
+        prev_cwd = Path.cwd()
+        os.chdir(self.root)
+        try:
+            report = facts.build(
+                self.db, self.root, "test", resolve=True,
+                supplements={
+                    "music_library": Path("rel_sup/bridge.json"),
+                    "itunes_lookup_us": Path("rel_sup/missing.json"),
+                },
+            )
+        finally:
+            os.chdir(prev_cwd)
+        self.assertEqual(report["sources"]["music_library"]["availability"], "available")
+        self.assertEqual(report["sources"]["music_library"]["included"], 1)
+        self.assertEqual(report["sources"]["itunes_lookup_us"]["availability"], "missing")
+
+    def test_inverted_activity_timestamp_records_reason(self):
+        self.csv(library.PLAY_ACTIVITY_CSV, [{
+            "Event Type": "PLAY_END", "Media Type": "AUDIO",
+            "Event Start Timestamp": "2025-01-01T02:00:00Z",
+            "Event End Timestamp": "2025-01-01T01:59:00Z",
+            "UTC Offset In Seconds": "0", "Play Duration Milliseconds": "60000",
+        }])
+        self.build()
+        self.assertEqual(self.query("""SELECT r.disposition, r.reason
+            FROM source_rows r JOIN activity_events a ON a.event_id=r.row_id"""),
+            [("included", "end_before_start")])
+
+    def test_supplement_csv_namespace_isolation_and_header_validation(self):
+        from amstats.ingestion import recording_sources as rs
+        self.csv(rs.TRACK_PLAY_HISTORY_CSV, [{"Track Name": "A - B", "Track Reference": "ref1"}])
+        self.csv(rs.RECENTLY_PLAYED_TRACKS_CSV, [{"Track Description": "C - D", "Track Reference": "ref2"}])
+        self.csv(rs.CONTAINER_DETAILS_CSV, [{"Wrong Header": "x"}])
+        report = facts.build(self.db, self.root, "test", resolve=True, supplements={})
+        self.assertEqual(report["sources"]["track_play_history"]["availability"], "available")
+        self.assertEqual(report["sources"]["recently_played_tracks"]["availability"], "available")
+        self.assertEqual(report["sources"]["container_details_album"]["availability"], "unsupported")
+        self.assertIsNone(report["sources"]["container_details_album"]["rows"])
+        self.assertEqual(self.query("""SELECT namespace, external_id FROM track_identifiers
+            JOIN source_rows USING(row_id) JOIN sources USING(source_id)
+            WHERE date_rule='evidence_only' ORDER BY namespace"""), [
+            ("track_play_history_reference", "ref1"),
+        ])
+        # Also verify malformed track_play_history header becomes unsupported (not NULL observations).
+        self.db = duckdb.connect()
+        self.addCleanup(self.db.close)
+        self.csv(rs.TRACK_PLAY_HISTORY_CSV, [{"BadCol": "A - B"}])
+        report2 = facts.build(self.db, self.root, "test2", resolve=True, supplements={})
+        self.assertEqual(report2["sources"]["track_play_history"]["availability"], "unsupported")
+        self.assertEqual(self.query("""SELECT count(*) FROM observations
+            JOIN source_rows USING(row_id) JOIN sources USING(source_id)
+            WHERE source_kind='track_play_history'"""), [(0,)])
