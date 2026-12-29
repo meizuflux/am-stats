@@ -145,8 +145,6 @@ final class ImportFlowView: NSView, MTKViewDelegate {
     private var start = CACurrentMediaTime()
     private var welcomeTime: Float = 0
     static let particleCount = 288
-    static let chartRevealDuration: TimeInterval = 1.65
-    private var destinations: [SIMD2<Float>] = []
 
     private var displayPhase: Float = 0
     private var targetPhase: Float = 0
@@ -190,19 +188,8 @@ final class ImportFlowView: NSView, MTKViewDelegate {
 
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
-    // Keep the shader choreography and overlay lifetime on the same clock.
     private func animationTime(_ elapsed: Float) -> Float {
-        if !destinations.isEmpty { return elapsed / Float(Self.chartRevealDuration) }
-        return currentPhase == .select ? elapsed : elapsed * 0.72
-    }
-
-    func revealCharts(at points: [SIMD2<Float>]) {
-        precondition(points.count == Self.particleCount)
-        destinations = points
-        setPhase(.select, running: true)
-        DispatchQueue.main.asyncAfter(deadline: .now() + Self.chartRevealDuration) { [weak self] in
-            self?.removeFromSuperview()
-        }
+        currentPhase == .select ? elapsed : elapsed * 0.72
     }
 
     struct WaveHandoff {
@@ -312,7 +299,7 @@ final class ImportFlowView: NSView, MTKViewDelegate {
             failed: isFailed ? 1.0 : 0.0,
             intensity: intensity,
             reducedMotion: effectiveReduceMotion ? 1.0 : 0.0,
-            welcomeTime: welcomeTime, dashboardReveal: destinations.isEmpty ? 0 : 1
+            welcomeTime: welcomeTime
         )
     }
 
@@ -428,7 +415,7 @@ final class ImportFlowView: NSView, MTKViewDelegate {
             canvas?.isPaused = true
             canvas?.isHidden = true
             fallbackView.frame = bounds
-            fallbackView.isHidden = !destinations.isEmpty
+            fallbackView.isHidden = false
             fallbackView.needsDisplay = true
             return
         }
@@ -452,7 +439,7 @@ final class ImportFlowView: NSView, MTKViewDelegate {
         canvas?.isHidden = false
         if shouldAnimate {
             canvas?.enableSetNeedsDisplay = false
-            canvas?.preferredFramesPerSecond = currentPhase == .select && destinations.isEmpty ? 30 : 60
+            canvas?.preferredFramesPerSecond = currentPhase == .select ? 30 : 60
             canvas?.isPaused = false
         } else {
             canvas?.isPaused = true
@@ -478,16 +465,7 @@ final class ImportFlowView: NSView, MTKViewDelegate {
 
 
     private func drawHero(_ encoder: MTLRenderCommandEncoder, phase: Float) {
-        if destinations.isEmpty {
-            // The import branches do not read the optional chart buffer.
-            var unused = SIMD2<Float>.zero
-            encoder.setVertexBytes(&unused, length: MemoryLayout.size(ofValue: unused), index: 1)
-        } else {
-            destinations.withUnsafeBytes { bytes in
-                encoder.setVertexBytes(bytes.baseAddress!, length: bytes.count, index: 1)
-            }
-        }
-        let extras = phase >= 0.5 && destinations.isEmpty ? 2 * 8 * 6 + Self.particleCount : 0
+        let extras = phase >= 0.5 ? 2 * 8 * 6 + Self.particleCount : 0
         encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4,
                                instanceCount: extras + Self.particleCount)
     }
@@ -528,7 +506,7 @@ final class ImportFlowView: NSView, MTKViewDelegate {
             failed: isFailed ? 1.0 : 0.0,
             intensity: isFailed ? 0.58 : (animate ? 1.0 : 0.88),
             reducedMotion: (effectiveReduceMotion || !animate) ? 1.0 : 0.0,
-            welcomeTime: welcomeTime, dashboardReveal: destinations.isEmpty ? 0 : 1
+            welcomeTime: welcomeTime
         )
 
         encoder.setRenderPipelineState(pipeline)

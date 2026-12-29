@@ -145,7 +145,7 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
         }
 
         let window = DashboardWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 1140, height: 854),
+            contentRect: NSRect(origin: .zero, size: SessionFrameClamp.defaultSize),
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
             backing: .buffered,
             defer: false
@@ -167,7 +167,11 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
 
         super.init(window: window)
 
-        if let savedFrame = session.savedFrame {
+        if afterImport, let screen = NSScreen.main ?? window.screen {
+            // Start a fresh import on the active screen, independent of the last session.
+            let frame = SessionFrameClamp.resolve(saved: nil, visibleFrames: [screen.visibleFrame])
+            window.setFrame(frame, display: false)
+        } else if let savedFrame = session.savedFrame {
             let clamped = SessionFrameClamp.resolve(
                 saved: savedFrame,
                 visibleFrames: NSScreen.screens.map(\.visibleFrame)
@@ -226,8 +230,8 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
             return
         }
 
-        // Lay out at the restored size once. Resizing during the reveal can
-        // switch the charts between side-by-side and stacked layouts.
+        // Grow the live Ready window. Keep Overview at its final size so
+        // its charts never cross the breakpoint for stacked layouts.
         window.contentView?.layoutSubtreeIfNeeded()
         isImportMorphAnimating = true
         previous.ignoresMouseEvents = true
@@ -238,20 +242,36 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
         showWindow(nil)
         window.animationBehavior = behavior
 
-        NSAnimationContext.runAnimationGroup { context in
-            context.duration = 0.68
-            context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-            window.animator().alphaValue = 1
-            // Keep Ready opaque underneath until the incoming surface is visible.
-            context.timingFunction = CAMediaTimingFunction(name: .easeIn)
-            previous.animator().alphaValue = 0
-        } completionHandler: { [weak self] in
-            Task { @MainActor in
-                previous.close()
-                guard let self, self.isImportMorphAnimating else { return }
-                self.isImportMorphAnimating = false
-                self.saveSessionState()
+        Task { @MainActor in
+            defer { previous.close() }
+            guard isImportMorphAnimating else { return }
+
+            if previous.frame != window.frame, previous.screen == window.screen,
+               !previous.styleMask.contains(.fullScreen) {
+                await NSAnimationContext.runAnimationGroup { context in
+                    context.duration = 0.38
+                    context.timingFunction = Motion.timingFunction(.standard)
+                    previous.animator().setFrame(window.frame, display: true)
+                    // Recede into the opaque canvas as the edges expand.
+                    context.timingFunction = Motion.timingFunction(.exit)
+                    previous.contentView?.animator().alphaValue = 0.35
+                }
+                guard isImportMorphAnimating else { return }
             }
+
+            revealOverview()
+            await NSAnimationContext.runAnimationGroup { context in
+                context.duration = Motion.emphasis
+                context.timingFunction = Motion.timingFunction(.enter)
+                window.animator().alphaValue = 1
+                // Keep matching frames opaque underneath to avoid a desktop flash.
+                if previous.frame != window.frame {
+                    previous.animator().alphaValue = 0
+                }
+            }
+            guard isImportMorphAnimating else { return }
+            isImportMorphAnimating = false
+            saveSessionState()
         }
     }
 
@@ -270,6 +290,7 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
     }
 
     func windowWillClose(_ notification: Notification) {
+        homeChartsPair.finishOpening()
         isImportMorphAnimating = false
         saveSessionState()
     }
@@ -306,13 +327,36 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
         fatalError("init(coder:) has not been implemented")
     }
 
-    private func revealOpeningCharts() {
+    private func revealOverview() {
         guard currentSection == .overview, !Motion.reducedMotion(reduceMotionOverride) else { return }
+        // Move only the presentation layers. Scrolling and layout stay at rest.
+        let sections: [NSView] = [homeMetricsRow, homeChartsPair, homeRankings, breakdownSection]
+        let start = CACurrentMediaTime()
+        for (index, section) in sections.enumerated() where !section.isHidden {
+            section.wantsLayer = true
+            guard let layer = section.layer else { continue }
+            let lift = CABasicAnimation(keyPath: "position.y")
+            lift.isAdditive = true
+            lift.fromValue = layer.superlayer?.isGeometryFlipped == true ? 14 : -14
+            lift.toValue = 0
+            let fade = CABasicAnimation(keyPath: "opacity")
+            fade.fromValue = 0
+            fade.toValue = 1
+            let entrance = CAAnimationGroup()
+            entrance.animations = [lift, fade]
+            entrance.duration = 0.46
+            lift.duration = entrance.duration
+            fade.duration = entrance.duration
+            entrance.beginTime = layer.convertTime(start, from: nil) + Double(index) * 0.08
+            entrance.fillMode = .backwards
+            entrance.timingFunction = Motion.timingFunction(.enter)
+            layer.add(entrance, forKey: "home.entrance")
+        }
         homeChartsPair.revealOnOpen()
     }
 
     func dashboardDidOpen() {
-        revealOpeningCharts()
+        if !isImportMorphAnimating { revealOverview() }
         if launchedAfterImport { saveSessionState() }
         scheduleTier1ArtworkPrefetch()
         scheduleTier2ArtworkPrefetch()

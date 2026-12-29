@@ -120,8 +120,8 @@ final class HomeInteractionTests: XCTestCase {
     }
 
     func testOpeningRevealWaitsForDataAndPassesThroughClicks() throws {
-        guard MetalChartEngine.shared?.importPipeline != nil, !Motion.systemReduceMotion else {
-            throw XCTSkip("Animated reveal requires Metal and motion enabled")
+        guard !Motion.systemReduceMotion else {
+            throw XCTSkip("Animated reveal requires motion enabled")
         }
         let store = DashboardStore(rawRows: [
             DashboardRow(date: "2024-01-04", artist: "A", genre: nil, milliseconds: 120_000)
@@ -132,14 +132,14 @@ final class HomeInteractionTests: XCTestCase {
         charts.update(snapshot: store.snapshot, period: nil, selectedDayISO: nil, loading: true)
         charts.revealOnOpen()
         charts.layoutSubtreeIfNeeded()
-        XCTAssertFalse(charts.subviews.contains { $0 is ImportFlowView })
+        XCTAssertFalse(charts.isRevealing)
         charts.applyDatabase(nil, loading: false)
         charts.layoutSubtreeIfNeeded()
-        let overlay = try XCTUnwrap(charts.subviews.compactMap { $0 as? ImportFlowView }.first)
-        XCTAssertNil(overlay.hitTest(CGPoint(x: 120, y: 100)))
-        XCTAssertTrue(overlay.renderOffscreen(size: charts.bounds.size))
+        XCTAssertFalse(charts.subviews.contains { $0 is ImportFlowView })
+        XCTAssertTrue(charts.isRevealing)
+        XCTAssertTrue(charts.hitTest(CGPoint(x: 120, y: 100)) === charts.activityChart)
         charts.isHidden = true
-        XCTAssertNil(overlay.superview)
+        XCTAssertFalse(charts.isRevealing)
     }
 
     func testBucketPlaysOnlySumWhenEveryDayIsCovered() {

@@ -30,7 +30,6 @@ struct ImportHeroUniforms {
     float intensity;      // 0.0..1.0 overall visual energy
     float reducedMotion;
     float welcomeTime;
-    float dashboardReveal;
 };
 
 struct ImportHeroVarying {
@@ -104,15 +103,13 @@ static inline ImportHeroVarying importGrid(float2 corner, uint id, float2 extent
 }
 
 // Each quad follows the same waveform sample from the drop zone into the import grid.
-// The dashboard supplies one destination per sample in local, top-left coordinates.
 vertex ImportHeroVarying importVertex(
     uint vertexID [[vertex_id]],
     uint drawID [[instance_id]],
-    constant ImportHeroUniforms& uniforms [[buffer(0)]],
-    constant float2* destinations [[buffer(1)]]
+    constant ImportHeroUniforms& uniforms [[buffer(0)]]
 ) {
     float2 extent = uniforms.viewportSize;
-    bool importing = uniforms.phase >= 0.5 && uniforms.dashboardReveal == 0.0;
+    bool importing = uniforms.phase >= 0.5;
     bool moving = uniforms.reducedMotion == 0.0 && uniforms.failed == 0.0 && uniforms.phase < 4.95;
     float pitch = min(extent.x / 18.5, extent.y / 7.8);
     // Let the very first wave reach its position before its tip dissolves.
@@ -122,7 +119,7 @@ vertex ImportHeroVarying importVertex(
         return importGrid(kQuadCorners[vertexID] * 2.0 - 1.0, drawID, extent, pitch, beat, gather, moving);
     }
     uint instanceID = importing ? (drawID - 2 * kGridCells) % kWaveSamples : drawID;
-    bool welcome = !importing && uniforms.dashboardReveal == 0.0;
+    bool welcome = !importing;
     float2 source = welcome ? extent : min(extent, float2(296.0, 92.0));
     float scale = min(source.y * 0.56, source.x * 0.44) * 0.78;
     bool animated = uniforms.reducedMotion == 0.0 && uniforms.failed == 0.0;
@@ -154,16 +151,7 @@ vertex ImportHeroVarying importVertex(
     float light = mix(0.10 - home.y / scale * 0.22 + pulse * 0.12, lane * 0.35, flight);
     float4 ink = float4(1.0, 0.22 + light, 0.36 + light, mix(0.53, 0.35 + 0.50 * depth, flight));
 
-    if (uniforms.dashboardReveal > 0.0) {
-        float t = animated ? uniforms.time : 1.0;
-        float travel = smoothstep(0.10 + 0.17 * rank, 0.72 + 0.22 * rank, t);
-        float2 destination = destinations[instanceID] - extent * 0.5;
-        float bend = sin(M_PI_F * travel) * min(42.0, extent.y * 0.16);
-        offset = mix(home * 1.42, destination, travel);
-        offset.y += bend * sin(5.0 * u + side + 2.0 * travel);
-        size = 1.55 + 0.8 * travel;
-        ink.a = smoothstep(0.0, 0.10, t) * (1.0 - smoothstep(0.78, 1.0, travel));
-    } else if (importing) {
+    if (importing) {
         // Preserve the sampled welcome wave through the first handoff, then
         // strip its samples from right to left and restore them on the scroll.
         uint sampleIndex = instanceID / 2;

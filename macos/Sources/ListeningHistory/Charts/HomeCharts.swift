@@ -240,14 +240,8 @@ final class HomeActivityChartView: NSView {
     var tooltipViewForTesting: HomeGlassTooltipView { tooltip }
     func plotRectForTesting() -> NSRect { plotRect() }
 
-    fileprivate var openingPoints: [CGPoint] {
-        guard !isLoading else { return [] }
-        let plot = plotRect()
-        return presentation.layouts.compactMap { layout in
-            let bucket = series.buckets[layout.index]
-            guard layout.isVisible, !bucket.isGap, bucket.milliseconds > 0 else { return nil }
-            return CGPoint(x: plot.minX + layout.centerX, y: yPosition(for: bucket.minutes, in: plot))
-        }
+    fileprivate var openingProgress: CGFloat = 1 {
+        didSet { needsDisplay = true }
     }
 
     func bucketPointForTesting(_ index: Int) -> NSPoint? {
@@ -453,6 +447,15 @@ final class HomeActivityChartView: NSView {
         let accent = Theme.raspberry
         let accentCG = resolvedCGColor(accent)
 
+        // Trace the real line and fill together, leaving axes and gaps intact.
+        let tracing = openingProgress < 1
+        let front = plot.minX - 6 + (plot.width + 36) * openingProgress
+        ctx.saveGState()
+        defer { ctx.restoreGState() }
+        if tracing {
+            ctx.clip(to: CGRect(x: 0, y: 0, width: front, height: bounds.height))
+        }
+
         // Subtle fading area fill under each contiguous segment.
         for seg in segments where seg.count >= 2 {
             let areaPath = CGMutablePath()
@@ -566,7 +569,9 @@ final class HomeActivityChartView: NSView {
                 let isActive = item.index == inspected || item.index == selectedIndex
                 guard showAllPoints || isActive else { continue }
                 if item.index == inspected { continue }
-                let radius: CGFloat = 2.5
+                let distance = front - item.point.x
+                let pulse = tracing ? max(0, 1 - abs(distance - 14) / 14) : 0
+                let radius: CGFloat = 2.5 + 1.4 * pulse
                 let rect = CGRect(x: item.point.x - radius, y: item.point.y - radius, width: radius * 2, height: radius * 2)
                 ctx.setFillColor(canvasCG)
                 ctx.fillEllipse(in: rect)
@@ -954,17 +959,8 @@ final class HomeHeatmapView: NSView {
         return true
     }
 
-    fileprivate var openingPoints: [CGPoint] {
-        guard case .available(let matrix, _) = availability else { return [] }
-        let grid = gridRect()
-        var points: [CGPoint] = []
-        for hour in 0..<24 {
-            for day in 0..<7 where (matrix[day][hour] ?? 0) > 0 {
-                let cell = cellFrame(day: day, hour: hour, in: grid)
-                points.append(CGPoint(x: cell.midX, y: cell.midY))
-            }
-        }
-        return points
+    fileprivate var openingProgress: CGFloat = 1 {
+        didSet { needsDisplay = true }
     }
 
     private func peakCell() -> (day: Int, hour: Int)? {
@@ -1273,7 +1269,14 @@ final class HomeHeatmapView: NSView {
 
             for day in 0..<7 {
                 for hour in 0..<24 {
-                    let rect = cellFrame(day: day, hour: hour, in: grid)
+                    var rect = cellFrame(day: day, hour: hour, in: grid)
+                    if openingProgress < 1 {
+                        // Stagger columns, with each weekday following just behind.
+                        let delay = 0.52 * CGFloat(hour) / 23 + 0.16 * CGFloat(day) / 6
+                        let scale = Motion.easeOutCubic((openingProgress - delay) / 0.32)
+                        guard scale > 0 else { continue }
+                        rect = rect.insetBy(dx: rect.width * (1 - scale) / 2, dy: rect.height * (1 - scale) / 2)
+                    }
                     let radius = min(3.0, min(rect.width, rect.height) * 0.26)
                     let path = NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius)
                     let isActive = active?.day == day && active?.hour == hour
@@ -1410,18 +1413,34 @@ final class HomeChartsPairView: NSView {
     private(set) var trimLeadingSparse = true
 
     private var openingPending = false
-    private weak var openingOverlay: ImportFlowView?
+    private var openingLink: CADisplayLink?
+    private var openingStart: CFTimeInterval = 0
+
+    var isRevealing: Bool { openingLink != nil }
 
     func revealOnOpen() {
-        guard !Motion.systemReduceMotion, MetalChartEngine.shared?.importPipeline != nil else { return }
+        guard !isRevealing, !Motion.systemReduceMotion else { return }
         openingPending = true
         needsLayout = true
     }
 
     override func viewDidHide() {
         super.viewDidHide()
+        finishOpening()
+    }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        if newWindow == nil { finishOpening() }
+        super.viewWillMove(toWindow: newWindow)
+    }
+
+    func finishOpening() {
+        guard openingPending || isRevealing else { return }
         openingPending = false
-        openingOverlay?.removeFromSuperview()
+        openingLink?.invalidate()
+        openingLink = nil
+        activityChart.openingProgress = 1
+        heatmap.openingProgress = 1
     }
 
     private func revealIfReady() {
@@ -1429,34 +1448,23 @@ final class HomeChartsPairView: NSView {
               window != nil, bounds.width > 0, bounds.height > 0 else { return }
         openingPending = false
         guard !Motion.systemReduceMotion else { return }
-        activityChart.layoutSubtreeIfNeeded()
-        heatmap.layoutSubtreeIfNeeded()
-        let activity = activityChart.openingPoints.map { convert($0, from: activityChart) }
-        let hours = heatmap.openingPoints.map { convert($0, from: heatmap) }
-        guard !activity.isEmpty || !hours.isEmpty else { return }
+        activityChart.openingProgress = 0
+        heatmap.openingProgress = 0
+        openingStart = CACurrentMediaTime()
+        let link = displayLink(target: self, selector: #selector(advanceOpening(_:)))
+        link.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
+        link.add(to: .main, forMode: .common)
+        openingLink = link
+    }
 
-        let count = ImportFlowView.particleCount
-        var targets: [SIMD2<Float>] = []
-        let leftPoints = activity.isEmpty ? hours : activity
-        let rightPoints = hours.isEmpty ? activity : hours
-        for i in 0..<count {
-            let left = i % 2 == 1
-            let points = left ? leftPoints : rightPoints
-            let index = (i / 2) * points.count / (count / 2)
-            let point = points[left ? points.count - 1 - index : index]
-            targets.append(SIMD2(Float(point.x), Float(bounds.maxY - point.y)))
+    @objc private func advanceOpening(_ link: CADisplayLink) {
+        let elapsed = link.targetTimestamp - openingStart
+        guard elapsed < 1, !Motion.systemReduceMotion else { finishOpening(); return }
+        if activityChart.openingProgress < 1 {
+            activityChart.openingProgress = Motion.progress(elapsed: elapsed - 0.08, duration: 0.78)
         }
-        let overlay = ImportFlowView(frame: bounds)
-        addSubview(overlay)
-        openingOverlay = overlay
-        overlay.revealCharts(at: targets)
-        for chart in [activityChart as NSView, heatmap] {
-            let reveal = CABasicAnimation(keyPath: "opacity")
-            reveal.fromValue = 0.18
-            reveal.toValue = 1
-            reveal.duration = ImportFlowView.chartRevealDuration * 0.86
-            reveal.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-            chart.layer?.add(reveal, forKey: "home.opening")
+        if heatmap.openingProgress < 1 {
+            heatmap.openingProgress = Motion.progress(elapsed: elapsed - 0.26, duration: 0.74)
         }
     }
 
@@ -1554,7 +1562,6 @@ final class HomeChartsPairView: NSView {
         if activityChart.nextKeyView !== heatmap {
             activityChart.nextKeyView = heatmap
         }
-        if let openingOverlay, openingOverlay.frame != bounds { openingOverlay.removeFromSuperview() }
         revealIfReady()
     }
 
@@ -1574,6 +1581,7 @@ final class HomeChartsPairView: NSView {
         database: HomeDatabaseState? = nil,
         loading: Bool = false
     ) {
+        if lastSnapshot != nil, lastPeriod != period { finishOpening() }
         lastSnapshot = snapshot
         lastPeriod = period
         lastSelectedDayISO = selectedDayISO
