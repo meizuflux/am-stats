@@ -529,3 +529,513 @@ SELECT basis, day, match_reason,
        CAST(sum(reported_ms) AS BIGINT) AS reported_ms,
        CAST(sum(activity_ms) AS BIGINT) AS activity_ms
 FROM v_song_facts WHERE track_id IS NULL AND recording_id IS NULL GROUP BY ALL;
+
+-- Report-parity v2 views (no v1 table aliases, no capability flag shims, BIGINT sums).
+
+CREATE OR REPLACE VIEW v_coverage_bounds AS
+WITH act_src AS (
+  SELECT CASE
+    WHEN count(*) = 0 THEN 'missing'
+    WHEN bool_and(availability = 'available') THEN 'available'
+    WHEN bool_or(availability IN ('available', 'partial')) THEN 'partial'
+    WHEN bool_or(availability = 'unreadable') THEN 'unreadable'
+    WHEN bool_or(availability = 'unsupported') THEN 'unsupported'
+    ELSE 'missing'
+  END AS availability
+  FROM sources WHERE source_kind = 'activity'
+),
+day_src AS (
+  SELECT CASE
+    WHEN count(*) = 0 THEN 'missing'
+    WHEN bool_and(availability = 'available') THEN 'available'
+    WHEN bool_or(availability IN ('available', 'partial')) THEN 'partial'
+    WHEN bool_or(availability = 'unreadable') THEN 'unreadable'
+    WHEN bool_or(availability = 'unsupported') THEN 'unsupported'
+    ELSE 'missing'
+  END AS availability
+  FROM sources WHERE source_kind = 'daily'
+),
+act_days AS (
+  SELECT min(local_start::DATE) AS start_day, max(local_start::DATE) AS end_day
+  FROM activity_events
+),
+day_days AS (
+  SELECT min(source_day) AS start_day, max(source_day) AS through_day
+  FROM daily_track_counts
+  WHERE plays IS NOT NULL OR skips IS NOT NULL OR reported_ms IS NOT NULL
+)
+SELECT a.start_day AS activity_start_day,
+       a.end_day AS activity_end_day,
+       (a_src.availability IN ('available', 'partial')) AS activity_available,
+       a_src.availability AS activity_source_availability,
+       d.start_day AS daily_start_day,
+       d.through_day AS daily_through_day,
+       (d_src.availability IN ('available', 'partial')) AS daily_available,
+       d_src.availability AS daily_source_availability,
+       (SELECT value FROM metadata WHERE key = 'schema_version') AS schema_version,
+       (SELECT value FROM metadata WHERE key = 'resolver_version') AS resolver_version,
+       (SELECT value FROM metadata WHERE key = 'normalization_version') AS normalization_version,
+       (SELECT value FROM metadata WHERE key = 'snapshot_id') AS snapshot_id
+FROM act_src a_src
+CROSS JOIN day_src d_src
+CROSS JOIN act_days a
+CROSS JOIN day_days d;
+
+-- Shared "last eligible Daily Tracks source day" contract for Songs and song_behavior.through.
+CREATE OR REPLACE VIEW v_songs_through AS
+SELECT daily_start_day, daily_through_day, daily_available, daily_source_availability
+FROM v_coverage_bounds;
+
+CREATE OR REPLACE VIEW v_home_daily_activity AS
+WITH events_by_day AS (
+  SELECT local_day AS day, count(*) AS event_count
+  FROM v_activity GROUP BY local_day
+)
+SELECT dm.day,
+       dm.amount AS activity_ms,
+       CASE WHEN dm.amount IS NOT NULL THEN coalesce(e.event_count, 0) ELSE NULL::BIGINT END AS event_count,
+       dm.state,
+       dm.reason
+FROM v_day_measures dm
+LEFT JOIN events_by_day e USING (day)
+WHERE dm.basis = 'local' AND dm.measure = 'activity_ms';
+
+CREATE OR REPLACE VIEW v_home_daily_counts AS
+WITH days AS (
+  SELECT DISTINCT day FROM v_day_measures WHERE basis = 'source'
+)
+SELECT d.day,
+       p.amount AS plays, p.state AS plays_state, p.reason AS plays_reason,
+       s.amount AS skips, s.state AS skips_state, s.reason AS skips_reason,
+       r.amount AS reported_ms, r.state AS reported_ms_state, r.reason AS reported_ms_reason
+FROM days d
+LEFT JOIN v_day_measures p ON p.day = d.day AND p.basis = 'source' AND p.measure = 'plays'
+LEFT JOIN v_day_measures s ON s.day = d.day AND s.basis = 'source' AND s.measure = 'skips'
+LEFT JOIN v_day_measures r ON r.day = d.day AND r.basis = 'source' AND r.measure = 'reported_ms';
+
+CREATE OR REPLACE VIEW v_home_daily_allocated AS
+WITH days AS (
+  SELECT DISTINCT day FROM v_day_measures WHERE basis = 'local'
+),
+unalloc_p AS (SELECT 1 AS flag FROM v_unallocated_local_measures WHERE measure = 'plays'),
+unalloc_s AS (SELECT 1 AS flag FROM v_unallocated_local_measures WHERE measure = 'skips'),
+unalloc_r AS (SELECT 1 AS flag FROM v_unallocated_local_measures WHERE measure = 'reported_ms')
+SELECT d.day,
+       p.amount AS plays, p.state AS plays_state, p.reason AS plays_reason,
+       s.amount AS skips, s.state AS skips_state, s.reason AS skips_reason,
+       r.amount AS reported_ms, r.state AS reported_ms_state, r.reason AS reported_ms_reason,
+       (EXISTS (SELECT 1 FROM unalloc_p) OR up.day IS NOT NULL) AS plays_unallocated_impact,
+       (EXISTS (SELECT 1 FROM unalloc_s) OR us.day IS NOT NULL) AS skips_unallocated_impact,
+       (EXISTS (SELECT 1 FROM unalloc_r) OR ur.day IS NOT NULL) AS reported_ms_unallocated_impact,
+       (EXISTS (SELECT 1 FROM unalloc_p) OR up.day IS NOT NULL
+        OR EXISTS (SELECT 1 FROM unalloc_s) OR us.day IS NOT NULL
+        OR EXISTS (SELECT 1 FROM unalloc_r) OR ur.day IS NOT NULL) AS has_unallocated_impact
+FROM days d
+LEFT JOIN v_day_measures p ON p.day = d.day AND p.basis = 'local' AND p.measure = 'plays'
+LEFT JOIN v_day_measures s ON s.day = d.day AND s.basis = 'local' AND s.measure = 'skips'
+LEFT JOIN v_day_measures r ON r.day = d.day AND r.basis = 'local' AND r.measure = 'reported_ms'
+LEFT JOIN v_unallocated_local_days up ON up.day = d.day AND up.measure = 'plays'
+LEFT JOIN v_unallocated_local_days us ON us.day = d.day AND us.measure = 'skips'
+LEFT JOIN v_unallocated_local_days ur ON ur.day = d.day AND ur.measure = 'reported_ms';
+
+CREATE OR REPLACE VIEW v_home_hourly AS
+SELECT local_day AS day,
+       CAST(hour(local_start) AS INTEGER) AS hour,
+       CAST(sum(duration_ms) AS BIGINT) AS activity_ms,
+       count(*) AS event_count
+FROM v_activity
+GROUP BY local_day, CAST(hour(local_start) AS INTEGER);
+
+-- Non-additive across artists; filter by a single artist_id when scoping hourly activity.
+CREATE OR REPLACE VIEW v_home_artist_hourly AS
+SELECT a.local_day AS day,
+       CAST(hour(a.local_start) AS INTEGER) AS hour,
+       fa.artist_id,
+       CAST(sum(a.duration_ms) AS BIGINT) AS activity_ms,
+       count(*) AS event_count
+FROM v_activity a
+JOIN v_fact_artists fa ON fa.row_id = a.event_id
+GROUP BY a.local_day, CAST(hour(a.local_start) AS INTEGER), fa.artist_id;
+
+-- Keyed by typed id or ref so deleted/historical playlists never collapse into NULL.
+CREATE OR REPLACE VIEW v_home_top_playlists AS
+SELECT CASE WHEN a.playlist_id IS NOT NULL THEN 'id:' || CAST(a.playlist_id AS VARCHAR)
+            ELSE 'ref:' || a.playlist_ref END AS playlist_key,
+       min(a.playlist_id) AS playlist_id,
+       min(coalesce(p.playlist_ref, a.playlist_ref)) AS playlist_ref,
+       coalesce(
+         min(p.title),
+         (array_agg(a.playlist_title ORDER BY a.start_utc DESC, a.event_id DESC)
+            FILTER (WHERE a.playlist_title IS NOT NULL))[1]
+       ) AS playlist_title,
+       CAST(sum(a.duration_ms) AS BIGINT) AS activity_ms,
+       count(*) AS event_count
+FROM v_activity a
+LEFT JOIN playlists p ON p.playlist_id = a.playlist_id
+WHERE a.playlist_id IS NOT NULL OR a.playlist_ref IS NOT NULL
+GROUP BY CASE WHEN a.playlist_id IS NOT NULL THEN 'id:' || CAST(a.playlist_id AS VARCHAR)
+              ELSE 'ref:' || a.playlist_ref END;
+
+CREATE OR REPLACE VIEW v_home_unattributed_summary AS
+WITH unattr AS (
+  SELECT 'local' AS basis, match_reason, item_type,
+         duration_ms AS activity_ms,
+         NULL::BIGINT AS plays, NULL::BIGINT AS skips, NULL::BIGINT AS reported_ms
+  FROM v_activity
+  WHERE track_id IS NULL AND recording_id IS NULL
+  UNION ALL
+  SELECT 'source' AS basis, match_reason, NULL::VARCHAR AS item_type,
+         NULL::BIGINT AS activity_ms, plays, skips, reported_ms
+  FROM v_counts
+  WHERE track_id IS NULL AND recording_id IS NULL
+)
+SELECT basis, match_reason, item_type,
+       count(*) AS row_count,
+       CAST(sum(activity_ms) AS BIGINT) AS activity_ms,
+       CAST(sum(plays) AS BIGINT) AS plays,
+       CAST(sum(skips) AS BIGINT) AS skips,
+       CAST(sum(reported_ms) AS BIGINT) AS reported_ms
+FROM unattr
+GROUP BY basis, match_reason, item_type;
+
+CREATE OR REPLACE VIEW v_day_detail_events AS
+SELECT a.event_id,
+       a.local_day,
+       a.local_start,
+       a.local_end,
+       a.start_utc,
+       a.end_utc,
+       a.offset_s,
+       a.duration_ms,
+       coalesce(t.title, r.title, o.title) AS title,
+       coalesce(ar.name, a.resolved_artist, o.artist) AS artist,
+       coalesce(al.title, o.album) AS album,
+       a.resolved_genre,
+       a.item_type,
+       a.end_reason,
+       a.context_type,
+       a.playlist_id,
+       a.playlist_ref,
+       a.playlist_title,
+       a.track_id,
+       a.recording_id,
+       CASE WHEN a.recording_id IS NULL THEN a.track_id END AS standalone_track_id,
+       a.artist_id,
+       a.library_match,
+       a.match_reason,
+       a.shuffle,
+       a.autoplay,
+       a.crossfade
+FROM v_activity a
+LEFT JOIN observations o ON o.row_id = a.event_id
+LEFT JOIN tracks t ON t.track_id = a.track_id
+LEFT JOIN albums al ON al.album_id = a.album_id
+LEFT JOIN artists ar ON ar.artist_id = a.artist_id
+LEFT JOIN recordings r ON r.recording_id = a.recording_id;
+
+-- Source basis carries exact per-source-day unallocated sums; local basis sets unallocated_* sums
+-- to NULL while flagging has_unallocated_impact and counting potentially affecting rows.
+CREATE OR REPLACE VIEW v_day_play_coverage AS
+WITH src_unalloc AS (
+  SELECT source_day AS day,
+         count(*) AS unallocated_rows,
+         CAST(sum(plays) AS BIGINT) AS unallocated_plays,
+         CAST(sum(skips) AS BIGINT) AS unallocated_skips,
+         CAST(sum(reported_ms) AS BIGINT) AS unallocated_reported_ms
+  FROM v_unallocated
+  GROUP BY source_day
+),
+back_span AS (
+  SELECT CAST(greatest(1, coalesce((
+    SELECT max(coalesce(
+      datediff('day', local_start::DATE, local_end::DATE),
+      CAST(duration_ms / 86400000 AS BIGINT) + 1
+    ))
+    FROM activity_events
+    WHERE local_end IS NULL OR local_end >= local_start
+  ), 0)) + 1 AS INTEGER) AS back_days
+),
+unalloc_by_src_day AS (
+  SELECT source_day, day_status, count(*) AS row_count
+  FROM v_unallocated
+  GROUP BY source_day, day_status
+),
+unsupported_count AS (
+  SELECT coalesce(sum(row_count), 0) AS n FROM unalloc_by_src_day WHERE day_status = 'unsupported'
+),
+local_unalloc_rows AS (
+  SELECT d.day,
+         CAST(uc.n + coalesce((
+           SELECT sum(u.row_count) FROM unalloc_by_src_day u CROSS JOIN back_span b
+           WHERE u.day_status = 'unmatched'
+             AND d.day BETWEEN u.source_day - b.back_days AND u.source_day + 1
+         ), 0) + coalesce((
+           SELECT count(DISTINCT u2.count_id) FROM v_unallocated u2 CROSS JOIN back_span b
+           WHERE u2.day_status = 'ambiguous'
+             AND ((d.day BETWEEN u2.source_day - b.back_days AND u2.source_day + 1)
+               OR EXISTS (
+                 SELECT 1 FROM field_evidence e
+                 JOIN activity_events a ON a.event_id = e.evidence_row
+                 WHERE e.row_id = u2.count_id AND e.field_name = 'local_day'
+                   AND a.local_start::DATE = d.day
+               ))
+         ), 0) AS BIGINT) AS unallocated_rows
+  FROM v_home_daily_allocated d
+  CROSS JOIN unsupported_count uc
+)
+SELECT c.day, 'source' AS basis,
+       c.plays, c.skips, c.reported_ms,
+       CASE WHEN c.plays_state = 'complete' AND c.skips_state = 'complete' AND c.reported_ms_state = 'complete'
+            THEN 'complete'
+            WHEN c.plays_state = 'partial' OR c.skips_state = 'partial' OR c.reported_ms_state = 'partial'
+                 OR c.plays_state = 'complete' OR c.skips_state = 'complete' OR c.reported_ms_state = 'complete'
+            THEN 'partial'
+            ELSE 'unknown' END AS state,
+       CASE WHEN c.plays_reason = c.skips_reason AND c.plays_reason = c.reported_ms_reason
+            THEN c.plays_reason ELSE 'mixed_coverage' END AS reason,
+       c.plays_state, c.plays_reason,
+       c.skips_state, c.skips_reason,
+       c.reported_ms_state, c.reported_ms_reason,
+       coalesce(u.unallocated_rows, 0) > 0 AS has_unallocated_impact,
+       CAST(coalesce(u.unallocated_rows, 0) AS BIGINT) AS unallocated_rows,
+       u.unallocated_plays,
+       u.unallocated_skips,
+       u.unallocated_reported_ms,
+       b.daily_available,
+       b.daily_through_day
+FROM v_home_daily_counts c
+LEFT JOIN src_unalloc u USING (day)
+CROSS JOIN v_coverage_bounds b
+UNION ALL
+SELECT l.day, 'local' AS basis,
+       l.plays, l.skips, l.reported_ms,
+       CASE WHEN l.plays_state = 'complete' AND l.skips_state = 'complete' AND l.reported_ms_state = 'complete'
+            THEN 'complete'
+            WHEN l.plays_state = 'partial' OR l.skips_state = 'partial' OR l.reported_ms_state = 'partial'
+                 OR l.plays_state = 'complete' OR l.skips_state = 'complete' OR l.reported_ms_state = 'complete'
+            THEN 'partial'
+            ELSE 'unknown' END AS state,
+       CASE WHEN l.plays_reason = l.skips_reason AND l.plays_reason = l.reported_ms_reason
+            THEN l.plays_reason ELSE 'mixed_coverage' END AS reason,
+       l.plays_state, l.plays_reason,
+       l.skips_state, l.skips_reason,
+       l.reported_ms_state, l.reported_ms_reason,
+       l.has_unallocated_impact,
+       CASE WHEN l.has_unallocated_impact THEN lu.unallocated_rows ELSE CAST(0 AS BIGINT) END AS unallocated_rows,
+       NULL::BIGINT AS unallocated_plays,
+       NULL::BIGINT AS unallocated_skips,
+       NULL::BIGINT AS unallocated_reported_ms,
+       b.daily_available,
+       b.daily_through_day
+FROM v_home_daily_allocated l
+LEFT JOIN local_unalloc_rows lu USING (day)
+CROSS JOIN v_coverage_bounds b;
+
+CREATE OR REPLACE VIEW v_songs_catalog AS
+WITH song_members AS (
+  SELECT t.track_id,
+         t.recording_id,
+         CASE WHEN t.recording_id IS NULL THEN t.track_id END AS standalone_track_id,
+         t.album_id,
+         t.title,
+         t.genre,
+         o.title AS obs_title,
+         o.artist AS obs_artist,
+         o.album AS obs_album,
+         o.genre AS obs_genre,
+         o.isrc AS obs_isrc
+  FROM tracks t
+  JOIN observations o ON o.row_id = t.source_row
+),
+primary_track AS (
+  SELECT m.recording_id, m.standalone_track_id,
+         m.track_id, m.album_id, m.title, m.genre,
+         m.obs_title, m.obs_artist, m.obs_album, m.obs_genre, m.obs_isrc
+  FROM song_members m
+  QUALIFY row_number() OVER (
+    PARTITION BY m.recording_id, m.standalone_track_id
+    ORDER BY (m.obs_title IS NOT NULL) DESC,
+             (m.obs_artist IS NOT NULL) DESC,
+             (m.obs_album IS NOT NULL) DESC,
+             m.track_id ASC
+  ) = 1
+),
+release_counts AS (
+  SELECT recording_id, standalone_track_id, count(*) AS release_count
+  FROM song_members
+  GROUP BY recording_id, standalone_track_id
+),
+pos_counts AS (
+  SELECT m.recording_id, m.standalone_track_id, count(pi.row_id) AS playlist_position_count
+  FROM song_members m
+  JOIN playlist_items pi ON pi.track_id = m.track_id
+  GROUP BY m.recording_id, m.standalone_track_id
+),
+dup_flags AS (
+  SELECT m.recording_id, m.standalone_track_id,
+         bool_or(dc.status = 'probable') AS has_probable_duplicates,
+         bool_or(dc.status IN ('probable', 'ambiguous')) AS has_review_candidates
+  FROM song_members m
+  JOIN duplicate_candidates dc ON dc.left_track = m.track_id OR dc.right_track = m.track_id
+  GROUP BY m.recording_id, m.standalone_track_id
+),
+multi AS (
+  SELECT recording_id, standalone_track_id,
+         coalesce(bool_or(non_additive_across_artists), false) AS non_additive_across_artists
+  FROM v_artist_credit_multiplicity
+  WHERE recording_id IS NOT NULL OR standalone_track_id IS NOT NULL
+  GROUP BY recording_id, standalone_track_id
+),
+states AS (
+  SELECT basis, measure,
+         CASE WHEN count(*) > 0 AND count(*) FILTER (WHERE state = 'complete') = count(*)
+              THEN 'complete'
+              WHEN count(*) FILTER (WHERE state IN ('partial', 'complete')) > 0
+              THEN 'partial'
+              ELSE 'unknown' END AS state
+  FROM v_day_measures
+  GROUP BY basis, measure
+)
+SELECT pt.recording_id,
+       pt.standalone_track_id,
+       coalesce(r.title, pt.title, pt.obs_title) AS title,
+       coalesce(ar.name, pt.obs_artist) AS artist,
+       coalesce(al.title, pt.obs_album) AS album,
+       coalesce(pt.genre, pt.obs_genre) AS genre,
+       coalesce(r.isrc, pt.obs_isrc) AS isrc,
+       rc.release_count,
+       coalesce(pc.playlist_position_count, 0) AS playlist_position_count,
+       st.plays, st.skips, st.reported_ms, st.activity_ms,
+       coalesce((SELECT state FROM states WHERE basis = 'source' AND measure = 'plays'), 'unknown') AS plays_state,
+       coalesce((SELECT state FROM states WHERE basis = 'source' AND measure = 'skips'), 'unknown') AS skips_state,
+       coalesce((SELECT state FROM states WHERE basis = 'source' AND measure = 'reported_ms'), 'unknown') AS reported_ms_state,
+       coalesce((SELECT state FROM states WHERE basis = 'local' AND measure = 'activity_ms'), 'unknown') AS activity_ms_state,
+       coalesce(mu.non_additive_across_artists, false) AS non_additive_across_artists,
+       coalesce(df.has_probable_duplicates, false) AS has_probable_duplicates,
+       coalesce(df.has_review_candidates, false) AS has_review_candidates
+FROM primary_track pt
+LEFT JOIN v_song_totals st
+  ON st.recording_id IS NOT DISTINCT FROM pt.recording_id
+ AND st.standalone_track_id IS NOT DISTINCT FROM pt.standalone_track_id
+LEFT JOIN release_counts rc
+  ON rc.recording_id IS NOT DISTINCT FROM pt.recording_id
+ AND rc.standalone_track_id IS NOT DISTINCT FROM pt.standalone_track_id
+LEFT JOIN pos_counts pc
+  ON pc.recording_id IS NOT DISTINCT FROM pt.recording_id
+ AND pc.standalone_track_id IS NOT DISTINCT FROM pt.standalone_track_id
+LEFT JOIN dup_flags df
+  ON df.recording_id IS NOT DISTINCT FROM pt.recording_id
+ AND df.standalone_track_id IS NOT DISTINCT FROM pt.standalone_track_id
+LEFT JOIN multi mu
+  ON mu.recording_id IS NOT DISTINCT FROM pt.recording_id
+ AND mu.standalone_track_id IS NOT DISTINCT FROM pt.standalone_track_id
+LEFT JOIN recordings r ON r.recording_id = pt.recording_id
+LEFT JOIN albums al ON al.album_id = pt.album_id
+LEFT JOIN track_artists ta ON ta.track_id = pt.track_id AND ta.credit_no = 1
+LEFT JOIN artists ar ON ar.artist_id = ta.artist_id;
+
+CREATE OR REPLACE VIEW v_artwork_catalog_ids AS
+SELECT DISTINCT t.track_id,
+       t.recording_id,
+       t.album_id,
+       al.title AS album_title,
+       coalesce(ar.name, o.artist) AS artist,
+       ti.namespace,
+       ti.external_id
+FROM track_identifiers ti
+JOIN tracks t ON t.track_id = ti.track_id
+JOIN observations o ON o.row_id = t.source_row
+LEFT JOIN albums al ON al.album_id = t.album_id
+LEFT JOIN track_artists ta ON ta.track_id = t.track_id AND ta.credit_no = 1
+LEFT JOIN artists ar ON ar.artist_id = ta.artist_id
+WHERE ti.namespace IN ('apple_music', 'purchased', 'service_matched')
+  AND ti.track_id IS NOT NULL
+  AND ti.match_status = 'confirmed';
+
+CREATE OR REPLACE VIEW v_library_summary AS
+WITH items AS (
+  SELECT count(*) AS item_count,
+         count(*) FILTER (WHERE membership = 'saved') AS saved_item_count,
+         count(*) FILTER (WHERE membership = 'playlist_only') AS playlist_only_item_count,
+         count(*) FILTER (WHERE membership = 'unknown') AS unknown_item_count,
+         count(*) FILTER (WHERE membership = 'saved' AND activity_ms IS NOT NULL) AS saved_items_played
+  FROM v_library_membership
+),
+tracks_agg AS (
+  SELECT count(*) AS distinct_track_count,
+         count(*) FILTER (WHERE saved_item_count > 0 AND shared_activity_ms IS NOT NULL) AS saved_tracks_with_shared_activity,
+         CAST(sum(unique_activity_ms) AS BIGINT) AS unique_activity_ms,
+         CAST(sum(shared_activity_ms) AS BIGINT) AS shared_activity_ms,
+         CAST(sum(matched_activity_ms) AS BIGINT) AS matched_activity_ms
+  FROM v_library_track_activity
+)
+SELECT i.item_count,
+       i.saved_item_count,
+       i.playlist_only_item_count,
+       i.unknown_item_count,
+       i.saved_items_played,
+       t.distinct_track_count,
+       t.saved_tracks_with_shared_activity,
+       t.unique_activity_ms,
+       t.shared_activity_ms,
+       t.matched_activity_ms
+FROM items i
+CROSS JOIN tracks_agg t;
+
+-- Artist-scoped facts for Home genres, hourly activity, and Scoped Browse (non-additive across artists).
+CREATE OR REPLACE VIEW v_song_artist_facts AS
+WITH facts AS (
+  SELECT a.event_id AS row_id, 'local' AS basis, a.local_day AS day,
+         CAST(hour(a.local_start) AS INTEGER) AS hour,
+         a.recording_id,
+         CASE WHEN a.recording_id IS NULL THEN a.track_id END AS standalone_track_id,
+         a.track_id, a.resolved_genre AS genre,
+         a.duration_ms AS activity_ms,
+         NULL::BIGINT AS plays, NULL::BIGINT AS skips, NULL::BIGINT AS reported_ms
+  FROM v_activity a
+  UNION ALL
+  SELECT d.count_id, 'source', d.source_day,
+         NULL::INTEGER,
+         d.recording_id,
+         CASE WHEN d.recording_id IS NULL THEN d.track_id END,
+         d.track_id, coalesce(t.genre, o.genre),
+         NULL::BIGINT, d.plays, d.skips, d.reported_ms
+  FROM v_counts d
+  LEFT JOIN tracks t ON t.track_id = d.track_id
+  LEFT JOIN observations o ON o.row_id = t.source_row
+),
+multi AS (
+  SELECT row_id, count(DISTINCT artist_id) > 1 AS non_additive_across_artists
+  FROM v_fact_artists GROUP BY row_id
+)
+SELECT f.row_id, f.basis, f.day, f.hour, fa.artist_id, ar.name AS artist_name,
+       f.recording_id, f.standalone_track_id, f.track_id, f.genre,
+       f.activity_ms, f.plays, f.skips, f.reported_ms,
+       coalesce(m.non_additive_across_artists, false) AS non_additive_across_artists
+FROM facts f
+JOIN v_fact_artists fa ON fa.row_id = f.row_id
+LEFT JOIN artists ar ON ar.artist_id = fa.artist_id
+LEFT JOIN multi m ON m.row_id = f.row_id;
+
+-- Additive global genre totals (NULL genre stays NULL; use v_song_artist_facts when filtering by artist_id).
+CREATE OR REPLACE VIEW v_fact_genres AS
+WITH facts AS (
+  SELECT 'local' AS basis, local_day AS day, resolved_genre AS genre,
+         duration_ms AS activity_ms,
+         NULL::BIGINT AS plays, NULL::BIGINT AS skips, NULL::BIGINT AS reported_ms
+  FROM v_activity
+  UNION ALL
+  SELECT 'source', d.source_day, coalesce(t.genre, o.genre),
+         NULL::BIGINT, d.plays, d.skips, d.reported_ms
+  FROM v_counts d
+  LEFT JOIN tracks t ON t.track_id = d.track_id
+  LEFT JOIN observations o ON o.row_id = t.source_row
+)
+SELECT basis, day, genre,
+       count(*) AS row_count,
+       CAST(sum(activity_ms) AS BIGINT) AS activity_ms,
+       CAST(sum(plays) AS BIGINT) AS plays,
+       CAST(sum(skips) AS BIGINT) AS skips,
+       CAST(sum(reported_ms) AS BIGINT) AS reported_ms
+FROM facts
+GROUP BY basis, day, genre;

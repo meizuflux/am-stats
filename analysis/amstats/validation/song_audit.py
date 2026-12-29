@@ -131,6 +131,63 @@ def audit(db, report):
         WHERE saved_item_count > 0 AND shared_activity_ms IS NOT NULL""").fetchone()[0]
     result["shared_library_activity_ms"] = db.execute("""SELECT CAST(sum(shared_activity_ms) AS BIGINT)
         FROM v_library_track_activity""").fetchone()[0]
+    # Aggregate-only parity checks and latency timings across v2 report-family views.
+    bounds = timed("coverage_bounds", lambda: db.execute(
+        "SELECT daily_through_day, daily_available, activity_available FROM v_coverage_bounds"
+    ).fetchone())
+    through = db.execute("SELECT daily_through_day FROM v_songs_through").fetchone()[0]
+    if bounds[0] != through:
+        raise ValueError("Inconsistent songs through bound")
+    home_ms = timed("home_daily_activity", lambda: db.execute(
+        "SELECT CAST(sum(activity_ms) AS BIGINT) FROM v_home_daily_activity"
+    ).fetchone()[0])
+    hourly_ms = timed("home_hourly", lambda: db.execute(
+        "SELECT CAST(sum(activity_ms) AS BIGINT) FROM v_home_hourly"
+    ).fetchone()[0])
+    timed("home_top_playlists", lambda: db.execute("SELECT count(*) FROM v_home_top_playlists").fetchone())
+    home_src_plays = timed("home_daily_counts", lambda: db.execute(
+        "SELECT CAST(sum(plays) AS BIGINT) FROM v_home_daily_counts"
+    ).fetchone()[0])
+    home_alloc_plays = timed("home_daily_allocated", lambda: db.execute(
+        "SELECT CAST(sum(plays) AS BIGINT) FROM v_home_daily_allocated"
+    ).fetchone()[0])
+    unattr_home = timed("home_unattributed_summary", lambda: db.execute(
+        "SELECT basis, CAST(sum(plays) AS BIGINT), CAST(sum(activity_ms) AS BIGINT) "
+        "FROM v_home_unattributed_summary GROUP BY basis"
+    ).fetchall())
+    detail_ms = timed("day_detail_events", lambda: db.execute(
+        "SELECT CAST(sum(duration_ms) AS BIGINT) FROM v_day_detail_events"
+    ).fetchone()[0])
+    day_cov_unalloc = timed("day_play_coverage", lambda: db.execute(
+        "SELECT CAST(sum(unallocated_plays) AS BIGINT) FROM v_day_play_coverage WHERE basis='source'"
+    ).fetchone()[0])
+    catalog_totals = timed("songs_catalog", lambda: db.execute(
+        "SELECT CAST(sum(plays) AS BIGINT), CAST(sum(activity_ms) AS BIGINT) FROM v_songs_catalog"
+    ).fetchone())
+    timed("artwork_catalog_ids", lambda: db.execute("SELECT count(*) FROM v_artwork_catalog_ids").fetchone())
+    lib_summary = timed("library_summary", lambda: db.execute(
+        "SELECT saved_items_played, shared_activity_ms FROM v_library_summary"
+    ).fetchone())
+    timed("song_artist_facts", lambda: db.execute("SELECT count(*) FROM v_song_artist_facts").fetchone())
+    genre_totals = timed("fact_genres", lambda: db.execute(
+        "SELECT basis, CAST(sum(plays) AS BIGINT), CAST(sum(activity_ms) AS BIGINT) "
+        "FROM v_fact_genres GROUP BY basis"
+    ).fetchall())
+    unattr_map = {b: (p, m) for b, p, m in unattr_home}
+    genre_map = {b: (p, m) for b, p, m in genre_totals}
+    pending_plays = db.execute("SELECT CAST(sum(plays) AS BIGINT) FROM v_unallocated").fetchone()[0]
+    if (home_ms != report["activity_ms"] or hourly_ms != report["activity_ms"]
+            or detail_ms != report["activity_ms"]
+            or genre_map.get("local", (None, None))[1] != report["activity_ms"]
+            or home_src_plays != report["plays"]
+            or total([home_alloc_plays, pending_plays]) != report["plays"]
+            or day_cov_unalloc != pending_plays
+            or genre_map.get("source", (None, None))[0] != report["plays"]
+            or total([catalog_totals[0], unattr_map.get("source", (None, None))[0]]) != report["plays"]
+            or total([catalog_totals[1], unattr_map.get("local", (None, None))[1]]) != report["activity_ms"]
+            or lib_summary[0] != result["saved_items_played"]
+            or lib_summary[1] != result["shared_library_activity_ms"]):
+        raise ValueError("Report view parity check failed")
     return result
 
 
