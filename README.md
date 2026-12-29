@@ -6,11 +6,11 @@ A native macOS app for exploring your Apple Music listening history locally. Dro
 
 ## Features
 
-- **Overview:** 7-day, 30-day, 90-day, and All Time stats with activity charts, a day-by-hour listening heatmap, Top Songs, Top Artists, Top Playlists, genre shares, artist filtering, and day drilldowns.
+- **Overview:** 7-day, 30-day, 90-day, and All Time stats with activity/rhythm charts, a day-by-hour listening heatmap, Top Songs and Top Artists rankings, playlist highlights, genre shares, artist filtering, scoped metric browsers, and day drilldowns.
 - **Calendar:** Scrollable year, month, and day view with an inline hourly day timeline.
 - **Songs, Artists, Albums, and Playlists:** Search and sort your full listening history, inspect per-song play/skip patterns, and browse saved library additions, favorites, and playlists.
 - **Simple imports:** Drag your Apple Music export `.zip` or folder onto the app (or press `⌘I`). Core listening data is stored locally in a DuckDB database (`listening.duckdb`); optional WIP reports remain JSON siblings.
-- **Album & playlist artwork:** Pulls artwork from your local Music library, with an optional toggle in Settings to fetch missing covers from Apple.
+- **Album, playlist & artist artwork:** Extracts local artwork from your Music library and the local AMPArtworkAgent cache during import, with an optional toggle in Settings to fetch missing covers from Apple using numeric catalog IDs.
 
 ## WIP
 
@@ -21,7 +21,7 @@ A native macOS app for exploring your Apple Music listening history locally. Dro
 
 ## Running from source
 
-Requires macOS 14+, Xcode (`/Applications/Xcode.app`), `fish`, `just`, `uv`, and Python 3.13.
+Requires macOS 26+, Xcode (`/Applications/Xcode.app`), `fish`, `just`, `uv`, and Python 3.13.
 
 ### Try with demo data
 
@@ -57,10 +57,15 @@ Built with Swift/AppKit and Metal under `macos/`, and Python (`polars` + `duckdb
 | --- | --- |
 | `just dev` | Watch Swift/Metal sources and restart on rebuild |
 | `just run` | Build and launch the app |
+| `just run-fast` | Build an incremental optimized release and launch |
+| `just verify` | Verify the active snapshot and Metal/shader path headlessly |
 | `just demo` | Generate synthetic demo data under `analysis/local/demo/` |
-| `just artwork` | Extract local album artwork from Music.app into `analysis/local/artwork/` |
-| `just playlist-artwork` | Extract custom playlist covers from Music.app |
-| `just dmg` | Build an ad-hoc signed `.app` and `.dmg` |
+| `just screenshot` | Capture the synthetic Overview screenshot into `docs/assets/` |
+| `just artwork` | Extract local album artwork from Music.app / AMPArtworkAgent cache into `analysis/local/artwork/` |
+| `just artwork-fetch` | Opt-in network fallback for missing artwork (numeric catalog IDs only) |
+| `just itunes-fetch` | Opt-in iTunes Lookup metadata fetch (numeric song IDs only) |
+| `just test-swift-core` | Fast parallel core Swift tests for tight iteration |
+| `just test-swift` | Full parallel Swift test suite |
 | `just check` | Run Python, Swift, bridge, and privacy checks |
 
 ## Privacy

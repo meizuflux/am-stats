@@ -88,10 +88,7 @@ directly. Tests live in `analysis/tests/test_demo.py`.
 ```sh
 # Run reconciliation and emit the opt-in reconciled dashboard preview
 # (auto-detects existing local supplemental caches; fully offline)
-just reconcile
-
-# Same with explicit paths/flags (optional offline supplements; no network)
-env PYTHONPATH=analysis uv run --project analysis python -m amstats.identity.reconcile \
+env PYTHONPATH=analysis UV_OFFLINE=1 uv run --project analysis --frozen python -m amstats.identity.reconcile \
     --input temp \
     --output analysis/local/reconciliation.json \
     --auto-supplements \
@@ -99,7 +96,7 @@ env PYTHONPATH=analysis uv run --project analysis python -m amstats.identity.rec
     --dashboard-report analysis/local/reconciliation/dashboard-report.json
 ```
 
-`--dashboard-output PATH` enables the reconciled schemaVersion 1 dashboard handoff; when the flag is given without a path it defaults to `analysis/local/reconciliation/dashboard.json`. The aggregate provenance sidecar defaults to `<dashboard-output>-report.json` next to the output (`analysis/local/reconciliation/dashboard-report.json`) and can be overridden with `--dashboard-report PATH`. Optional `--music-library PATH` and `--itunes-cache PATH` reuse cached local supplements; no network access occurs. `--auto-supplements` (used by `just reconcile`) detects existing local caches at `analysis/local/music-probe/library.json` and `analysis/local/itunes-lookup/cache.json`; explicit paths still take precedence, and absent or invalid auto-detected caches are skipped safely so reconciliation still runs without them.
+`--dashboard-output PATH` enables the reconciled schemaVersion 1 dashboard handoff; when the flag is given without a path it defaults to `analysis/local/reconciliation/dashboard.json`. The aggregate provenance sidecar defaults to `<dashboard-output>-report.json` next to the output (`analysis/local/reconciliation/dashboard-report.json`) and can be overridden with `--dashboard-report PATH`. Optional `--music-library PATH` and `--itunes-cache PATH` reuse cached local supplements; no network access occurs. `--auto-supplements` detects existing local caches at `analysis/local/music-probe/library.json` and `analysis/local/itunes-lookup/cache.json`; explicit paths still take precedence, and absent or invalid auto-detected caches are skipped safely so reconciliation still runs without them.
 
 ### Conservative missing-artist inference tier
 
@@ -137,7 +134,7 @@ Reconciled dashboard rules:
 - Rows are grouped and sorted deterministically exactly like `amstats.reports.dashboard` (date, then artist, then genre, with nulls last). Total milliseconds and per-date totals are conserved exactly and checked before writing.
 - The private overlay remains at `--output`; provenance and conservation summaries appear only in aggregate form in stdout and the sidecar report, never names, titles, or identifiers.
 - The reconciled dashboard is written only to the ignored `analysis/local/reconciliation/` path; it does not overwrite `analysis/local/dashboard.json`.
-- Opt-in app preview: launch the app directly with the reconciled snapshot, for example `macos/run.command "$PWD/analysis/local/reconciliation/dashboard.json"` (or `just dev "$PWD/analysis/local/reconciliation/dashboard.json"`). The app reads whichever `dashboard.json` path it is given; `just reconcile` deliberately leaves the default `analysis/local/dashboard.json` untouched. To make reconciled attribution the default without an explicit path, either select/launch the preview snapshot as the persistent snapshot path in the app or replace the default snapshot with the reconciled one only after backing it up; full app auto-switching remains a separate follow-up.
+- Opt-in app preview: launch the app directly with the reconciled snapshot, for example `macos/run.command "$PWD/analysis/local/reconciliation/dashboard.json"` (or `just dev "$PWD/analysis/local/reconciliation/dashboard.json"`). The app reads whichever `dashboard.json` path it is given; The reconciliation CLI deliberately leaves the default `analysis/local/dashboard.json` untouched. To make reconciled attribution the default without an explicit path, either select/launch the preview snapshot as the persistent snapshot path in the app or replace the default snapshot with the reconciled one only after backing it up; full app auto-switching remains a separate follow-up.
 
 Run the synthetic tests with `uv run --project analysis python analysis/tests/test_recording_identity.py`, `uv run --project analysis python analysis/tests/test_reconcile.py`, and `uv run --project analysis python analysis/tests/test_reconcile_dashboard.py`.
 
@@ -220,7 +217,7 @@ Presentation never changes candidate scores, ordering, IDs, or the `evidence` st
 
 ## Song explorer, day play counts and song behavior
 
-`analysis/amstats/metrics/song_explorer.py` (or `just songs`, which now also runs `analysis/amstats/metrics/song_behavior.py`) writes the searchable `songs.json` archive from Daily Tracks monthly counters. `analysis/amstats/metrics/song_behavior.py` (`just song-behavior`) writes the additive sibling `analysis/local/song_behavior.json` (schemaVersion 1, private 0600, atomic, aggregate-only stdout, no network). `amstats.metrics.song_explorer` is unchanged and backward compatible; the behavior sibling is joined to songs by `id`, so archives without it continue to decode.
+`analysis/amstats/metrics/song_explorer.py` writes the searchable `songs.json` archive from Daily Tracks monthly counters. `analysis/amstats/metrics/song_behavior.py` writes the additive sibling `analysis/local/song_behavior.json` (schemaVersion 1, private 0600, atomic, aggregate-only stdout, no network). `amstats.metrics.song_explorer` is unchanged and backward compatible; the behavior sibling is joined to songs by `id`, so archives without it continue to decode.
 
 ### Day Detail play counts in `days.json`
 
@@ -292,16 +289,12 @@ Definitions and honest limitations:
 
 ```sh
 # Regenerate analysis/local/library_insights.json from temp/
-just library-insights
-
-# Equivalent explicit invocation
-env PYTHONPATH=analysis uv run --project analysis python -m amstats.reports.library_insights \
+env PYTHONPATH=analysis UV_OFFLINE=1 uv run --project analysis --frozen python -m amstats.reports.library_insights \
     --input temp \
     --output analysis/local/library_insights.json
 
 # Run the synthetic-fixture tests
-just test-library-insights
-# or: uv run --project analysis python analysis/tests/test_library_insights.py
+uv run --project analysis python analysis/tests/test_library_insights.py
 ```
 
 The schemaVersion 1 JSON contains `throughDate`, `summary`, `additions`, `playlists`, `favorites`, `activity`, `listening`, and `limitations`:
@@ -354,8 +347,7 @@ images, and writes content-hash files plus a `schemaVersion` 1 manifest under
 `analysis/local/artwork/itunes/` (0700/0600, atomic). Stdout is aggregate-only.
 This sends numeric catalog IDs and the storefront to Apple and can reveal
 listening interests; it is never run by `just artwork`, tests, or the app. Tests
-use mock HTTP only (`just test-artwork-fallback` or
-`uv run --project analysis python analysis/tests/test_artwork_fallback.py`).
+use mock HTTP only (`uv run --project analysis python analysis/tests/test_artwork_fallback.py`).
 
 ## Package layout (`analysis/amstats/`, `analysis/tests/`, `analysis/experiments/`)
 
