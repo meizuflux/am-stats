@@ -74,6 +74,17 @@ private final class MusicDetailFlowHarness {
 
 final class MusicDetailNavigationTests: XCTestCase {
 
+    @MainActor
+    private func waitUntil(
+        timeout: TimeInterval = 3,
+        _ condition: @MainActor () -> Bool
+    ) async {
+        let deadline = Date().addingTimeInterval(timeout)
+        while !condition() && Date() < deadline && !Task.isCancelled {
+            await Task.yield()
+        }
+    }
+
     private func makeStore() -> DashboardStore {
         MusicDetailTestSupport.store([
             MusicDetailTestSupport.row(0, artist: "Artist A", genre: "Pop", milliseconds: 9_000),
@@ -523,18 +534,19 @@ final class MusicDetailNavigationTests: XCTestCase {
         songsView.select(songID: "s2", query: "track 2")
         XCTAssertEqual(explorer.selectedSongID, "s2")
         XCTAssertEqual(explorer.query, "track 2")
-        XCTAssertTrue(explorer.listTable.accessibilityPerformPress())
-
-        var loadedPage: MusicDetailPage?
-        for _ in 0..<400 {
-            if let page = controller.musicDetailView?.currentPage,
-               case .song(let songPage) = page, songPage.record != nil {
-                loadedPage = page
-                break
-            }
-            try? await Task.sleep(nanoseconds: 5_000_000)
+        let commit = expectation(description: "music detail route committed")
+        let previousCommit = controller.musicDetailCoordinator.onCommitRoute
+        controller.musicDetailCoordinator.onCommitRoute = {
+            previousCommit?()
+            commit.fulfill()
         }
-        guard case .song(let songPage)? = loadedPage else {
+        XCTAssertTrue(explorer.listTable.accessibilityPerformPress())
+        await fulfillment(of: [commit], timeout: 3)
+        controller.musicDetailCoordinator.onCommitRoute = previousCommit
+
+        guard let page = controller.musicDetailView?.currentPage,
+              case .song(let songPage) = page,
+              songPage.record != nil else {
             return XCTFail("Expected wired Songs action to open the selected song's all-history page")
         }
         XCTAssertEqual(songPage.record?.id, "s2")
@@ -611,20 +623,14 @@ final class MusicDetailNavigationTests: XCTestCase {
         view.show(index: index, route: .song(id: "s1", title: nil, artist: nil), canGoBack: true)
         view.cancelPendingBehaviorLoad()
         view.show(index: index, route: .song(id: "s1", title: nil, artist: nil), canGoBack: true)
-        for _ in 0..<200 {
-            if view.songPageView.behaviorSectionView.behaviorArchive != nil { break }
-            try? await Task.sleep(nanoseconds: 5_000_000)
-        }
+        await waitUntil { view.songPageView.behaviorSectionView.behaviorArchive != nil }
         XCTAssertEqual(view.songPageView.behaviorSectionView.behaviorArchive?.songs.map(\.id), ["s1"])
 
         // Atomic replacement changes inode/stamp and triggers reload on next song render.
         let v2 = #"{"schemaVersion":1,"through":"2024-03-15","songs":[{"id":"s2","months":[{"month":"2024-03","plays":2,"skips":0,"milliseconds":1000}]}]}"#
         try Data(v2.utf8).write(to: behaviorURL, options: .atomic)
         view.show(index: index, route: .song(id: "s1", title: nil, artist: nil), canGoBack: true)
-        for _ in 0..<200 {
-            if view.songPageView.behaviorSectionView.behaviorArchive?.songs.map(\.id) == ["s2"] { break }
-            try? await Task.sleep(nanoseconds: 5_000_000)
-        }
+        await waitUntil { view.songPageView.behaviorSectionView.behaviorArchive?.songs.map(\.id) == ["s2"] }
         XCTAssertEqual(view.songPageView.behaviorSectionView.behaviorArchive?.songs.map(\.id), ["s2"])
     }
 
@@ -670,13 +676,20 @@ final class MusicDetailNavigationTests: XCTestCase {
         controller.dismissMusicDetail()
         XCTAssertEqual(controller.musicNavigation.depth, 0)
 
+        let commit = expectation(description: "music detail route committed")
+        let previousCommit = controller.musicDetailCoordinator.onCommitRoute
+        controller.musicDetailCoordinator.onCommitRoute = {
+            previousCommit?()
+            commit.fulfill()
+        }
         XCTAssertTrue(window.makeFirstResponder(sourceButton))
         sourceButton.onActivate?()
-        for _ in 0..<400 {
-            if case .song(let songPage)? = controller.musicDetailView?.currentPage, songPage.record?.id == "s2" {
-                break
-            }
-            try? await Task.sleep(nanoseconds: 5_000_000)
+        await fulfillment(of: [commit], timeout: 3)
+        controller.musicDetailCoordinator.onCommitRoute = previousCommit
+        if case .song(let songPage)? = controller.musicDetailView?.currentPage {
+            XCTAssertEqual(songPage.record?.id, "s2")
+        } else {
+            XCTFail("Expected detail overlay for s2")
         }
         let detailView = try XCTUnwrap(controller.musicDetailView)
         // Focus a descendant button inside the detail overlay before closing with Back.
@@ -736,10 +749,11 @@ final class MusicDetailNavigationTests: XCTestCase {
         // Loaded route commits origin, shows overlay, wires Open in Songs, and
         // preserves stack coherence when a subsequent open returns .stale.
         shouldReturnStale.value = false
+        let loadedCommit = expectation(description: "loaded route committed")
+        coordinator.onCommitRoute = { loadedCommit.fulfill() }
         coordinator.open(.artist(name: "Artist A"))
-        for _ in 0..<100 where !coordinator.isVisible {
-            try? await Task.sleep(nanoseconds: 2_000_000)
-        }
+        await fulfillment(of: [loadedCommit], timeout: 3)
+        coordinator.onCommitRoute = nil
         XCTAssertTrue(coordinator.isVisible)
         XCTAssertEqual(coordinator.navigation.origin, expectedOrigin)
         XCTAssertEqual(coordinator.navigation.current, .artist(name: "Artist A"))
@@ -818,11 +832,12 @@ final class MusicDetailNavigationTests: XCTestCase {
             makeOrigin: { MusicOriginState(section: .overview) }
         )
 
+        let initialCommit = expectation(description: "initial coordinator load committed")
+        coordinator.onCommitRoute = { initialCommit.fulfill() }
         XCTAssertTrue(window.makeFirstResponder(sourceButton))
         coordinator.open(.artist(name: "Artist A"))
-        for _ in 0..<100 where !coordinator.isVisible {
-            try? await Task.sleep(nanoseconds: 2_000_000)
-        }
+        await fulfillment(of: [initialCommit], timeout: 3)
+        coordinator.onCommitRoute = nil
         XCTAssertTrue(coordinator.isVisible)
         XCTAssertEqual(coordinator.navigation.current, .artist(name: "Artist A"))
 
@@ -830,10 +845,12 @@ final class MusicDetailNavigationTests: XCTestCase {
         detailView.onNavigate?(.album(title: "Greatest Hits", artist: "Artist A", artistIsKnown: true))
         XCTAssertEqual(coordinator.navigation.depth, 2)
         gate.arm()
+        let firstWait = expectation(description: "replacement load waiting at gate")
+        gate.setOnWait { firstWait.fulfill() }
         coordinator.open(.song(id: "s1", title: "Track 1", artist: "Artist A"))
-        for _ in 0..<100 where !gate.isWaiting {
-            try? await Task.sleep(nanoseconds: 2_000_000)
-        }
+        await fulfillment(of: [firstWait], timeout: 3)
+        gate.setOnWait(nil)
+        XCTAssertTrue(gate.isWaiting)
         XCTAssertTrue(coordinator.handleBack())
         XCTAssertTrue(coordinator.isVisible)
         XCTAssertEqual(coordinator.navigation.depth, 1)
@@ -856,10 +873,12 @@ final class MusicDetailNavigationTests: XCTestCase {
         XCTAssertTrue(coordinator.handleBack())
 
         gate.arm()
+        let secondWait = expectation(description: "late load waiting at gate")
+        gate.setOnWait { secondWait.fulfill() }
         coordinator.open(.song(id: "s1", title: "Track 1", artist: "Artist A"))
-        for _ in 0..<100 where !gate.isWaiting {
-            try? await Task.sleep(nanoseconds: 2_000_000)
-        }
+        await fulfillment(of: [secondWait], timeout: 3)
+        gate.setOnWait(nil)
+        XCTAssertTrue(gate.isWaiting)
         XCTAssertTrue(coordinator.handleBack())
         XCTAssertFalse(coordinator.isVisible)
         XCTAssertEqual(coordinator.navigation.depth, 0)
@@ -970,9 +989,8 @@ final class MusicDetailNavigationTests: XCTestCase {
             }
             return views
         }
-        for _ in 0..<200 {
-            if collectArtworkViews(in: view.entityPageView).contains(where: { $0.artwork != nil }) { break }
-            try? await Task.sleep(nanoseconds: 5_000_000)
+        await waitUntil {
+            collectArtworkViews(in: view.entityPageView).contains(where: { $0.artwork != nil })
         }
         XCTAssertTrue(
             collectArtworkViews(in: view.entityPageView).contains(where: { $0.artwork != nil }),
@@ -1073,9 +1091,14 @@ private final class AsyncGate: @unchecked Sendable {
     private let lock = NSLock()
     private var armed = false
     private var waiter: CheckedContinuation<Void, Never>?
+    private var onWaitHandler: (() -> Void)?
 
     var isWaiting: Bool {
         lock.withLock { waiter != nil }
+    }
+
+    func setOnWait(_ handler: (() -> Void)?) {
+        lock.withLock { onWaitHandler = handler }
     }
 
     func arm() {
@@ -1086,13 +1109,20 @@ private final class AsyncGate: @unchecked Sendable {
         let shouldWait = lock.withLock { armed }
         guard shouldWait else { return }
         await withCheckedContinuation { continuation in
+            var resumeNow = false
+            var notify: (() -> Void)?
             lock.withLock {
                 if armed {
                     waiter = continuation
+                    notify = onWaitHandler
                 } else {
-                    continuation.resume()
+                    resumeNow = true
                 }
             }
+            if resumeNow {
+                continuation.resume()
+            }
+            notify?()
         }
     }
 
