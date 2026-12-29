@@ -5,7 +5,7 @@ struct SnapshotGeneration {
     private typealias Report = SnapshotFormat.Report
     private let root: URL
     private let source: String
-    private let id = UUID()
+    let id = UUID()
     let directory: URL
 
     init(root: URL, input: URL) throws {
@@ -30,8 +30,9 @@ struct SnapshotGeneration {
     private func inspect(_ name: String) throws -> Report {
         let url = directory.appendingPathComponent("\(name).json")
         let data = try Data(contentsOf: url, options: .mappedIfSafe)
+        let expectedVersion = SnapshotFormat.expectedReportSchemaVersion(for: name)
         guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-              (json[name == "eras" ? "schema_version" : "schemaVersion"] as? Int) == 1 else {
+              (json[name == "eras" ? "schema_version" : "schemaVersion"] as? Int) == expectedVersion else {
             throw ImportFailure.validationFailed("Invalid \(name) schema.")
         }
         let arrays = ["dashboard": "rows", "replay": "periods", "statistics": "periods",
@@ -51,14 +52,14 @@ struct SnapshotGeneration {
                 throw ImportFailure.validationFailed("Missing or invalid coverage in \(name).")
             }
         }
-        return Report(schemaVersion: 1, bytes: data.count, through: through)
+        return Report(schemaVersion: expectedVersion, bytes: data.count, through: through)
     }
 
     private func songsCoverageThrough(in database: URL) -> String? {
         guard let store = try? ListeningDatabase.readOnlyDatabase(at: database),
               let connection = try? store.connect(),
               let rows = try? connection.query(
-                "SELECT CAST(through AS VARCHAR) FROM songs_metadata LIMIT 1"
+                "SELECT CAST(daily_through_day AS VARCHAR) FROM v_songs_through LIMIT 1"
               ),
               rows.rowCount == 1 else { return nil }
         return rows[0].cast(to: String.self)[0]
@@ -73,12 +74,12 @@ struct SnapshotGeneration {
         guard size > 0 else {
             throw ImportFailure.validationFailed("Invalid listening database asset.")
         }
-        return Report(schemaVersion: 1, bytes: size, through: nil)
+        return Report(schemaVersion: ListeningDatabase.schemaVersion, bytes: size, through: nil)
     }
 
     func publish(successful: Set<String>, cancelled: () -> Bool) throws -> URL {
         let databaseURL = directory.appendingPathComponent(ListeningDatabaseLocation.fileName)
-        try SnapshotValidator.validate(databaseURL)
+        try SnapshotValidator.validate(databaseURL, expectedSnapshotID: id.uuidString)
         if cancelled() { throw ImportFailure.cancelled }
         let fm = FileManager.default
         // Core data lives only in listening.duckdb.

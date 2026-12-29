@@ -75,7 +75,7 @@ final class SongsModelTests: XCTestCase {
 
     func testDecodesContractWithNullableArtistAndNormalizesMonths() throws {
         let json = """
-        {"schemaVersion":1,"through":"2024-03-15","songs":[
+        {"schemaVersion":2,"through":"2024-03-15","songs":[
           {"id":"a","title":"Second","artist":null,"months":[
             {"month":"2024-03","plays":2,"skips":1,"milliseconds":1200},
             {"month":"2023-12","plays":5,"skips":0,"milliseconds":3000}
@@ -86,7 +86,7 @@ final class SongsModelTests: XCTestCase {
         ]}
         """
         let archive = try XCTUnwrap(SongsArchive.decode(Data(json.utf8)))
-        XCTAssertEqual(archive.schemaVersion, 1)
+        XCTAssertEqual(archive.schemaVersion, 2)
         XCTAssertEqual(archive.through, "2024-03-15")
         XCTAssertEqual(archive.songs.map(\.id), ["a", "b"])
         XCTAssertNil(archive.songs[0].artist)
@@ -171,8 +171,12 @@ final class SongsModelTests: XCTestCase {
         try Data("not a duckdb file".utf8).write(to: dbURL)
         ListeningDatabase.invalidateReadOnlyCache()
         XCTAssertFalse(HandoffContract.throughCompatibleWithDashboard("2024-03-15", inDirectoryOf: sibling))
-        // Valid v1 database enforces end-date bound.
-        try DuckDBTestFixture.writeDashboardDatabase(to: dbURL, endDate: "2024-03-10", rows: [])
+        // Valid v2 database enforces end-date bound.
+        try DuckDBTestFixture.writeDashboardDatabase(
+            to: dbURL,
+            endDate: "2024-03-10",
+            rows: [DashboardRow(date: "2024-03-10", artist: "Artist", genre: "Pop", milliseconds: 1_000)]
+        )
         ListeningDatabase.invalidateReadOnlyCache()
         XCTAssertTrue(HandoffContract.throughCompatibleWithDashboard("2024-03-10", inDirectoryOf: sibling))
         XCTAssertFalse(HandoffContract.throughCompatibleWithDashboard("2024-03-15", inDirectoryOf: sibling))
@@ -448,7 +452,7 @@ final class SongsModelTests: XCTestCase {
 
     func testSongsNormalizationPreservesAlreadySortedMonths() throws {
         let json = """
-        {"schemaVersion":1,"through":"2024-03-15","songs":[
+        {"schemaVersion":2,"through":"2024-03-15","songs":[
           {"id":"a","title":"Sorted","artist":null,"months":[
             {"month":"2023-12","plays":1,"skips":0,"milliseconds":100},
             {"month":"2024-03","plays":2,"skips":0,"milliseconds":200}
@@ -592,11 +596,16 @@ final class SongExplorerViewTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: dir) }
         let dbURL = dir.appendingPathComponent(ListeningDatabaseLocation.fileName)
         let archive = SongTestSupport.archive()
-        try DuckDBTestFixture.writeDatabaseFromSnapshotJSON(InsightTestSupport.dashboardJSONFixtureURL, to: dbURL)
-        let db = try Database(store: .file(at: dbURL))
-        let con = try db.connect()
-        try DuckDBTestFixture.writeSongsTables(on: con, through: try XCTUnwrap(archive.through), records: archive.songs)
-        try con.execute("CHECKPOINT")
+        let doc = try JSONDecoder().decode(
+            DashboardDocument.self,
+            from: Data(contentsOf: InsightTestSupport.dashboardJSONFixtureURL)
+        )
+        try DuckDBTestFixture.writeDashboardDatabase(
+            to: dbURL,
+            endDate: doc.endDate,
+            rows: doc.rows,
+            songs: (through: try XCTUnwrap(archive.through), records: archive.songs)
+        )
         let store = DashboardStore.load(path: dbURL.path)
         XCTAssertNil(store.loadError)
         let controller = DashboardWindowController(store: store)

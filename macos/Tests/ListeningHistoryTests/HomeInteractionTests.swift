@@ -15,90 +15,34 @@ enum ScopedOverviewTestSupport {
         dailyStart: String = "2024-01-01",
         dailyThrough: String = "2024-01-05"
     ) throws {
-        try? FileManager.default.removeItem(at: url)
-        let database = try Database(store: .file(at: url))
-        let con = try database.connect()
-        try con.execute("""
-            CREATE TABLE metadata (key VARCHAR PRIMARY KEY, value VARCHAR NOT NULL);
-            CREATE TABLE activity_duration (
-                local_date VARCHAR NOT NULL, local_hour TINYINT NOT NULL,
-                artist_key VARCHAR, artist_name VARCHAR, song_key VARCHAR, song_title VARCHAR,
-                duration_ms BIGINT NOT NULL, genre VARCHAR, playlist_id VARCHAR,
-                playlist_title VARCHAR, album_title VARCHAR);
-            CREATE TABLE daily_song_plays (
-                local_date VARCHAR NOT NULL, artist_key VARCHAR NOT NULL, artist_name VARCHAR NOT NULL,
-                song_key VARCHAR NOT NULL, song_title VARCHAR NOT NULL, plays BIGINT NOT NULL,
-                skips BIGINT NOT NULL, source VARCHAR NOT NULL);
-            CREATE TABLE songs_metadata(id INTEGER PRIMARY KEY, schema_version INTEGER, through DATE);
-            CREATE TABLE songs_catalog(id VARCHAR PRIMARY KEY, position INTEGER, title VARCHAR, artist VARCHAR);
-            CREATE TABLE songs_monthly(song_id VARCHAR, position INTEGER, month VARCHAR,
-                plays BIGINT, skips BIGINT, milliseconds BIGINT);
-            """)
-        let metadata: [(String, String)] = [
-            ("schema_version", "1"),
-            ("activity_start_date", "2023-12-01"),
-            ("activity_end_date", "2024-01-05"),
-            ("daily_tracks_available", dailyAvailable ? "1" : "0"),
-            ("daily_tracks_start_date", dailyAvailable ? dailyStart : ""),
-            ("daily_tracks_through_date", dailyAvailable ? dailyThrough : "")
+        _ = dailyStart
+        _ = dailyThrough
+        let activityRows: [V2ActivityRow] = [
+            V2ActivityRow(date: "2023-12-15", artist: "Artist A", title: "Song Dec", genre: "Pop", milliseconds: 9_000, playlistRef: "p1", playlistTitle: "Mix One", trackID: 10),
+            V2ActivityRow(date: "2024-01-01", artist: "Artist A", title: "Song 1", genre: "Pop", milliseconds: 10_000, playlistRef: "p1", playlistTitle: "Mix One", trackID: 1),
+            V2ActivityRow(date: "2024-01-02", artist: "Artist A", title: "Song 1", genre: "Pop", milliseconds: 5_000, playlistRef: "p2", playlistTitle: "Mix Two", trackID: 1),
+            V2ActivityRow(date: "2024-01-01", artist: "Artist B", title: "Song 2", genre: "Pop", milliseconds: 30_000, playlistRef: "p2", playlistTitle: "Mix Two", trackID: 2),
+            V2ActivityRow(date: "2024-01-02", artist: "Artist C", title: "Song 3", genre: "Pop", milliseconds: 20_000, playlistRef: "p2", playlistTitle: "Mix Two", trackID: 3),
+            V2ActivityRow(date: "2024-01-03", artist: "Artist D", title: "Song 4", genre: "Pop", milliseconds: 25_000, playlistRef: "p2", playlistTitle: "Mix Two", trackID: 4),
+            V2ActivityRow(date: "2024-01-04", artist: "Artist E", title: "Song 5", genre: "Pop", milliseconds: 12_000, playlistRef: "p2", playlistTitle: "Mix Two", trackID: 5),
+            V2ActivityRow(date: "2024-01-05", artist: "Artist F", title: "Song 6", genre: "Pop", milliseconds: 8_000, playlistRef: "p2", playlistTitle: "Mix Two", trackID: 6),
+            V2ActivityRow(date: "2024-01-02", artist: nil, title: "Unknown Song", genre: "Pop", milliseconds: 7_000, playlistRef: "p2", playlistTitle: "Mix Two", trackID: 7)
         ]
-        for (key, value) in metadata {
-            try con.execute("INSERT INTO metadata VALUES (\(sql(key)), \(sql(value)))")
-        }
-        let activityRows: [(String, String, String, String, String, Int64)] = [
-            ("2023-12-15", "artist a", "Artist A", "song dec", "Song Dec", 9_000),
-            ("2024-01-01", "artist a", "Artist A", "song 1", "Song 1", 10_000),
-            ("2024-01-02", "artist a", "Artist A", "song 1", "Song 1", 5_000),
-            ("2024-01-01", "artist b", "Artist B", "song 2", "Song 2", 30_000),
-            ("2024-01-02", "artist c", "Artist C", "song 3", "Song 3", 20_000),
-            ("2024-01-03", "artist d", "Artist D", "song 4", "Song 4", 25_000),
-            ("2024-01-04", "artist e", "Artist E", "song 5", "Song 5", 12_000),
-            ("2024-01-05", "artist f", "Artist F", "song 6", "Song 6", 8_000),
-            ("2024-01-02", "", "", "unknown song", "Unknown Song", 7_000)
-        ]
-        for (index, row) in activityRows.enumerated() {
-            let playlistID = index < 2 ? "p1" : "p2"
-            let playlistTitle = index < 2 ? "Mix One" : "Mix Two"
-            try con.execute("""
-                INSERT INTO activity_duration VALUES (
-                    \(sql(row.0)), 0, \(sql(row.1)), \(sql(row.2)), \(sql(row.3)), \(sql(row.4)),
-                    \(row.5), 'Pop', \(sql(playlistID)), \(sql(playlistTitle)), NULL)
-                """)
-        }
-        let dailyRows: [(String, String, String, String, String, Int64)] = [
-            ("2024-01-01", "artist a", "Artist A", "song 1", "Song 1", 4),
-            ("2024-01-02", "artist a", "Artist A", "song 1", "Song 1", 6),
-            ("2024-01-01", "artist b", "Artist B", "song 2", "Song 2", 30),
-            ("2024-01-02", "artist c", "Artist C", "song 3", "Song 3", 20),
-            ("2024-01-03", "artist d", "Artist D", "song 4", "Song 4", 15),
-            ("2024-01-04", "artist e", "Artist E", "song 5", "Song 5", 5),
-            ("2024-01-05", "artist f", "Artist F", "song 6", "Song 6", 1)
-        ]
-        for row in dailyRows {
-            try con.execute("""
-                INSERT INTO daily_song_plays VALUES (
-                    \(sql(row.0)), \(sql(row.1)), \(sql(row.2)), \(sql(row.3)), \(sql(row.4)),
-                    \(row.5), 0, 'daily_tracks_exact')
-                """)
-        }
-        try con.execute("INSERT INTO songs_metadata VALUES (1, 1, DATE '2024-01-05')")
-        let catalog = [
-            ("cat-1", 0, "Song 1", "Artist A", 10),
-            ("cat-2", 1, "Song 2", "Artist B", 30),
-            ("cat-3", 2, "Song 3", "Artist C", 20),
-            ("cat-4", 3, "Song 4", "Artist D", 15),
-            ("cat-5", 4, "Song 5", "Artist E", 5),
-            ("cat-6", 5, "Song 6", "Artist F", 1)
-        ]
-        for row in catalog {
-            try con.execute("INSERT INTO songs_catalog VALUES (\(sql(row.0)), \(row.1), \(sql(row.2)), \(sql(row.3)))")
-            try con.execute("""
-                INSERT INTO songs_monthly VALUES (
-                    \(sql(row.0)), 0, '2024-01', \(row.4), 0, 10000)
-                """)
-        }
-        _ = con
-        _ = database
+        let countRows: [V2DailyCountRow] = dailyAvailable ? [
+            V2DailyCountRow(sourceDay: "2024-01-01", localDay: "2024-01-01", artist: "Artist A", title: "Song 1", plays: 4, skips: 0, trackID: 1),
+            V2DailyCountRow(sourceDay: "2024-01-02", localDay: "2024-01-02", artist: "Artist A", title: "Song 1", plays: 6, skips: 0, trackID: 1),
+            V2DailyCountRow(sourceDay: "2024-01-01", localDay: "2024-01-01", artist: "Artist B", title: "Song 2", plays: 30, skips: 0, trackID: 2),
+            V2DailyCountRow(sourceDay: "2024-01-02", localDay: "2024-01-02", artist: "Artist C", title: "Song 3", plays: 20, skips: 0, trackID: 3),
+            V2DailyCountRow(sourceDay: "2024-01-03", localDay: "2024-01-03", artist: "Artist D", title: "Song 4", plays: 15, skips: 0, trackID: 4),
+            V2DailyCountRow(sourceDay: "2024-01-04", localDay: "2024-01-04", artist: "Artist E", title: "Song 5", plays: 5, skips: 0, trackID: 5),
+            V2DailyCountRow(sourceDay: "2024-01-05", localDay: "2024-01-05", artist: "Artist F", title: "Song 6", plays: 1, skips: 0, trackID: 6)
+        ].filter { $0.sourceDay >= dailyStart && $0.sourceDay <= dailyThrough } : []
+        try DuckDBTestFixture.writeV2Database(
+            to: url,
+            activityRows: activityRows,
+            countRows: countRows,
+            dailyAvailability: dailyAvailable ? "available" : "missing"
+        )
     }
 }
 

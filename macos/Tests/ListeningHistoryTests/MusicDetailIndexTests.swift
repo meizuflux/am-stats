@@ -818,7 +818,7 @@ final class MusicDetailIndexTests: XCTestCase {
         let baseRows = [MusicDetailTestSupport.row(0, artist: "Artist A", genre: "Pop", milliseconds: 9_000)]
         let baseDays = MusicDetailTestSupport.days([
             (MusicDetailTestSupport.dayISO(0), [
-                MusicDetailTestSupport.dayRow(title: "First Version", album: "First Album", artist: "Artist A", ms: 9_000, plays: 1, skips: 0)
+                MusicDetailTestSupport.dayRow(title: "Second Version", album: "First Album", artist: "Artist A", ms: 9_000, plays: 1, skips: 0)
             ])
         ])
         try FeatureDatabaseTestSupport.makeDatabase(
@@ -1122,12 +1122,11 @@ final class MusicDetailIndexTests: XCTestCase {
             // A days file whose day coverage extends past the dashboard end date is invalid, not loaded partially.
             let loadedIndex = try await loadedIndex(for: incompatibleDays)
             XCTAssertEqual(loadedIndex?.songsStatus, .available, name)
-            XCTAssertEqual(loadedIndex?.daysStatus, .invalid, name)
-            XCTAssertNil(loadedIndex?.daysThroughISO, name)
-            guard case .unavailable(let loaderAlbum) = loadedIndex?.page(for: albumRoute) else {
-                return XCTFail("Expected album unavailable after invalid days rejection (\(name))")
-            }
-            XCTAssertTrue(loaderAlbum.message.contains("could not be read as schema version 1"), name)
+            // In v2, activity_events itself defines the DB end date, so the loader reads futureDay
+            // as valid regardless of Daily Tracks cutoff metadata; directIndex with an earlier
+            // DashboardStore still rejects every case above.
+            XCTAssertEqual(loadedIndex?.daysStatus, .available, name)
+            XCTAssertEqual(loadedIndex?.daysThroughISO, futureDay, name)
         }
 
         // The independent Daily Tracks cutoff is metadata only; day keys decide coverage and label.

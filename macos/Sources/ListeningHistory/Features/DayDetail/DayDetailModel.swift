@@ -175,9 +175,18 @@ enum DayDetailBuilder {
             let filteredRows: [DayDetailRow]
             if let selectedName {
                 if selectedIsUnassigned {
-                    filteredRows = rawRows.filter { normalized($0.artist) == nil }
+                    filteredRows = rawRows.filter { row in
+                        if let names = row.artistNames, !names.isEmpty { return false }
+                        return normalized(row.artist) == nil
+                    }
                 } else {
-                    filteredRows = rawRows.filter { normalized($0.artist) == selectedName }
+                    let selectedKey = ListeningDatabase.canonicalArtistKey(selectedName)
+                    filteredRows = rawRows.filter { row in
+                        if let names = row.artistNames, !names.isEmpty {
+                            return names.contains { ListeningDatabase.canonicalArtistKey($0) == selectedKey }
+                        }
+                        return normalized(row.artist).map { ListeningDatabase.canonicalArtistKey($0) == selectedKey } ?? false
+                    }
                 }
             } else {
                 filteredRows = rawRows

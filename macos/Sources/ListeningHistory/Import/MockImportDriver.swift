@@ -26,21 +26,21 @@ final class MockImportDriver {
     static let coreStages: [ImportStageSpec] = [
         ImportStageSpec(id: "preflight", phase: .prepare, title: "Checking export files", tier: "core", optional: false, enabled: true),
         ImportStageSpec(id: "music_library", phase: .prepare, title: "Local Music library", tier: "core", optional: true, enabled: true),
-        ImportStageSpec(id: "read_play_activity", phase: .read, title: "Reading play activity", tier: "core", optional: false, enabled: true),
-        ImportStageSpec(id: "read_library_tracks", phase: .read, title: "Reading library metadata", tier: "core", optional: false, enabled: true),
-        ImportStageSpec(id: "reconcile", phase: .merge, title: "Matching songs and deduplicating", tier: "core", optional: false, enabled: true),
-        ImportStageSpec(id: "build_dashboard", phase: .build, title: "Building history and calendar", tier: "core", optional: false, enabled: true),
-        ImportStageSpec(id: "eras", phase: .build, title: "Eras", tier: "wip", optional: true, enabled: false),
+        ImportStageSpec(id: "reconcile", phase: .merge, title: "Building listening database", tier: "core", optional: false, enabled: true),
+        ImportStageSpec(id: "songs", phase: .build, title: "Installing song views", tier: "core", optional: false, enabled: true),
+        ImportStageSpec(id: "library_insights", phase: .build, title: "Library insights", tier: "core", optional: false, enabled: true),
+        ImportStageSpec(id: "staged_database", phase: .build, title: "Finalizing listening database", tier: "core", optional: false, enabled: true),
         ImportStageSpec(id: "replay", phase: .build, title: "Replay archive", tier: "wip", optional: true, enabled: false),
-        ImportStageSpec(id: "insights", phase: .build, title: "Insights", tier: "wip", optional: true, enabled: false),
         ImportStageSpec(id: "statistics", phase: .build, title: "Statistics", tier: "wip", optional: true, enabled: false),
-        ImportStageSpec(id: "song_behavior", phase: .build, title: "Song behavior", tier: "wip", optional: true, enabled: false),
         ImportStageSpec(id: "topography", phase: .build, title: "Topography", tier: "wip", optional: true, enabled: false),
+        ImportStageSpec(id: "insights", phase: .build, title: "Insights", tier: "wip", optional: true, enabled: false),
+        ImportStageSpec(id: "song_behavior", phase: .build, title: "Song behavior", tier: "wip", optional: true, enabled: false),
+        ImportStageSpec(id: "eras", phase: .build, title: "Eras", tier: "wip", optional: true, enabled: false),
         ImportStageSpec(id: "discovery", phase: .build, title: "Discovery", tier: "wip", optional: true, enabled: false)
     ]
 
     static let disabledWipStageIDs: [String] = [
-        "eras", "replay", "insights", "statistics", "song_behavior", "topography", "discovery"
+        "replay", "statistics", "topography", "insights", "song_behavior", "eras", "discovery"
     ]
 
     static func events(for scenario: MockImportScenario) -> [ImportProgressEvent] {
@@ -109,7 +109,7 @@ final class MockImportDriver {
 
     private static func happyPathEvents() -> [ImportProgressEvent] {
         var events: [ImportProgressEvent] = [
-            .plan(tsMs: 0, mode: "core", phases: [.prepare, .read, .merge, .build], stages: coreStages),
+            .plan(tsMs: 0, mode: "core", phases: [.prepare, .merge, .build], stages: coreStages),
 
             .phase(
                 tsMs: 40,
@@ -141,57 +141,10 @@ final class MockImportDriver {
             .phase(tsMs: 290, phase: .prepare, status: .done),
 
             .phase(
-                tsMs: 320,
-                phase: .read,
-                status: .active,
-                headline: "Reading listening history",
-                detail: "Scanning play activity and library metadata."
-            ),
-            .stage(tsMs: 360, stage: "read_play_activity", phase: .read, status: .started),
-            .progress(
-                tsMs: 480,
-                phase: .read,
-                stage: "read_play_activity",
-                fraction: 0.35,
-                overallFraction: 0.22,
-                metric: ImportMetric(label: "records read", value: 18_420, total: 52_640)
-            ),
-            .progress(
-                tsMs: 620,
-                phase: .read,
-                stage: "read_play_activity",
-                fraction: 0.78,
-                overallFraction: 0.34,
-                metric: ImportMetric(label: "records read", value: 41_060, total: 52_640)
-            ),
-            .progress(
-                tsMs: 740,
-                phase: .read,
-                stage: "read_play_activity",
-                fraction: 1.0,
-                overallFraction: 0.42,
-                metric: ImportMetric(label: "records read", value: 52_640, total: 52_640)
-            ),
-            .stage(tsMs: 760, stage: "read_play_activity", phase: .read, status: .done, durationMs: 400, cached: false),
-            .stage(tsMs: 800, stage: "read_library_tracks", phase: .read, status: .started),
-            .progress(
-                tsMs: 920,
-                phase: .read,
-                stage: "read_library_tracks",
-                fraction: 1.0,
-                overallFraction: 0.52,
-                metric: ImportMetric(label: "library entries read", value: 11_480, total: 11_480),
-                cached: true
-            ),
-            .stage(tsMs: 940, stage: "read_library_tracks", phase: .read, status: .done, durationMs: 140, cached: true),
-            .log(tsMs: 960, level: .info, stage: "read_library_tracks", message: "Reused cached normalized library index."),
-            .phase(tsMs: 980, phase: .read, status: .done),
-
-            .phase(
                 tsMs: 1020,
                 phase: .merge,
                 status: .active,
-                headline: "Matching songs and removing duplicate records",
+                headline: "Building listening database",
                 detail: "Reconciling play records with catalog metadata."
             ),
             .stage(tsMs: 1060, stage: "reconcile", phase: .merge, status: .started),
@@ -200,7 +153,7 @@ final class MockImportDriver {
                 phase: .merge,
                 stage: "reconcile",
                 fraction: 0.5,
-                overallFraction: 0.64,
+                overallFraction: 0.42,
                 metric: ImportMetric(label: "songs identified", value: 4_164, total: 8_328)
             ),
             .progress(
@@ -208,11 +161,11 @@ final class MockImportDriver {
                 phase: .merge,
                 stage: "reconcile",
                 fraction: 1.0,
-                overallFraction: 0.76,
+                overallFraction: 0.70,
                 metric: ImportMetric(label: "songs identified", value: 8_328, total: 8_328)
             ),
             .stage(tsMs: 1400, stage: "reconcile", phase: .merge, status: .done, durationMs: 340, cached: false),
-            .log(tsMs: 1420, level: .info, stage: "reconcile", message: "Removed 1,284 duplicate play records."),
+            .log(tsMs: 1420, level: .info, stage: "reconcile", message: "Built normalized v2 listening database."),
             .phase(tsMs: 1440, phase: .merge, status: .done),
 
             .phase(
@@ -220,28 +173,40 @@ final class MockImportDriver {
                 phase: .build,
                 status: .active,
                 headline: "Building your history",
-                detail: "Aggregating daily calendar and summary views."
+                detail: "Installing song views and finalizing listening database."
             ),
-            .stage(tsMs: 1520, stage: "build_dashboard", phase: .build, status: .started),
+            .stage(tsMs: 1500, stage: "songs", phase: .build, status: .started),
             .progress(
-                tsMs: 1680,
+                tsMs: 1580,
                 phase: .build,
-                stage: "build_dashboard",
-                fraction: 0.65,
-                overallFraction: 0.88,
-                metric: ImportMetric(label: "days aggregated", value: 924, total: 1_420),
+                stage: "songs",
+                fraction: 1.0,
+                overallFraction: 0.82,
+                metric: ImportMetric(label: "song views installed", value: 37, total: 37)
+            ),
+            .stage(tsMs: 1600, stage: "songs", phase: .build, status: .done, durationMs: 100, cached: false),
+            .stage(tsMs: 1620, stage: "library_insights", phase: .build, status: .started),
+            .progress(
+                tsMs: 1700,
+                phase: .build,
+                stage: "library_insights",
+                fraction: 1.0,
+                overallFraction: 0.90,
+                metric: ImportMetric(label: "library entries read", value: 11_480, total: 11_480),
                 cached: true
             ),
+            .stage(tsMs: 1720, stage: "library_insights", phase: .build, status: .done, durationMs: 100, cached: true),
+            .stage(tsMs: 1760, stage: "staged_database", phase: .build, status: .started),
             .progress(
                 tsMs: 1840,
                 phase: .build,
-                stage: "build_dashboard",
+                stage: "staged_database",
                 fraction: 1.0,
-                overallFraction: 0.98,
+                overallFraction: 0.99,
                 metric: ImportMetric(label: "days aggregated", value: 1_420, total: 1_420)
             ),
-            .stage(tsMs: 1860, stage: "build_dashboard", phase: .build, status: .done, durationMs: 340, cached: true),
-            .log(tsMs: 1880, level: .info, stage: "build_dashboard", message: "Wrote aggregate dashboard snapshot."),
+            .stage(tsMs: 1860, stage: "staged_database", phase: .build, status: .done, durationMs: 100, cached: false),
+            .log(tsMs: 1880, level: .info, stage: "staged_database", message: "Wrote listening.duckdb snapshot."),
             .phase(tsMs: 1910, phase: .build, status: .done),
 
             .phase(
@@ -282,7 +247,7 @@ final class MockImportDriver {
 
     private static func cachedFastPathEvents() -> [ImportProgressEvent] {
         [
-            .plan(tsMs: 0, mode: "core", phases: [.prepare, .read, .merge, .build], stages: coreStages),
+            .plan(tsMs: 0, mode: "core", phases: [.prepare, .merge, .build], stages: coreStages),
             .phase(tsMs: 20, phase: .prepare, status: .active, headline: "Checking export files", detail: "Verifying cached import fingerprints."),
             .stage(tsMs: 40, stage: "preflight", phase: .prepare, status: .started),
             .progress(tsMs: 60, phase: .prepare, stage: "preflight", fraction: 1.0, overallFraction: 0.15, metric: ImportMetric(label: "archive entries checked", value: 30, total: 30), cached: true),
@@ -290,26 +255,23 @@ final class MockImportDriver {
             .stage(tsMs: 80, stage: "music_library", phase: .prepare, status: .skipped, durationMs: 5, reasonCode: .missingOptionalFile),
             .phase(tsMs: 90, phase: .prepare, status: .done),
 
-            .phase(tsMs: 110, phase: .read, status: .active, headline: "Reading listening history", detail: "Loading cached play activity."),
-            .stage(tsMs: 120, stage: "read_play_activity", phase: .read, status: .started),
-            .progress(tsMs: 150, phase: .read, stage: "read_play_activity", fraction: 1.0, overallFraction: 0.40, metric: ImportMetric(label: "records read", value: 52_640, total: 52_640), cached: true),
-            .stage(tsMs: 160, stage: "read_play_activity", phase: .read, status: .done, durationMs: 40, cached: true),
-            .stage(tsMs: 170, stage: "read_library_tracks", phase: .read, status: .started),
-            .progress(tsMs: 190, phase: .read, stage: "read_library_tracks", fraction: 1.0, overallFraction: 0.55, metric: ImportMetric(label: "library entries read", value: 11_480, total: 11_480), cached: true),
-            .stage(tsMs: 200, stage: "read_library_tracks", phase: .read, status: .done, durationMs: 30, cached: true),
-            .phase(tsMs: 210, phase: .read, status: .done),
-
-            .phase(tsMs: 230, phase: .merge, status: .active, headline: "Matching songs and removing duplicate records", detail: "Reusing reconciled index."),
+            .phase(tsMs: 230, phase: .merge, status: .active, headline: "Building listening database", detail: "Reconciling records."),
             .stage(tsMs: 240, stage: "reconcile", phase: .merge, status: .started),
-            .progress(tsMs: 270, phase: .merge, stage: "reconcile", fraction: 1.0, overallFraction: 0.78, metric: ImportMetric(label: "songs identified", value: 8_328, total: 8_328), cached: true),
-            .stage(tsMs: 280, stage: "reconcile", phase: .merge, status: .done, durationMs: 40, cached: true),
+            .progress(tsMs: 270, phase: .merge, stage: "reconcile", fraction: 1.0, overallFraction: 0.70, metric: ImportMetric(label: "songs identified", value: 8_328, total: 8_328), cached: false),
+            .stage(tsMs: 280, stage: "reconcile", phase: .merge, status: .done, durationMs: 40, cached: false),
             .phase(tsMs: 290, phase: .merge, status: .done),
 
-            .phase(tsMs: 310, phase: .build, status: .active, headline: "Building your history", detail: "Verifying aggregate outputs."),
-            .stage(tsMs: 320, stage: "build_dashboard", phase: .build, status: .started),
-            .progress(tsMs: 360, phase: .build, stage: "build_dashboard", fraction: 1.0, overallFraction: 0.98, metric: ImportMetric(label: "days aggregated", value: 1_420, total: 1_420), cached: true),
-            .stage(tsMs: 370, stage: "build_dashboard", phase: .build, status: .done, durationMs: 50, cached: true),
-            .log(tsMs: 380, level: .info, stage: "build_dashboard", message: "Fast path complete using 4 cached stages."),
+            .phase(tsMs: 310, phase: .build, status: .active, headline: "Building your history", detail: "Installing song views and finalizing database."),
+            .stage(tsMs: 320, stage: "songs", phase: .build, status: .started),
+            .progress(tsMs: 335, phase: .build, stage: "songs", fraction: 1.0, overallFraction: 0.82, metric: ImportMetric(label: "song views installed", value: 37, total: 37), cached: false),
+            .stage(tsMs: 340, stage: "songs", phase: .build, status: .done, durationMs: 20, cached: false),
+            .stage(tsMs: 345, stage: "library_insights", phase: .build, status: .started),
+            .progress(tsMs: 355, phase: .build, stage: "library_insights", fraction: 1.0, overallFraction: 0.90, metric: ImportMetric(label: "library entries read", value: 11_480, total: 11_480), cached: true),
+            .stage(tsMs: 360, stage: "library_insights", phase: .build, status: .done, durationMs: 15, cached: true),
+            .stage(tsMs: 365, stage: "staged_database", phase: .build, status: .started),
+            .progress(tsMs: 375, phase: .build, stage: "staged_database", fraction: 1.0, overallFraction: 0.99, metric: ImportMetric(label: "days aggregated", value: 1_420, total: 1_420), cached: false),
+            .stage(tsMs: 378, stage: "staged_database", phase: .build, status: .done, durationMs: 13, cached: false),
+            .log(tsMs: 380, level: .info, stage: "staged_database", message: "Fast path complete using cached library insights."),
             .phase(tsMs: 390, phase: .build, status: .done),
 
             .phase(tsMs: 410, phase: .ready, status: .active, headline: "Your listening history is ready", detail: "Loaded cleanly from cache."),
@@ -333,7 +295,7 @@ final class MockImportDriver {
 
     private static func recoverableFailureEvents() -> [ImportProgressEvent] {
         [
-            .plan(tsMs: 0, mode: "core", phases: [.prepare, .read, .merge, .build], stages: coreStages),
+            .plan(tsMs: 0, mode: "core", phases: [.prepare, .merge, .build], stages: coreStages),
             .phase(
                 tsMs: 40,
                 phase: .prepare,
@@ -367,23 +329,14 @@ final class MockImportDriver {
 
     private static func mergeFailureEvents() -> [ImportProgressEvent] {
         [
-            .plan(tsMs: 0, mode: "core", phases: [.prepare, .read, .merge, .build], stages: coreStages),
+            .plan(tsMs: 0, mode: "core", phases: [.prepare, .merge, .build], stages: coreStages),
             .phase(tsMs: 40, phase: .prepare, status: .active, headline: "Checking export files", detail: "Export verified."),
             .stage(tsMs: 60, stage: "preflight", phase: .prepare, status: .started),
             .stage(tsMs: 120, stage: "preflight", phase: .prepare, status: .done, durationMs: 60),
             .stage(tsMs: 130, stage: "music_library", phase: .prepare, status: .skipped, reasonCode: .missingOptionalFile),
             .phase(tsMs: 140, phase: .prepare, status: .done),
 
-            .phase(tsMs: 170, phase: .read, status: .active, headline: "Reading listening history", detail: "Scanning play records."),
-            .stage(tsMs: 190, stage: "read_play_activity", phase: .read, status: .started),
-            .progress(tsMs: 260, phase: .read, stage: "read_play_activity", fraction: 1.0, overallFraction: 0.42, metric: ImportMetric(label: "records read", value: 52_640, total: 52_640)),
-            .stage(tsMs: 280, stage: "read_play_activity", phase: .read, status: .done, durationMs: 90),
-            .stage(tsMs: 300, stage: "read_library_tracks", phase: .read, status: .started),
-            .progress(tsMs: 360, phase: .read, stage: "read_library_tracks", fraction: 1.0, overallFraction: 0.54, metric: ImportMetric(label: "library entries read", value: 11_480, total: 11_480)),
-            .stage(tsMs: 380, stage: "read_library_tracks", phase: .read, status: .done, durationMs: 80),
-            .phase(tsMs: 390, phase: .read, status: .done),
-
-            .phase(tsMs: 420, phase: .merge, status: .active, headline: "Matching songs and removing duplicate records", detail: "Reconciling records."),
+            .phase(tsMs: 420, phase: .merge, status: .active, headline: "Building listening database", detail: "Reconciling records."),
             .stage(tsMs: 440, stage: "reconcile", phase: .merge, status: .started),
             .progress(tsMs: 520, phase: .merge, stage: "reconcile", fraction: 0.32, overallFraction: 0.62, metric: ImportMetric(label: "songs identified", value: 2_664, total: 8_328)),
             .log(tsMs: 580, level: .error, stage: "reconcile", message: "Unexpected timestamp format encountered during reconciliation."),

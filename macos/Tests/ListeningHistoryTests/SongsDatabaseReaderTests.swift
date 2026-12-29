@@ -10,65 +10,62 @@ final class SongsDatabaseReaderTests: XCTestCase {
         return url
     }
 
-    private func write(_ url: URL, extra: String = "") throws {
-        let database = try Database(store: .file(at: url))
-        let con = try database.connect()
-        try con.execute("""
-            CREATE TABLE metadata(key VARCHAR PRIMARY KEY, value VARCHAR NOT NULL);
-            INSERT INTO metadata VALUES ('schema_version', '1'), ('activity_end_date', '2025-03-02');
-            """)
-        try con.execute("""
-            CREATE TABLE songs_metadata(id INTEGER PRIMARY KEY, schema_version INTEGER, through DATE);
-            INSERT INTO songs_metadata VALUES (1,1,'2025-03-02');
-            CREATE TABLE songs_catalog(id VARCHAR PRIMARY KEY, position INTEGER, title VARCHAR, artist VARCHAR);
-            INSERT INTO songs_catalog VALUES ('other',1,'Same','Alias'),('001',0,'Same','Alias'),
-                ('uncredited',2,'Bare',NULL),('empty',3,'No months',NULL);
-            CREATE TABLE songs_monthly(song_id VARCHAR, position INTEGER, month VARCHAR,
-                plays BIGINT, skips BIGINT, milliseconds BIGINT);
-            INSERT INTO songs_monthly VALUES ('001',1,'2025-03',0,0,0),('other',0,'2025-02',8,2,4000),
-                ('uncredited',0,'2025-02',1,0,300),('001',0,'2025-01',2,1,1000);
-            \(extra)
-            """)
+    private func write(_ url: URL, firstPlays: Int = 2) throws {
+        try DuckDBTestFixture.writeV2Database(
+            to: url,
+            activityRows: [
+                V2ActivityRow(date: "2025-03-02", artist: "Alias", title: "Same", milliseconds: 1_000, trackID: 1)
+            ],
+            countRows: [
+                V2DailyCountRow(sourceDay: "2025-03-02", localDay: nil, artist: "Alias", title: "Same", plays: 0, skips: 0, trackID: 1)
+            ],
+            songs: (
+                through: "2025-03-02",
+                records: [
+                    SongRecord(id: "track:1", title: "Same", artist: "Alias", months: [
+                        SongMonth(month: "2025-01", plays: firstPlays, skips: 1, milliseconds: 1_000)
+                    ]),
+                    SongRecord(id: "track:2", title: "Same", artist: "Alias", months: [
+                        SongMonth(month: "2025-02", plays: 8, skips: 2, milliseconds: 4_000)
+                    ]),
+                    SongRecord(id: "track:3", title: "Bare", artist: nil, months: [
+                        SongMonth(month: "2025-02", plays: 1, skips: 0, milliseconds: 300)
+                    ]),
+                    SongRecord(id: "track:4", title: "No months", artist: nil, months: [])
+                ]
+            )
+        )
     }
 
     private func writeEnriched(_ url: URL) throws {
-        let database = try Database(store: .file(at: url))
-        let con = try database.connect()
-        try con.execute("""
-            CREATE TABLE metadata(key VARCHAR PRIMARY KEY, value VARCHAR NOT NULL);
-            INSERT INTO metadata VALUES ('schema_version', '1'), ('activity_end_date', '2025-03-02');
-            CREATE TABLE songs_metadata(id INTEGER PRIMARY KEY, schema_version INTEGER, through DATE);
-            INSERT INTO songs_metadata VALUES (1,1,'2025-03-02');
-            CREATE TABLE songs_catalog(id VARCHAR PRIMARY KEY, position INTEGER, title VARCHAR, artist VARCHAR,
-                recording_key VARCHAR, isrc VARCHAR, album_title VARCHAR, genre VARCHAR,
-                duration_ms BIGINT, catalog_id VARCHAR, identity_status VARCHAR, metadata_source VARCHAR);
-            INSERT INTO songs_catalog VALUES
-                ('meta-a',0,'Grouped','Artist','isrc:us-s1z-24-00001','US-S1Z-24-00001',
-                 'Synthetic Album','Pop',180000,'123456','confirmed','metadata'),
-                ('meta-b',1,'Bare',NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL);
-            CREATE TABLE songs_monthly(song_id VARCHAR, position INTEGER, month VARCHAR,
-                plays BIGINT, skips BIGINT, milliseconds BIGINT);
-            INSERT INTO songs_monthly VALUES
-                ('meta-a',0,'2025-03',2,1,300),
-                ('meta-b',0,'2025-03',0,0,0);
-            """)
-    }
-
-    private func writePartial(_ url: URL) throws {
-        let database = try Database(store: .file(at: url))
-        let con = try database.connect()
-        try con.execute("""
-            CREATE TABLE metadata(key VARCHAR PRIMARY KEY, value VARCHAR NOT NULL);
-            INSERT INTO metadata VALUES ('schema_version', '1'), ('activity_end_date', '2025-03-02');
-            CREATE TABLE songs_metadata(id INTEGER PRIMARY KEY, schema_version INTEGER, through DATE);
-            INSERT INTO songs_metadata VALUES (1,1,'2025-03-02');
-            CREATE TABLE songs_catalog(id VARCHAR PRIMARY KEY, position INTEGER, title VARCHAR, artist VARCHAR,
-                album_title VARCHAR);
-            INSERT INTO songs_catalog VALUES ('partial',0,'Partial','Artist','Partial Album');
-            CREATE TABLE songs_monthly(song_id VARCHAR, position INTEGER, month VARCHAR,
-                plays BIGINT, skips BIGINT, milliseconds BIGINT);
-            INSERT INTO songs_monthly VALUES ('partial',0,'2025-03',1,0,100);
-            """)
+        try DuckDBTestFixture.writeV2Database(
+            to: url,
+            songs: (
+                through: "2025-03-02",
+                records: [
+                    SongRecord(
+                        id: "recording:10",
+                        title: "Grouped",
+                        artist: "Artist",
+                        months: [SongMonth(month: "2025-03", plays: 2, skips: 1, milliseconds: 300)],
+                        recordingKey: "recording:10",
+                        isrc: "US-S1Z-24-00001",
+                        albumTitle: "Synthetic Album",
+                        genre: "Pop",
+                        durationMS: 180_000,
+                        catalogID: "123456",
+                        identityStatus: "confirmed",
+                        metadataSource: "v2"
+                    ),
+                    SongRecord(
+                        id: "track:20",
+                        title: "Bare",
+                        artist: nil,
+                        months: []
+                    )
+                ]
+            )
+        )
     }
 
     private func prepared(_ path: String) async throws -> SongsArchive {
@@ -80,7 +77,7 @@ final class SongsDatabaseReaderTests: XCTestCase {
 
     private func detail(_ store: DashboardStore, cache: MusicDetailIndexCache) async throws -> SongRecord {
         guard case let .loaded(index) = await cache.load(store: store),
-              case let .song(page) = index.page(for: .song(recordingID: nil, trackID: nil, id: "001", title: nil, artist: nil)),
+              case let .song(page) = index.page(for: .song(recordingID: nil, trackID: 1, id: "track:1", title: nil, artist: nil)),
               let record = page.record else { throw ListeningDatabaseError.invalidDatabase }
         return record
     }
@@ -93,44 +90,49 @@ final class SongsDatabaseReaderTests: XCTestCase {
         let archive = try await prepared(path)
         XCTAssertEqual(archive, SongsArchive.load(beside: path))
         XCTAssertEqual(archive.through, "2025-03-02")
-        XCTAssertEqual(archive.songs.map(\.id), ["001", "other", "uncredited", "empty"])
-        XCTAssertEqual(archive.songs[0].months.map(\.month), ["2025-01", "2025-03"])
-        XCTAssertEqual(archive.songs[0].months.map(\.plays), [2, 0])
-        XCTAssertEqual(archive.songs[1].totalPlays, 8)
-        XCTAssertNil(archive.songs[2].artist)
-        XCTAssertTrue(archive.songs[3].months.isEmpty)
+        XCTAssertEqual(Set(archive.songs.map(\.id)), Set(["track:1", "track:2", "track:3", "track:4"]))
+        let song1 = try XCTUnwrap(archive.songs.first { $0.id == "track:1" })
+        let song2 = try XCTUnwrap(archive.songs.first { $0.id == "track:2" })
+        let song3 = try XCTUnwrap(archive.songs.first { $0.id == "track:3" })
+        let song4 = try XCTUnwrap(archive.songs.first { $0.id == "track:4" })
+        XCTAssertEqual(song1.totalPlays, 2)
+        XCTAssertEqual(song2.totalPlays, 8)
+        XCTAssertNil(song3.artist)
+        XCTAssertTrue(song4.months.isEmpty)
         let store = DashboardStore.load(path: path)
         let cache = MusicDetailIndexCache()
         let first = try await detail(store, cache: cache)
-        XCTAssertEqual(first, archive.songs[0])
+        XCTAssertEqual(first, song1)
 
         let next = dir.appendingPathComponent("next.duckdb")
-        try write(next, extra: "UPDATE songs_monthly SET plays=9 WHERE song_id='001' AND position=0")
+        try write(next, firstPlays: 9)
         _ = try FileManager.default.replaceItemAt(db, withItemAt: next)
         let updated = try await prepared(path)
         let refreshed = try await detail(store, cache: cache)
-        XCTAssertEqual(updated.songs[0].totalPlays, 9)
-        XCTAssertEqual(refreshed, updated.songs[0])
+        let updated1 = try XCTUnwrap(updated.songs.first { $0.id == "track:1" })
+        XCTAssertEqual(updated1.totalPlays, 9)
+        XCTAssertEqual(refreshed, updated1)
     }
 
-
-    func testReadsEnrichedMetadataAndKeepsOlderCatalogColumnsNil() throws {
+    func testReadsEnrichedMetadataAndKeepsMissingColumnsNil() throws {
         let dir = try directory()
         let enrichedURL = dir.appendingPathComponent("enriched.duckdb")
         try writeEnriched(enrichedURL)
         let enriched = try XCTUnwrap(SongsDatabaseReader.read(enrichedURL))
-        XCTAssertEqual(enriched.songs.map(\.id), ["meta-a", "meta-b"])
+        XCTAssertEqual(enriched.songs.map(\.id), ["recording:10", "track:20"])
         let first = enriched.songs[0]
-        XCTAssertEqual(first.recordingKey, "isrc:us-s1z-24-00001")
+        XCTAssertEqual(first.recordingID, 10)
+        XCTAssertEqual(first.recordingKey, "recording:10")
         XCTAssertEqual(first.isrc, "US-S1Z-24-00001")
         XCTAssertEqual(first.albumTitle, "Synthetic Album")
         XCTAssertEqual(first.genre, "Pop")
         XCTAssertEqual(first.durationMS, 180_000)
         XCTAssertEqual(first.catalogID, "123456")
         XCTAssertEqual(first.identityStatus, "confirmed")
-        XCTAssertEqual(first.metadataSource, "metadata")
-        XCTAssertEqual(first.memberIDs, ["meta-a"])
+        XCTAssertEqual(first.metadataSource, "v2")
+        XCTAssertEqual(first.memberIDs, ["recording:10"])
         let second = enriched.songs[1]
+        XCTAssertEqual(second.standaloneTrackID, 20)
         XCTAssertNil(second.artist)
         XCTAssertNil(second.recordingKey)
         XCTAssertNil(second.isrc)
@@ -138,38 +140,7 @@ final class SongsDatabaseReaderTests: XCTestCase {
         XCTAssertNil(second.genre)
         XCTAssertNil(second.durationMS)
         XCTAssertNil(second.catalogID)
-        XCTAssertNil(second.identityStatus)
-        XCTAssertNil(second.metadataSource)
-        XCTAssertEqual(second.memberIDs, ["meta-b"])
-
-        // Older schema 1 catalogs keep working with nil metadata.
-        let oldDir = try directory()
-        let oldDB = oldDir.appendingPathComponent("listening.duckdb")
-        try write(oldDB)
-        let old = try XCTUnwrap(SongsArchive.load(beside: oldDB.path))
-        XCTAssertEqual(old.songs.map(\.id), ["001", "other", "uncredited", "empty"])
-        XCTAssertNil(old.songs[0].recordingKey)
-        XCTAssertNil(old.songs[0].isrc)
-        XCTAssertNil(old.songs[0].albumTitle)
-        XCTAssertNil(old.songs[0].genre)
-        XCTAssertNil(old.songs[0].durationMS)
-        XCTAssertNil(old.songs[0].catalogID)
-        XCTAssertNil(old.songs[0].identityStatus)
-        XCTAssertNil(old.songs[0].metadataSource)
-        XCTAssertEqual(old.songs[0].memberIDs, ["001"])
-
-        let partialURL = dir.appendingPathComponent("partial.duckdb")
-        try writePartial(partialURL)
-        let partial = try XCTUnwrap(SongsDatabaseReader.read(partialURL))
-        XCTAssertEqual(partial.songs.count, 1)
-        XCTAssertEqual(partial.songs[0].albumTitle, "Partial Album")
-        XCTAssertNil(partial.songs[0].recordingKey)
-        XCTAssertNil(partial.songs[0].isrc)
-        XCTAssertNil(partial.songs[0].genre)
-        XCTAssertNil(partial.songs[0].durationMS)
-        XCTAssertNil(partial.songs[0].catalogID)
-        XCTAssertNil(partial.songs[0].identityStatus)
-        XCTAssertNil(partial.songs[0].metadataSource)
+        XCTAssertEqual(second.identityStatus, "standalone")
+        XCTAssertEqual(second.memberIDs, ["track:20"])
     }
-
 }

@@ -4,19 +4,8 @@ import XCTest
 @testable import ListeningHistory
 
 
-private func writeControlsDatabase(to url: URL) throws {
-    if FileManager.default.fileExists(atPath: url.path) {
-        try FileManager.default.removeItem(at: url)
-    }
-    let db = try Database(store: .file(at: url))
-    let con = try db.connect()
-    try con.execute("""
-        CREATE TABLE metadata (key VARCHAR PRIMARY KEY, value VARCHAR NOT NULL);
-        INSERT INTO metadata VALUES ('schema_version', '1');
-        CREATE TABLE activity_duration (local_date VARCHAR, duration_ms BIGINT);
-        CREATE TABLE daily_song_plays (local_date VARCHAR, plays BIGINT);
-        """)
-    try con.execute("CHECKPOINT")
+private func writeControlsDatabase(to url: URL, snapshotID: String) throws {
+    try DuckDBTestFixture.writeV2Database(to: url, snapshotID: snapshotID)
 }
 
 final class SnapshotDataControlsTests: XCTestCase {
@@ -35,11 +24,12 @@ final class SnapshotDataControlsTests: XCTestCase {
         let dir = generation.directory
         for (name, key) in ["replay": "periods", "statistics": "periods",
                             "song_behavior": "songs", "insights": "insights"] {
-            try JSONSerialization.data(withJSONObject: ["schemaVersion": 1, "through": "2025-01-01", key: []] as [String: Any])
+            let version = name == "song_behavior" ? 2 : 1
+            try JSONSerialization.data(withJSONObject: ["schemaVersion": version, "through": "2025-01-01", key: []] as [String: Any])
                 .write(to: dir.appendingPathComponent(name + ".json"))
         }
         try Data(#"{"schema_version":1,"primary":{}}"#.utf8).write(to: dir.appendingPathComponent("eras.json"))
-        try writeControlsDatabase(to: dir.appendingPathComponent("listening.duckdb"))
+        try writeControlsDatabase(to: dir.appendingPathComponent("listening.duckdb"), snapshotID: generation.id.uuidString)
         try companions?(dir)
         return try generation.publish(
             successful: ["replay", "insights", "statistics", "song_behavior", "eras"],
@@ -237,7 +227,7 @@ final class SnapshotDataControlsTests: XCTestCase {
         // Non-generation (flat) database never silently picks an unrelated folder.
         let flat = repo.appendingPathComponent("flat/listening.duckdb")
         try fm.createDirectory(at: flat.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try writeControlsDatabase(to: flat)
+        try writeControlsDatabase(to: flat, snapshotID: UUID().uuidString)
         XCTAssertNil(controls.reimportSource(opened: flat, recent: [matchingRecent], fallback: original))
 
         // Deleting the original folder returns nil instead of substituting another export.
@@ -248,7 +238,7 @@ final class SnapshotDataControlsTests: XCTestCase {
     func testManifestV3GenerationInventoryAndExtraSiblings() throws {
         let generation = try SnapshotGeneration(root: root, input: repo)
         let dir = generation.directory
-        try writeControlsDatabase(to: dir.appendingPathComponent("listening.duckdb"))
+        try writeControlsDatabase(to: dir.appendingPathComponent("listening.duckdb"), snapshotID: generation.id.uuidString)
         let dashboard = try generation.publish(successful: [], cancelled: { false })
         let manifest = try XCTUnwrap(
             JSONSerialization.jsonObject(with: Data(contentsOf: dir.appendingPathComponent("manifest.json"))) as? [String: Any]

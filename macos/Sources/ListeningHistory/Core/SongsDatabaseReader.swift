@@ -2,114 +2,209 @@ import DuckDB
 import Foundation
 
 enum SongsDatabaseReader {
-    /// Returns `nil` when the songs tables are absent. A present but invalid
-    /// report must not be replaced by stale sibling data.
+    /// Reads song catalog and monthly history from v2 DuckDB views
+    /// (`v_songs_through`, `v_songs_catalog`, `v_song_months`, `v_song_activity_months`).
+    /// Returns `nil` when the v2 song views are absent.
     static func read(_ database: URL) throws -> SongsArchive? {
         let db = try ListeningDatabase.readOnlyDatabase(at: database)
         let connection = try db.connect()
-        let tables = try connection.query("""
+        let viewsResult = try connection.query("""
             SELECT table_name FROM information_schema.tables
-            WHERE table_schema = 'main' AND table_name = 'songs_metadata'
+            WHERE table_schema = 'main'
+              AND table_name IN ('v_songs_through', 'v_songs_catalog', 'v_song_months', 'v_song_activity_months')
             """)
-        guard tables.rowCount != 0 else { return nil }
-        let metadata = try connection.query("SELECT schema_version, through::VARCHAR FROM songs_metadata WHERE id = 1")
-        guard metadata.rowCount == 1, metadata[0].cast(to: Int32.self)[0] == 1,
-              let through = metadata[1].cast(to: String.self)[0],
-              HandoffContract.throughCompatibleWithDashboard(through, inDirectoryOf: database) else {
+        var foundViews = Set<String>()
+        let viewNames = viewsResult[0].cast(to: String.self)
+        for index in 0..<viewsResult.rowCount {
+            if let name = viewNames[DBInt(index)] { foundViews.insert(name) }
+        }
+        guard !foundViews.isEmpty else { return nil }
+        guard foundViews.count == 4 else { throw ListeningDatabaseError.invalidDatabase }
+
+        let bounds = try connection.query("""
+            SELECT schema_version FROM v_coverage_bounds LIMIT 1
+            """)
+        guard bounds.rowCount == 1,
+              bounds[0].cast(to: String.self)[0] == String(ListeningDatabase.schemaVersion) else {
             throw ListeningDatabaseError.invalidDatabase
         }
 
-        // Older schema 1 catalogs may predate the nullable metadata columns.
-        // Project each optional column only when it exists; missing columns are
-        // read as NULL and never filled from a sibling JSON file.
-        let columnRows = try connection.query("""
-            SELECT column_name FROM information_schema.columns
-            WHERE table_schema = 'main' AND table_name = 'songs_catalog'
+        let throughResult = try connection.query("""
+            SELECT CAST(daily_through_day AS VARCHAR) FROM v_songs_through LIMIT 1
             """)
-        let catalogColumns = Set(columnRows[0].cast(to: String.self).compactMap { $0?.lowercased() })
-        func optionalColumn(_ name: String, cast: String) -> String {
-            catalogColumns.contains(name) ? "c.\(name)" : "CAST(NULL AS \(cast))"
+        guard throughResult.rowCount == 1 else { throw ListeningDatabaseError.invalidDatabase }
+        let through = throughResult[0].cast(to: String.self)[0]
+        if let through,
+           !HandoffContract.throughCompatibleWithDashboard(through, inDirectoryOf: database) {
+            throw ListeningDatabaseError.invalidDatabase
         }
-        let recordingKeyExpr = optionalColumn("recording_key", cast: "VARCHAR")
-        let isrcExpr = optionalColumn("isrc", cast: "VARCHAR")
-        let albumTitleExpr = optionalColumn("album_title", cast: "VARCHAR")
-        let genreExpr = optionalColumn("genre", cast: "VARCHAR")
-        let durationMSExpr = optionalColumn("duration_ms", cast: "BIGINT")
-        let catalogIDExpr = optionalColumn("catalog_id", cast: "VARCHAR")
-        let identityStatusExpr = optionalColumn("identity_status", cast: "VARCHAR")
-        let metadataSourceExpr = optionalColumn("metadata_source", cast: "VARCHAR")
 
-        // FULL JOIN exposes orphan months for validation and retains songs
-        // without reported months. No matching by display name or title.
-        let rows = try connection.query("""
-            SELECT c.position, c.id, c.title, c.artist, m.position, m.month,
-                   m.plays, m.skips, m.milliseconds,
-                   \(recordingKeyExpr), \(isrcExpr), \(albumTitleExpr), \(genreExpr),
-                   \(durationMSExpr), \(catalogIDExpr), \(identityStatusExpr), \(metadataSourceExpr)
-            FROM songs_catalog c FULL JOIN songs_monthly m ON c.id = m.song_id
-            ORDER BY c.position, m.position
+        // Load primary duration and confirmed catalog ID per song identity.
+        let catalogResult = try connection.query("""
+            WITH song_durations AS (
+                SELECT recording_id,
+                       CASE WHEN recording_id IS NULL THEN track_id END AS standalone_track_id,
+                       MIN(duration_ms) FILTER (WHERE duration_ms IS NOT NULL) AS duration_ms
+                FROM tracks
+                GROUP BY 1, 2
+            ),
+            catalog_ids AS (
+                SELECT recording_id,
+                       CASE WHEN recording_id IS NULL THEN track_id END AS standalone_track_id,
+                       external_id
+                FROM v_artwork_catalog_ids
+                QUALIFY row_number() OVER (
+                    PARTITION BY recording_id, CASE WHEN recording_id IS NULL THEN track_id END
+                    ORDER BY CASE namespace
+                        WHEN 'apple_music' THEN 0
+                        WHEN 'purchased' THEN 1
+                        ELSE 2 END,
+                        track_id, external_id
+                ) = 1
+            )
+            SELECT c.recording_id,
+                   c.standalone_track_id,
+                   c.title,
+                   c.artist,
+                   c.album,
+                   c.genre,
+                   c.isrc,
+                   CAST(c.release_count AS BIGINT),
+                   CAST(c.playlist_position_count AS BIGINT),
+                   c.plays_state,
+                   c.skips_state,
+                   c.reported_ms_state,
+                   c.activity_ms_state,
+                   CAST(c.non_additive_across_artists AS INTEGER),
+                   CAST(c.has_probable_duplicates AS INTEGER),
+                   CAST(c.has_review_candidates AS INTEGER),
+                   sd.duration_ms,
+                   ci.external_id
+            FROM v_songs_catalog c
+            LEFT JOIN song_durations sd
+              ON sd.recording_id IS NOT DISTINCT FROM c.recording_id
+             AND sd.standalone_track_id IS NOT DISTINCT FROM c.standalone_track_id
+            LEFT JOIN catalog_ids ci
+              ON ci.recording_id IS NOT DISTINCT FROM c.recording_id
+             AND ci.standalone_track_id IS NOT DISTINCT FROM c.standalone_track_id
+            ORDER BY c.plays DESC NULLS LAST, c.activity_ms DESC NULLS LAST, c.title ASC,
+                     c.recording_id NULLS LAST, c.standalone_track_id NULLS LAST
             """)
-        let positions = rows[0].cast(to: Int.self)
-        let ids = rows[1].cast(to: String.self)
-        let titles = rows[2].cast(to: String.self)
-        let artists = rows[3].cast(to: String.self)
-        let monthPositions = rows[4].cast(to: Int.self)
-        let months = rows[5].cast(to: String.self)
-        let plays = rows[6].cast(to: Int.self)
-        let skips = rows[7].cast(to: Int.self)
-        let durations = rows[8].cast(to: Int64.self)
-        let recordingKeys = rows[9].cast(to: String.self)
-        let isrcs = rows[10].cast(to: String.self)
-        let albumTitles = rows[11].cast(to: String.self)
-        let genres = rows[12].cast(to: String.self)
-        let mediaDurations = rows[13].cast(to: Int64.self)
-        let catalogIDs = rows[14].cast(to: String.self)
-        let identityStatuses = rows[15].cast(to: String.self)
-        let metadataSources = rows[16].cast(to: String.self)
+
+        // Load monthly plays/skips (source_day) and activity_ms (local_day) keyed by canonical song key.
+        var monthlyBySong: [String: [String: (plays: Int64, skips: Int64, ms: Int64)]] = [:]
+        let playsMonths = try connection.query("""
+            SELECT recording_id, standalone_track_id, strftime(month_start, '%Y-%m'),
+                   CAST(plays AS BIGINT), CAST(skips AS BIGINT)
+            FROM v_song_months
+            """)
+        for index in 0..<playsMonths.rowCount {
+            let i = DBInt(index)
+            guard let songID = ListeningDatabase.canonicalSongKey(
+                recordingID: playsMonths[0].cast(to: Int64.self)[i],
+                trackID: playsMonths[1].cast(to: Int64.self)[i]
+            ), let month = playsMonths[2].cast(to: String.self)[i] else { continue }
+            var bucket = monthlyBySong[songID]?[month] ?? (0, 0, 0)
+            bucket.plays = SafeMath.saturatingAdd(bucket.plays, playsMonths[3].cast(to: Int64.self)[i] ?? 0)
+            bucket.skips = SafeMath.saturatingAdd(bucket.skips, playsMonths[4].cast(to: Int64.self)[i] ?? 0)
+            monthlyBySong[songID, default: [:]][month] = bucket
+        }
+
+        let activityMonths = try connection.query("""
+            SELECT recording_id, standalone_track_id, strftime(month_start, '%Y-%m'),
+                   CAST(activity_ms AS BIGINT)
+            FROM v_song_activity_months
+            """)
+        for index in 0..<activityMonths.rowCount {
+            let i = DBInt(index)
+            guard let songID = ListeningDatabase.canonicalSongKey(
+                recordingID: activityMonths[0].cast(to: Int64.self)[i],
+                trackID: activityMonths[1].cast(to: Int64.self)[i]
+            ), let month = activityMonths[2].cast(to: String.self)[i] else { continue }
+            var bucket = monthlyBySong[songID]?[month] ?? (0, 0, 0)
+            bucket.ms = SafeMath.saturatingAdd(bucket.ms, activityMonths[3].cast(to: Int64.self)[i] ?? 0)
+            monthlyBySong[songID, default: [:]][month] = bucket
+        }
+
         var songs: [SongRecord] = []
-        var i: DBInt = 0
-        while i < rows.rowCount {
-            try Task.checkCancellation()
-            guard let position = positions[i], position == songs.count,
-                  let id = ids[i], let title = titles[i] else {
+        songs.reserveCapacity(Int(catalogResult.rowCount))
+        let recIDs = catalogResult[0].cast(to: Int64.self)
+        let trackIDs = catalogResult[1].cast(to: Int64.self)
+        let titles = catalogResult[2].cast(to: String.self)
+        let artists = catalogResult[3].cast(to: String.self)
+        let albums = catalogResult[4].cast(to: String.self)
+        let genres = catalogResult[5].cast(to: String.self)
+        let isrcs = catalogResult[6].cast(to: String.self)
+        let releaseCounts = catalogResult[7].cast(to: Int64.self)
+        let playlistCounts = catalogResult[8].cast(to: Int64.self)
+        let playsStates = catalogResult[9].cast(to: String.self)
+        let skipsStates = catalogResult[10].cast(to: String.self)
+        let reportedStates = catalogResult[11].cast(to: String.self)
+        let activityStates = catalogResult[12].cast(to: String.self)
+        let nonAdditives = catalogResult[13].cast(to: Int32.self)
+        let probableDups = catalogResult[14].cast(to: Int32.self)
+        let reviewDups = catalogResult[15].cast(to: Int32.self)
+        let durations = catalogResult[16].cast(to: Int64.self)
+        let catalogIDs = catalogResult[17].cast(to: String.self)
+
+        for index in 0..<catalogResult.rowCount {
+            if index & 255 == 0 { try Task.checkCancellation() }
+            let i = DBInt(index)
+            let recID = recIDs[i]
+            let trackID = trackIDs[i]
+            guard let id = ListeningDatabase.canonicalSongKey(recordingID: recID, trackID: trackID) else {
                 throw ListeningDatabaseError.invalidDatabase
             }
-            let artist = artists[i]
-            let recordingKey = recordingKeys[i]
-            let isrc = isrcs[i]
-            let albumTitle = albumTitles[i]
-            let genre = genres[i]
-            let durationMS = mediaDurations[i]
-            let catalogID = catalogIDs[i]
-            let identityStatus = identityStatuses[i]
-            let metadataSource = metadataSources[i]
-            var history: [SongMonth] = []
-            repeat {
-                guard ids[i] == id else { throw ListeningDatabaseError.invalidDatabase }
-                if let monthPosition = monthPositions[i] {
-                    guard monthPosition == history.count, let month = months[i],
-                          let playCount = plays[i], let skipCount = skips[i], let ms = durations[i] else {
-                        throw ListeningDatabaseError.invalidDatabase
-                    }
-                    history.append(SongMonth(month: month, plays: playCount, skips: skipCount, milliseconds: ms))
-                }
-                i += 1
-            } while i < rows.rowCount && positions[i] == position
+            let title = titles[i].flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 } ?? id
+            let hasProbable = (probableDups[i] ?? 0) != 0
+            let hasReview = (reviewDups[i] ?? 0) != 0
+            let identityStatus: String
+            if recID != nil {
+                identityStatus = "confirmed"
+            } else if hasProbable {
+                identityStatus = "probable"
+            } else if hasReview {
+                identityStatus = "ambiguous"
+            } else {
+                identityStatus = "standalone"
+            }
+            let monthMap = monthlyBySong[id] ?? [:]
+            let months: [SongMonth] = monthMap.keys.sorted().map { key in
+                let value = monthMap[key]!
+                return SongMonth(
+                    month: key,
+                    plays: Int(clamping: value.plays),
+                    skips: Int(clamping: value.skips),
+                    milliseconds: value.ms
+                )
+            }
             songs.append(SongRecord(
                 id: id,
                 title: title,
-                artist: artist,
-                months: history,
-                recordingKey: recordingKey,
-                isrc: isrc,
-                albumTitle: albumTitle,
-                genre: genre,
-                durationMS: durationMS,
-                catalogID: catalogID,
+                artist: artists[i],
+                months: months,
+                recordingKey: recID.map { "recording:\($0)" },
+                isrc: isrcs[i],
+                albumTitle: albums[i],
+                genre: genres[i],
+                durationMS: durations[i],
+                catalogID: catalogIDs[i],
                 identityStatus: identityStatus,
-                metadataSource: metadataSource
+                metadataSource: "v2",
+                recordingID: recID,
+                standaloneTrackID: trackID,
+                releaseCount: releaseCounts[i].map { Int($0) },
+                playlistPositionCount: playlistCounts[i].map { Int($0) },
+                playsState: playsStates[i],
+                skipsState: skipsStates[i],
+                reportedMSState: reportedStates[i],
+                activityMSState: activityStates[i],
+                nonAdditiveAcrossArtists: (nonAdditives[i] ?? 0) != 0,
+                hasProbableDuplicates: hasProbable,
+                hasReviewCandidates: hasReview
             ))
         }
+
         let archive = SongsArchive(schemaVersion: 2, through: through, songs: songs)
         guard let normalized = SongsArchive.normalized(archive, checkCancellation: true) else {
             throw ListeningDatabaseError.invalidDatabase

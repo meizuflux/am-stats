@@ -132,7 +132,13 @@ final class SongBehaviorSectionView: NSView {
             }
             return false
         }
-        guard let behavior = archive.song(id: song.id), let summary = behavior.summary, behavior.hasAnyData else {
+        let behavior: SongBehavior?
+        if song.recordingID != nil || song.standaloneTrackID != nil {
+            behavior = archive.song(recordingID: song.recordingID, standaloneTrackID: song.standaloneTrackID)
+        } else {
+            behavior = archive.song(id: song.id)
+        }
+        guard let behavior, let summary = behavior.summary, behavior.hasAnyData else {
             let message: String
             if (archive.playActivity?.available ?? false) == false {
                 message = "Not covered by behavior data · no play-end or monthly behavior rows for this song"

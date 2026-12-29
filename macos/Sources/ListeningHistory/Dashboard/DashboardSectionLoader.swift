@@ -13,25 +13,30 @@ final class DashboardSectionLoader {
     func unassignedBreakdownSummary(sourcePath: String?) -> String? {
         if unassignedBreakdownLoaded { return unassignedBreakdownSummary }
         unassignedBreakdownLoaded = true
-        guard let sourcePath, !sourcePath.isEmpty else { return nil }
-        let reportURL = URL(fileURLWithPath: sourcePath)
-            .deletingLastPathComponent()
-            .appendingPathComponent("dashboard-report.json")
-        guard let data = try? Data(contentsOf: reportURL),
-              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let breakdown = root["unassignedArtistBreakdown"] as? [String: Any] else {
+        guard let url = ListeningDatabaseLocation.url(beside: sourcePath),
+              let rows = try? ListeningDatabase.withReadOnlySession(at: url, { try $0.unattributedSummary() }) else {
             return nil
         }
-        func ms(for key: String) -> Int64 {
-            (breakdown[key] as? [String: Any])?["ms"] as? Int64
-                ?? ((breakdown[key] as? [String: Any])?["ms"] as? Int).map(Int64.init)
-                ?? 0
+        var nonCatalog: Int64 = 0
+        var radio: Int64 = 0
+        var unidentified: Int64 = 0
+        var ambiguous: Int64 = 0
+        var other: Int64 = 0
+        for row in rows {
+            let reason = row.matchReason?.lowercased() ?? ""
+            let itemType = row.itemType?.lowercased() ?? ""
+            if itemType.contains("radio") || itemType.contains("stream") || reason.contains("radio") {
+                radio = SafeMath.saturatingAdd(radio, row.milliseconds)
+            } else if reason.contains("conflict") || reason.contains("ambiguous") {
+                ambiguous = SafeMath.saturatingAdd(ambiguous, row.milliseconds)
+            } else if reason.contains("no_identity") || reason.contains("missing") || reason.contains("unidentified") {
+                unidentified = SafeMath.saturatingAdd(unidentified, row.milliseconds)
+            } else if reason.contains("unmatched") || reason.contains("non_catalog") || reason.contains("not_in_library") {
+                nonCatalog = SafeMath.saturatingAdd(nonCatalog, row.milliseconds)
+            } else {
+                other = SafeMath.saturatingAdd(other, row.milliseconds)
+            }
         }
-        let nonCatalog = ms(for: "nonCatalogAggregate")
-        let radio = ms(for: "radioStream")
-        let unidentified = ms(for: "unidentifiedTracks")
-        let ambiguous = ms(for: "ambiguous")
-        let other = ms(for: "other")
         var parts: [String] = []
         if nonCatalog > 0 { parts.append("\(FormatSupport.formatDuration(milliseconds: nonCatalog)) non-catalog") }
         if radio > 0 { parts.append("\(FormatSupport.formatDuration(milliseconds: radio)) radio/stream") }

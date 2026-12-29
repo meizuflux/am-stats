@@ -30,12 +30,23 @@ struct ListeningQuery: Equatable, Sendable {
     let endDate: String
     var artist: String?
     var artistKey: String?
+    var artistID: Int64?
+    var artistIsUnknown: Bool
 
-    init(startDate: String, endDate: String, artist: String? = nil, artistKey: String? = nil) {
+    init(
+        startDate: String,
+        endDate: String,
+        artist: String? = nil,
+        artistKey: String? = nil,
+        artistID: Int64? = nil,
+        artistIsUnknown: Bool = false
+    ) {
         self.startDate = startDate
         self.endDate = endDate
         self.artist = artist
         self.artistKey = artistKey
+        self.artistID = artistID
+        self.artistIsUnknown = artistIsUnknown
     }
 }
 
@@ -94,6 +105,9 @@ struct ListeningRankItem: Equatable, Sendable {
     let plays: Int64?
     /// Exact Daily Tracks skips when that source covers the range; nil otherwise.
     let skips: Int64?
+    let recordingID: Int64?
+    let trackID: Int64?
+    let artistID: Int64?
 
     init(
         artistKey: String?,
@@ -102,7 +116,10 @@ struct ListeningRankItem: Equatable, Sendable {
         artist: String?,
         milliseconds: Int64?,
         plays: Int64?,
-        skips: Int64? = nil
+        skips: Int64? = nil,
+        recordingID: Int64? = nil,
+        trackID: Int64? = nil,
+        artistID: Int64? = nil
     ) {
         self.artistKey = artistKey
         self.songKey = songKey
@@ -111,6 +128,9 @@ struct ListeningRankItem: Equatable, Sendable {
         self.milliseconds = milliseconds
         self.plays = plays
         self.skips = skips
+        self.recordingID = recordingID
+        self.trackID = trackID
+        self.artistID = artistID
     }
 }
 

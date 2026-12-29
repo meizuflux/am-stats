@@ -412,14 +412,17 @@ enum HomeMetricsBuilder {
             if let ms = current.durationMilliseconds, let average = policy.activity.dailyAverage(ms) {
                 dbListening = formatGroupedDuration(milliseconds: ms)
                 let avgMs = Int64(exactly: average.rounded()) ?? Int64.max
-                dbListeningFoot = "\(formatGroupedDuration(milliseconds: avgMs)) / day · \(FormatSupport.groupedInteger(activeDays)) active \(activeDays == 1 ? "day" : "days")\(policy.activity.current == .partial ? " · partial" : "")"
+                let gapTag = policy.activity.hasUnverifiedGaps ? " · gaps" : ""
+                let partialTag = policy.activity.current == .partial ? " · partial" : ""
+                dbListeningFoot = "\(formatGroupedDuration(milliseconds: avgMs)) / day · \(FormatSupport.groupedInteger(activeDays)) active \(activeDays == 1 ? "day" : "days")\(partialTag)\(gapTag)"
                 dbListeningDelta = database.delta(
                     current: ms,
                     prior: prior?.durationMilliseconds,
                     coverage: policy.activity.current,
                     priorCoverage: priorActivity
                 )
-                dbListeningHelp = "\(FormatSupport.formatMinutes(milliseconds: ms)) across \(policy.activity.coveredDays) days from the private listening database. Play Activity coverage.\(coverageNote(policy.activity.current))"
+                let gapNote = policy.activity.hasUnverifiedGaps ? " Includes unverified internal gaps." : ""
+                dbListeningHelp = "\(FormatSupport.formatMinutes(milliseconds: ms)) across \(policy.activity.coveredDays) observed days from the private listening database. Play Activity coverage.\(coverageNote(policy.activity.current))\(gapNote)"
                 if let delta = dbListeningDelta, let label = database.priorLabel, let priorMs = prior?.durationMilliseconds {
                     dbListeningHelp += " Compared to \(label) (\(formatGroupedDuration(milliseconds: priorMs))), \(delta.text)."
                 }
@@ -437,11 +440,14 @@ enum HomeMetricsBuilder {
             var dbPlaysHelp: String
             if let plays = current.plays, let average = policy.dailyTracks.dailyAverage(plays) {
                 dbPlays = FormatSupport.groupedInteger(Int(clamping: plays))
-                dbPlaysFoot = formatRate(average, unit: "/ day") + (policy.dailyTracks.current == .partial ? " · partial" : "")
+                let gapTag = policy.dailyTracks.hasUnverifiedGaps ? " · gaps" : ""
+                let partialTag = policy.dailyTracks.current == .partial ? " · partial" : ""
+                dbPlaysFoot = formatRate(average, unit: "/ day") + partialTag + gapTag
                 let matchedPlays = database.playsDelta()
                 dbPlaysDelta = matchedPlays?.delta
                 dbPlaysAvailable = true
-                dbPlaysHelp = "Total Daily Tracks plays for this range.\(coverageNote(policy.dailyTracks.current))"
+                let gapNote = policy.dailyTracks.hasUnverifiedGaps ? " Includes unverified internal gaps." : ""
+                dbPlaysHelp = "Total Daily Tracks plays for this range.\(coverageNote(policy.dailyTracks.current))\(gapNote)"
                 if let matchedPlays {
                     dbPlaysHelp += " Compared to \(matchedPlays.priorLabel) (\(FormatSupport.groupedInteger(Int(clamping: matchedPlays.priorValue)))), \(matchedPlays.delta.text)."
                 }

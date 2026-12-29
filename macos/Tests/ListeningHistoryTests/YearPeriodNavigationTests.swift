@@ -387,11 +387,16 @@ final class YearPeriodNavigationTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: dir) }
         let archive = SongTestSupport.archive()
         let dbURL = dir.appendingPathComponent(ListeningDatabaseLocation.fileName)
-        try DuckDBTestFixture.writeDatabaseFromSnapshotJSON(InsightTestSupport.dashboardJSONFixtureURL, to: dbURL)
-        let db = try Database(store: .file(at: dbURL))
-        let con = try db.connect()
-        try DuckDBTestFixture.writeSongsTables(on: con, through: try XCTUnwrap(archive.through), records: archive.songs)
-        try con.execute("CHECKPOINT")
+        let doc = try JSONDecoder().decode(
+            DashboardDocument.self,
+            from: Data(contentsOf: InsightTestSupport.dashboardJSONFixtureURL)
+        )
+        try DuckDBTestFixture.writeDashboardDatabase(
+            to: dbURL,
+            endDate: doc.endDate,
+            rows: doc.rows,
+            songs: (through: try XCTUnwrap(archive.through), records: archive.songs)
+        )
         let store = DashboardStore.load(path: dbURL.path)
         let controller = DashboardWindowController(store: store)
         let window = try XCTUnwrap(controller.window)

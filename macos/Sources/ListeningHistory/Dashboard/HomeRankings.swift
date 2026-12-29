@@ -211,7 +211,6 @@ final class HomeRankings: NSStackView, NSSearchFieldDelegate {
 
     private func buildDatabaseItems(_ state: HomeDatabaseState) {
         let current = state.current
-        let archiveSongs = archive?.songs ?? []
         let covers = self.covers
 
         let songUsesPlays = current.dailyTracksCoverage != .none
@@ -222,10 +221,6 @@ final class HomeRankings: NSStackView, NSSearchFieldDelegate {
         }
         let topSongMetric = max(1, previewSongs.map(songMetric).max() ?? 1)
         songItems = previewSongs.enumerated().map { index, item in
-            let record = archiveSongs.first { song in
-                FormatSupport.fold(song.title) == FormatSupport.fold(item.title)
-                    && FormatSupport.fold(song.displayArtist ?? "") == FormatSupport.fold(item.artist ?? "")
-            }
             let value: String
             if let plays = item.plays {
                 value = "\(FormatSupport.groupedInteger(Int(clamping: plays))) \(plays == 1 ? "play" : "plays")"
@@ -234,16 +229,24 @@ final class HomeRankings: NSStackView, NSSearchFieldDelegate {
             } else {
                 value = "—"
             }
-            let route: MusicRoute = record.map {
-                MusicRoute.songLink($0)
-            } ?? .song(recordingID: nil, trackID: nil, id: nil, title: item.title, artist: item.artist)
+            let canonicalID = item.songKey ?? ListeningDatabase.canonicalSongKey(
+                recordingID: item.recordingID,
+                trackID: item.trackID
+            )
+            let route: MusicRoute = .song(
+                recordingID: item.recordingID,
+                trackID: item.trackID,
+                id: canonicalID,
+                title: item.title,
+                artist: item.artist
+            )
             return HomeRankItem(
                 rank: index + 1,
                 title: item.title,
                 subtitle: item.artist,
                 value: value,
                 route: route,
-                song: record,
+                song: nil,
                 shareRatio: songMetric(item) / topSongMetric
             )
         }
@@ -267,7 +270,7 @@ final class HomeRankings: NSStackView, NSSearchFieldDelegate {
                 title: item.title,
                 subtitle: nil,
                 value: value,
-                route: .artist(id: nil, name: item.title),
+                route: .artist(id: item.artistID, name: item.title),
                 song: nil,
                 shareRatio: artistMetric(item) / topArtistMetric
             )

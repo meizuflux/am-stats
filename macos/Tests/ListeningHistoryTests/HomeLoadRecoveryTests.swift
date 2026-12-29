@@ -10,48 +10,49 @@ private func recoveryTempDirectory(_ label: String) throws -> URL {
 private func recoveryFixtureURL() -> URL {
     URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Fixtures/synthetic_snapshot.json")
 }
-private func writeRecoveryDatabase(to url: URL, milliseconds: Int) throws {
-    try? FileManager.default.removeItem(at: url)
-    let database = try Database(store: .file(at: url))
-    let connection = try database.connect()
-    try connection.execute("""
-        CREATE TABLE metadata (key VARCHAR PRIMARY KEY, value VARCHAR NOT NULL);
-        CREATE TABLE activity_duration (local_date VARCHAR NOT NULL, local_hour TINYINT NOT NULL,
-            artist_key VARCHAR, artist_name VARCHAR, song_key VARCHAR, song_title VARCHAR, duration_ms BIGINT NOT NULL);
-        CREATE TABLE daily_song_plays (local_date VARCHAR NOT NULL, artist_key VARCHAR NOT NULL, artist_name VARCHAR NOT NULL,
-            song_key VARCHAR NOT NULL, song_title VARCHAR NOT NULL, plays BIGINT NOT NULL, skips BIGINT NOT NULL, source VARCHAR NOT NULL);
-        """)
-    let metadata = [("schema_version", "1"), ("activity_start_date", "2024-01-01"), ("activity_end_date", "2024-03-15"),
-        ("activity_event_count", "1"), ("activity_total_ms", "\(milliseconds)"), ("daily_tracks_available", "0"),
-        ("daily_tracks_start_date", ""), ("daily_tracks_through_date", "")]
-    for (key, value) in metadata { try connection.execute("INSERT INTO metadata VALUES ('\(key)', '\(value)')") }
-    try connection.execute("INSERT INTO activity_duration VALUES ('2024-03-12', 12, 'a', 'Artist A', 's', 'Song S', \(milliseconds))")
+private func writeRecoveryDatabase(to url: URL, milliseconds: Int, snapshotID: String = UUID().uuidString) throws {
+    try DuckDBTestFixture.writeV2Database(
+        to: url,
+        snapshotID: snapshotID,
+        activityRows: [
+            V2ActivityRow(date: "2024-01-01", hour: 0, artist: "Artist A", title: "Seed", milliseconds: 1, trackID: 99),
+            V2ActivityRow(date: "2024-03-12", hour: 12, artist: "Artist A", title: "Song S", milliseconds: Int64(milliseconds), trackID: 1),
+            V2ActivityRow(date: "2024-03-15", hour: 0, artist: "Artist A", title: "End", milliseconds: 1, trackID: 98)
+        ],
+        dailyAvailability: "missing"
+    )
 }
 private func writeMatchedRangeDatabase(to url: URL) throws {
-    let database = try Database(store: .file(at: url))
-    let connection = try database.connect()
-    try connection.execute("""
-        CREATE TABLE metadata (key VARCHAR PRIMARY KEY, value VARCHAR NOT NULL);
-        CREATE TABLE activity_duration (local_date VARCHAR NOT NULL, local_hour TINYINT NOT NULL,
-            artist_key VARCHAR, artist_name VARCHAR, song_key VARCHAR, song_title VARCHAR, duration_ms BIGINT NOT NULL);
-        CREATE TABLE daily_song_plays (local_date VARCHAR NOT NULL, artist_key VARCHAR NOT NULL, artist_name VARCHAR NOT NULL,
-            song_key VARCHAR NOT NULL, song_title VARCHAR NOT NULL, plays BIGINT NOT NULL, skips BIGINT NOT NULL, source VARCHAR NOT NULL);
-        """)
-    let metadata = [("schema_version", "1"), ("activity_start_date", "2024-01-01"), ("activity_end_date", "2024-03-29"),
-        ("activity_event_count", "8"), ("activity_total_ms", "8000"), ("daily_tracks_available", "0"),
-        ("daily_tracks_start_date", ""), ("daily_tracks_through_date", "")]
-    for (key, value) in metadata { try connection.execute("INSERT INTO metadata VALUES ('\(key)', '\(value)')") }
-    try connection.execute("""
-        INSERT INTO activity_duration VALUES
-            ('2024-02-01', 1, 'a', 'Artist A', 's1', 'Song 1', 1000),
-            ('2024-02-01', 2, 'b', 'Artist B', 'b1', 'Song B', 1000),
-            ('2024-02-02', 3, 'a', 'Artist A', 's2', 'Song 2', 1000),
-            ('2024-03-01', 4, 'a', 'Artist A', 's1', 'Song 1', 1000),
-            ('2024-03-02', 5, 'a', 'Artist A', 's2', 'Song 2', 1000),
-            ('2024-03-03', 6, 'a', 'Artist A', 's3', 'Song 3', 1000),
-            ('2024-03-03', 7, 'b', 'Artist B', 'b2', 'Song B2', 1000),
-            ('2024-03-29', 8, 'a', 'Artist A', 'late', 'Song Late', 1000)
-        """)
+    var rows: [V2ActivityRow] = [
+        V2ActivityRow(date: "2024-01-01", hour: 0, artist: "Artist B", title: "Seed", milliseconds: 1, trackID: 99),
+        V2ActivityRow(date: "2024-02-01", hour: 1, artist: "Artist A", title: "Song 1", milliseconds: 1_000, trackID: 1),
+        V2ActivityRow(date: "2024-02-01", hour: 2, artist: "Artist B", title: "Song B", milliseconds: 1_000, trackID: 10),
+        V2ActivityRow(date: "2024-02-02", hour: 3, artist: "Artist A", title: "Song 2", milliseconds: 1_000, trackID: 2),
+        V2ActivityRow(date: "2024-03-01", hour: 4, artist: "Artist A", title: "Song 1", milliseconds: 1_000, trackID: 1),
+        V2ActivityRow(date: "2024-03-02", hour: 5, artist: "Artist A", title: "Song 2", milliseconds: 1_000, trackID: 2),
+        V2ActivityRow(date: "2024-03-03", hour: 6, artist: "Artist A", title: "Song 3", milliseconds: 1_000, trackID: 3),
+        V2ActivityRow(date: "2024-03-03", hour: 7, artist: "Artist B", title: "Song B2", milliseconds: 1_000, trackID: 11),
+        V2ActivityRow(date: "2024-03-29", hour: 8, artist: "Artist A", title: "Song Late", milliseconds: 1_000, trackID: 4)
+    ]
+    // In v2, unobserved days are genuine gaps (nil, not 0). Mark Feb 3–28 and Mar 4–28 as observed
+    // via unrelated Artist B activity so the matched comparison genuinely spans Feb 1–28 vs Mar 1–28.
+    for day in 3...28 {
+        rows.append(V2ActivityRow(
+            date: String(format: "2024-02-%02d", day), hour: 12,
+            artist: "Artist B", title: "Song B", milliseconds: 100, trackID: 10
+        ))
+    }
+    for day in 4...28 {
+        rows.append(V2ActivityRow(
+            date: String(format: "2024-03-%02d", day), hour: 12,
+            artist: "Artist B", title: "Song B2", milliseconds: 100, trackID: 11
+        ))
+    }
+    try DuckDBTestFixture.writeV2Database(
+        to: url,
+        activityRows: rows,
+        dailyAvailability: "missing"
+    )
 }
 private func writeRecoveryStatisticsAndTopography(in directory: URL) throws {
     try StatisticsTestSupport.write(to: directory)
@@ -80,7 +81,7 @@ private func writeRecoveryReports(in directory: URL) throws {
 private func publishRecoveryGeneration(root: URL, input: URL, milliseconds: Int) throws -> (dashboard: URL, directory: URL) {
     let generation = try SnapshotGeneration(root: root, input: input)
     try writeRecoveryReports(in: generation.directory)
-    try writeRecoveryDatabase(to: generation.directory.appendingPathComponent("listening.duckdb"), milliseconds: milliseconds)
+    try writeRecoveryDatabase(to: generation.directory.appendingPathComponent("listening.duckdb"), milliseconds: milliseconds, snapshotID: generation.id.uuidString)
     let dashboard = try generation.publish(successful: Set(recoveryReports), cancelled: { false })
     return (dashboard, generation.directory)
 }
@@ -101,12 +102,12 @@ final class HomeLoadRecoveryTests: XCTestCase {
             sourcePath: directory.appendingPathComponent("dashboard.json").path,
             startDate: "2024-03-12", endDate: "2024-03-12",
             priorStartDate: "2023-03-12", priorEndDate: "2023-03-12",
-            priorLabel: "Last year", priorSuffix: "vs last year", artist: " A "
+            priorLabel: "Last year", priorSuffix: "vs last year", artist: " Artist A "
         )
         let loaded = await HomeDatabaseLoader.load(url: url, request: request)
         let state = try XCTUnwrap(loaded)
         XCTAssertEqual(state.current.durationMilliseconds, 120_000)
-        XCTAssertEqual(state.current.topSongs.map(\.artistKey), ["a"])
+        XCTAssertEqual(state.current.topSongs.map(\.songKey), ["track:1"])
         XCTAssertNil(state.current.plays)
         XCTAssertNil(state.prior)
         XCTAssertNil(state.songsDelta())
@@ -121,7 +122,7 @@ final class HomeLoadRecoveryTests: XCTestCase {
             sourcePath: dir.appendingPathComponent("dashboard.json").path,
             startDate: "2024-03-01", endDate: "2024-03-31",
             priorStartDate: "2024-02-01", priorEndDate: "2024-02-28",
-            priorLabel: "February 2024", priorSuffix: "vs February 2024", artist: " A "
+            priorLabel: "February 2024", priorSuffix: "vs February 2024", artist: " Artist A "
         )
         let loaded = await HomeDatabaseLoader.load(url: url, request: request)
         let state = try XCTUnwrap(loaded)
@@ -168,7 +169,7 @@ final class HomeLoadRecoveryTests: XCTestCase {
         for _ in 0..<3 { XCTAssertNil(resolve()) }
         await waitForRecovery { coordinator.state != nil }
         let loaded = try XCTUnwrap(coordinator.state)
-        XCTAssertEqual(loaded.current.durationMilliseconds, 60_000)
+        XCTAssertEqual(loaded.current.durationMilliseconds, 60_001)
         XCTAssertEqual(resolve(), loaded)
         XCTAssertEqual(callbacks, 1)
     }
@@ -183,7 +184,7 @@ final class HomeLoadRecoveryTests: XCTestCase {
         XCTAssertNil(resolve())
         await waitForRecovery { coordinator.state != nil }
         let loaded = try XCTUnwrap(coordinator.state)
-        XCTAssertEqual(loaded.current.durationMilliseconds, 120_000)
+        XCTAssertEqual(loaded.current.durationMilliseconds, 120_001)
         XCTAssertEqual(resolve(), loaded)
         store.setRange(.days7)
         XCTAssertNil(resolve())
@@ -199,7 +200,7 @@ final class HomeLoadRecoveryTests: XCTestCase {
         let restoredCallbacks = callbacks.count
         _ = resolve()
         await waitForRecovery { callbacks.count > restoredCallbacks }
-        XCTAssertEqual(coordinator.state?.current.durationMilliseconds, 120_000)
+        XCTAssertEqual(coordinator.state?.current.durationMilliseconds, 120_001)
     }
     @MainActor func testTransientFailureRetriesAndBoundedFallbackRecoversAfterInvalidate() async throws {
         let dir = try recoveryTempDirectory("home-transient")
@@ -219,7 +220,7 @@ final class HomeLoadRecoveryTests: XCTestCase {
         try writeRecoveryDatabase(to: databaseURL, milliseconds: 60_000)
         _ = resolve { callbacks.append($0) }
         await waitForRecovery { coordinator.state != nil }
-        XCTAssertEqual(coordinator.state?.current.durationMilliseconds, 60_000)
+        XCTAssertEqual(coordinator.state?.current.durationMilliseconds, 60_001)
         let bounded = HomeDatabaseCoordinator()
         var failures = 0
         func resolveBounded() -> HomeDatabaseState? { resolve(bounded) { if $0 == nil { failures += 1 } } }
@@ -238,7 +239,7 @@ final class HomeLoadRecoveryTests: XCTestCase {
         let beforeRecovery = failures
         XCTAssertNil(resolveBounded())
         await waitForRecovery { bounded.state != nil }
-        XCTAssertEqual(bounded.state?.current.durationMilliseconds, 60_000)
+        XCTAssertEqual(bounded.state?.current.durationMilliseconds, 60_001)
         XCTAssertEqual(failures, beforeRecovery)
     }
     @MainActor func testStaleResultsAreRejectedAfterReplacementAndInvalidation() async throws {
@@ -256,7 +257,7 @@ final class HomeLoadRecoveryTests: XCTestCase {
         await waitForRecovery { coordinator.state != nil }
         let state = try XCTUnwrap(coordinator.state)
         XCTAssertEqual(state.request.sourcePath, second.dashboard.path)
-        XCTAssertEqual(state.current.durationMilliseconds, 250_000)
+        XCTAssertEqual(state.current.durationMilliseconds, 250_001)
         XCTAssertEqual(callbacks.count, 1)
         coordinator.invalidate()
         XCTAssertNil(coordinator.state)
@@ -267,7 +268,7 @@ final class HomeLoadRecoveryTests: XCTestCase {
         XCTAssertNil(coordinator.state)
         _ = resolve(second.dashboard, secondStore)
         await waitForRecovery { coordinator.state != nil }
-        XCTAssertEqual(coordinator.state?.current.durationMilliseconds, 250_000)
+        XCTAssertEqual(coordinator.state?.current.durationMilliseconds, 250_001)
         XCTAssertEqual(callbacks.count, before + 1)
     }
 
@@ -338,7 +339,7 @@ final class HomeListeningContextTests: XCTestCase {
         await waitForRecovery { !coordinator.isLoading }
         let loaded = try XCTUnwrap(coordinator.state)
         XCTAssertEqual(callbacks, 1)
-        XCTAssertEqual(loaded.current.durationMilliseconds, 500)
+        XCTAssertEqual(loaded.current.durationMilliseconds, 501)
         XCTAssertEqual(loaded.request.priorStartDate, "2023-12-21")
         XCTAssertEqual(loaded.priorCoverage?.activity, "2024-01-01"..."2024-02-01")
         XCTAssertNil(loaded.currentCoverage.dailyTracks)
@@ -347,7 +348,7 @@ final class HomeListeningContextTests: XCTestCase {
         XCTAssertNil(resolve())
         XCTAssertNil(coordinator.state)
         await waitForRecovery { !coordinator.isLoading }
-        XCTAssertEqual(coordinator.state?.current.durationMilliseconds, 800)
+        XCTAssertEqual(coordinator.state?.current.durationMilliseconds, 801)
         XCTAssertEqual(callbacks, 2)
     }
 }

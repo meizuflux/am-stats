@@ -17,6 +17,7 @@ struct HomeDatabaseRequest: Hashable, Sendable {
     let priorLabel: String?
     let priorSuffix: String?
     let fingerprint: SnapshotSourceFingerprint?
+    let artistIsUnknown: Bool
     private let filter: ArtistFilter?
     var artist: String? { filter?.display }
     var artistKey: String? { filter?.key }
@@ -30,7 +31,7 @@ struct HomeDatabaseRequest: Hashable, Sendable {
 
     init(sourcePath: String, startDate: String, endDate: String,
          priorStartDate: String?, priorEndDate: String?, priorLabel: String?,
-         priorSuffix: String?, artist: String?) {
+         priorSuffix: String?, artist: String?, artistIsUnknown: Bool = false) {
         self.sourcePath = sourcePath
         fingerprint = SnapshotResolver.sourceFingerprint(beside: sourcePath)
         self.startDate = startDate
@@ -39,23 +40,35 @@ struct HomeDatabaseRequest: Hashable, Sendable {
         self.priorEndDate = priorEndDate
         self.priorLabel = priorLabel
         self.priorSuffix = priorSuffix
-        filter = artist.map { ArtistFilter(display: $0, key: ListeningDatabase.canonicalArtistKey($0)) }
+        self.artistIsUnknown = artistIsUnknown
+        filter = artistIsUnknown ? nil : artist.map { ArtistFilter(display: $0, key: ListeningDatabase.canonicalArtistKey($0)) }
     }
 
     func matches(_ snapshot: DashboardSnapshot, sourcePath: String?) -> Bool {
-        self.sourcePath == sourcePath && !snapshot.selectedArtistIsUnknown
-            && snapshot.selectedArtist.map { ListeningDatabase.canonicalArtistKey($0) } == artistKey
+        self.sourcePath == sourcePath
+            && snapshot.selectedArtistIsUnknown == artistIsUnknown
+            && (artistIsUnknown || snapshot.selectedArtist.map { ListeningDatabase.canonicalArtistKey($0) } == artistKey)
             && CivilDate.fromDayNumber(snapshot.windowStartDayNumber).isoString == startDate
             && CivilDate.fromDayNumber(snapshot.endDayNumber).isoString == endDate
     }
 
     var currentQuery: ListeningQuery {
-        ListeningQuery(startDate: startDate, endDate: endDate, artist: artist)
+        ListeningQuery(
+            startDate: startDate,
+            endDate: endDate,
+            artist: artist,
+            artistIsUnknown: artistIsUnknown
+        )
     }
 
     var priorQuery: ListeningQuery? {
         guard let priorStartDate, let priorEndDate else { return nil }
-        return ListeningQuery(startDate: priorStartDate, endDate: priorEndDate, artist: artist)
+        return ListeningQuery(
+            startDate: priorStartDate,
+            endDate: priorEndDate,
+            artist: artist,
+            artistIsUnknown: artistIsUnknown
+        )
     }
 
     private static func daysInMonth(year: Int, month: Int) -> Int {
@@ -85,7 +98,6 @@ struct HomeDatabaseRequest: Hashable, Sendable {
         store: DashboardStore, snapshot s: DashboardSnapshot,
         effectivePeriod: ListeningPeriod?, sourcePath: String
     ) -> HomeDatabaseRequest? {
-        guard !s.selectedArtistIsUnknown else { return nil }
         let startDay = s.windowStartDayNumber
         let endDay = s.endDayNumber
         guard supported(startDay), supported(endDay), startDay <= endDay else { return nil }
@@ -162,7 +174,8 @@ struct HomeDatabaseRequest: Hashable, Sendable {
             priorEndDate: priorEndDay.map { CivilDate.fromDayNumber($0).isoString },
             priorLabel: priorLabel,
             priorSuffix: priorSuffix,
-            artist: s.selectedArtist
+            artist: s.selectedArtistIsUnknown ? nil : s.selectedArtist,
+            artistIsUnknown: s.selectedArtistIsUnknown
         )
     }
 }
@@ -328,10 +341,11 @@ struct HomeSelection: Equatable, Sendable {
 
     private static func selectionArtistMatches(_ artist: Artist, request: HomeDatabaseRequest) -> Bool {
         switch artist {
-        case .none: return request.artist == nil
-        case .unknown: return false
+        case .none: return !request.artistIsUnknown && request.artist == nil
+        case .unknown: return request.artistIsUnknown
         case .named(let name):
-            return request.artistKey == ListeningDatabase.canonicalArtistKey(name)
+            return !request.artistIsUnknown
+                && request.artistKey == ListeningDatabase.canonicalArtistKey(name)
         }
     }
 
@@ -764,26 +778,30 @@ enum HomeDatabaseLoader {
     ) -> HomeMatchedDelta? {
         let policy = HomeDatabaseState(request: request, current: current, prior: prior).coveragePolicy
         guard case let .matched(indices) = policy.activity.comparison,
-              indices.rangeView.count == 1,
               let first = indices.first, let last = indices.last else { return nil }
-        let curStart = current.dailyActivity[first].date
-        let curEnd = current.dailyActivity[last].date
+        let isContiguous = indices.rangeView.count == 1
+        let curDays = indices.map { current.dailyActivity[$0].date }
+        let priDays = indices.map { prior.dailyActivity[$0].date }
         let priStart = prior.dailyActivity[first].date
         let priEnd = prior.dailyActivity[last].date
-        guard let priorCount = try? matchedDistinctSongs(
-            session: session, request: request, summary: prior,
-            startDate: priStart, endDate: priEnd
+        guard let priorCount = try? session.distinctSongsCount(
+            days: priDays,
+            artist: request.artist,
+            artistKey: request.artistKey,
+            artistIsUnknown: request.artistIsUnknown
         ), priorCount > 0,
-              let currentCount = try? matchedDistinctSongs(
-            session: session, request: request, summary: current,
-            startDate: curStart, endDate: curEnd
+              let currentCount = try? session.distinctSongsCount(
+            days: curDays,
+            artist: request.artist,
+            artistKey: request.artistKey,
+            artistIsUnknown: request.artistIsUnknown
         ) else {
             return nil
         }
         let (suffix, label) = HomeDatabaseState.matchedLabels(
             startISO: priStart,
             endISO: priEnd,
-            isContiguous: true,
+            isContiguous: isContiguous,
             fallbackSuffix: request.priorSuffix,
             fallbackLabel: request.priorLabel
         )
@@ -796,25 +814,6 @@ enum HomeDatabaseLoader {
             return nil
         }
         return HomeMatchedDelta(delta: delta, priorValue: Int64(priorCount), priorLabel: label)
-    }
-
-    private static func matchedDistinctSongs(
-        session: ListeningDatabase.Session,
-        request: HomeDatabaseRequest,
-        summary: ListeningSummary,
-        startDate: String,
-        endDate: String
-    ) throws -> Int {
-        if summary.activityCoverage == .full,
-           summary.query.startDate == startDate,
-           summary.query.endDate == endDate,
-           summary.query.artist == request.artist,
-           let distinct = summary.distinctSongs {
-            return distinct
-        }
-        return try session.distinctSongsCount(
-            query: ListeningQuery(startDate: startDate, endDate: endDate, artist: request.artist)
-        )
     }
 }
 

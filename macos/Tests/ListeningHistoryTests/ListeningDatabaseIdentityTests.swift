@@ -25,29 +25,30 @@ final class ListeningDatabaseIdentityTests: XCTestCase {
         }
     }
 
-    private func writeDatabase(to url: URL, schemaVersion: Int = 1) throws {
-        let database = try Database(store: .file(at: url))
-        let connection = try database.connect()
-        try connection.execute("""
-            CREATE TABLE metadata (key VARCHAR PRIMARY KEY, value VARCHAR NOT NULL);
-            CREATE TABLE activity_duration (local_date VARCHAR NOT NULL, local_hour TINYINT NOT NULL, artist_key VARCHAR, artist_name VARCHAR, song_key VARCHAR, song_title VARCHAR, duration_ms BIGINT NOT NULL);
-            CREATE TABLE daily_song_plays (local_date VARCHAR NOT NULL, artist_key VARCHAR NOT NULL, artist_name VARCHAR NOT NULL, song_key VARCHAR NOT NULL, song_title VARCHAR NOT NULL, plays BIGINT NOT NULL, skips BIGINT NOT NULL, source VARCHAR NOT NULL);
-            INSERT INTO metadata VALUES ('schema_version', '\(schemaVersion)'), ('activity_start_date', '2024-02-01'), ('activity_end_date', '2024-02-01'), ('daily_tracks_available', '1'), ('daily_tracks_start_date', '2024-02-01'), ('daily_tracks_through_date', '2024-02-01');
-            INSERT INTO activity_duration VALUES
-                ('2024-02-01', 10, 'artist a', 'Artist A', 'alpha song', 'Alpha Song', 60000),
-                ('2024-02-01', 11, 'artist a', 'ARTIST   A', 'beta song', 'Beta Song', 30000),
-                ('2024-02-01', 12, 'artist-a', 'Artist-A', 'gamma song', 'Gamma Song', 50000),
-                ('2024-02-01', 13, 'café', 'Café', 'cafe song', 'Cafe Song', 20000),
-                ('2024-02-01', 14, 'cafe', 'Cafe', 'plain song', 'Plain Song', 10000);
-            INSERT INTO daily_song_plays VALUES
-                ('2024-02-01', 'artist a', 'Artist A', 'alpha song', 'Alpha Song', 4, 0, 'daily_tracks_exact'),
-                ('2024-02-01', 'artist a', 'ARTIST   A', 'beta song', 'Beta Song', 3, 0, 'daily_tracks_exact'),
-                ('2024-02-01', 'artist-a', 'Artist-A', 'gamma song', 'Gamma Song', 5, 0, 'daily_tracks_exact'),
-                ('2024-02-01', 'café', 'Café', 'cafe song', 'Cafe Song', 2, 0, 'daily_tracks_exact'),
-                ('2024-02-01', 'cafe', 'Cafe', 'plain song', 'Plain Song', 1, 0, 'daily_tracks_exact');
-            """)
-        _ = connection
-        _ = database
+    private func writeDatabase(to url: URL, schemaVersion: Int = 2) throws {
+        try DuckDBTestFixture.writeV2Database(
+            to: url,
+            activityRows: [
+                V2ActivityRow(date: "2024-02-01", hour: 10, artist: "Artist A", title: "Alpha Song", milliseconds: 60_000, trackID: 1),
+                V2ActivityRow(date: "2024-02-01", hour: 11, artist: "ARTIST   A", title: "Beta Song", milliseconds: 30_000, trackID: 2),
+                V2ActivityRow(date: "2024-02-01", hour: 12, artist: "Artist-A", title: "Gamma Song", milliseconds: 50_000, trackID: 3),
+                V2ActivityRow(date: "2024-02-01", hour: 13, artist: "Café", title: "Cafe Song", milliseconds: 20_000, trackID: 4),
+                V2ActivityRow(date: "2024-02-01", hour: 14, artist: "Cafe", title: "Plain Song", milliseconds: 10_000, trackID: 5)
+            ],
+            countRows: [
+                V2DailyCountRow(sourceDay: "2024-02-01", localDay: "2024-02-01", artist: "Artist A", title: "Alpha Song", plays: 4, skips: 0, trackID: 1),
+                V2DailyCountRow(sourceDay: "2024-02-01", localDay: "2024-02-01", artist: "ARTIST   A", title: "Beta Song", plays: 3, skips: 0, trackID: 2),
+                V2DailyCountRow(sourceDay: "2024-02-01", localDay: "2024-02-01", artist: "Artist-A", title: "Gamma Song", plays: 5, skips: 0, trackID: 3),
+                V2DailyCountRow(sourceDay: "2024-02-01", localDay: "2024-02-01", artist: "Café", title: "Cafe Song", plays: 2, skips: 0, trackID: 4),
+                V2DailyCountRow(sourceDay: "2024-02-01", localDay: "2024-02-01", artist: "Cafe", title: "Plain Song", plays: 1, skips: 0, trackID: 5)
+            ]
+        )
+        if schemaVersion != 2 {
+            let db = try Database(store: .file(at: url))
+            let con = try db.connect()
+            try con.execute("UPDATE metadata SET value = '\(schemaVersion)' WHERE key = 'schema_version'")
+            try con.execute("CHECKPOINT")
+        }
     }
 
     func testArtistNameMapsToCanonicalKeyAcrossActivityAndPlaysWithoutMergingIdentities() throws {
@@ -61,11 +62,12 @@ final class ListeningDatabaseIdentityTests: XCTestCase {
         XCTAssertEqual(variant.plays, 7)
         XCTAssertEqual(variant.distinctArtists, 1)
         XCTAssertEqual(variant.distinctSongs, 2)
+        // v2 keeps source_day plays and local_day duration separate in ListeningRankItem.
         XCTAssertEqual(variant.topSongs.map(\.title), ["Alpha Song", "Beta Song"])
-        XCTAssertEqual(variant.topSongs.map(\.milliseconds), [60_000, 30_000])
         XCTAssertEqual(variant.topSongs.map(\.plays), [4, 3])
+        XCTAssertEqual(variant.topSongs.map(\.milliseconds), [nil, nil])
         XCTAssertEqual(variant.topArtists.map(\.milliseconds), [90_000])
-        XCTAssertEqual(variant.topArtists.map(\.plays), [7])
+        XCTAssertEqual(variant.topArtists.map(\.plays), [nil])
 
         let byKey = try ListeningDatabase.load(at: url, query: query(artistKey: "ARTIST A"))
         XCTAssertEqual([byKey.durationMilliseconds, Int64(byKey.plays ?? -1)], [90_000, 7])
@@ -139,11 +141,11 @@ final class ListeningDatabaseIdentityTests: XCTestCase {
             XCTAssertTrue(error is BodyError)
         }
 
-        let schema2 = dir.appendingPathComponent("schema2.duckdb")
-        try writeDatabase(to: schema2, schemaVersion: 2)
+        let schema1 = dir.appendingPathComponent("schema1.duckdb")
+        try writeDatabase(to: schema1, schemaVersion: 1)
         var bodyRan = false
-        assertDatabaseError(.unsupportedSchema(2)) {
-            try ListeningDatabase.withReadOnlySession(at: schema2) { _ in bodyRan = true }
+        assertDatabaseError(.unsupportedSchema(1)) {
+            try ListeningDatabase.withReadOnlySession(at: schema1) { _ in bodyRan = true }
         }
         XCTAssertFalse(bodyRan)
         let afterFailure = try ListeningDatabase.load(at: url, query: query())

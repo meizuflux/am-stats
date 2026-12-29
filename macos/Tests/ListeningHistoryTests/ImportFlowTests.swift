@@ -131,29 +131,23 @@ private func writeJSONObject(_ object: [String: Any], to path: String) throws {
 
 private func writeCoreDatabase(
     to url: URL,
+    snapshotID: String? = nil,
     includeSongs: Bool,
     includeLibrary: Bool,
-    schemaVersion: String = "1"
+    schemaVersion: String = "2"
 ) throws {
+    let countRows: [V2DailyCountRow] = includeSongs
+        ? [V2DailyCountRow(sourceDay: "2024-03-15", localDay: "2024-03-15", artist: "Artist A", title: "Song A", plays: 1, skips: 0, trackID: 1)]
+        : []
+    try DuckDBTestFixture.writeV2Database(
+        to: url,
+        snapshotID: snapshotID ?? UUID().uuidString,
+        countRows: countRows
+    )
     let db = try Database(store: .file(at: url))
     let con = try db.connect()
-    try con.execute("""
-        CREATE TABLE metadata (key VARCHAR PRIMARY KEY, value VARCHAR NOT NULL);
-        INSERT INTO metadata VALUES ('schema_version', '\(schemaVersion)');
-        CREATE TABLE activity_duration (local_date VARCHAR, local_hour TINYINT, artist_key VARCHAR,
-            artist_name VARCHAR, song_key VARCHAR, song_title VARCHAR, duration_ms BIGINT,
-            genre VARCHAR, playlist_id VARCHAR, playlist_title VARCHAR);
-        CREATE TABLE daily_song_plays (local_date VARCHAR, artist_key VARCHAR, artist_name VARCHAR,
-            song_key VARCHAR, song_title VARCHAR, plays BIGINT, skips BIGINT, source VARCHAR);
-        """)
-    if includeSongs {
-        try con.execute("""
-            CREATE TABLE songs_metadata (id INTEGER, schema_version INTEGER, through DATE);
-            INSERT INTO songs_metadata VALUES (1, 1, DATE '2024-03-15');
-            CREATE TABLE songs_catalog (id VARCHAR, position INTEGER, title VARCHAR, artist VARCHAR);
-            CREATE TABLE songs_monthly (song_id VARCHAR, position INTEGER, month VARCHAR,
-                plays BIGINT, skips BIGINT, milliseconds BIGINT);
-            """)
+    if schemaVersion != "2" {
+        try con.execute("UPDATE metadata SET value = '\(schemaVersion)' WHERE key = 'schema_version'")
     }
     if includeLibrary {
         try con.execute("""
@@ -163,26 +157,29 @@ private func writeCoreDatabase(
             INSERT INTO library_playlist_summary VALUES (1);
             CREATE TABLE library_listening_summary (id INTEGER);
             INSERT INTO library_listening_summary VALUES (1);
+            CREATE TABLE library_limitations (position INTEGER PRIMARY KEY, limitation VARCHAR NOT NULL);
             CREATE TABLE library_stream_months (position INTEGER, month VARCHAR);
             """)
     }
     try con.execute("CHECKPOINT")
 }
 
-/// Writes a valid `listening.duckdb` generation into the staged output
+/// Writes a valid v2 `listening.duckdb` generation into the staged output
 /// directory (core reports live only in the database).
 private func writeCoreGeneration(
     to directory: URL,
+    snapshotID: String? = nil,
     through: String = "2024-03-15",
     includeLibraryInsights: Bool = true,
     malformedSongs: Bool = false,
-    databaseSchemaVersion: String = "1",
+    databaseSchemaVersion: String = "2",
     omitDatabase: Bool = false
 ) throws {
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     if !omitDatabase {
         try writeCoreDatabase(
             to: directory.appendingPathComponent("listening.duckdb"),
+            snapshotID: snapshotID,
             includeSongs: !malformedSongs,
             includeLibrary: includeLibraryInsights && !malformedSongs,
             schemaVersion: databaseSchemaVersion
@@ -258,7 +255,7 @@ private func coreImportHandler(
     libraryInsightsSkipped: Bool = false,
     songsFailed: Bool = false,
     exitCode: Int32 = 0,
-    databaseSchemaVersion: String = "1",
+    databaseSchemaVersion: String = "2",
     omitDatabase: Bool = false
 ) -> @Sendable (ImportCommand, @escaping @Sendable (String) -> Void) throws -> Int32 {
     return { command, onOutput in
@@ -267,6 +264,7 @@ private func coreImportHandler(
             return 1
         }
         let directory = URL(fileURLWithPath: outputDir)
+        let snapshotID = flagValue("--snapshot-id", in: command)
         emitCoreEvents(
             onOutput: onOutput,
             through: through,
@@ -279,6 +277,7 @@ private func coreImportHandler(
         }
         try writeCoreGeneration(
             to: directory,
+            snapshotID: snapshotID,
             through: through,
             includeLibraryInsights: includeLibraryInsights && !libraryInsightsSkipped,
             malformedSongs: malformedSongs,
@@ -916,6 +915,7 @@ final class ImportServiceTests: XCTestCase {
             emitCoreEvents(onOutput: onOutput)
             try writeCoreGeneration(
                 to: directory,
+                snapshotID: flagValue("--snapshot-id", in: command),
                 includeLibraryInsights: false
             )
             return 0
@@ -988,9 +988,12 @@ final class ImportServiceTests: XCTestCase {
         // Dependent reports that disagree on coverage fail publication.
         let coverageMismatchRunner = MockImportRunner { command, onOutput in
             guard let outputDir = flagValue("--output-dir", in: command) else { return 1 }
-            try writeCoreGeneration(to: URL(fileURLWithPath: outputDir))
+            try writeCoreGeneration(
+                to: URL(fileURLWithPath: outputDir),
+                snapshotID: flagValue("--snapshot-id", in: command)
+            )
             try writeJSONObject(
-                ["schemaVersion": 1, "through": "2024-03-01", "songs": [Any]()],
+                ["schemaVersion": 2, "through": "2024-03-01", "hoursBasis": "utc_end", "songs": [Any]()],
                 to: URL(fileURLWithPath: outputDir).appendingPathComponent("song_behavior.json").path
             )
             emitJSON(["v": 1, "type": "plan", "tsMs": 0, "mode": "core",
@@ -1061,7 +1064,7 @@ final class ImportServiceTests: XCTestCase {
             }
         }
 
-        let invalidRunner = MockImportRunner(handler: coreImportHandler(databaseSchemaVersion: "2"))
+        let invalidRunner = MockImportRunner(handler: coreImportHandler(databaseSchemaVersion: "1"))
         XCTAssertThrowsError(try service.runPipeline(input: input, dataDir: dataDir, runner: invalidRunner)) { error in
             guard case .validationFailed(let details) = error as? ImportFailure else {
                 return XCTFail("Expected validationFailed, got \(error)")

@@ -377,7 +377,7 @@ final class LibraryInsightsView: NSView {
             missingStateView = LibraryMissingStateView(
                 title: unreadable ? "Library insights unavailable" : "Library insights not found",
                 message: unreadable
-                    ? "Library data in listening.duckdb could not be read as schema version 1. Rebuild the snapshot with complete summary, additions, playlists, favorites, activity and listening fields, then reopen this section. Run this from the repository root:"
+                    ? "Library data could not be read from listening.duckdb schema version 2. Rebuild the snapshot with complete summary, additions, playlists, favorites, activity and listening fields, then reopen this section. Run this from the repository root:"
                     : "Import a snapshot with library data in listening.duckdb, then reopen this section. It must include complete summary, additions, playlists, favorites, activity and listening fields. Run this from the repository root:"
             )
             super.init(frame: .zero)

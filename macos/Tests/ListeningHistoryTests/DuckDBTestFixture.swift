@@ -2,11 +2,505 @@ import DuckDB
 import Foundation
 @testable import ListeningHistory
 
+struct V2ActivityRow: Sendable {
+    let date: String
+    let hour: Int
+    let artist: String?
+    let title: String?
+    let album: String?
+    let genre: String?
+    let milliseconds: Int64
+    let playlistRef: String?
+    let playlistTitle: String?
+    let endReason: String?
+    let matchReason: String
+    let recordingID: Int64?
+    let trackID: Int64?
+    let extraArtists: [String]
+
+    init(
+        date: String,
+        hour: Int = 0,
+        artist: String? = nil,
+        title: String? = nil,
+        album: String? = nil,
+        genre: String? = nil,
+        milliseconds: Int64,
+        playlistRef: String? = nil,
+        playlistTitle: String? = nil,
+        endReason: String? = nil,
+        matchReason: String = "release_match",
+        recordingID: Int64? = nil,
+        trackID: Int64? = nil,
+        extraArtists: [String] = []
+    ) {
+        self.date = date
+        self.hour = hour
+        self.artist = artist
+        self.title = title
+        self.album = album
+        self.genre = genre
+        self.milliseconds = milliseconds
+        self.playlistRef = playlistRef
+        self.playlistTitle = playlistTitle
+        self.endReason = endReason
+        self.matchReason = matchReason
+        self.recordingID = recordingID
+        self.trackID = trackID
+        self.extraArtists = extraArtists
+    }
+}
+
+struct V2DailyCountRow: Sendable {
+    let sourceDay: String
+    let localDay: String?
+    let artist: String?
+    let title: String?
+    let album: String?
+    let genre: String?
+    let plays: Int64?
+    let skips: Int64?
+    let reportedMs: Int64?
+    let dayStatus: String
+    let dayReason: String
+    let matchReason: String
+    let recordingID: Int64?
+    let trackID: Int64?
+
+    init(
+        sourceDay: String,
+        localDay: String? = nil,
+        artist: String? = nil,
+        title: String? = nil,
+        album: String? = nil,
+        genre: String? = nil,
+        plays: Int64? = nil,
+        skips: Int64? = nil,
+        reportedMs: Int64? = nil,
+        dayStatus: String? = nil,
+        dayReason: String? = nil,
+        matchReason: String = "typed_id_and_credit",
+        recordingID: Int64? = nil,
+        trackID: Int64? = nil
+    ) {
+        self.sourceDay = sourceDay
+        let resolvedLocal = localDay
+        self.localDay = resolvedLocal
+        self.artist = artist
+        self.title = title
+        self.album = album
+        self.genre = genre
+        self.plays = plays
+        self.skips = skips
+        self.reportedMs = reportedMs
+        if let dayStatus {
+            self.dayStatus = dayStatus
+        } else {
+            self.dayStatus = resolvedLocal != nil ? "unique" : "unmatched"
+        }
+        if let dayReason {
+            self.dayReason = dayReason
+        } else {
+            self.dayReason = resolvedLocal != nil ? "all_utc_end_hours" : "no_matching_end"
+        }
+        self.matchReason = matchReason
+        self.recordingID = recordingID
+        self.trackID = trackID
+    }
+}
+
 enum DuckDBTestFixture {
-    private static func sqlString(_ value: String?) -> String {
+    static func sqlString(_ value: String?) -> String {
         guard let value else { return "NULL" }
         let escaped = value.replacingOccurrences(of: "'", with: "''")
         return "'\(escaped)'"
+    }
+
+    static func sqlInt(_ value: Int64?) -> String {
+        value.map(String.init) ?? "NULL"
+    }
+
+    static func sqlInt(_ value: Int?) -> String {
+        value.map(String.init) ?? "NULL"
+    }
+
+    static func sqlBool(_ value: Bool?) -> String {
+        guard let value else { return "NULL" }
+        return value ? "TRUE" : "FALSE"
+    }
+
+    private static func parseTypedID(_ raw: String, prefix: String) -> Int64? {
+        guard raw.hasPrefix(prefix) else { return nil }
+        return Int64(raw.dropFirst(prefix.count))
+    }
+
+    /// Writes a full schema-v2 DuckDB snapshot with all 23 required base tables
+    /// and all 37 required views. Supports synthetic dashboard rows, optional
+    /// song catalog/monthly rows, explicit activity events, and daily counts.
+    static func writeV2Database(
+        to url: URL,
+        snapshotID: String = UUID().uuidString,
+        activityRows: [V2ActivityRow] = [],
+        countRows: [V2DailyCountRow] = [],
+        songs: (through: String?, records: [SongRecord])? = nil,
+        activityAvailability: String? = nil,
+        dailyAvailability: String? = nil,
+        includeViews: Bool = true,
+        includeSongActivityEvents: Bool = true
+    ) throws {
+        try? FileManager.default.removeItem(at: url)
+        try FileManager.default.createDirectory(
+            at: url.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        let db = try Database(store: .file(at: url))
+        let con = try db.connect()
+        try executeV2Schema(on: con)
+
+        try con.execute("""
+            INSERT INTO metadata VALUES ('schema_version', '2');
+            INSERT INTO metadata VALUES ('snapshot_id', \(sqlString(snapshotID)));
+            INSERT INTO metadata VALUES ('resolver_version', '1');
+            INSERT INTO metadata VALUES ('normalization_version', '1');
+            """)
+
+        var nextRowID: Int64 = 1
+        var nextArtistID: Int64 = 1
+        var nextAlbumID: Int64 = 1
+        var nextRecordingID: Int64 = 1
+        var nextTrackID: Int64 = 1
+        var nextPlaylistID: Int64 = 1
+
+        var artistIDByKey: [String: Int64] = [:]
+        var albumIDByKey: [String: Int64] = [:]
+        var recordingIDs = Set<Int64>()
+        var trackIDs = Set<Int64>()
+        var trackIDBySongKey: [String: Int64] = [:]
+        var trackRecordingByTrackID: [Int64: Int64] = [:]
+        var playlistIDByRef: [String: Int64] = [:]
+
+        func allocRow(sourceID: Int64) throws -> Int64 {
+            let rid = nextRowID
+            nextRowID += 1
+            try con.execute("INSERT INTO source_rows VALUES (\(rid), \(sourceID), \(rid), 0, 'included', NULL)")
+            return rid
+        }
+
+        func insertObservation(
+            rowID: Int64,
+            title: String?,
+            artist: String?,
+            album: String?,
+            genre: String?,
+            isrc: String? = nil,
+            durationMs: Int64? = nil
+        ) throws {
+            let tk = title.map(ListeningDatabase.canonicalArtistKey)
+            let ak = artist.map(ListeningDatabase.canonicalArtistKey)
+            let alk = album.map(ListeningDatabase.canonicalArtistKey)
+            try con.execute("""
+                INSERT INTO observations (row_id, title, artist, album, genre, isrc, duration_ms, title_key, artist_key, album_key)
+                VALUES (\(rowID), \(sqlString(title)), \(sqlString(artist)), \(sqlString(album)),
+                        \(sqlString(genre)), \(sqlString(isrc)), \(sqlInt(durationMs)),
+                        \(sqlString(tk)), \(sqlString(ak)), \(sqlString(alk)))
+                """)
+        }
+
+        func hasActivitySource() -> Bool {
+            !activityRows.isEmpty || (includeSongActivityEvents && (songs?.records.contains { $0.months.contains { $0.milliseconds > 0 } } ?? false))
+        }
+        func hasDailySource() -> Bool {
+            !countRows.isEmpty || songs?.through != nil || (songs?.records.contains { $0.months.contains { $0.plays > 0 || $0.skips > 0 } } ?? false)
+        }
+
+        let actAvail = activityAvailability ?? (hasActivitySource() ? "available" : "missing")
+        let dayAvail = dailyAvailability ?? (hasDailySource() ? "available" : "missing")
+        try con.execute("""
+            INSERT INTO sources VALUES (1, 'activity', 0, \(sqlString(actAvail)), 'utc_local', NULL, NULL, NULL);
+            INSERT INTO sources VALUES (2, 'daily', 0, \(sqlString(dayAvail)), 'source_day', NULL, NULL, NULL);
+            INSERT INTO sources VALUES (3, 'library', 0, 'available', 'snapshot', NULL, NULL, NULL);
+            """)
+
+        func ensureArtist(_ name: String?) throws -> Int64? {
+            guard let name else { return nil }
+            let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return nil }
+            let key = ListeningDatabase.canonicalArtistKey(trimmed)
+            if let existing = artistIDByKey[key] { return existing }
+            let rid = try allocRow(sourceID: 3)
+            try insertObservation(rowID: rid, title: nil, artist: trimmed, album: nil, genre: nil)
+            let aid = nextArtistID
+            nextArtistID += 1
+            try con.execute("INSERT INTO artists VALUES (\(aid), \(rid), NULL, \(sqlString(trimmed)), \(sqlString(key)))")
+            artistIDByKey[key] = aid
+            return aid
+        }
+
+        func ensureAlbum(_ title: String?) throws -> Int64? {
+            guard let title else { return nil }
+            let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return nil }
+            let key = ListeningDatabase.canonicalArtistKey(trimmed)
+            if let existing = albumIDByKey[key] { return existing }
+            let rid = try allocRow(sourceID: 3)
+            try insertObservation(rowID: rid, title: nil, artist: nil, album: trimmed, genre: nil)
+            let alid = nextAlbumID
+            nextAlbumID += 1
+            try con.execute("""
+                INSERT INTO albums (album_id, source_row, title, title_key)
+                VALUES (\(alid), \(rid), \(sqlString(trimmed)), \(sqlString(key)))
+                """)
+            albumIDByKey[key] = alid
+            return alid
+        }
+
+        func ensureRecording(id explicitID: Int64?, title: String, isrc: String? = nil, durationMs: Int64? = nil) throws -> Int64 {
+            let recID: Int64
+            if let explicitID {
+                recID = explicitID
+                if explicitID >= nextRecordingID { nextRecordingID = explicitID + 1 }
+            } else {
+                recID = nextRecordingID
+                nextRecordingID += 1
+            }
+            if !recordingIDs.contains(recID) {
+                let tk = ListeningDatabase.canonicalArtistKey(title)
+                try con.execute("""
+                    INSERT INTO recordings VALUES (\(recID), \(sqlString(title)), \(sqlString(tk)), \(sqlString(isrc)), \(sqlInt(durationMs)))
+                    """)
+                recordingIDs.insert(recID)
+            }
+            return recID
+        }
+
+        func ensureTrack(
+            explicitTrackID: Int64?,
+            recordingID: Int64?,
+            title: String,
+            artist: String?,
+            album: String?,
+            genre: String?,
+            isrc: String? = nil,
+            durationMs: Int64? = nil,
+            catalogID: String? = nil,
+            extraArtists: [String] = [],
+            reuseExisting: Bool = true
+        ) throws -> Int64 {
+            let exactKey = "\(recordingID.map(String.init) ?? "-")|\(ListeningDatabase.canonicalArtistKey(title))|\(ListeningDatabase.canonicalArtistKey(artist))|\(ListeningDatabase.canonicalArtistKey(album))"
+            let titleArtistKey = "\(recordingID.map(String.init) ?? "-")|\(ListeningDatabase.canonicalArtistKey(title))|\(ListeningDatabase.canonicalArtistKey(artist))"
+            if reuseExisting, explicitTrackID == nil {
+                if let existing = trackIDBySongKey[exactKey] {
+                    return existing
+                }
+                if album == nil, let existing = trackIDBySongKey[titleArtistKey] {
+                    return existing
+                }
+                if let existing = trackIDBySongKey[titleArtistKey + "|noalbum"] {
+                    return existing
+                }
+            }
+            let tid: Int64
+            if let explicitTrackID {
+                tid = explicitTrackID
+                if explicitTrackID >= nextTrackID { nextTrackID = explicitTrackID + 1 }
+            } else {
+                tid = nextTrackID
+                nextTrackID += 1
+            }
+            if !trackIDs.contains(tid) {
+                let rid = try allocRow(sourceID: 3)
+                try insertObservation(rowID: rid, title: title, artist: artist, album: album, genre: genre, isrc: isrc, durationMs: durationMs)
+                let alid = try ensureAlbum(album)
+                let recStatus = recordingID != nil ? "confirmed" : "unresolved"
+                let recReason = recordingID != nil ? "fixture_confirmed" : "standalone"
+                let tk = ListeningDatabase.canonicalArtistKey(title)
+                try con.execute("""
+                    INSERT INTO tracks (track_id, source_row, album_id, recording_id, title, title_key, genre, duration_ms, recording_status, recording_reason)
+                    VALUES (\(tid), \(rid), \(sqlInt(alid)), \(sqlInt(recordingID)), \(sqlString(title)),
+                            \(sqlString(tk)), \(sqlString(genre)), \(sqlInt(durationMs)),
+                            \(sqlString(recStatus)), \(sqlString(recReason)))
+                    """)
+                let allArtists = ([artist].compactMap { $0 } + extraArtists)
+                for (idx, aName) in allArtists.enumerated() {
+                    if let aid = try ensureArtist(aName) {
+                        try con.execute("""
+                            INSERT INTO track_artists VALUES (\(tid), \(idx + 1), \(aid), \(sqlString(aName)), \(idx == 0 ? "'primary'" : "'featured'"))
+                            """)
+                    }
+                }
+                if let catalogID, !catalogID.isEmpty {
+                    try con.execute("""
+                        INSERT INTO track_identifiers VALUES (\(rid), 'apple_music', \(sqlString(catalogID)), \(tid), 'confirmed', 'fixture')
+                        """)
+                }
+                trackIDs.insert(tid)
+                if let recordingID { trackRecordingByTrackID[tid] = recordingID }
+                if trackIDBySongKey[exactKey] == nil { trackIDBySongKey[exactKey] = tid }
+                if trackIDBySongKey[titleArtistKey] == nil { trackIDBySongKey[titleArtistKey] = tid }
+                if album == nil, trackIDBySongKey[titleArtistKey + "|noalbum"] == nil {
+                    trackIDBySongKey[titleArtistKey + "|noalbum"] = tid
+                }
+            }
+            return tid
+        }
+
+        func ensurePlaylist(ref: String?, title: String?) throws -> Int64? {
+            guard let ref, !ref.isEmpty else { return nil }
+            if let existing = playlistIDByRef[ref] { return existing }
+            let rid = try allocRow(sourceID: 3)
+            let pid = nextPlaylistID
+            nextPlaylistID += 1
+            try con.execute("""
+                INSERT INTO playlists (playlist_id, row_id, playlist_ref, title, imported)
+                VALUES (\(pid), \(rid), \(sqlString(ref)), \(sqlString(title)), TRUE)
+                """)
+            playlistIDByRef[ref] = pid
+            return pid
+        }
+
+        if let songs {
+            for record in songs.records {
+                let explicitRec = parseTypedID(record.id, prefix: "recording:")
+                    ?? record.recordingID
+                    ?? record.recordingKey.flatMap { parseTypedID($0, prefix: "recording:") }
+                let explicitTrack = parseTypedID(record.id, prefix: "track:") ?? record.standaloneTrackID
+                let recID: Int64?
+                if let explicitRec {
+                    recID = try ensureRecording(id: explicitRec, title: record.title, isrc: record.isrc, durationMs: record.durationMS)
+                } else {
+                    recID = nil
+                }
+                let tid = try ensureTrack(
+                    explicitTrackID: explicitTrack,
+                    recordingID: recID,
+                    title: record.title,
+                    artist: record.artist,
+                    album: record.albumTitle,
+                    genre: record.genre,
+                    isrc: record.isrc,
+                    durationMs: record.durationMS,
+                    catalogID: record.catalogID,
+                    reuseExisting: false
+                )
+                let aid = try ensureArtist(record.artist)
+                for month in record.months {
+                    let day = "\(month.month)-01"
+                    if month.plays > 0 || month.skips > 0 {
+                        let rid = try allocRow(sourceID: 2)
+                        try insertObservation(rowID: rid, title: record.title, artist: record.artist, album: record.albumTitle, genre: record.genre)
+                        try con.execute("""
+                            INSERT INTO daily_track_counts (
+                                count_id, source_day, plays, skips, reported_ms,
+                                artist_id, track_id, direct_recording_id, match_reason,
+                                local_day, day_status, day_reason
+                            ) VALUES (
+                                \(rid), DATE \(sqlString(day)), \(month.plays), \(month.skips), NULL,
+                                \(sqlInt(aid)), \(tid), NULL, 'typed_id_and_credit',
+                                DATE \(sqlString(day)), 'unique', 'all_utc_end_hours'
+                            )
+                            """)
+                    }
+                    if includeSongActivityEvents, month.milliseconds > 0 {
+                        let rid = try allocRow(sourceID: 1)
+                        try insertObservation(rowID: rid, title: record.title, artist: record.artist, album: record.albumTitle, genre: record.genre, durationMs: month.milliseconds)
+                        try con.execute("""
+                            INSERT INTO activity_events (
+                                event_id, start_utc, end_utc, offset_s, local_start, local_end, duration_ms,
+                                artist_id, resolved_artist, resolved_genre, track_id, direct_recording_id,
+                                library_match, match_reason
+                            ) VALUES (
+                                \(rid), TIMESTAMP '\(day) 00:00:00', NULL, 0,
+                                TIMESTAMP '\(day) 00:00:00', NULL, \(month.milliseconds),
+                                \(sqlInt(aid)), \(sqlString(record.artist)), \(sqlString(record.genre)),
+                                \(tid), NULL, 'unmatched', 'release_match'
+                            )
+                            """)
+                    }
+                }
+            }
+        }
+
+        for row in activityRows {
+            let rid = try allocRow(sourceID: 1)
+            try insertObservation(rowID: rid, title: row.title, artist: row.artist, album: row.album, genre: row.genre, durationMs: row.milliseconds)
+            let aid = try ensureArtist(row.artist)
+            var recID = row.recordingID
+            if let explicitRec = row.recordingID {
+                recID = try ensureRecording(id: explicitRec, title: row.title ?? "Recording \(explicitRec)")
+            }
+            var tid: Int64?
+            if row.trackID != nil || row.title != nil || !row.extraArtists.isEmpty {
+                tid = try ensureTrack(
+                    explicitTrackID: row.trackID,
+                    recordingID: recID,
+                    title: row.title ?? "Untitled",
+                    artist: row.artist,
+                    album: row.album,
+                    genre: row.genre,
+                    extraArtists: row.extraArtists
+                )
+            }
+            let directRecID: Int64? = tid == nil ? recID : nil
+            let pid = try ensurePlaylist(ref: row.playlistRef, title: row.playlistTitle)
+            let hh = String(format: "%02d", max(0, min(23, row.hour)))
+            let localStart = "\(row.date) \(hh):00:00"
+            try con.execute("""
+                INSERT INTO activity_events (
+                    event_id, start_utc, end_utc, offset_s, local_start, local_end, duration_ms,
+                    end_reason, playlist_id, playlist_ref, playlist_title,
+                    artist_id, resolved_artist, resolved_genre, track_id, direct_recording_id,
+                    library_match, match_reason
+                ) VALUES (
+                    \(rid), TIMESTAMP \(sqlString(localStart)), NULL, 0,
+                    TIMESTAMP \(sqlString(localStart)), NULL, \(row.milliseconds),
+                    \(sqlString(row.endReason)), \(sqlInt(pid)), \(sqlString(row.playlistRef)), \(sqlString(row.playlistTitle)),
+                    \(sqlInt(aid)), \(sqlString(row.artist)), \(sqlString(row.genre)),
+                    \(sqlInt(tid)), \(sqlInt(directRecID)),
+                    'unmatched', \(sqlString(row.matchReason))
+                )
+                """)
+        }
+
+        for row in countRows {
+            let rid = try allocRow(sourceID: 2)
+            try insertObservation(rowID: rid, title: row.title, artist: row.artist, album: row.album, genre: row.genre)
+            let aid = try ensureArtist(row.artist)
+            var recID = row.recordingID
+            if let explicitRec = row.recordingID {
+                recID = try ensureRecording(id: explicitRec, title: row.title ?? "Recording \(explicitRec)")
+            }
+            var tid: Int64?
+            if row.trackID != nil || row.title != nil {
+                tid = try ensureTrack(
+                    explicitTrackID: row.trackID,
+                    recordingID: recID,
+                    title: row.title ?? "Untitled",
+                    artist: row.artist,
+                    album: row.album,
+                    genre: row.genre
+                )
+            }
+            let directRecID: Int64? = tid == nil ? recID : nil
+            let localDaySQL = row.localDay.map { "DATE \(sqlString($0))" } ?? "NULL"
+            try con.execute("""
+                INSERT INTO daily_track_counts (
+                    count_id, source_day, plays, skips, reported_ms,
+                    artist_id, track_id, direct_recording_id, match_reason,
+                    local_day, day_status, day_reason
+                ) VALUES (
+                    \(rid), DATE \(sqlString(row.sourceDay)), \(sqlInt(row.plays)), \(sqlInt(row.skips)), \(sqlInt(row.reportedMs)),
+                    \(sqlInt(aid)), \(sqlInt(tid)), \(sqlInt(directRecID)), \(sqlString(row.matchReason)),
+                    \(localDaySQL), \(sqlString(row.dayStatus)), \(sqlString(row.dayReason))
+                )
+                """)
+        }
+
+        if includeViews {
+            try executeV2Views(on: con)
+        }
+        try con.execute("CHECKPOINT")
+        withExtendedLifetime(con) {}
+        withExtendedLifetime(db) {}
     }
 
     static func writeDashboardDatabase(
@@ -16,105 +510,18 @@ enum DuckDBTestFixture {
         startDate: String? = nil,
         songs: (through: String, records: [SongRecord])? = nil
     ) throws {
-        try? FileManager.default.removeItem(at: url)
-        try FileManager.default.createDirectory(
-            at: url.deletingLastPathComponent(),
-            withIntermediateDirectories: true
-        )
-        let db = try Database(store: .file(at: url))
-        let con = try db.connect()
-        try con.execute("""
-            CREATE TABLE metadata (key VARCHAR PRIMARY KEY, value VARCHAR NOT NULL);
-            CREATE TABLE activity_duration (
-                local_date VARCHAR NOT NULL,
-                local_hour TINYINT NOT NULL,
-                artist_key VARCHAR,
-                artist_name VARCHAR,
-                song_key VARCHAR,
-                song_title VARCHAR,
-                duration_ms BIGINT NOT NULL,
-                genre VARCHAR
-            );
-            CREATE TABLE daily_song_plays (
-                local_date VARCHAR NOT NULL,
-                artist_key VARCHAR NOT NULL,
-                artist_name VARCHAR NOT NULL,
-                song_key VARCHAR NOT NULL,
-                song_title VARCHAR NOT NULL,
-                plays BIGINT NOT NULL,
-                skips BIGINT NOT NULL,
-                source VARCHAR NOT NULL
-            );
-            """)
-        let firstDate = startDate ?? rows.map(\.date).min() ?? endDate
-        let meta: [(String, String)] = [
-            ("schema_version", "1"),
-            ("activity_start_date", firstDate),
-            ("activity_end_date", endDate),
-            ("daily_tracks_through_date", endDate),
-        ]
-        for (key, value) in meta {
-            try con.execute("INSERT INTO metadata VALUES (\(sqlString(key)), \(sqlString(value)))")
+        _ = endDate
+        _ = startDate
+        let activityRows = rows.map { row in
+            V2ActivityRow(
+                date: row.date,
+                artist: row.artist,
+                genre: row.genre,
+                milliseconds: row.milliseconds
+            )
         }
-        for row in rows {
-            let artistKey = row.artist.map(ListeningDatabase.canonicalArtistKey)
-            try con.execute("""
-                INSERT INTO activity_duration
-                    (local_date, local_hour, artist_key, artist_name, song_key, song_title, duration_ms, genre)
-                VALUES (\(sqlString(row.date)), 0, \(sqlString(artistKey)), \(sqlString(row.artist)),
-                        NULL, NULL, \(row.milliseconds), \(sqlString(row.genre)))
-                """)
-        }
-        if let songs {
-            try writeSongsTables(on: con, through: songs.through, records: songs.records)
-        }
-        try con.execute("CHECKPOINT")
-        withExtendedLifetime(con) {}
-        withExtendedLifetime(db) {}
-    }
-
-    static func writeSongsTables(
-        on con: Connection,
-        through: String,
-        records: [SongRecord]
-    ) throws {
-        try con.execute("""
-            CREATE TABLE IF NOT EXISTS songs_metadata (
-                id INTEGER PRIMARY KEY, schema_version INTEGER, through DATE
-            );
-            CREATE TABLE IF NOT EXISTS songs_catalog (
-                id VARCHAR PRIMARY KEY, position INTEGER, title VARCHAR, artist VARCHAR,
-                recording_key VARCHAR, isrc VARCHAR, album_title VARCHAR, genre VARCHAR,
-                duration_ms BIGINT, catalog_id VARCHAR, identity_status VARCHAR, metadata_source VARCHAR
-            );
-            CREATE TABLE IF NOT EXISTS songs_monthly (
-                song_id VARCHAR, position INTEGER, month VARCHAR,
-                plays BIGINT, skips BIGINT, milliseconds BIGINT
-            );
-            DELETE FROM songs_metadata;
-            DELETE FROM songs_catalog;
-            DELETE FROM songs_monthly;
-            INSERT INTO songs_metadata VALUES (1, 1, DATE \(sqlString(through)));
-            """)
-        for (pos, song) in records.enumerated() {
-            try con.execute("""
-                INSERT INTO songs_catalog VALUES (
-                    \(sqlString(song.id)), \(pos), \(sqlString(song.title)), \(sqlString(song.artist)),
-                    \(sqlString(song.recordingKey)), \(sqlString(song.isrc)), \(sqlString(song.albumTitle)),
-                    \(sqlString(song.genre)), \(song.durationMS.map(String.init) ?? "NULL"),
-                    \(sqlString(song.catalogID)), \(sqlString(song.identityStatus)),
-                    \(sqlString(song.metadataSource))
-                )
-                """)
-            for (mPos, month) in song.months.enumerated() {
-                try con.execute("""
-                    INSERT INTO songs_monthly VALUES (
-                        \(sqlString(song.id)), \(mPos), \(sqlString(month.month)),
-                        \(month.plays), \(month.skips), \(month.milliseconds)
-                    )
-                    """)
-            }
-        }
+        let songPayload = songs.map { (through: Optional($0.through), records: $0.records) }
+        try writeV2Database(to: url, activityRows: activityRows, songs: songPayload)
     }
 
     static func writeDatabaseFromSnapshotJSON(_ fixtureURL: URL, to databaseURL: URL) throws {

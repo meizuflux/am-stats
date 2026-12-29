@@ -22,6 +22,10 @@ enum SnapshotFormat {
     static let optionalReports = ["replay", "insights", "statistics", "song_behavior", "eras", "topography", "discovery"]
     static let allReports = optionalReports
     static let version = 3
+
+    static func expectedReportSchemaVersion(for name: String) -> Int {
+        name == "song_behavior" ? 2 : 1
+    }
     // Identity of the export location, not a freshness check. --generate refreshes in-place changes.
     static func identity(_ input: URL) -> String {
         let path = input.standardizedFileURL.resolvingSymlinksInPath().path

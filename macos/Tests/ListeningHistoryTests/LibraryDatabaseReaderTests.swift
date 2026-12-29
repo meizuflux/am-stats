@@ -28,7 +28,7 @@ final class LibraryDatabaseReaderTests: XCTestCase {
                 database = folder / "listening.duckdb"
                 with duckdb.connect(str(database)) as con:
                     con.execute("CREATE TABLE metadata (key VARCHAR PRIMARY KEY, value VARCHAR)")
-                    con.execute("INSERT INTO metadata VALUES ('schema_version', '1')")
+                    con.execute("INSERT INTO metadata VALUES ('schema_version', '2')")
                 _stage_library(database, payload)
                 (folder / "expected.json").write_text(json.dumps(payload))
             """, dir.path]

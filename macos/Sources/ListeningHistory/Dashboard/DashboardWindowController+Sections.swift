@@ -435,14 +435,7 @@ extension DashboardWindowController {
             if self.currentSection == .songs {
                 scopedOrigin.scopedFilter = self.navigationRouter.songsScopedFilter
             }
-            let resolvedRoute: MusicRoute
-            if case let .song(_, _, id, title, artist) = route, id?.hasPrefix("scoped:") == true {
-                resolvedRoute = MusicRoute.songLink(id: nil, title: title, artist: artist)
-                    ?? route
-            } else {
-                resolvedRoute = route
-            }
-            self.openMusicDetail(resolvedRoute, origin: scopedOrigin)
+            self.openMusicDetail(route, origin: scopedOrigin)
         }
         pin(view, to: host)
         songsView = view

@@ -126,8 +126,11 @@ final class StatisticsSongCacheTests: XCTestCase {
 
         let replaced = await SongsArchive.loadPrepared(beside: dashboard)
         guard case let .loaded(replacedData) = replaced else { return XCTFail("replacement load failed") }
-        XCTAssertEqual(replacedData.archive.songs[0].months[0].plays, changed.songs[0].months[0].plays)
-        XCTAssertEqual(replacedData.archive.songs[0].months[0].plays, firstArchive.songs[0].months[0].plays + 1)
+        let originalFirst = try XCTUnwrap(firstArchive.songs.first)
+        let changedFirst = try XCTUnwrap(changed.songs.first)
+        let replacedSong = try XCTUnwrap(replacedData.archive.songs.first { $0.title == originalFirst.title })
+        XCTAssertEqual(replacedSong.months[0].plays, changedFirst.months[0].plays)
+        XCTAssertEqual(replacedSong.months[0].plays, originalFirst.months[0].plays + 1)
 
         // Missing file returns missing and clears cache.
         try FileManager.default.removeItem(at: dbURL)
@@ -195,8 +198,10 @@ final class StatisticsSongCacheTests: XCTestCase {
         let second = await SongsArchive.loadPrepared(beside: dashboard)
         guard case let .loaded(secondData) = second else { return XCTFail("second load failed") }
         XCTAssertEqual(secondData.archive.songs.count, 20)
-        XCTAssertEqual(secondData.archive.songs.first?.title, "Changed Title")
-        XCTAssertNotEqual(secondData.archive.songs.first?.title, first.archive.songs.first?.title)
+        let updatedSong = try XCTUnwrap(secondData.archive.songs.first { $0.title == "Changed Title" })
+        XCTAssertEqual(updatedSong.id, "track:1")
+        XCTAssertFalse(secondData.archive.songs.contains { $0.title == base.songs[0].title })
+        XCTAssertNotEqual(updatedSong.title, first.archive.songs.first { $0.id == "track:1" }?.title)
     }
 
 
@@ -407,7 +412,15 @@ final class StatisticsSongCacheTests: XCTestCase {
         let songs = makeSongsArchive(title: "Title Alpha", plays: 10)
         let songsThrough = try XCTUnwrap(songs.through)
         try encodeSorted(stats).write(to: statsURL)
-        try DuckDBTestFixture.writeDashboardDatabase(to: dbURL, endDate: songsThrough, rows: [], songs: (through: songsThrough, records: songs.songs))
+        try DuckDBTestFixture.writeV2Database(
+            to: dbURL,
+            activityRows: [
+                V2ActivityRow(date: songsThrough, artist: "Synth Artist", title: "Title Alpha", milliseconds: 180_000, trackID: 1)
+            ],
+            countRows: [
+                V2DailyCountRow(sourceDay: songsThrough, localDay: songsThrough, artist: "Synth Artist", title: "Title Alpha", plays: 10, skips: 0, trackID: 1)
+            ]
+        )
 
         let statsCold = await StatisticsArchive.loadPrepared(beside: dashboard)
         let statsWarm = await StatisticsArchive.loadPrepared(beside: dashboard)
@@ -418,8 +431,23 @@ final class StatisticsSongCacheTests: XCTestCase {
               case let .loaded(songsWarm) = await SongsArchive.loadPrepared(beside: dashboard) else {
             return XCTFail("Expected loaded SongsArchive on cold and warm loads")
         }
-        XCTAssertEqual(songsCold.archive, songs)
-        XCTAssertEqual(songsWarm.archive, songs)
+        let expectedSongs = SongsArchive(
+            schemaVersion: 2,
+            through: songsThrough,
+            songs: [
+                SongRecord(
+                    id: "track:1",
+                    title: "Title Alpha",
+                    artist: "Synth Artist",
+                    months: [SongMonth(month: "2024-03", plays: 10, skips: 0, milliseconds: 180_000)],
+                    identityStatus: "standalone",
+                    metadataSource: "v2",
+                    standaloneTrackID: 1
+                )
+            ]
+        )
+        XCTAssertEqual(songsCold.archive, expectedSongs)
+        XCTAssertEqual(songsWarm.archive, expectedSongs)
 
         // Corrupt JSON at a newer timestamp must fall back cleanly instead of throwing or serving stale.
         let future = Date().addingTimeInterval(10)

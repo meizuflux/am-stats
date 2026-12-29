@@ -110,7 +110,7 @@ final class RobustnessRegressionTests: XCTestCase {
         XCTAssertGreaterThan(record.totalPlays, 0)
 
         let valid = """
-        {"schemaVersion":1,"through":"2025-01-31","songs":[
+        {"schemaVersion":2,"through":"2025-01-31","songs":[
           {"id":"s1","title":"T","artist":null,"months":[
             {"month":"2025-01","plays":2,"skips":1,"milliseconds":1000}
           ]}
@@ -264,23 +264,22 @@ final class RobustnessRegressionTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: dir) }
         let dbPath = try writeDashboard(to: dir, endDate: "2025-01-31")
         let dbURL = URL(fileURLWithPath: dbPath)
-        func writeSongs(through: String) throws {
-            try DuckDBTestFixture.writeDashboardDatabase(
+        func writeSongs(sourceDay: String) throws {
+            try DuckDBTestFixture.writeV2Database(
                 to: dbURL,
-                endDate: "2025-01-31",
-                rows: [DashboardRow(date: "2025-01-31", artist: "Artist", genre: "Genre", milliseconds: 1_000)],
-                songs: (through: through, records: [
-                    SongRecord(id: "s1", title: "T", artist: nil, months: [
-                        SongMonth(month: "2025-01", plays: 2, skips: 1, milliseconds: 1_000)
-                    ])
-                ])
+                activityRows: [
+                    V2ActivityRow(date: "2025-01-31", artist: "Artist", genre: "Genre", milliseconds: 1_000, trackID: 1)
+                ],
+                countRows: [
+                    V2DailyCountRow(sourceDay: sourceDay, localDay: "2025-01-31", artist: "Artist", title: "T", plays: 2, skips: 1, trackID: 1)
+                ]
             )
         }
-        try writeSongs(through: "2025-01-31")
+        try writeSongs(sourceDay: "2025-01-31")
         XCTAssertNotNil(SongsArchive.load(beside: dbPath))
-        try writeSongs(through: "2025-01-25")
+        try writeSongs(sourceDay: "2025-01-25")
         XCTAssertNotNil(SongsArchive.load(beside: dbPath))
-        try writeSongs(through: "2025-02-01")
+        try writeSongs(sourceDay: "2025-02-01")
         XCTAssertNil(SongsArchive.load(beside: dbPath))
     }
 

@@ -97,7 +97,7 @@ struct SongsArchive: Codable, Sendable, Equatable {
             for index in monthList.indices {
                 let entry = monthList[index]
                 guard validMonth(entry.month),
-                      (throughMonth.map { entry.month <= $0 } ?? true),
+                      (entry.plays == 0 && entry.skips == 0) || (throughMonth.map { entry.month <= $0 } ?? true),
                       entry.plays >= 0, entry.skips >= 0, entry.milliseconds >= 0 else { return nil }
                 if let previousMonth {
                     if entry.month == previousMonth { return nil }

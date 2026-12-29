@@ -541,8 +541,8 @@ final class MusicDetailNavigationTests: XCTestCase {
 
         let songsView = try XCTUnwrap(controller.songsView)
         let explorer = songsView.explorer
-        songsView.select(songID: "s2", query: "track 2")
-        XCTAssertEqual(explorer.selectedSongID, "s2")
+        songsView.select(songID: "track:2", query: "track 2")
+        XCTAssertEqual(explorer.selectedSongID, "track:2")
         XCTAssertEqual(explorer.query, "track 2")
         let commit = expectation(description: "music detail route committed")
         let previousCommit = controller.musicDetailCoordinator.onCommitRoute
@@ -559,7 +559,7 @@ final class MusicDetailNavigationTests: XCTestCase {
               songPage.record != nil else {
             return XCTFail("Expected wired Songs action to open the selected song's all-history page")
         }
-        XCTAssertEqual(songPage.record?.id, "s2")
+        XCTAssertEqual(songPage.record?.id, "track:2")
         XCTAssertEqual(songPage.record?.title, "Track 2")
         XCTAssertEqual(controller.musicDetailView?.displayedTitle, "Track 2")
 
@@ -569,14 +569,14 @@ final class MusicDetailNavigationTests: XCTestCase {
         XCTAssertTrue(shell.onNavigateBack?() == true)
         XCTAssertEqual(controller.currentSection, .songs)
         XCTAssertTrue(controller.musicDetailCoordinator.isVisible)
-        XCTAssertEqual(controller.musicNavigation.current, .song(recordingID: nil, trackID: nil, id: "s2", title: "Track 2", artist: "Artist A"))
+        XCTAssertEqual(controller.musicNavigation.current, .song(recordingID: nil, trackID: 2, id: "track:2", title: "Track 2", artist: "Artist A"))
 
         let detailView = try XCTUnwrap(controller.musicDetailView)
         XCTAssertTrue(detailView.performBack())
         XCTAssertEqual(controller.currentSection, .songs)
-        XCTAssertEqual(explorer.selectedSongID, "s2")
+        XCTAssertEqual(explorer.selectedSongID, "track:2")
         XCTAssertEqual(explorer.query, "track 2")
-        XCTAssertEqual(explorer.displayedSongs[try XCTUnwrap(explorer.listTable.selectedRowIndexes.first)].id, "s2")
+        XCTAssertEqual(explorer.displayedSongs[try XCTUnwrap(explorer.listTable.selectedRowIndexes.first)].id, "track:2")
     }
 
 
@@ -697,9 +697,9 @@ final class MusicDetailNavigationTests: XCTestCase {
         await fulfillment(of: [commit], timeout: 3)
         controller.musicDetailCoordinator.onCommitRoute = previousCommit
         if case .song(let songPage)? = controller.musicDetailView?.currentPage {
-            XCTAssertEqual(songPage.record?.id, "s2")
+            XCTAssertEqual(songPage.record?.id, "track:2")
         } else {
-            XCTFail("Expected detail overlay for s2")
+            XCTFail("Expected detail overlay for track:2")
         }
         let detailView = try XCTUnwrap(controller.musicDetailView)
         // Focus a descendant button inside the detail overlay before closing with Back.

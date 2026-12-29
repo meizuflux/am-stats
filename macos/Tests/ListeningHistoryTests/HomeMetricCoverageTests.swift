@@ -58,7 +58,7 @@ final class HomeMetricCoverageTests: XCTestCase {
         XCTAssertFalse(activity.playsAvailable)
         XCTAssertEqual(activity.uniqueSongs, "12")
         XCTAssertEqual(activity.songsFootnote, "Open songs")
-        XCTAssertTrue(activity.listeningHelp.contains("across 30 days"))
+        XCTAssertTrue(activity.listeningHelp.contains("across 30 observed days"))
     }
 
     func testOnlySongArchiveCountsCanProducePlaysPerSong() throws {

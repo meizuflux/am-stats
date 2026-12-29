@@ -14,87 +14,6 @@ final class StartupDatabaseTests: XCTestCase {
         return url
     }
 
-    private func sqlString(_ value: String?) -> String {
-        guard let value else { return "NULL" }
-        return "'" + value.replacingOccurrences(of: "'", with: "''") + "'"
-    }
-
-    private func writeDatabase(
-        to url: URL,
-        metadata: [(String, String)],
-        rows: [(date: String, artist: String?, genre: String?, milliseconds: Int64)],
-        includeGenreColumn: Bool = true,
-        includeSongs: Bool = false
-    ) throws {
-        try? FileManager.default.removeItem(at: url)
-        let database = try Database(store: .file(at: url))
-        let connection = try database.connect()
-        try connection.execute("""
-            CREATE TABLE metadata (key VARCHAR PRIMARY KEY, value VARCHAR NOT NULL);
-            CREATE TABLE activity_duration (
-                local_date VARCHAR NOT NULL,
-                local_hour TINYINT NOT NULL,
-                artist_key VARCHAR,
-                artist_name VARCHAR,
-                song_key VARCHAR,
-                song_title VARCHAR,
-                duration_ms BIGINT NOT NULL\(includeGenreColumn ? ", genre VARCHAR" : ""));
-            CREATE TABLE daily_song_plays (
-                local_date VARCHAR NOT NULL,
-                artist_key VARCHAR NOT NULL,
-                artist_name VARCHAR NOT NULL,
-                song_key VARCHAR NOT NULL,
-                song_title VARCHAR NOT NULL,
-                plays BIGINT NOT NULL,
-                skips BIGINT NOT NULL,
-                source VARCHAR NOT NULL);
-            """)
-        for (key, value) in metadata {
-            try connection.execute(
-                "INSERT INTO metadata VALUES (\(sqlString(key)), \(sqlString(value)))"
-            )
-        }
-        for row in rows {
-            let artistKey = row.artist.map(ListeningDatabase.canonicalArtistKey)
-            let genreColumn = includeGenreColumn ? ", genre" : ""
-            let genreValue = includeGenreColumn ? ", \(sqlString(row.genre))" : ""
-            try connection.execute("""
-                INSERT INTO activity_duration
-                    (local_date, local_hour, artist_key, artist_name, song_key, song_title, duration_ms\(genreColumn))
-                VALUES (\(sqlString(row.date)), 0, \(sqlString(artistKey)), \(sqlString(row.artist)),
-                        NULL, NULL, \(row.milliseconds)\(genreValue))
-                """)
-        }
-        if includeSongs {
-            try connection.execute("""
-                CREATE TABLE songs_metadata (id INTEGER PRIMARY KEY, schema_version INTEGER, through DATE);
-                CREATE TABLE songs_catalog (id VARCHAR PRIMARY KEY, position INTEGER, title VARCHAR, artist VARCHAR);
-                CREATE TABLE songs_monthly (song_id VARCHAR, position INTEGER, month VARCHAR,
-                    plays BIGINT, skips BIGINT, milliseconds BIGINT);
-                INSERT INTO songs_metadata VALUES (1, 1, DATE '2024-03-15');
-                INSERT INTO songs_catalog VALUES ('s1', 0, 'Song One', 'Artist A');
-                INSERT INTO songs_catalog VALUES ('s2', 1, 'Song Two', 'Artist A');
-                INSERT INTO songs_monthly VALUES ('s1', 0, '2024-03', 5, 0, 300000);
-                INSERT INTO songs_monthly VALUES ('s2', 0, '2024-03', 2, 0, 100000);
-                """)
-        }
-        withExtendedLifetime(connection) {}
-        withExtendedLifetime(database) {}
-    }
-
-    private func standardMetadata() -> [(String, String)] {
-        [
-            ("schema_version", "1"),
-            ("activity_start_date", "2024-01-01"),
-            ("activity_end_date", "2024-03-15"),
-            ("activity_event_count", "4"),
-            ("activity_total_ms", "6500"),
-            ("daily_tracks_available", "0"),
-            ("daily_tracks_start_date", ""),
-            ("daily_tracks_through_date", "")
-        ]
-    }
-
     func testLocationAcceptsDirectDatabaseOnly() throws {
         let dir = try tempDirectory("location")
         let database = dir.appendingPathComponent("listening.duckdb")
@@ -115,16 +34,15 @@ final class StartupDatabaseTests: XCTestCase {
     func testDashboardStoreLoadsDatabaseWithArchiveBoundariesFiltersAndCacheReuse() throws {
         let dir = try tempDirectory("store")
         let database = dir.appendingPathComponent("listening.duckdb")
-        try writeDatabase(
+        try DuckDBTestFixture.writeV2Database(
             to: database,
-            metadata: standardMetadata(),
-            rows: [
-                ("2024-01-01", "Artist A", "Genre X", 1_000),
-                ("2024-03-14", "Artist A", nil, 500),
-                ("2024-03-15", "Artist A", "Genre X", 2_000),
-                ("2024-03-15", "Artist B", "Genre Y", 3_000),
-                ("2024-03-16", "Artist C", "Genre Z", 9_999)
-            ]
+            activityRows: [
+                V2ActivityRow(date: "2024-01-01", artist: "Artist A", genre: "Genre X", milliseconds: 1_000),
+                V2ActivityRow(date: "2024-03-14", artist: "Artist A", genre: nil, milliseconds: 500),
+                V2ActivityRow(date: "2024-03-15", artist: "Artist A", genre: "Genre X", milliseconds: 2_000),
+                V2ActivityRow(date: "2024-03-15", artist: "Artist B", genre: "Genre Y", milliseconds: 3_000)
+            ],
+            dailyAvailability: "missing"
         )
         ListeningDatabase.invalidateReadOnlyCache()
         let baselineOpens = ListeningDatabase.readOnlyCacheOpenCount()
@@ -164,14 +82,16 @@ final class StartupDatabaseTests: XCTestCase {
         XCTAssertEqual(ListeningDatabase.readOnlyCacheOpenCount(), baselineOpens + 1)
     }
 
-    func testDashboardStoreDatabaseLoadToleratesMissingGenreColumnAndTrailingSparseDays() throws {
+    func testDashboardStoreDatabaseLoadToleratesNullGenreAndSparseDays() throws {
         let dir = try tempDirectory("sparse")
         let database = dir.appendingPathComponent("listening.duckdb")
-        try writeDatabase(
+        try DuckDBTestFixture.writeV2Database(
             to: database,
-            metadata: standardMetadata(),
-            rows: [("2024-03-12", "Artist A", nil, 120_000)],
-            includeGenreColumn: false
+            activityRows: [
+                V2ActivityRow(date: "2024-01-01", artist: "Artist A", genre: nil, milliseconds: 1_000),
+                V2ActivityRow(date: "2024-03-15", artist: "Artist A", genre: nil, milliseconds: 119_000)
+            ],
+            dailyAvailability: "missing"
         )
         let store = DashboardStore.load(path: database.path)
         XCTAssertNil(store.loadError)
@@ -180,7 +100,7 @@ final class StartupDatabaseTests: XCTestCase {
         XCTAssertEqual(store.allTimeStartDayNumber,
                        try XCTUnwrap(CivilDate.parseISO("2024-01-01")).dayNumber)
         XCTAssertEqual(store.allTimeDayCount, 75)
-        XCTAssertEqual(store.entries.count, 1)
+        XCTAssertEqual(store.entries.count, 2)
         XCTAssertEqual(store.computeTotalMilliseconds(for: .allTime), 120_000)
     }
 
@@ -203,19 +123,27 @@ final class StartupDatabaseTests: XCTestCase {
         XCTAssertEqual(statuses.first?.isAvailable, true)
     }
 
-    func testArtworkCatalogIndexLoadsSongsFromDatabaseDirectPath() async throws {
+    func testArtworkCatalogIndexLoadsCatalogIDsFromV2DatabaseDirectPath() async throws {
         let dir = try tempDirectory("artwork")
         let database = dir.appendingPathComponent("listening.duckdb")
-        try writeDatabase(
+        try DuckDBTestFixture.writeV2Database(
             to: database,
-            metadata: standardMetadata(),
-            rows: [],
-            includeSongs: true
+            songs: (
+                through: "2024-03-15",
+                records: [
+                    SongRecord(id: "track:1", title: "Song One", artist: "Artist A", months: [
+                        SongMonth(month: "2024-03", plays: 5, skips: 0, milliseconds: 300_000)
+                    ], catalogID: "cat-1"),
+                    SongRecord(id: "track:2", title: "Song Two", artist: "Artist A", months: [
+                        SongMonth(month: "2024-03", plays: 2, skips: 0, milliseconds: 100_000)
+                    ], catalogID: "cat-2")
+                ]
+            )
         )
         let loaded = await ArtworkCatalogIndex.load(beside: database.path)
         let index = try XCTUnwrap(loaded)
-        XCTAssertEqual(index.resolve(title: nil, artist: "Artist A")?.id, "s1")
-        XCTAssertEqual(index.resolve(title: "Song Two", artist: "Artist A")?.id, "s2")
-        XCTAssertEqual(index.resolveCatalogID(title: "Song One", artist: "Artist A"), "s1")
+        XCTAssertEqual(index.resolveCatalogID(title: "Song One", artist: "Artist A"), "cat-1")
+        XCTAssertEqual(index.resolveCatalogID(title: "Song Two", artist: "Artist A"), "cat-2")
+        XCTAssertEqual(index.resolveCatalogID(title: nil, artist: "Artist A"), "cat-1")
     }
 }

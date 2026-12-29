@@ -294,7 +294,11 @@ struct MusicDetailIndex: Sendable {
         var byTitle: [String: [SongRecord]] = [:]
         var byArtist: [String: [SongRecord]] = [:]
         if let archive = normalizedSongs {
-            let groupedSongs = SongRecord.groupedByRecording(archive.songs)
+            // Rows read from v2 DuckDB (metadataSource == "v2") are already grouped by (recording_id, standalone_track_id).
+            let alreadyGrouped = !archive.songs.isEmpty && archive.songs.allSatisfy { $0.metadataSource == "v2" }
+            let groupedSongs = alreadyGrouped
+                ? archive.songs
+                : SongRecord.groupedByRecording(archive.songs)
             for record in groupedSongs {
                 byID[record.id] = record
                 let memberIDs = record.memberIDs.isEmpty ? [record.id] : record.memberIDs

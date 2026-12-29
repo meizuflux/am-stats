@@ -2,7 +2,7 @@ import Foundation
 
 
 /// Shared handoff at `analysis/local/dashboard.json`:
-/// schemaVersion == 1, endDate is the latest included local day (YYYY-MM-DD),
+/// schemaVersion == 2, endDate is the latest included local day (YYYY-MM-DD),
 /// rows are positive-millisecond aggregates grouped by (date, artist, genre).
 struct DashboardDocument: Codable, Sendable, Equatable {
     let schemaVersion: Int

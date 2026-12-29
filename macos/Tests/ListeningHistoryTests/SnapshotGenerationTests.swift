@@ -52,40 +52,44 @@ private func syntheticTopographyReport() -> [String: Any] {
 
 private func writeSyntheticDatabase(
     to database: URL,
-    schemaVersion: String = "1",
+    schemaVersion: String = "2",
+    snapshotID: String? = nil,
     includeBaseTables: Bool = true,
     includeSongsTables: Bool = false
 ) throws {
     let fm = FileManager.default
     if fm.fileExists(atPath: database.path) { try fm.removeItem(at: database) }
-    let db = try Database(store: .file(at: database))
-    let con = try db.connect()
-    try con.execute("""
-        CREATE TABLE metadata (key VARCHAR PRIMARY KEY, value VARCHAR NOT NULL);
-        INSERT INTO metadata VALUES ('schema_version', '\(schemaVersion)');
-        """)
-    if includeBaseTables {
+    if !includeBaseTables {
+        let db = try Database(store: .file(at: database))
+        let con = try db.connect()
         try con.execute("""
-            CREATE TABLE activity_duration (local_date VARCHAR, duration_ms BIGINT);
-            CREATE TABLE daily_song_plays (local_date VARCHAR, plays BIGINT);
+            CREATE TABLE metadata (key VARCHAR PRIMARY KEY, value VARCHAR NOT NULL);
+            INSERT INTO metadata VALUES ('schema_version', '\(schemaVersion)');
             """)
+        try con.execute("CHECKPOINT")
+        return
     }
-    if includeSongsTables {
-        try con.execute("""
-            CREATE TABLE songs_metadata (id INTEGER, schema_version INTEGER, through DATE);
-            INSERT INTO songs_metadata VALUES (1, 1, DATE '2024-03-15');
-            CREATE TABLE songs_catalog (id VARCHAR, position INTEGER, title VARCHAR, artist VARCHAR);
-            CREATE TABLE songs_monthly (song_id VARCHAR, position INTEGER, month VARCHAR,
-                plays BIGINT, skips BIGINT, milliseconds BIGINT);
-            """)
+    let countRows: [V2DailyCountRow] = includeSongsTables
+        ? [V2DailyCountRow(sourceDay: "2024-03-15", localDay: "2024-03-15", artist: "Artist A", title: "Song A", plays: 1, skips: 0, trackID: 1)]
+        : []
+    try DuckDBTestFixture.writeV2Database(
+        to: database,
+        snapshotID: snapshotID ?? UUID().uuidString,
+        countRows: countRows
+    )
+    if schemaVersion != "2" {
+        let db = try Database(store: .file(at: database))
+        let con = try db.connect()
+        try con.execute("UPDATE metadata SET value = '\(schemaVersion)' WHERE key = 'schema_version'")
+        try con.execute("CHECKPOINT")
     }
-    try con.execute("CHECKPOINT")
 }
 
-private func writeMinimalCoreGeneration(in directory: URL) throws {
+private func writeMinimalCoreGeneration(in directory: URL, snapshotID: String? = nil) throws {
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     try writeSyntheticDatabase(
         to: directory.appendingPathComponent("listening.duckdb"),
+        snapshotID: snapshotID,
         includeSongsTables: true
     )
 }
@@ -107,6 +111,7 @@ private func modifyManifest(_ directory: URL, _ body: (inout [String: Any]) -> V
 
 private func writeSyntheticSnapshotReports(
     in directory: URL,
+    snapshotID: String? = nil,
     topography: [String: Any]? = nil,
     discovery: Bool = true
 ) throws {
@@ -129,7 +134,10 @@ private func writeSyntheticSnapshotReports(
             to: directory.appendingPathComponent("discovery.json")
         )
     }
-    try writeSyntheticDatabase(to: directory.appendingPathComponent("listening.duckdb"))
+    try writeSyntheticDatabase(
+        to: directory.appendingPathComponent("listening.duckdb"),
+        snapshotID: snapshotID
+    )
 }
 
 final class SnapshotGenerationTests: XCTestCase {
@@ -141,7 +149,7 @@ final class SnapshotGenerationTests: XCTestCase {
             try? FileManager.default.removeItem(at: input)
         }
         let generation = try SnapshotGeneration(root: root, input: input)
-        try writeSyntheticSnapshotReports(in: generation.directory, topography: syntheticTopographyReport())
+        try writeSyntheticSnapshotReports(in: generation.directory, snapshotID: generation.id.uuidString, topography: syntheticTopographyReport())
         let database = try generation.publish(
             successful: Set(optionalSnapshotReports + ["topography", "discovery"]),
             cancelled: { false }
@@ -176,7 +184,7 @@ final class SnapshotGenerationTests: XCTestCase {
 
         // A failed optional step may leave partial output; it must not be published or retained.
         let partialGeneration = try SnapshotGeneration(root: root, input: input)
-        try writeSyntheticSnapshotReports(in: partialGeneration.directory, discovery: false)
+        try writeSyntheticSnapshotReports(in: partialGeneration.directory, snapshotID: partialGeneration.id.uuidString, discovery: false)
         try Data("{\"schemaVersion\":1".utf8).write(
             to: partialGeneration.directory.appendingPathComponent("topography.json")
         )
@@ -192,7 +200,7 @@ final class SnapshotGenerationTests: XCTestCase {
 
         // A completed step with an invalid schema must also be dropped and removed.
         let invalidGeneration = try SnapshotGeneration(root: invalidRoot, input: input)
-        try writeSyntheticSnapshotReports(in: invalidGeneration.directory, discovery: false)
+        try writeSyntheticSnapshotReports(in: invalidGeneration.directory, snapshotID: invalidGeneration.id.uuidString, discovery: false)
         try writeSnapshotJSON(
             ["schemaVersion": 2, "byHour": [Int](), "byYear": [String: Any]()],
             to: invalidGeneration.directory.appendingPathComponent("topography.json")
@@ -216,7 +224,7 @@ final class SnapshotGenerationTests: XCTestCase {
             try? FileManager.default.removeItem(at: input)
         }
         let generation = try SnapshotGeneration(root: root, input: input)
-        try writeSyntheticSnapshotReports(in: generation.directory)
+        try writeSyntheticSnapshotReports(in: generation.directory, snapshotID: generation.id.uuidString)
         let database = try generation.publish(
             successful: Set(optionalSnapshotReports + ["discovery"]),
             cancelled: { false }
@@ -235,7 +243,7 @@ final class SnapshotGenerationTests: XCTestCase {
             try? FileManager.default.removeItem(at: input)
         }
         let generation = try SnapshotGeneration(root: root, input: input)
-        try writeSyntheticSnapshotReports(in: generation.directory)
+        try writeSyntheticSnapshotReports(in: generation.directory, snapshotID: generation.id.uuidString)
         let database = try generation.publish(
             successful: Set(optionalSnapshotReports),
             cancelled: { false }
@@ -262,7 +270,7 @@ final class SnapshotGenerationTests: XCTestCase {
 
         // A new pipeline may stage only the database (plus optional WIP JSON).
         let onlyDatabase = try SnapshotGeneration(root: root, input: input)
-        try writeSyntheticDatabase(to: onlyDatabase.directory.appendingPathComponent("listening.duckdb"))
+        try writeSyntheticDatabase(to: onlyDatabase.directory.appendingPathComponent("listening.duckdb"), snapshotID: onlyDatabase.id.uuidString)
         try writeSnapshotJSON(
             ["schemaVersion": 1, "through": "2024-03-15", "periods": [Any]()],
             to: onlyDatabase.directory.appendingPathComponent("replay.json")
@@ -294,7 +302,7 @@ final class SnapshotGenerationTests: XCTestCase {
         let mixedRoot = try snapshotTestDirectory("mixed-root")
         defer { try? FileManager.default.removeItem(at: mixedRoot) }
         let mixed = try SnapshotGeneration(root: mixedRoot, input: input)
-        try writeSyntheticSnapshotReports(in: mixed.directory)
+        try writeSyntheticSnapshotReports(in: mixed.directory, snapshotID: mixed.id.uuidString)
         let mixedDatabase = try mixed.publish(
             successful: Set(optionalSnapshotReports + ["discovery"]),
             cancelled: { false }
@@ -319,7 +327,8 @@ final class SnapshotGenerationTests: XCTestCase {
         let invalidSchema = try SnapshotGeneration(root: root, input: input)
         try writeSyntheticDatabase(
             to: invalidSchema.directory.appendingPathComponent("listening.duckdb"),
-            schemaVersion: "2"
+            schemaVersion: "1",
+            snapshotID: invalidSchema.id.uuidString
         )
         XCTAssertThrowsError(try invalidSchema.publish(successful: [], cancelled: { false })) { error in
             guard case .validationFailed = error as? ImportFailure else {
@@ -337,7 +346,7 @@ final class SnapshotGenerationTests: XCTestCase {
 
         // A v3 manifest without database is rejected on validation.
         let tampered = try SnapshotGeneration(root: root, input: input)
-        try writeSyntheticDatabase(to: tampered.directory.appendingPathComponent("listening.duckdb"))
+        try writeSyntheticDatabase(to: tampered.directory.appendingPathComponent("listening.duckdb"), snapshotID: tampered.id.uuidString)
         let tamperedDatabase = try tampered.publish(successful: [], cancelled: { false })
         let tamperedDir = tamperedDatabase.deletingLastPathComponent()
         try modifyManifest(tamperedDir) { manifest in
@@ -355,11 +364,11 @@ final class SnapshotGenerationTests: XCTestCase {
         XCTAssertNil(SnapshotValidator.errorMessage(for: valid))
         XCTAssertNoThrow(try SnapshotValidator.validate(valid))
 
-        let schema2 = dir.appendingPathComponent("schema2.duckdb")
-        try writeSyntheticDatabase(to: schema2, schemaVersion: "2")
-        XCTAssertFalse(SnapshotValidator.isValid(schema2))
-        XCTAssertNotNil(SnapshotValidator.errorMessage(for: schema2))
-        XCTAssertThrowsError(try SnapshotValidator.validate(schema2))
+        let schema1 = dir.appendingPathComponent("schema1.duckdb")
+        try writeSyntheticDatabase(to: schema1, schemaVersion: "1")
+        XCTAssertFalse(SnapshotValidator.isValid(schema1))
+        XCTAssertNotNil(SnapshotValidator.errorMessage(for: schema1))
+        XCTAssertThrowsError(try SnapshotValidator.validate(schema1))
 
         let missingTables = dir.appendingPathComponent("missing-tables.duckdb")
         try writeSyntheticDatabase(to: missingTables, includeBaseTables: false)
@@ -390,7 +399,7 @@ final class SnapshotGenerationTests: XCTestCase {
             try? FileManager.default.removeItem(at: input)
         }
         let generation = try SnapshotGeneration(root: root, input: input)
-        try writeSyntheticSnapshotReports(in: generation.directory)
+        try writeSyntheticSnapshotReports(in: generation.directory, snapshotID: generation.id.uuidString)
         let database = try generation.publish(
             successful: Set(optionalSnapshotReports + ["discovery"]),
             cancelled: { false }
@@ -436,7 +445,10 @@ final class SnapshotGenerationTests: XCTestCase {
                    let index = command.arguments.firstIndex(of: "--output-dir"),
                    index + 1 < command.arguments.count {
                     let directory = URL(fileURLWithPath: command.arguments[index + 1])
-                    try writeMinimalCoreGeneration(in: directory)
+                    let snapID = command.arguments.firstIndex(of: "--snapshot-id").flatMap {
+                        $0 + 1 < command.arguments.count ? command.arguments[$0 + 1] : nil
+                    }
+                    try writeMinimalCoreGeneration(in: directory, snapshotID: snapID)
                     try Data("{\"private\":true}".utf8)
                         .write(to: directory.appendingPathComponent("reconciliation.json"))
                 }
@@ -491,7 +503,10 @@ final class SnapshotGenerationTests: XCTestCase {
                    let index = command.arguments.firstIndex(of: "--output-dir"),
                    index + 1 < command.arguments.count {
                     let directory = URL(fileURLWithPath: command.arguments[index + 1])
-                    try writeMinimalCoreGeneration(in: directory)
+                    let snapID = command.arguments.firstIndex(of: "--snapshot-id").flatMap {
+                        $0 + 1 < command.arguments.count ? command.arguments[$0 + 1] : nil
+                    }
+                    try writeMinimalCoreGeneration(in: directory, snapshotID: snapID)
                     // Make temporary-output cleanup fail before publish.
                     try FileManager.default.setAttributes(
                         [.posixPermissions: 0o500],
@@ -531,9 +546,9 @@ final class SnapshotGenerationTests: XCTestCase {
             try? FileManager.default.removeItem(at: input)
         }
         let generation = try SnapshotGeneration(root: root, input: input)
-        try writeSyntheticSnapshotReports(in: generation.directory, discovery: false)
+        try writeSyntheticSnapshotReports(in: generation.directory, snapshotID: generation.id.uuidString, discovery: false)
         let databaseURL = generation.directory.appendingPathComponent("listening.duckdb")
-        try writeSyntheticDatabase(to: databaseURL)
+        try writeSyntheticDatabase(to: databaseURL, snapshotID: generation.id.uuidString)
         let database = try generation.publish(
             successful: Set(optionalSnapshotReports),
             cancelled: { false }
@@ -567,7 +582,7 @@ final class SnapshotGenerationTests: XCTestCase {
             try? FileManager.default.removeItem(at: otherInput)
         }
         let generation = try SnapshotGeneration(root: root, input: input)
-        try writeSyntheticSnapshotReports(in: generation.directory)
+        try writeSyntheticSnapshotReports(in: generation.directory, snapshotID: generation.id.uuidString)
         let database = try generation.publish(
             successful: Set(optionalSnapshotReports),
             cancelled: { false }
@@ -627,7 +642,7 @@ final class SnapshotGenerationTests: XCTestCase {
             try? FileManager.default.removeItem(at: input)
         }
         let generation = try SnapshotGeneration(root: root, input: input)
-        try writeMinimalCoreGeneration(in: generation.directory)
+        try writeMinimalCoreGeneration(in: generation.directory, snapshotID: generation.id.uuidString)
         let database = try generation.publish(
             successful: [],
             cancelled: { false }
@@ -639,7 +654,7 @@ final class SnapshotGenerationTests: XCTestCase {
             to: replayURL
         )
         let second = try SnapshotGeneration(root: root, input: input)
-        try writeMinimalCoreGeneration(in: second.directory)
+        try writeMinimalCoreGeneration(in: second.directory, snapshotID: second.id.uuidString)
         try writeSnapshotJSON(
             ["schemaVersion": 1, "through": "2024-03-15", "periods": [Any]()],
             to: second.directory.appendingPathComponent("replay.json")

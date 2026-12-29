@@ -1084,7 +1084,7 @@ final class SongExplorerView: AppSurfaceView, NSSearchFieldDelegate, NSTableView
             : "Your song history could not be read. Import your listening history again."
         emptyStateMessageLabel.toolTip = missing
             ? "Expected songs data in listening.duckdb."
-            : "Check listening.duckdb for schema version 1, songs metadata, a valid through date, unique songs and valid monthly counts."
+            : "Check listening.duckdb for schema version 2, song views, a valid through date (when Daily Tracks is available), unique songs and valid monthly counts."
     }
 
     private func buildEmptyState() {

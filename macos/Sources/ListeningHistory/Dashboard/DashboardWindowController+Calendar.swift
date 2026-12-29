@@ -71,6 +71,16 @@ extension DashboardWindowController {
         } else {
             activeYear = nil
         }
+        let coverageByDay: [Int: CalendarDayCoverage]?
+        if let url = ListeningDatabaseLocation.url(beside: store.sourcePath) {
+            let startISO = CivilDate.fromDayNumber(fullRange.lowerBound).isoString
+            let endISO = CivilDate.fromDayNumber(fullRange.upperBound).isoString
+            coverageByDay = try? ListeningDatabase.withReadOnlySession(at: url) { session in
+                try session.dayCoverageMap(startDate: startISO, endDate: endISO)
+            }
+        } else {
+            coverageByDay = nil
+        }
         calendarJournalView.configure(
             years: years,
             activeYear: activeYear,
@@ -78,7 +88,8 @@ extension DashboardWindowController {
             validRange: fullRange,
             selectedDayISO: selectedDayISO,
             artistName: s.selectedArtist,
-            descendingMonths: true
+            descendingMonths: true,
+            coverageByDay: coverageByDay
         )
         if let selectedDayISO {
             loadCalendarInspector(for: selectedDayISO)

@@ -1,8 +1,8 @@
 import Foundation
 
 
-/// Per-day title-level rows from `listening.duckdb` (`day_detail` plus
-/// `day_play_coverage`). Missing fields stay `nil` and are never coerced to
+/// Per-day title-level rows from `listening.duckdb` (`v_day_detail_events` plus
+/// `v_day_play_coverage`). Missing fields stay `nil` and are never coerced to
 /// placeholder strings. The Codable decoder remains for isolated fixture tests.
 struct DayPlayCoverage: Codable, Sendable, Equatable {
     let available: Bool?
@@ -46,6 +46,10 @@ struct DayDetailRow: Codable, Sendable, Equatable {
     let plays: Int?
     let skips: Int?
     let playSource: String?
+    let recordingID: Int64?
+    let trackID: Int64?
+    let artistIDs: [Int64]?
+    let artistNames: [String]?
 
     init(
         title: String?,
@@ -56,7 +60,11 @@ struct DayDetailRow: Codable, Sendable, Equatable {
         milliseconds: Int64,
         plays: Int? = nil,
         skips: Int? = nil,
-        playSource: String? = nil
+        playSource: String? = nil,
+        recordingID: Int64? = nil,
+        trackID: Int64? = nil,
+        artistIDs: [Int64]? = nil,
+        artistNames: [String]? = nil
     ) {
         self.title = title
         self.album = album
@@ -67,6 +75,10 @@ struct DayDetailRow: Codable, Sendable, Equatable {
         self.plays = plays
         self.skips = skips
         self.playSource = playSource
+        self.recordingID = recordingID
+        self.trackID = trackID
+        self.artistIDs = artistIDs
+        self.artistNames = artistNames
     }
 }
 

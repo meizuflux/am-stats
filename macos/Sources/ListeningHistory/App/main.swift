@@ -969,7 +969,7 @@ if options.verify {
     // artist/genre names or other snapshot contents.
     let payload: [String: Any] = [
         "ok": ok,
-        "schemaVersion": 1,
+        "schemaVersion": 2,
         "rows": store.entries.count,
         "endDate": snapshot.endDateISO,
         "totalsMilliseconds": [

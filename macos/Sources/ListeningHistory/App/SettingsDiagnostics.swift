@@ -50,7 +50,7 @@ enum SettingsDataInspector {
 
 
 enum SettingsDiagnostics {
-    static let supportedSchemaVersion = 1
+    static let supportedSchemaVersion = 2
 
     static var appVersion: String {
         (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "dev"

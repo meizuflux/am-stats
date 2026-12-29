@@ -23,7 +23,7 @@ enum MusicSourceStatus: Equatable, Sendable {
         case .missing:
             return "\(source) is missing from listening.duckdb."
         case .invalid:
-            return "\(source) in listening.duckdb could not be read as schema version 1."
+            return "\(source) in listening.duckdb could not be read as schema version 2."
         }
     }
 }

@@ -837,7 +837,8 @@ final class ArtworkTests: XCTestCase {
                 id: id,
                 title: title,
                 artist: artist,
-                months: [SongMonth(month: "2024-03", plays: plays, skips: 0, milliseconds: Int64(plays) * 1_000)]
+                months: [SongMonth(month: "2024-03", plays: plays, skips: 0, milliseconds: Int64(plays) * 1_000)],
+                catalogID: id
             )
         }
         let songs = [

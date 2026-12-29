@@ -103,7 +103,8 @@ enum SnapshotResolver {
         for (name, metadata) in manifest.reports {
             let report = directory.appendingPathComponent("\(name).json")
             let attributes = try? FileManager.default.attributesOfItem(atPath: report.path)
-            guard metadata.schemaVersion == 1,
+            let expectedVersion = SnapshotFormat.expectedReportSchemaVersion(for: name)
+            guard metadata.schemaVersion == expectedVersion,
                   let size = attributes?[.size] as? Int,
                   metadata.bytes > 0, size == metadata.bytes else {
                 throw SnapshotValidationError("Missing or changed \(name) report.")
@@ -112,7 +113,7 @@ enum SnapshotResolver {
         let databaseFile = directory.appendingPathComponent(databaseFileName)
         let databaseAttributes = try? FileManager.default.attributesOfItem(atPath: databaseFile.path)
         guard let database = manifest.database,
-              database.schemaVersion == 1,
+              database.schemaVersion == ListeningDatabase.schemaVersion,
               let size = databaseAttributes?[.size] as? Int,
               database.bytes > 0, size == database.bytes else {
             throw SnapshotValidationError("Missing or changed listening database.")

@@ -40,26 +40,26 @@ extension ListeningDatabase {
     ) throws -> [ListeningDaySummary] {
         let bounds = try validatedDayBounds(startISO: startISO, endISO: endISO)
         return try withValidatedDatabase(at: url) { connection, coverage in
-            let filter = QueryFilter(
-                sql: "local_date >= ? AND local_date <= ?",
-                binds: [startISO, endISO]
-            )
             let activityTotals = try loadActivityDayTotals(
                 connection: connection,
-                filter: filter
+                startISO: startISO,
+                endISO: endISO
             )
             let playTotals = try loadPlayDayTotals(
                 connection: connection,
-                filter: filter
+                startISO: startISO,
+                endISO: endISO
             )
             let topTracks = try loadDailyTopTracks(
                 connection: connection,
-                filter: filter,
+                startISO: startISO,
+                endISO: endISO,
                 coverage: coverage
             )
             let topArtists = try loadDailyTopArtists(
                 connection: connection,
-                filter: filter,
+                startISO: startISO,
+                endISO: endISO,
                 coverage: coverage
             )
 
@@ -109,7 +109,6 @@ extension ListeningDatabase {
         let normalized = civil.isoString
         return try withValidatedDatabase(at: url) { connection, coverage in
             let query = ListeningQuery(startDate: normalized, endDate: normalized)
-            let queryFilter = filter(for: query)
             let activityCoverage = coverage.activityCoverage(for: query)
             let dailyCoverage = coverage.dailyTracksCoverage(for: query)
 
@@ -119,22 +118,21 @@ extension ListeningDatabase {
             if activityCoverage != .none {
                 let sql = """
                     SELECT
-                        CAST(COALESCE(SUM(duration_ms), 0) AS BIGINT),
-                        CAST(COUNT(DISTINCT artist_key) AS BIGINT),
-                        CAST(COUNT(DISTINCT CASE WHEN song_key IS NOT NULL
-                            THEN COALESCE(artist_key, '') || CHR(31) || song_key END) AS BIGINT)
-                    FROM activity_duration
-                    WHERE \(queryFilter.sql)
+                        CAST(SUM(a.duration_ms) AS BIGINT),
+                        CAST(COUNT(DISTINCT fa.artist_id) AS BIGINT),
+                        CAST(COUNT(DISTINCT CASE
+                            WHEN a.recording_id IS NOT NULL THEN 'recording:' || CAST(a.recording_id AS VARCHAR)
+                            WHEN a.track_id IS NOT NULL THEN 'track:' || CAST(a.track_id AS VARCHAR)
+                        END) AS BIGINT)
+                    FROM v_activity a
+                    LEFT JOIN v_fact_artists fa ON fa.row_id = a.event_id
+                    WHERE a.local_day = CAST(? AS DATE)
                     """
-                let result = try statement(connection, sql, queryFilter.binds)
-                if result.rowCount > 0 {
-                    totalMilliseconds = result[0].cast(to: Int64.self)[0] ?? 0
+                let result = try statement(connection, sql, [normalized])
+                if result.rowCount > 0, let sum = result[0].cast(to: Int64.self)[0] {
+                    totalMilliseconds = sum
                     distinctArtists = Int(result[1].cast(to: Int64.self)[0] ?? 0)
                     distinctSongs = Int(result[2].cast(to: Int64.self)[0] ?? 0)
-                } else {
-                    totalMilliseconds = 0
-                    distinctArtists = 0
-                    distinctSongs = 0
                 }
             }
 
@@ -143,30 +141,29 @@ extension ListeningDatabase {
             if dailyCoverage != .none {
                 let sql = """
                     SELECT
-                        CAST(COALESCE(SUM(plays), 0) AS BIGINT),
-                        CAST(COALESCE(SUM(skips), 0) AS BIGINT)
-                    FROM daily_song_plays
-                    WHERE \(queryFilter.sql)
+                        CAST(SUM(plays) AS BIGINT),
+                        CAST(SUM(skips) AS BIGINT)
+                    FROM v_counts
+                    WHERE source_day = CAST(? AS DATE)
                     """
-                let result = try statement(connection, sql, queryFilter.binds)
+                let result = try statement(connection, sql, [normalized])
                 if result.rowCount > 0 {
-                    plays = result[0].cast(to: Int64.self)[0] ?? 0
-                    skips = result[1].cast(to: Int64.self)[0] ?? 0
-                } else {
-                    plays = 0
-                    skips = 0
+                    plays = result[0].cast(to: Int64.self)[0]
+                    skips = result[1].cast(to: Int64.self)[0]
                 }
             }
 
             let tracks = try loadTopSongs(
                 connection: connection,
-                filter: queryFilter,
+                query: query,
+                artistScope: .all,
                 activityCoverage: activityCoverage,
                 dailyCoverage: dailyCoverage
             )
             let artists = try loadTopArtists(
                 connection: connection,
-                filter: queryFilter,
+                query: query,
+                artistScope: .all,
                 activityCoverage: activityCoverage,
                 dailyCoverage: dailyCoverage
             )
@@ -199,8 +196,8 @@ extension ListeningDatabase {
     }
 
     private struct DayPlayTotal {
-        let plays: Int64
-        let skips: Int64
+        let plays: Int64?
+        let skips: Int64?
     }
 
     private static func validatedDayBounds(
@@ -264,17 +261,15 @@ extension ListeningDatabase {
         let firstISO = CivilDate(year: firstYear, month: 1, day: 1).isoString
         let lastISO = CivilDate(year: lastYear, month: 12, day: 31).isoString
         return try withValidatedDatabase(at: url) { connection, coverage in
-            let filter = QueryFilter(
-                sql: "local_date >= ? AND local_date <= ?",
-                binds: [firstISO, lastISO]
-            )
             let activityDays = try loadActivityDayTotals(
                 connection: connection,
-                filter: filter
+                startISO: firstISO,
+                endISO: lastISO
             )
             let playDays = try loadPlayDayTotals(
                 connection: connection,
-                filter: filter
+                startISO: firstISO,
+                endISO: lastISO
             )
 
             var summaries: [ListeningMonthSummary] = []
@@ -282,14 +277,15 @@ extension ListeningDatabase {
             for year in years {
                 for month in 1...12 {
                     let dayCount = daysInMonth(year: year, month: month)
-                    let firstISO = CivilDate(year: year, month: month, day: 1).isoString
-                    let lastISO = CivilDate(year: year, month: month, day: dayCount).isoString
-                    let monthQuery = ListeningQuery(startDate: firstISO, endDate: lastISO)
+                    let monthStartISO = CivilDate(year: year, month: month, day: 1).isoString
+                    let monthEndISO = CivilDate(year: year, month: month, day: dayCount).isoString
+                    let monthQuery = ListeningQuery(startDate: monthStartISO, endDate: monthEndISO)
                     let activityCoverage = coverage.activityCoverage(for: monthQuery)
                     let dailyCoverage = coverage.dailyTracksCoverage(for: monthQuery)
 
                     var coveredDays = 0
                     var totalMilliseconds: Int64 = 0
+                    var hasActivity = false
                     var activeDays = 0
                     var peakDayISO: String?
                     var peakMilliseconds: Int64 = 0
@@ -302,15 +298,18 @@ extension ListeningDatabase {
                                 end: coverage.activityEndDate
                             ) else { continue }
                             coveredDays += 1
-                            let milliseconds = activityDays[iso]?.milliseconds ?? 0
-                            totalMilliseconds += milliseconds
-                            if milliseconds > 0 {
-                                activeDays += 1
-                                let isLaterTie = milliseconds == peakMilliseconds
-                                    && (peakDayISO.map { iso > $0 } ?? true)
-                                if milliseconds > peakMilliseconds || isLaterTie {
-                                    peakMilliseconds = milliseconds
-                                    peakDayISO = iso
+                            if let dayActivity = activityDays[iso] {
+                                hasActivity = true
+                                let milliseconds = dayActivity.milliseconds
+                                totalMilliseconds = SafeMath.saturatingAdd(totalMilliseconds, milliseconds)
+                                if milliseconds > 0 {
+                                    activeDays += 1
+                                    let isLaterTie = milliseconds == peakMilliseconds
+                                        && (peakDayISO.map { iso > $0 } ?? true)
+                                    if milliseconds > peakMilliseconds || isLaterTie {
+                                        peakMilliseconds = milliseconds
+                                        peakDayISO = iso
+                                    }
                                 }
                             }
                         }
@@ -320,7 +319,9 @@ extension ListeningDatabase {
                     var skips: Int64?
                     if dailyCoverage != .none {
                         var playTotal: Int64 = 0
+                        var hasPlay = false
                         var skipTotal: Int64 = 0
+                        var hasSkip = false
                         for day in 1...dayCount {
                             let iso = CivilDate(year: year, month: month, day: day).isoString
                             guard covered(
@@ -328,11 +329,17 @@ extension ListeningDatabase {
                                 start: coverage.dailyTracksStartDate,
                                 end: coverage.dailyTracksThroughDate
                             ), let dayPlays = playDays[iso] else { continue }
-                            playTotal += dayPlays.plays
-                            skipTotal += dayPlays.skips
+                            if let p = dayPlays.plays {
+                                hasPlay = true
+                                playTotal = SafeMath.saturatingAdd(playTotal, p)
+                            }
+                            if let s = dayPlays.skips {
+                                hasSkip = true
+                                skipTotal = SafeMath.saturatingAdd(skipTotal, s)
+                            }
                         }
-                        plays = playTotal
-                        skips = skipTotal
+                        plays = hasPlay ? playTotal : nil
+                        skips = hasSkip ? skipTotal : nil
                     }
 
                     summaries.append(
@@ -343,11 +350,11 @@ extension ListeningDatabase {
                             dayCount: dayCount,
                             coveredDayCount: coveredDays,
                             activeDays: activeDays,
-                            totalMilliseconds: activityCoverage == .none ? nil : totalMilliseconds,
+                            totalMilliseconds: hasActivity ? totalMilliseconds : nil,
                             plays: plays,
                             skips: skips,
-                            peakDayISO: activityCoverage == .none ? nil : peakDayISO,
-                            peakMilliseconds: activityCoverage == .none ? 0 : peakMilliseconds,
+                            peakDayISO: hasActivity ? peakDayISO : nil,
+                            peakMilliseconds: hasActivity ? peakMilliseconds : 0,
                             activityCoverage: activityCoverage,
                             dailyTracksCoverage: dailyCoverage
                         )
@@ -360,31 +367,36 @@ extension ListeningDatabase {
 
     private static func loadActivityDayTotals(
         connection: Connection,
-        filter: QueryFilter
+        startISO: String,
+        endISO: String
     ) throws -> [String: DayActivityTotal] {
         let sql = """
             SELECT
-                local_date,
-                CAST(SUM(duration_ms) AS BIGINT),
-                CAST(COUNT(DISTINCT artist_key) AS BIGINT),
-                CAST(COUNT(DISTINCT CASE WHEN song_key IS NOT NULL
-                    THEN COALESCE(artist_key, '') || CHR(31) || song_key END) AS BIGINT)
-            FROM activity_duration
-            WHERE \(filter.sql)
-            GROUP BY local_date
+                CAST(a.local_day AS VARCHAR),
+                CAST(SUM(a.duration_ms) AS BIGINT),
+                CAST(COUNT(DISTINCT fa.artist_id) AS BIGINT),
+                CAST(COUNT(DISTINCT CASE
+                    WHEN a.recording_id IS NOT NULL THEN 'recording:' || CAST(a.recording_id AS VARCHAR)
+                    WHEN a.track_id IS NOT NULL THEN 'track:' || CAST(a.track_id AS VARCHAR)
+                END) AS BIGINT)
+            FROM v_activity a
+            LEFT JOIN v_fact_artists fa ON fa.row_id = a.event_id
+            WHERE a.local_day BETWEEN CAST(? AS DATE) AND CAST(? AS DATE)
+            GROUP BY a.local_day
             """
-        let result = try statement(connection, sql, filter.binds)
+        let result = try statement(connection, sql, [startISO, endISO])
         let dates = result[0].cast(to: String.self)
         let totals = result[1].cast(to: Int64.self)
         let artists = result[2].cast(to: Int64.self)
         let songs = result[3].cast(to: Int64.self)
         var output: [String: DayActivityTotal] = [:]
-        for (index, total) in totals.enumerated() {
-            guard let date = dates[DBInt(index)], let total else { continue }
+        for index in 0..<result.rowCount {
+            let i = DBInt(index)
+            guard let date = dates[i], let total = totals[i] else { continue }
             output[date] = DayActivityTotal(
                 milliseconds: total,
-                distinctArtists: Int(artists[DBInt(index)] ?? 0),
-                distinctSongs: Int(songs[DBInt(index)] ?? 0)
+                distinctArtists: Int(artists[i] ?? 0),
+                distinctSongs: Int(songs[i] ?? 0)
             )
         }
         return output
@@ -392,218 +404,224 @@ extension ListeningDatabase {
 
     private static func loadPlayDayTotals(
         connection: Connection,
-        filter: QueryFilter
+        startISO: String,
+        endISO: String
     ) throws -> [String: DayPlayTotal] {
         let sql = """
             SELECT
-                local_date,
-                CAST(SUM(plays) AS BIGINT),
-                CAST(SUM(skips) AS BIGINT)
-            FROM daily_song_plays
-            WHERE \(filter.sql)
-            GROUP BY local_date
+                CAST(day AS VARCHAR),
+                CAST(plays AS BIGINT),
+                CAST(skips AS BIGINT)
+            FROM v_home_daily_counts
+            WHERE day BETWEEN CAST(? AS DATE) AND CAST(? AS DATE)
+              AND (plays IS NOT NULL OR skips IS NOT NULL)
             """
-        let result = try statement(connection, sql, filter.binds)
+        let result = try statement(connection, sql, [startISO, endISO])
         let dates = result[0].cast(to: String.self)
         let plays = result[1].cast(to: Int64.self)
         let skips = result[2].cast(to: Int64.self)
         var output: [String: DayPlayTotal] = [:]
-        for (index, dayPlays) in plays.enumerated() {
-            guard let date = dates[DBInt(index)], let dayPlays else { continue }
-            output[date] = DayPlayTotal(
-                plays: dayPlays,
-                skips: skips[DBInt(index)] ?? 0
-            )
+        for index in 0..<result.rowCount {
+            let i = DBInt(index)
+            guard let date = dates[i] else { continue }
+            output[date] = DayPlayTotal(plays: plays[i], skips: skips[i])
         }
         return output
     }
 
-    private struct DaySongKey: Hashable {
-        let date: String
-        let artistKey: String?
-        let songKey: String?
-    }
-
-    private struct DayArtistKey: Hashable {
-        let date: String
-        let artistKey: String?
-    }
-
-    private struct RawRankAggregate {
-        var artistKey: String?
-        var artistName: String?
-        var songKey: String?
-        var songTitle: String?
-        var milliseconds: Int64 = 0
-        var plays: Int64 = 0
-        var skips: Int64 = 0
-    }
-
     private static func loadDailyTopTracks(
         connection: Connection,
-        filter: QueryFilter,
+        startISO: String,
+        endISO: String,
         coverage: ListeningDatabaseCoverage
     ) throws -> [String: ListeningRankItem] {
-        var aggregates: [DaySongKey: RawRankAggregate] = [:]
-        let activitySQL = """
-            SELECT local_date, artist_key, song_key,
-                   MAX(artist_name), MAX(song_title),
-                   CAST(SUM(duration_ms) AS BIGINT)
-            FROM activity_duration
-            WHERE \(filter.sql) AND song_key IS NOT NULL
-            GROUP BY local_date, artist_key, song_key
-            """
-        let activity = try statement(connection, activitySQL, filter.binds)
-        let activityDates = activity[0].cast(to: String.self)
-        let activityArtists = activity[1].cast(to: String.self)
-        let activitySongs = activity[2].cast(to: String.self)
-        let activityArtistNames = activity[3].cast(to: String.self)
-        let activitySongTitles = activity[4].cast(to: String.self)
-        let activityTotals = activity[5].cast(to: Int64.self)
-        for (index, total) in activityTotals.enumerated() {
-            guard let date = activityDates[DBInt(index)],
-                  let total else { continue }
-            let key = DaySongKey(
-                date: date,
-                artistKey: activityArtists[DBInt(index)],
-                songKey: activitySongs[DBInt(index)]
-            )
-            var aggregate = aggregates[key] ?? RawRankAggregate()
-            aggregate.artistKey = key.artistKey
-            aggregate.songKey = key.songKey
-            if let name = activityArtistNames[DBInt(index)] { aggregate.artistName = name }
-            let title = activitySongTitles[DBInt(index)]
-            if let title { aggregate.songTitle = title }
-            aggregate.milliseconds += total
-            aggregates[key] = aggregate
-        }
-
+        var playTop: [String: ListeningRankItem] = [:]
         let playSQL = """
-            SELECT local_date, artist_key, song_key,
-                   MAX(artist_name), MAX(song_title),
-                   CAST(SUM(plays) AS BIGINT),
-                   CAST(SUM(skips) AS BIGINT)
-            FROM daily_song_plays
-            WHERE \(filter.sql)
-            GROUP BY local_date, artist_key, song_key
-            """
-        let plays = try statement(connection, playSQL, filter.binds)
-        let playDates = plays[0].cast(to: String.self)
-        let playArtists = plays[1].cast(to: String.self)
-        let playSongs = plays[2].cast(to: String.self)
-        let playArtistNames = plays[3].cast(to: String.self)
-        let playSongTitles = plays[4].cast(to: String.self)
-        let playTotals = plays[5].cast(to: Int64.self)
-        let skipTotals = plays[6].cast(to: Int64.self)
-        for (index, total) in playTotals.enumerated() {
-            guard let date = playDates[DBInt(index)], let total else { continue }
-            let key = DaySongKey(
-                date: date,
-                artistKey: playArtists[DBInt(index)],
-                songKey: playSongs[DBInt(index)]
+            WITH ranked AS (
+                SELECT CAST(d.source_day AS VARCHAR) AS day_iso,
+                       d.recording_id,
+                       CASE WHEN d.recording_id IS NULL THEN d.track_id END AS standalone_track_id,
+                       CASE WHEN COUNT(DISTINCT d.artist_id) = 1 THEN MIN(d.artist_id) END AS artist_id,
+                       MAX(coalesce(t.title, r.title, o.title)) AS title,
+                       MAX(coalesce(ar.name, o.artist)) AS artist,
+                       CAST(SUM(d.plays) AS BIGINT) AS plays,
+                       CAST(SUM(d.skips) AS BIGINT) AS skips
+                FROM v_counts d
+                LEFT JOIN observations o ON o.row_id = d.count_id
+                LEFT JOIN tracks t ON t.track_id = d.track_id
+                LEFT JOIN recordings r ON r.recording_id = d.recording_id
+                LEFT JOIN artists ar ON ar.artist_id = d.artist_id
+                WHERE d.source_day BETWEEN CAST(? AS DATE) AND CAST(? AS DATE)
+                  AND (d.recording_id IS NOT NULL OR d.track_id IS NOT NULL)
+                  AND d.plays IS NOT NULL
+                GROUP BY 1, 2, 3
             )
-            var aggregate = aggregates[key] ?? RawRankAggregate()
-            aggregate.artistKey = key.artistKey
-            aggregate.songKey = key.songKey
-            if let name = playArtistNames[DBInt(index)] { aggregate.artistName = name }
-            if let title = playSongTitles[DBInt(index)] { aggregate.songTitle = title }
-            aggregate.plays += total
-            aggregate.skips += skipTotals[DBInt(index)] ?? 0
-            aggregates[key] = aggregate
+            SELECT day_iso, recording_id, standalone_track_id, artist_id, title, artist, plays, skips
+            FROM ranked
+            QUALIFY row_number() OVER (PARTITION BY day_iso ORDER BY plays DESC, title ASC, artist ASC) = 1
+            """
+        let playsResult = try statement(connection, playSQL, [startISO, endISO])
+        for index in 0..<playsResult.rowCount {
+            let i = DBInt(index)
+            guard let date = playsResult[0].cast(to: String.self)[i] else { continue }
+            let query = ListeningQuery(startDate: date, endDate: date)
+            guard coverage.dailyTracksCoverage(for: query) != .none else { continue }
+            let recID = playsResult[1].cast(to: Int64.self)[i]
+            let trackID = playsResult[2].cast(to: Int64.self)[i]
+            let artistID = playsResult[3].cast(to: Int64.self)[i]
+            let songKey = canonicalSongKey(recordingID: recID, trackID: trackID)
+            let artist = playsResult[5].cast(to: String.self)[i]
+            playTop[date] = ListeningRankItem(
+                artistKey: artistID.map(String.init) ?? artist.map(canonicalArtistKey),
+                songKey: songKey,
+                title: playsResult[4].cast(to: String.self)[i] ?? songKey ?? "",
+                artist: artist,
+                milliseconds: nil,
+                plays: playsResult[6].cast(to: Int64.self)[i],
+                skips: playsResult[7].cast(to: Int64.self)[i],
+                recordingID: recID,
+                trackID: trackID,
+                artistID: artistID
+            )
         }
 
-        var grouped: [String: [ListeningRankItem]] = [:]
-        for (key, aggregate) in aggregates {
-            let query = ListeningQuery(startDate: key.date, endDate: key.date)
-            let activityCoverage = coverage.activityCoverage(for: query)
-            let dailyCoverage = coverage.dailyTracksCoverage(for: query)
-            guard activityCoverage != .none || dailyCoverage != .none else { continue }
-            let item = ListeningRankItem(
-                artistKey: aggregate.artistKey,
-                songKey: aggregate.songKey,
-                title: aggregate.songTitle ?? aggregate.songKey ?? "",
-                artist: aggregate.artistName,
-                milliseconds: activityCoverage == .none ? nil : aggregate.milliseconds,
-                plays: dailyCoverage == .none ? nil : aggregate.plays,
-                skips: dailyCoverage == .none ? nil : aggregate.skips
+        var activityTop: [String: ListeningRankItem] = [:]
+        let activitySQL = """
+            WITH ranked AS (
+                SELECT CAST(a.local_day AS VARCHAR) AS day_iso,
+                       a.recording_id,
+                       CASE WHEN a.recording_id IS NULL THEN a.track_id END AS standalone_track_id,
+                       CASE WHEN COUNT(DISTINCT a.artist_id) = 1 THEN MIN(a.artist_id) END AS artist_id,
+                       MAX(coalesce(t.title, r.title, o.title)) AS title,
+                       MAX(coalesce(ar.name, a.resolved_artist, o.artist)) AS artist,
+                       CAST(SUM(a.duration_ms) AS BIGINT) AS ms
+                FROM v_activity a
+                LEFT JOIN observations o ON o.row_id = a.event_id
+                LEFT JOIN tracks t ON t.track_id = a.track_id
+                LEFT JOIN recordings r ON r.recording_id = a.recording_id
+                LEFT JOIN artists ar ON ar.artist_id = a.artist_id
+                WHERE a.local_day BETWEEN CAST(? AS DATE) AND CAST(? AS DATE)
+                  AND (a.recording_id IS NOT NULL OR a.track_id IS NOT NULL)
+                GROUP BY 1, 2, 3
             )
-            grouped[key.date, default: []].append(item)
+            SELECT day_iso, recording_id, standalone_track_id, artist_id, title, artist, ms
+            FROM ranked
+            QUALIFY row_number() OVER (PARTITION BY day_iso ORDER BY ms DESC, title ASC, artist ASC) = 1
+            """
+        let actResult = try statement(connection, activitySQL, [startISO, endISO])
+        for index in 0..<actResult.rowCount {
+            let i = DBInt(index)
+            guard let date = actResult[0].cast(to: String.self)[i],
+                  playTop[date] == nil else { continue }
+            let query = ListeningQuery(startDate: date, endDate: date)
+            guard coverage.activityCoverage(for: query) != .none else { continue }
+            let recID = actResult[1].cast(to: Int64.self)[i]
+            let trackID = actResult[2].cast(to: Int64.self)[i]
+            let artistID = actResult[3].cast(to: Int64.self)[i]
+            let songKey = canonicalSongKey(recordingID: recID, trackID: trackID)
+            let artist = actResult[5].cast(to: String.self)[i]
+            activityTop[date] = ListeningRankItem(
+                artistKey: artistID.map(String.init) ?? artist.map(canonicalArtistKey),
+                songKey: songKey,
+                title: actResult[4].cast(to: String.self)[i] ?? songKey ?? "",
+                artist: artist,
+                milliseconds: actResult[6].cast(to: Int64.self)[i],
+                plays: nil,
+                skips: nil,
+                recordingID: recID,
+                trackID: trackID,
+                artistID: artistID
+            )
         }
-        return grouped.mapValues { orderedSongRanks($0).first }
-            .compactMapValues { $0 }
+        return playTop.merging(activityTop) { first, _ in first }
     }
 
     private static func loadDailyTopArtists(
         connection: Connection,
-        filter: QueryFilter,
+        startISO: String,
+        endISO: String,
         coverage: ListeningDatabaseCoverage
     ) throws -> [String: ListeningRankItem] {
-        var aggregates: [DayArtistKey: RawRankAggregate] = [:]
+        var activityTop: [String: ListeningRankItem] = [:]
         let activitySQL = """
-            SELECT local_date, artist_key, MAX(artist_name),
-                   CAST(SUM(duration_ms) AS BIGINT)
-            FROM activity_duration
-            WHERE \(filter.sql) AND artist_key IS NOT NULL
-            GROUP BY local_date, artist_key
-            """
-        let activity = try statement(connection, activitySQL, filter.binds)
-        let activityDates = activity[0].cast(to: String.self)
-        let activityArtists = activity[1].cast(to: String.self)
-        let activityNames = activity[2].cast(to: String.self)
-        let activityTotals = activity[3].cast(to: Int64.self)
-        for (index, total) in activityTotals.enumerated() {
-            guard let date = activityDates[DBInt(index)], let total else { continue }
-            let key = DayArtistKey(date: date, artistKey: activityArtists[DBInt(index)])
-            var aggregate = aggregates[key] ?? RawRankAggregate()
-            aggregate.artistKey = key.artistKey
-            if let name = activityNames[DBInt(index)] { aggregate.artistName = name }
-            aggregate.milliseconds += total
-            aggregates[key] = aggregate
-        }
-
-        let playSQL = """
-            SELECT local_date, artist_key, MAX(artist_name),
-                   CAST(SUM(plays) AS BIGINT),
-                   CAST(SUM(skips) AS BIGINT)
-            FROM daily_song_plays
-            WHERE \(filter.sql) AND artist_key IS NOT NULL
-            GROUP BY local_date, artist_key
-            """
-        let plays = try statement(connection, playSQL, filter.binds)
-        let playDates = plays[0].cast(to: String.self)
-        let playArtists = plays[1].cast(to: String.self)
-        let playNames = plays[2].cast(to: String.self)
-        let playTotals = plays[3].cast(to: Int64.self)
-        let skipTotals = plays[4].cast(to: Int64.self)
-        for (index, total) in playTotals.enumerated() {
-            guard let date = playDates[DBInt(index)], let total else { continue }
-            let key = DayArtistKey(date: date, artistKey: playArtists[DBInt(index)])
-            var aggregate = aggregates[key] ?? RawRankAggregate()
-            aggregate.artistKey = key.artistKey
-            if let name = playNames[DBInt(index)] { aggregate.artistName = name }
-            aggregate.plays += total
-            aggregate.skips += skipTotals[DBInt(index)] ?? 0
-            aggregates[key] = aggregate
-        }
-
-        var grouped: [String: [ListeningRankItem]] = [:]
-        for (key, aggregate) in aggregates {
-            let query = ListeningQuery(startDate: key.date, endDate: key.date)
-            let activityCoverage = coverage.activityCoverage(for: query)
-            let dailyCoverage = coverage.dailyTracksCoverage(for: query)
-            guard activityCoverage != .none || dailyCoverage != .none else { continue }
-            let item = ListeningRankItem(
-                artistKey: aggregate.artistKey,
-                songKey: nil,
-                title: aggregate.artistName ?? aggregate.artistKey ?? "",
-                artist: nil,
-                milliseconds: activityCoverage == .none ? nil : aggregate.milliseconds,
-                plays: dailyCoverage == .none ? nil : aggregate.plays,
-                skips: dailyCoverage == .none ? nil : aggregate.skips
+            WITH ranked AS (
+                SELECT CAST(a.local_day AS VARCHAR) AS day_iso,
+                       fa.artist_id,
+                       MAX(ar.name) AS artist_name,
+                       CAST(SUM(a.duration_ms) AS BIGINT) AS ms
+                FROM v_activity a
+                JOIN v_fact_artists fa ON fa.row_id = a.event_id
+                LEFT JOIN artists ar ON ar.artist_id = fa.artist_id
+                WHERE a.local_day BETWEEN CAST(? AS DATE) AND CAST(? AS DATE)
+                GROUP BY 1, 2
             )
-            grouped[key.date, default: []].append(item)
+            SELECT day_iso, artist_id, artist_name, ms
+            FROM ranked
+            QUALIFY row_number() OVER (PARTITION BY day_iso ORDER BY ms DESC, artist_name ASC) = 1
+            """
+        let actResult = try statement(connection, activitySQL, [startISO, endISO])
+        for index in 0..<actResult.rowCount {
+            let i = DBInt(index)
+            guard let date = actResult[0].cast(to: String.self)[i] else { continue }
+            let query = ListeningQuery(startDate: date, endDate: date)
+            guard coverage.activityCoverage(for: query) != .none else { continue }
+            let artistID = actResult[1].cast(to: Int64.self)[i]
+            let name = actResult[2].cast(to: String.self)[i] ?? artistID.map { "Artist \($0)" } ?? ""
+            activityTop[date] = ListeningRankItem(
+                artistKey: artistID.map(String.init),
+                songKey: nil,
+                title: name,
+                artist: nil,
+                milliseconds: actResult[3].cast(to: Int64.self)[i],
+                plays: nil,
+                skips: nil,
+                recordingID: nil,
+                trackID: nil,
+                artistID: artistID
+            )
         }
-        return grouped.mapValues { orderedArtistRanks($0).first }
-            .compactMapValues { $0 }
+
+        var playTop: [String: ListeningRankItem] = [:]
+        let playSQL = """
+            WITH ranked AS (
+                SELECT CAST(d.source_day AS VARCHAR) AS day_iso,
+                       fa.artist_id,
+                       MAX(ar.name) AS artist_name,
+                       CAST(SUM(d.plays) AS BIGINT) AS plays,
+                       CAST(SUM(d.skips) AS BIGINT) AS skips
+                FROM v_counts d
+                JOIN v_fact_artists fa ON fa.row_id = d.count_id
+                LEFT JOIN artists ar ON ar.artist_id = fa.artist_id
+                WHERE d.source_day BETWEEN CAST(? AS DATE) AND CAST(? AS DATE)
+                  AND d.plays IS NOT NULL
+                GROUP BY 1, 2
+            )
+            SELECT day_iso, artist_id, artist_name, plays, skips
+            FROM ranked
+            QUALIFY row_number() OVER (PARTITION BY day_iso ORDER BY plays DESC, artist_name ASC) = 1
+            """
+        let playsResult = try statement(connection, playSQL, [startISO, endISO])
+        for index in 0..<playsResult.rowCount {
+            let i = DBInt(index)
+            guard let date = playsResult[0].cast(to: String.self)[i],
+                  activityTop[date] == nil else { continue }
+            let query = ListeningQuery(startDate: date, endDate: date)
+            guard coverage.dailyTracksCoverage(for: query) != .none else { continue }
+            let artistID = playsResult[1].cast(to: Int64.self)[i]
+            let name = playsResult[2].cast(to: String.self)[i] ?? artistID.map { "Artist \($0)" } ?? ""
+            playTop[date] = ListeningRankItem(
+                artistKey: artistID.map(String.init),
+                songKey: nil,
+                title: name,
+                artist: nil,
+                milliseconds: nil,
+                plays: playsResult[3].cast(to: Int64.self)[i],
+                skips: playsResult[4].cast(to: Int64.self)[i],
+                recordingID: nil,
+                trackID: nil,
+                artistID: artistID
+            )
+        }
+        return activityTop.merging(playTop) { first, _ in first }
     }
 }

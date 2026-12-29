@@ -58,7 +58,7 @@ final class SongsPerformanceRegressionTests: XCTestCase {
     func testNormalizedAlreadySortedPreservesRecordsMarksNormalizedAndMatchesPreparedReference() throws {
         let raw = makeSortedArchive()
         let normalized = try XCTUnwrap(SongsArchive.normalized(raw))
-        XCTAssertEqual(normalized.schemaVersion, 1)
+        XCTAssertEqual(normalized.schemaVersion, 2)
         XCTAssertEqual(normalized.through, raw.through)
         XCTAssertEqual(normalized.songs.map(\.id), raw.songs.map(\.id))
         XCTAssertEqual(normalized.songs.count, raw.songs.count)
@@ -114,7 +114,7 @@ final class SongsPerformanceRegressionTests: XCTestCase {
         XCTAssertEqual(normalized(songs: [])?.songs.count, 0)
 
         // Schema and through contracts.
-        XCTAssertNil(normalized(songs: [valid], schemaVersion: 2))
+        XCTAssertNil(normalized(songs: [valid], schemaVersion: 1))
         XCTAssertNil(normalized(songs: [valid], schemaVersion: 0))
         XCTAssertNil(normalized(songs: [valid], through: "2024-02-30"))
         XCTAssertNil(normalized(songs: [valid], through: "2024-3-15"))

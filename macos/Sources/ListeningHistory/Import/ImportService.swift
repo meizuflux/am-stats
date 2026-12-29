@@ -621,6 +621,7 @@ private final class PipelineProgressTranslator: @unchecked Sendable {
     private let lock = NSLock()
     private var enabledStages: [ImportStageSpec] = []
     private var successful = Set<String>()
+    private var completedStages = Set<String>()
     private var structuredError: ImportStructuredError?
     private var summary: ImportSummary?
     private let onEvent: (@Sendable (ImportProgressEvent) -> Void)?
@@ -639,8 +640,6 @@ private final class PipelineProgressTranslator: @unchecked Sendable {
 
     static func reportNames(for stage: String) -> Set<String> {
         switch stage {
-        case "reconcile": return ["dashboard", "days"]
-        case "songs": return ["songs"]
         case "library_insights": return ["library_insights"]
         case "replay": return ["replay"]
         case "insights": return ["insights"]
@@ -697,6 +696,7 @@ private final class PipelineProgressTranslator: @unchecked Sendable {
             if event.stageStatus == .done {
                 let names = Self.reportNames(for: stageID)
                 lock.lock()
+                completedStages.insert(stageID)
                 successful.formUnion(names)
                 lock.unlock()
             }
@@ -721,84 +721,10 @@ private final class PipelineProgressTranslator: @unchecked Sendable {
         }
     }
 
-    func snapshot() -> (error: ImportStructuredError?, successful: Set<String>, summary: ImportSummary?) {
+    func snapshot() -> (error: ImportStructuredError?, successful: Set<String>, completedStages: Set<String>, summary: ImportSummary?) {
         lock.lock()
         defer { lock.unlock() }
-        return (structuredError, successful, summary)
-    }
-}
-
-private enum StagedDatabaseValidator {
-    static func validate(
-        database: URL,
-        in directory: URL,
-        successful: Set<String> = []
-    ) throws {
-        let fm = FileManager.default
-        guard fm.fileExists(atPath: database.path) else {
-            throw ImportFailure.validationFailed("Missing staged listening database.")
-        }
-        do {
-            let store = try ListeningDatabase.readOnlyDatabase(at: database)
-            let connection = try store.connect()
-            let versionRows = try connection.query(
-                "SELECT value FROM metadata WHERE key = 'schema_version'"
-            )
-            guard versionRows.rowCount == 1,
-                  versionRows[0].cast(to: String.self)[0] == "1" else {
-                throw ImportFailure.validationFailed("Invalid staged listening database schema.")
-            }
-            let tableRows = try connection.query("""
-                SELECT table_name FROM information_schema.tables
-                WHERE table_schema = 'main'
-                """)
-            var tables = Set<String>()
-            let tableNames = tableRows[0].cast(to: String.self)
-            for index in 0..<tableRows.rowCount {
-                if let name = tableNames[index] { tables.insert(name) }
-            }
-            guard ["metadata", "activity_duration", "daily_song_plays"].allSatisfy(tables.contains) else {
-                throw ImportFailure.validationFailed("Invalid staged listening database schema.")
-            }
-            func count(_ table: String) throws -> Int64 {
-                let rows = try connection.query("SELECT COUNT(*) FROM \(table)")
-                guard let value = rows[0].cast(to: Int64.self)[0] else {
-                    throw ImportFailure.validationFailed("Invalid staged database row count.")
-                }
-                return value
-            }
-            if successful.contains("songs") {
-                for table in ["songs_metadata", "songs_catalog", "songs_monthly"] {
-                    guard tables.contains(table) else {
-                        throw ImportFailure.validationFailed("Invalid staged Songs tables.")
-                    }
-                }
-                guard try count("songs_metadata") == 1 else {
-                    throw ImportFailure.validationFailed("Invalid staged Songs tables.")
-                }
-            }
-            if successful.contains("library_insights") {
-                for table in ["library_summary", "library_playlist_summary", "library_listening_summary"] {
-                    guard tables.contains(table) else {
-                        throw ImportFailure.validationFailed("Invalid staged Library tables.")
-                    }
-                }
-                let rows = try connection.query("SELECT tracks FROM library_summary")
-                guard try count("library_summary") == 1,
-                      rows.rowCount == 1,
-                      rows[0].cast(to: Int64.self)[0] != nil else {
-                    throw ImportFailure.validationFailed("Invalid staged Library tables.")
-                }
-            }
-            let replay = directory.appendingPathComponent("replay.json")
-            if fm.fileExists(atPath: replay.path) {
-                try ReplayArchive.validateStaged(database: database)
-            }
-        } catch let failure as ImportFailure {
-            throw failure
-        } catch {
-            throw ImportFailure.validationFailed("Invalid staged listening database.")
-        }
+        return (structuredError, successful, completedStages, summary)
     }
 }
 
@@ -960,6 +886,7 @@ struct ImportService: Sendable {
     private func pipelineCommand(
         input: URL,
         dataDir: URL,
+        snapshotID: UUID? = nil,
         musicLibrary: URL?,
         itunesCache: URL?,
         progressPath: String = "-"
@@ -970,6 +897,9 @@ struct ImportService: Sendable {
             "--profile", "core",
             "--progress-jsonl", progressPath
         ]
+        if let snapshotID {
+            arguments.append(contentsOf: ["--snapshot-id", snapshotID.uuidString])
+        }
         if let musicLibrary {
             arguments.append(contentsOf: ["--music-library", musicLibrary.path])
         }
@@ -993,12 +923,14 @@ struct ImportService: Sendable {
         input: URL,
         dataDir: URL,
         skipDiscovery: Bool = false,
+        snapshotID: UUID? = nil,
         musicLibrary: URL? = nil,
         itunesCache: URL? = nil
     ) -> [ImportCommand] {
         [pipelineCommand(
             input: input,
             dataDir: dataDir,
+            snapshotID: snapshotID,
             musicLibrary: musicLibrary,
             itunesCache: itunesCache
         )]
@@ -1161,6 +1093,7 @@ struct ImportService: Sendable {
         let command = pipelineCommand(
             input: inputURL,
             dataDir: generation.directory,
+            snapshotID: generation.id,
             musicLibrary: availableMusicSnapshot,
             itunesCache: availableITunesCache
         )
@@ -1198,10 +1131,11 @@ struct ImportService: Sendable {
             throw ImportFailure.pipelineError(error)
         }
         let database = generation.directory.appendingPathComponent("listening.duckdb")
-        try StagedDatabaseValidator.validate(
+        try SnapshotValidator.validateStaged(
             database: database,
             in: generation.directory,
-            successful: result.successful
+            completedStages: result.completedStages,
+            expectedSnapshotID: generation.id.uuidString
         )
         // Remove temporary inputs before publication; cleanup failure must not publish.
         try removeTemporaryFile(musicSnapshot)

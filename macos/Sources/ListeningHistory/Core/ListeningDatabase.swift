@@ -2,7 +2,19 @@ import DuckDB
 import Foundation
 
 enum ListeningDatabase {
-    static let schemaVersion = 1
+    static let schemaVersion = 2
+
+    enum ArtistScope: Equatable, Sendable {
+        case all
+        case unknown
+        case ids([Int64])
+        case unmatched
+
+        var isFiltered: Bool {
+            if case .all = self { return false }
+            return true
+        }
+    }
 
     static func canonicalArtistKey(_ raw: String?) -> String {
         guard let raw, !raw.isEmpty else { return "" }
@@ -11,6 +23,80 @@ enum ListeningDatabase {
             : raw.precomposedStringWithCanonicalMapping
                 .folding(options: [.caseInsensitive], locale: nil)
         return folded.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    }
+
+    static func canonicalSongKey(recordingID: Int64?, trackID: Int64?) -> String? {
+        if let recordingID { return "recording:\(recordingID)" }
+        if let trackID { return "track:\(trackID)" }
+        return nil
+    }
+
+    static func resolveArtistScope(
+        connection: Connection,
+        artistID: Int64? = nil,
+        artist: String? = nil,
+        artistKey: String? = nil,
+        artistIsUnknown: Bool = false
+    ) throws -> ArtistScope {
+        if artistIsUnknown { return .unknown }
+        if let artistID { return .ids([artistID]) }
+        let raw = (artistKey?.isEmpty == false ? artistKey : nil)
+            ?? (artist?.isEmpty == false ? artist : nil)
+        guard let raw else { return .all }
+        let target = canonicalArtistKey(raw)
+        guard !target.isEmpty else { return .all }
+        let result = try connection.query("SELECT artist_id, name FROM artists")
+        let ids = result[0].cast(to: Int64.self)
+        let names = result[1].cast(to: String.self)
+        var matched: [Int64] = []
+        for index in 0..<result.rowCount {
+            let i = DBInt(index)
+            guard let id = ids[i], let name = names[i] else { continue }
+            if canonicalArtistKey(name) == target {
+                matched.append(id)
+            }
+        }
+        return matched.isEmpty ? .unmatched : .ids(matched.sorted())
+    }
+
+    static func resolveArtistScope(
+        connection: Connection,
+        for query: ListeningQuery
+    ) throws -> ArtistScope {
+        try resolveArtistScope(
+            connection: connection,
+            artistID: query.artistID,
+            artist: query.artist,
+            artistKey: query.artistKey,
+            artistIsUnknown: query.artistIsUnknown
+        )
+    }
+
+    static func idListSQL(_ ids: [Int64]) -> String {
+        ids.map(String.init).joined(separator: ", ")
+    }
+
+    static func artistJoinClause(
+        for scope: ArtistScope,
+        rowIDColumn: String,
+        obsJoinAlias: String? = nil
+    ) -> String {
+        switch scope {
+        case .all:
+            return ""
+        case .ids(let ids):
+            return " AND EXISTS (SELECT 1 FROM v_fact_artists fa WHERE fa.row_id = \(rowIDColumn) AND fa.artist_id IN (\(idListSQL(ids))))"
+        case .unknown:
+            let artistEmpty: String
+            if let obsJoinAlias {
+                artistEmpty = " AND coalesce(trim(\(obsJoinAlias).artist), '') = ''"
+            } else {
+                artistEmpty = ""
+            }
+            return " AND NOT EXISTS (SELECT 1 FROM v_fact_artists fa WHERE fa.row_id = \(rowIDColumn))\(artistEmpty)"
+        case .unmatched:
+            return " AND 1 = 0"
+        }
     }
 
     fileprivate static func validateRange(_ query: ListeningQuery) throws {
@@ -29,101 +115,58 @@ enum ListeningDatabase {
         let metadata: [String: String]
         let coverage: ListeningDatabaseCoverage
 
-        var hasHomeRollups: Bool { metadata["home_rollup_version"] == "1" }
-
         func playlists(query: ListeningQuery) throws -> [HomePlaylist]? {
-            guard metadata["activity_playlist_version"] == "1" else { return nil }
             try ListeningDatabase.validateRange(query)
-            let scope = ListeningDatabase.filter(for: query)
+            let artistScope = try ListeningDatabase.resolveArtistScope(connection: connection, for: query)
+            let artistSQL = ListeningDatabase.artistJoinClause(
+                for: artistScope,
+                rowIDColumn: "a.event_id",
+                obsJoinAlias: artistScope == .unknown ? "o" : nil
+            )
+            let obsJoin = artistScope == .unknown ? "LEFT JOIN observations o ON o.row_id = a.event_id" : ""
             let result = try ListeningDatabase.statement(connection, """
-                SELECT COALESCE(first(playlist_title ORDER BY local_date DESC, local_hour DESC,
-                                      playlist_title) FILTER (WHERE playlist_title IS NOT NULL),
-                                'Untitled playlist'),
-                       CAST(SUM(duration_ms) AS BIGINT) AS total
-                FROM activity_duration
-                WHERE \(scope.sql) AND NULLIF(trim(playlist_id), '') IS NOT NULL
-                GROUP BY playlist_id
-                ORDER BY total DESC, playlist_id LIMIT 6
-                """, scope.binds)
-            let titles = result[0].cast(to: String.self)
-            let totals = result[1].cast(to: Int64.self)
+                SELECT CASE WHEN a.playlist_id IS NOT NULL THEN 'id:' || CAST(a.playlist_id AS VARCHAR)
+                            ELSE 'ref:' || a.playlist_ref END AS playlist_key,
+                       COALESCE(
+                           min(p.title),
+                           (array_agg(a.playlist_title ORDER BY a.start_utc DESC, a.event_id DESC)
+                              FILTER (WHERE a.playlist_title IS NOT NULL))[1],
+                           'Untitled playlist'
+                       ) AS title,
+                       CAST(SUM(a.duration_ms) AS BIGINT) AS total
+                FROM v_activity a
+                LEFT JOIN playlists p ON p.playlist_id = a.playlist_id
+                \(obsJoin)
+                WHERE a.local_day BETWEEN CAST(? AS DATE) AND CAST(? AS DATE)
+                  AND (a.playlist_id IS NOT NULL OR a.playlist_ref IS NOT NULL)
+                  \(artistSQL)
+                GROUP BY 1
+                ORDER BY total DESC, 1
+                LIMIT 6
+                """, [query.startDate, query.endDate])
+            let titles = result[1].cast(to: String.self)
+            let totals = result[2].cast(to: Int64.self)
             return try (0..<result.rowCount).map { index in
-                guard let title = titles[index], let ms = totals[index] else {
+                let i = DBInt(index)
+                guard let title = titles[i], let ms = totals[i] else {
                     throw ListeningDatabaseError.invalidDatabase
                 }
                 return HomePlaylist(title: title, listenedMs: ms)
             }
         }
 
-        func genreArtistTotals(
-            startDate: String,
-            endDate: String
-        ) throws -> [ListeningGenreArtistTotal]? {
-            let range = ListeningQuery(startDate: startDate, endDate: endDate)
-            try ListeningDatabase.validateRange(range)
-            guard metadata["activity_genre_version"] == "1" else { return nil }
-            do {
-                let result = try ListeningDatabase.statement(connection, """
-                    WITH scoped AS (
-                        SELECT genre, artist_name, duration_ms,
-                               ROW_NUMBER() OVER (ORDER BY local_date, artist_name, genre) AS position
-                        FROM activity_duration
-                        WHERE local_date BETWEEN ? AND ?
-                    )
-                    SELECT genre, artist_name,
-                           CAST(SUM(duration_ms) AS BIGINT),
-                           CAST(MIN(duration_ms) AS BIGINT),
-                           CAST(COUNT(duration_ms) AS BIGINT),
-                           CAST(COUNT(*) AS BIGINT)
-                    FROM scoped
-                    GROUP BY genre, artist_name
-                    ORDER BY MIN(position)
-                    """, [startDate, endDate])
-                let genres = result[0].cast(to: String.self)
-                let artists = result[1].cast(to: String.self)
-                let totals = result[2].cast(to: Int64.self)
-                let minimums = result[3].cast(to: Int64.self)
-                let durationCounts = result[4].cast(to: Int64.self)
-                let rowCounts = result[5].cast(to: Int64.self)
-                var output: [ListeningGenreArtistTotal] = []
-                output.reserveCapacity(Int(result.rowCount))
-                for index in 0..<result.rowCount {
-                    let i = DBInt(index)
-                    guard let total = totals[i], let minimum = minimums[i],
-                          let durationCount = durationCounts[i], let rows = rowCounts[i],
-                          minimum > 0, durationCount == rows else {
-                        throw ListeningDatabaseError.invalidDatabase
-                    }
-                    for value in [genres[i], artists[i]].compactMap({ $0 }) {
-                        guard value.rangeOfCharacter(from: .newlines.union(.controlCharacters)) == nil else {
-                            throw ListeningDatabaseError.invalidDatabase
-                        }
-                    }
-                    output.append(ListeningGenreArtistTotal(
-                        genre: genres[i],
-                        artistName: artists[i],
-                        milliseconds: total
-                    ))
-                }
-                return output
-            } catch let error as ListeningDatabaseError {
-                throw error
-            } catch {
-                throw ListeningDatabaseError.invalidDatabase
-            }
-        }
-
         func dashboardRows(startDate: String, endDate: String) throws -> [DashboardRow]? {
             let range = ListeningQuery(startDate: startDate, endDate: endDate)
             try ListeningDatabase.validateRange(range)
-            guard metadata["activity_genre_version"] == "1" else { return nil }
             do {
                 let result = try ListeningDatabase.statement(connection, """
-                    SELECT local_date, artist_name, genre, CAST(SUM(duration_ms) AS BIGINT)
-                    FROM activity_duration
-                    WHERE local_date BETWEEN ? AND ?
-                    GROUP BY local_date, artist_name, genre
-                    ORDER BY local_date, artist_name, genre
+                    SELECT CAST(local_day AS VARCHAR), artist, resolved_genre,
+                           CAST(SUM(duration_ms) AS BIGINT)
+                    FROM v_day_detail_events
+                    WHERE local_day BETWEEN CAST(? AS DATE) AND CAST(? AS DATE)
+                      AND duration_ms > 0
+                    GROUP BY 1, 2, 3
+                    ORDER BY 1, 2, 3
                     """, [startDate, endDate])
                 return try HomeDashboardReader.decode(result)
             } catch {
@@ -133,32 +176,18 @@ enum ListeningDatabase {
 
         func dashboardRows() throws -> [DashboardRow] {
             do {
-                let columnRows = try connection.query("""
-                    SELECT column_name FROM information_schema.columns
-                    WHERE table_schema = 'main' AND table_name = 'activity_duration'
-                    """)
-                let names = columnRows[0].cast(to: String.self)
-                var columns = Set<String>()
-                for index in 0..<columnRows.rowCount {
-                    if let name = names[DBInt(index)] { columns.insert(name) }
-                }
-                guard columns.contains("local_date"), columns.contains("duration_ms") else {
-                    throw ListeningDatabaseError.invalidDatabase
-                }
-                let artistExpression = columns.contains("artist_name") ? "artist_name" : "NULL"
-                let genreExpression = columns.contains("genre") ? "genre" : "NULL"
-                var whereClause = ""
+                var whereClause = "WHERE duration_ms > 0"
                 var binds: [String?] = []
                 if let start = coverage.activityStartDate,
                    let end = coverage.activityEndDate,
                    start <= end {
-                    whereClause = "WHERE local_date >= ? AND local_date <= ?"
+                    whereClause += " AND local_day BETWEEN CAST(? AS DATE) AND CAST(? AS DATE)"
                     binds = [start, end]
                 }
                 let result = try ListeningDatabase.statement(connection, """
-                    SELECT local_date, \(artistExpression), \(genreExpression),
+                    SELECT CAST(local_day AS VARCHAR), artist, resolved_genre,
                            CAST(SUM(duration_ms) AS BIGINT) AS total
-                    FROM activity_duration
+                    FROM v_day_detail_events
                     \(whereClause)
                     GROUP BY 1, 2, 3
                     HAVING SUM(duration_ms) > 0
@@ -170,6 +199,74 @@ enum ListeningDatabase {
             } catch {
                 throw ListeningDatabaseError.invalidDatabase
             }
+        }
+
+        func unattributedSummary() throws -> [(matchReason: String?, itemType: String?, milliseconds: Int64)] {
+            let result = try connection.query("""
+                SELECT match_reason, item_type, CAST(SUM(activity_ms) AS BIGINT)
+                FROM v_home_unattributed_summary
+                WHERE basis = 'local'
+                GROUP BY match_reason, item_type
+                """)
+            let reasons = result[0].cast(to: String.self)
+            let itemTypes = result[1].cast(to: String.self)
+            let totals = result[2].cast(to: Int64.self)
+            var output: [(matchReason: String?, itemType: String?, milliseconds: Int64)] = []
+            for index in 0..<result.rowCount {
+                let i = DBInt(index)
+                guard let ms = totals[i], ms > 0 else { continue }
+                output.append((reasons[i], itemTypes[i], ms))
+            }
+            return output
+        }
+
+        func dayCoverageMap(
+            startDate: String? = nil,
+            endDate: String? = nil
+        ) throws -> [Int: CalendarDayCoverage] {
+            let sql: String
+            let binds: [String?]
+            if let startDate, let endDate {
+                sql = """
+                    SELECT CAST(day AS VARCHAR), amount, state, reason
+                    FROM v_day_measures
+                    WHERE basis = 'local' AND measure = 'activity_ms'
+                      AND day BETWEEN CAST(? AS DATE) AND CAST(? AS DATE)
+                    """
+                binds = [startDate, endDate]
+            } else {
+                sql = """
+                    SELECT CAST(day AS VARCHAR), amount, state, reason
+                    FROM v_day_measures
+                    WHERE basis = 'local' AND measure = 'activity_ms'
+                    """
+                binds = []
+            }
+            let result = try ListeningDatabase.statement(connection, sql, binds)
+            let days = result[0].cast(to: String.self)
+            let amounts = result[1].cast(to: Int64.self)
+            let states = result[2].cast(to: String.self)
+            let reasons = result[3].cast(to: String.self)
+            var map: [Int: CalendarDayCoverage] = [:]
+            for index in 0..<result.rowCount {
+                let i = DBInt(index)
+                guard let iso = days[i], let civil = CivilDate.parseISO(iso) else { continue }
+                let amount = amounts[i]
+                let state = states[i]
+                let reason = reasons[i]
+                if let amount, amount > 0 {
+                    map[civil.dayNumber] = .observed
+                } else if state == "complete" && amount == 0 {
+                    map[civil.dayNumber] = .confirmedZero
+                } else if reason == "unverified_gap" {
+                    map[civil.dayNumber] = .unverifiedGap
+                } else if reason == "outside_observed_range" {
+                    map[civil.dayNumber] = .outsideObservedRange
+                } else {
+                    map[civil.dayNumber] = .unknown
+                }
+            }
+            return map
         }
 
         func load(query: ListeningQuery) throws -> ListeningSummary {
@@ -193,6 +290,23 @@ enum ListeningDatabase {
             } catch {
                 throw ListeningDatabaseError.invalidDatabase
             }
+        }
+
+        func distinctSongsCount(
+            days: [String],
+            artist: String? = nil,
+            artistKey: String? = nil,
+            artistID: Int64? = nil,
+            artistIsUnknown: Bool = false
+        ) throws -> Int {
+            try ListeningDatabase.distinctSongsCount(
+                connection: connection,
+                days: days,
+                artist: artist,
+                artistKey: artistKey,
+                artistID: artistID,
+                artistIsUnknown: artistIsUnknown
+            )
         }
     }
 
@@ -257,14 +371,7 @@ enum ListeningDatabase {
     }
 
     static func allTimeDistinctSongs(at url: URL) throws -> Int? {
-        try withReadOnlySession(at: url) { (session) -> Int? in
-            if let result = try? statement(
-                session.connection,
-                "SELECT CAST(distinct_songs AS BIGINT) FROM home_summary WHERE period_key = 'all'",
-                []
-            ), result.rowCount == 1 {
-                return result[0].cast(to: Int64.self)[0].map { Int($0) }
-            }
+        try withReadOnlySession(at: url) { session in
             guard let start = session.coverage.activityStartDate,
                   let end = session.coverage.activityEndDate else {
                 return nil
@@ -275,15 +382,68 @@ enum ListeningDatabase {
         }
     }
 
-    fileprivate static func distinctSongsCount(connection: Connection, query: ListeningQuery) throws -> Int {
-        let queryFilter = filter(for: query)
+    static func distinctSongsCount(
+        connection: Connection,
+        query: ListeningQuery
+    ) throws -> Int {
+        let artistScope = try resolveArtistScope(connection: connection, for: query)
+        let artistSQL = artistJoinClause(
+            for: artistScope,
+            rowIDColumn: "a.event_id",
+            obsJoinAlias: artistScope == .unknown ? "o" : nil
+        )
+        let obsJoin = artistScope == .unknown ? "LEFT JOIN observations o ON o.row_id = a.event_id" : ""
         let sql = """
-            SELECT CAST(COUNT(DISTINCT CASE WHEN song_key IS NOT NULL
-                THEN COALESCE(artist_key, '') || CHR(31) || song_key END) AS BIGINT)
-            FROM activity_duration
-            WHERE \(queryFilter.sql)
+            SELECT CAST(COUNT(DISTINCT CASE
+                WHEN a.recording_id IS NOT NULL THEN 'recording:' || CAST(a.recording_id AS VARCHAR)
+                WHEN a.track_id IS NOT NULL THEN 'track:' || CAST(a.track_id AS VARCHAR)
+            END) AS BIGINT)
+            FROM v_activity a
+            \(obsJoin)
+            WHERE a.local_day BETWEEN CAST(? AS DATE) AND CAST(? AS DATE)
+              \(artistSQL)
             """
-        return Int(try scalarInt64(connection, sql, queryFilter.binds))
+        return Int(try scalarInt64(connection, sql, [query.startDate, query.endDate]))
+    }
+
+    static func distinctSongsCount(
+        connection: Connection,
+        days: [String],
+        artist: String? = nil,
+        artistKey: String? = nil,
+        artistID: Int64? = nil,
+        artistIsUnknown: Bool = false
+    ) throws -> Int {
+        let validDays = days.compactMap { iso -> String? in
+            guard let parsed = CivilDate.parseISO(iso), CivilDate.isSupported(parsed) else { return nil }
+            return parsed.isoString
+        }
+        guard !validDays.isEmpty else { return 0 }
+        let artistScope = try resolveArtistScope(
+            connection: connection,
+            artistID: artistID,
+            artist: artist,
+            artistKey: artistKey,
+            artistIsUnknown: artistIsUnknown
+        )
+        let artistSQL = artistJoinClause(
+            for: artistScope,
+            rowIDColumn: "a.event_id",
+            obsJoinAlias: artistScope == .unknown ? "o" : nil
+        )
+        let obsJoin = artistScope == .unknown ? "LEFT JOIN observations o ON o.row_id = a.event_id" : ""
+        let placeholders = Array(repeating: "CAST(? AS DATE)", count: validDays.count).joined(separator: ", ")
+        let sql = """
+            SELECT CAST(COUNT(DISTINCT CASE
+                WHEN a.recording_id IS NOT NULL THEN 'recording:' || CAST(a.recording_id AS VARCHAR)
+                WHEN a.track_id IS NOT NULL THEN 'track:' || CAST(a.track_id AS VARCHAR)
+            END) AS BIGINT)
+            FROM v_activity a
+            \(obsJoin)
+            WHERE a.local_day IN (\(placeholders))
+              \(artistSQL)
+            """
+        return Int(try scalarInt64(connection, sql, validDays.map { Optional($0) }))
     }
 
     struct QueryFilter {
@@ -292,17 +452,10 @@ enum ListeningDatabase {
     }
 
     static func filter(for query: ListeningQuery) -> QueryFilter {
-        var conditions = ["local_date >= ?", "local_date <= ?"]
-        var binds: [String?] = [query.startDate, query.endDate]
-        if let artistKey = query.artistKey, !artistKey.isEmpty {
-            conditions.append("artist_key = ?")
-            binds.append(canonicalArtistKey(artistKey))
-        }
-        if let artist = query.artist, !artist.isEmpty {
-            conditions.append("artist_key = ?")
-            binds.append(canonicalArtistKey(artist))
-        }
-        return QueryFilter(sql: conditions.joined(separator: " AND "), binds: binds)
+        QueryFilter(
+            sql: "local_day BETWEEN CAST(? AS DATE) AND CAST(? AS DATE)",
+            binds: [query.startDate, query.endDate]
+        )
     }
 
     static func statement(
@@ -356,5 +509,4 @@ enum ListeningDatabase {
             return lhs.title < rhs.title
         }
     }
-
 }

@@ -14,6 +14,17 @@ struct SongRecord: Codable, Sendable, Equatable, Identifiable {
     let identityStatus: String?
     let metadataSource: String?
     let memberIDs: [String]
+    let recordingID: Int64?
+    let standaloneTrackID: Int64?
+    let releaseCount: Int?
+    let playlistPositionCount: Int?
+    let playsState: String?
+    let skipsState: String?
+    let reportedMSState: String?
+    let activityMSState: String?
+    let nonAdditiveAcrossArtists: Bool
+    let hasProbableDuplicates: Bool
+    let hasReviewCandidates: Bool
     let totalPlays: Int
     let totalSkips: Int
     let totalMilliseconds: Int64
@@ -31,7 +42,18 @@ struct SongRecord: Codable, Sendable, Equatable, Identifiable {
         catalogID: String? = nil,
         identityStatus: String? = nil,
         metadataSource: String? = nil,
-        memberIDs: [String]? = nil
+        memberIDs: [String]? = nil,
+        recordingID: Int64? = nil,
+        standaloneTrackID: Int64? = nil,
+        releaseCount: Int? = nil,
+        playlistPositionCount: Int? = nil,
+        playsState: String? = nil,
+        skipsState: String? = nil,
+        reportedMSState: String? = nil,
+        activityMSState: String? = nil,
+        nonAdditiveAcrossArtists: Bool = false,
+        hasProbableDuplicates: Bool = false,
+        hasReviewCandidates: Bool = false
     ) {
         self.id = id
         self.title = title
@@ -45,6 +67,17 @@ struct SongRecord: Codable, Sendable, Equatable, Identifiable {
         self.catalogID = catalogID
         self.identityStatus = identityStatus
         self.metadataSource = metadataSource
+        self.recordingID = recordingID
+        self.standaloneTrackID = standaloneTrackID
+        self.releaseCount = releaseCount
+        self.playlistPositionCount = playlistPositionCount
+        self.playsState = playsState
+        self.skipsState = skipsState
+        self.reportedMSState = reportedMSState
+        self.activityMSState = activityMSState
+        self.nonAdditiveAcrossArtists = nonAdditiveAcrossArtists
+        self.hasProbableDuplicates = hasProbableDuplicates
+        self.hasReviewCandidates = hasReviewCandidates
         let requestedMembers = memberIDs ?? [id]
         var uniqueMembers = Set(requestedMembers)
         uniqueMembers.insert(id)
@@ -153,7 +186,18 @@ struct SongRecord: Codable, Sendable, Equatable, Identifiable {
             catalogID: catalogID,
             identityStatus: identityStatus,
             metadataSource: metadataSource,
-            memberIDs: memberIDs
+            memberIDs: memberIDs,
+            recordingID: recordingID,
+            standaloneTrackID: standaloneTrackID,
+            releaseCount: releaseCount,
+            playlistPositionCount: playlistPositionCount,
+            playsState: playsState,
+            skipsState: skipsState,
+            reportedMSState: reportedMSState,
+            activityMSState: activityMSState,
+            nonAdditiveAcrossArtists: nonAdditiveAcrossArtists,
+            hasProbableDuplicates: hasProbableDuplicates,
+            hasReviewCandidates: hasReviewCandidates
         )
     }
 

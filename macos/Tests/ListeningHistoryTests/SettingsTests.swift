@@ -180,7 +180,7 @@ final class SettingsTests: XCTestCase {
 
         let summary = SettingsDiagnostics.summary(store: store, appVersion: "9.9", build: "42")
         XCTAssertTrue(summary.contains("App Version: 9.9 (42)"))
-        XCTAssertTrue(summary.contains("Snapshot Schema: 1"))
+        XCTAssertTrue(summary.contains("Snapshot Schema: 2"))
         XCTAssertTrue(summary.contains("Snapshot Loaded: yes"))
         XCTAssertTrue(summary.contains("Aggregate Rows: 19"))
         XCTAssertTrue(summary.contains("Date Span: 2023-12-16 to 2024-03-15 (91 days)"))

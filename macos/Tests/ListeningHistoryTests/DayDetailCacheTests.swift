@@ -84,13 +84,13 @@ final class DayDetailCacheTests: XCTestCase {
         XCTAssertEqual(day.rows.count, 3)
         XCTAssertNil(day.rows[1].title)
         XCTAssertEqual(day.rows[1].reason, "missing_title_or_album")
+        // v2 events keep play/skip counters nil on individual activity rows (no lossy replication).
+        XCTAssertNil(day.rows[0].plays)
         XCTAssertNil(day.rows[1].plays)
-        XCTAssertEqual(day.rows[2].plays, 0)
-        XCTAssertEqual(day.rows[2].skips, 0)
-        XCTAssertEqual(day.rows[0].playSource, "daily_tracks_exact")
-        XCTAssertEqual(day.coverage?.through, "2024-03-15")
-        XCTAssertEqual(day.coverage?.matchedDayRows, 2)
-        XCTAssertEqual(day.coverage?.unmatchedDayRows, 1)
+        XCTAssertNil(day.rows[2].plays)
+        XCTAssertNil(day.rows[2].skips)
+        XCTAssertNil(day.rows[0].playSource)
+        XCTAssertEqual(day.coverage?.available, true)
 
         let queriesAfterFirst = await cache.decodeStartCount()
         XCTAssertEqual(queriesAfterFirst, 1)
@@ -255,7 +255,7 @@ final class DayDetailCacheTests: XCTestCase {
             includeSongsTables: false
         )
         let noTable = await missingCache.load(isoDay: "2024-03-15", at: dbURL)
-        XCTAssertEqual(noTable, .missing, "A database without day_detail is missing, not empty")
+        XCTAssertEqual(noTable, .missing, "A database without v_day_detail_events is missing, not empty")
 
         let corruptURL = dir.appendingPathComponent("corrupt.duckdb")
         try Data("not a duckdb file".utf8).write(to: corruptURL)

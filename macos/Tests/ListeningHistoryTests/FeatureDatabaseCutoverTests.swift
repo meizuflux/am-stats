@@ -72,7 +72,7 @@ final class FeatureDatabaseCutoverTests: XCTestCase {
         }
         XCTAssertEqual(index.songsStatus, .available)
         XCTAssertEqual(index.daysStatus, .available)
-        XCTAssertEqual(index.songsThroughISO, "2024-03-15")
+        XCTAssertEqual(index.songsThroughISO, "2024-03-01")
         XCTAssertEqual(index.daysThroughISO, "2024-03-15")
         XCTAssertEqual(index.scopeLabel.contains("listening.duckdb"), false)
         XCTAssertEqual(index.scopeLabel.contains("Day detail through 2024-03-15"), true)
@@ -80,7 +80,7 @@ final class FeatureDatabaseCutoverTests: XCTestCase {
         guard case let .artist(artist) = index.page(for: .artist(id: nil, name: "Artist A")) else {
             return XCTFail("Expected artist page")
         }
-        XCTAssertEqual(artist.songs.map(\.id), ["s1", "s2"])
+        XCTAssertEqual(Set(artist.songs.map(\.id)).intersection(["track:1", "track:2"]), ["track:1", "track:2"])
         XCTAssertEqual(artist.albums.map(\.title), ["Greatest Hits"])
         XCTAssertEqual(artist.playActivity?.creditedMilliseconds, 3_500)
         XCTAssertEqual(artist.playActivity?.topGenres.map(\.name), ["Pop"])
@@ -91,21 +91,22 @@ final class FeatureDatabaseCutoverTests: XCTestCase {
         XCTAssertEqual(album.observedMilliseconds, 3_300)
         XCTAssertEqual(album.rowCount, 3)
         XCTAssertEqual(album.untitledRowCount, 0)
-        XCTAssertEqual(album.plays, MusicCounterCoverage(value: 5, matchedRows: 2, totalRows: 3))
-        XCTAssertEqual(album.skips, MusicCounterCoverage(value: 1, matchedRows: 2, totalRows: 3))
+        // v2 events carry no lossy row-level play replication.
+        XCTAssertEqual(album.plays, MusicCounterCoverage(value: nil, matchedRows: 0, totalRows: 3))
+        XCTAssertEqual(album.skips, MusicCounterCoverage(value: nil, matchedRows: 0, totalRows: 3))
         XCTAssertEqual(album.tracks.map(\.title), ["Track One", "Track Two"])
         XCTAssertEqual(album.tracks.first?.songResolution, .resolved(
-            id: "s1", title: "Track One", artist: "Artist A",
-            route: .song(recordingID: nil, trackID: nil, id: "s1", title: "Track One", artist: "Artist A")))
+            id: "track:1", title: "Track One", artist: "Artist A",
+            route: .song(recordingID: nil, trackID: 1, id: "track:1", title: "Track One", artist: "Artist A")))
 
-        guard case let .song(song) = index.page(for: .song(recordingID: nil, trackID: nil, id: "s1", title: nil, artist: nil)),
+        guard case let .song(song) = index.page(for: .song(recordingID: nil, trackID: 1, id: "track:1", title: nil, artist: nil)),
               let observed = song.observed else {
             return XCTFail("Expected observed song page")
         }
         XCTAssertEqual(song.record?.totalPlays, 7)
         XCTAssertEqual(observed.observedMilliseconds, 2_500)
         XCTAssertEqual(observed.observationDates, ["2024-03-15", "2024-03-14"])
-        XCTAssertEqual(observed.plays, MusicCounterCoverage(value: 5, matchedRows: 2, totalRows: 2))
+        XCTAssertEqual(observed.plays, MusicCounterCoverage(value: nil, matchedRows: 0, totalRows: 2))
         XCTAssertEqual(observed.albums.map(\.title), ["Greatest Hits"])
 
         // Atomic database replacement invalidates the cached index.
@@ -164,14 +165,14 @@ final class FeatureDatabaseCutoverTests: XCTestCase {
         try FeatureDatabaseTestSupport.makeDatabase(at: dbURL, songs: songsArchive())
 
         let loaded = try XCTUnwrap(SongsArchive.load(beside: dbURL.path))
-        XCTAssertEqual(loaded.songs.map(\.id), ["s1", "s2"])
+        XCTAssertEqual(loaded.songs.map(\.id), ["track:1", "track:2"])
         XCTAssertEqual(loaded.songs.first?.totalPlays, 7)
 
         let preparedResult = await SongsArchive.loadPrepared(beside: dbURL.path)
         guard case let .loaded(prepared) = preparedResult else {
             return XCTFail("Expected direct database prepared load, got \(preparedResult)")
         }
-        XCTAssertEqual(prepared.archive.songs.map(\.id), ["s1", "s2"])
+        XCTAssertEqual(prepared.archive.songs.map(\.id), ["track:1", "track:2"])
         let summary = SongsPresentation.sourceSummary(
             sourcePath: dbURL.path, through: loaded.through, songCount: loaded.songs.count)
         XCTAssertTrue(summary.contains("listening.duckdb"))

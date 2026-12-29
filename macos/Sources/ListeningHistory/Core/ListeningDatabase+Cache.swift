@@ -224,12 +224,28 @@ extension ListeningDatabase {
             guard version == schemaVersion else {
                 throw ListeningDatabaseError.unsupportedSchema(version)
             }
+            let bounds = try connection.query("""
+                SELECT CAST(activity_start_day AS VARCHAR),
+                       CAST(activity_end_day AS VARCHAR),
+                       CAST(activity_available AS INTEGER),
+                       CAST(daily_start_day AS VARCHAR),
+                       CAST(daily_through_day AS VARCHAR),
+                       CAST(daily_available AS INTEGER),
+                       schema_version
+                FROM v_coverage_bounds
+                LIMIT 1
+                """)
+            guard bounds.rowCount == 1,
+                  bounds[6].cast(to: String.self)[0] == String(schemaVersion) else {
+                throw ListeningDatabaseError.invalidDatabase
+            }
+            let dailyAvailable = (bounds[5].cast(to: Int32.self)[0] ?? 0) != 0
             let coverage = ListeningDatabaseCoverage(
-                activityStartDate: validatedDate(metadata["activity_start_date"]),
-                activityEndDate: validatedDate(metadata["activity_end_date"]),
-                dailyTracksAvailable: metadata["daily_tracks_available"] == "1",
-                dailyTracksStartDate: validatedDate(metadata["daily_tracks_start_date"]),
-                dailyTracksThroughDate: validatedDate(metadata["daily_tracks_through_date"]))
+                activityStartDate: validatedDate(bounds[0].cast(to: String.self)[0]),
+                activityEndDate: validatedDate(bounds[1].cast(to: String.self)[0]),
+                dailyTracksAvailable: dailyAvailable,
+                dailyTracksStartDate: validatedDate(bounds[3].cast(to: String.self)[0]),
+                dailyTracksThroughDate: validatedDate(bounds[4].cast(to: String.self)[0]))
             return (metadata, coverage)
         } catch let error as ListeningDatabaseError {
             throw error

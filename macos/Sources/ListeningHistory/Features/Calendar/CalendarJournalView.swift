@@ -778,6 +778,7 @@ final class CalendarJournalView: NSView {
         let validRange: ClosedRange<Int>
         let artistName: String?
         let dailyTotals: [Int: Int64]
+        let coverageByDay: [Int: CalendarDayCoverage]?
     }
     private(set) var dataset: CalendarJournalDataset = .empty
     private(set) var availableYears: [Int] = []
@@ -1142,7 +1143,8 @@ final class CalendarJournalView: NSView {
         validRange: ClosedRange<Int>,
         selectedDayISO: String?,
         artistName: String?,
-        descendingMonths: Bool = true
+        descendingMonths: Bool = true,
+        coverageByDay: [Int: CalendarDayCoverage]? = nil
     ) {
         let sortedInputYears = Array(Set(years)).sorted()
         let perYearTotals = CalendarJournalDataset.yearTotals(
@@ -1188,7 +1190,8 @@ final class CalendarJournalView: NSView {
             years: filteredYears,
             validRange: validRange,
             artistName: artistName,
-            dailyTotals: dailyTotals
+            dailyTotals: dailyTotals,
+            coverageByDay: coverageByDay
         )
         let datasetChanged: Bool
         if cacheKey != lastDatasetCacheKey {
@@ -1203,7 +1206,8 @@ final class CalendarJournalView: NSView {
                 scaleOverride: globalScale,
                 descendingMonths: descendingMonths,
                 includeOutsideSpanMonths: false,
-                trimEmptyGapMonths: true
+                trimEmptyGapMonths: true,
+                coverageByDay: coverageByDay
             )
             datasetChanged = (built != self.dataset)
             self.dataset = built

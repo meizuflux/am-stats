@@ -39,24 +39,15 @@ enum HomeDashboardReader {
         var filteredMilliseconds: Int64 = 0
     }
 
+    /// Queries global genres from `v_fact_genres` (additive) and artist-scoped
+    /// genres directly in DuckDB via `v_song_artist_facts` (or `v_activity` for
+    /// unassigned rows), avoiding Swift display-name equality checks.
     static func genres(
         session: ListeningDatabase.Session, request: HomeDatabaseRequest, current: ListeningSummary
     ) throws -> HomeGenreBreakdown? {
         guard current.activityCoverage != .none, let expected = current.durationMilliseconds,
               CivilDate.parseISO(request.startDate) != nil,
-              CivilDate.parseISO(request.endDate) != nil,
-              let rows = try session.genreArtistTotals(
-                  startDate: request.startDate, endDate: request.endDate)
-        else { return nil }
-
-        let selected = request.artist?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let selectedKey: String? = selected.flatMap { value in
-            value.isEmpty ? nil : ListeningDatabase.canonicalArtistKey(value)
-        }
-        var matchedSelected = selectedKey == nil
-
-        var accumulators: [GenreKey: GenreAccumulator] = [:]
-        var nextIndex = 0
+              CivilDate.parseISO(request.endDate) != nil else { return nil }
 
         func genreName(for raw: String?) -> String? {
             guard let raw else { return nil }
@@ -64,45 +55,119 @@ enum HomeDashboardReader {
             return trimmed.isEmpty ? nil : trimmed
         }
 
-        for row in rows {
-            let key = GenreKey(name: genreName(for: row.genre))
-            let matchesSelected: Bool
-            if let selectedKey {
-                matchesSelected = ListeningDatabase.canonicalArtistKey(row.artistName) == selectedKey
-                if matchesSelected { matchedSelected = true }
+        let windowResult = try ListeningDatabase.statement(session.connection, """
+            SELECT genre, CAST(SUM(activity_ms) AS BIGINT)
+            FROM v_fact_genres
+            WHERE basis = 'local'
+              AND day BETWEEN CAST(? AS DATE) AND CAST(? AS DATE)
+              AND activity_ms IS NOT NULL
+            GROUP BY genre
+            ORDER BY genre NULLS LAST
+            """, [request.startDate, request.endDate])
+
+        var accumulators: [GenreKey: GenreAccumulator] = [:]
+        var nextIndex = 0
+        let wGenres = windowResult[0].cast(to: String.self)
+        let wTotals = windowResult[1].cast(to: Int64.self)
+        for index in 0..<windowResult.rowCount {
+            let i = DBInt(index)
+            guard let total = wTotals[i], total > 0 else { continue }
+            let key = GenreKey(name: genreName(for: wGenres[i]))
+            if var existing = accumulators[key] {
+                existing.windowMilliseconds = SafeMath.saturatingAdd(existing.windowMilliseconds, total)
+                accumulators[key] = existing
             } else {
-                matchesSelected = true
-            }
-            let total = row.milliseconds
-            if var accumulator = accumulators[key] {
-                accumulator.windowMilliseconds = SafeMath.saturatingAdd(
-                    accumulator.windowMilliseconds, total)
-                if matchesSelected {
-                    accumulator.filteredMilliseconds = SafeMath.saturatingAdd(
-                        accumulator.filteredMilliseconds, total)
-                }
-                accumulators[key] = accumulator
-            } else {
-                let accumulator = GenreAccumulator(
+                accumulators[key] = GenreAccumulator(
                     index: nextIndex,
                     name: key.name ?? "Unknown genre",
                     isUnknown: key.name == nil,
                     windowMilliseconds: total,
-                    filteredMilliseconds: matchesSelected ? total : 0
+                    filteredMilliseconds: 0
                 )
                 nextIndex += 1
-                accumulators[key] = accumulator
             }
         }
 
-        guard matchedSelected else {
-            guard expected == 0 else { throw ListeningDatabaseError.invalidDatabase }
-            return HomeGenreBreakdown(items: [], totalMilliseconds: 0, otherMemberCount: 0)
+        let artistScope = try ListeningDatabase.resolveArtistScope(
+            connection: session.connection,
+            for: request.currentQuery
+        )
+        switch artistScope {
+        case .all:
+            for key in Array(accumulators.keys) {
+                guard var entry = accumulators[key] else { continue }
+                entry.filteredMilliseconds = entry.windowMilliseconds
+                accumulators[key] = entry
+            }
+        case .ids(let ids):
+            let scopedResult = try ListeningDatabase.statement(session.connection, """
+                SELECT genre, CAST(SUM(activity_ms) AS BIGINT)
+                FROM v_song_artist_facts
+                WHERE basis = 'local'
+                  AND day BETWEEN CAST(? AS DATE) AND CAST(? AS DATE)
+                  AND artist_id IN (\(ListeningDatabase.idListSQL(ids)))
+                  AND activity_ms IS NOT NULL
+                GROUP BY genre
+                """, [request.startDate, request.endDate])
+            let sGenres = scopedResult[0].cast(to: String.self)
+            let sTotals = scopedResult[1].cast(to: Int64.self)
+            for index in 0..<scopedResult.rowCount {
+                let i = DBInt(index)
+                guard let total = sTotals[i], total > 0 else { continue }
+                let key = GenreKey(name: genreName(for: sGenres[i]))
+                if var existing = accumulators[key] {
+                    existing.filteredMilliseconds = SafeMath.saturatingAdd(existing.filteredMilliseconds, total)
+                    accumulators[key] = existing
+                } else {
+                    accumulators[key] = GenreAccumulator(
+                        index: nextIndex,
+                        name: key.name ?? "Unknown genre",
+                        isUnknown: key.name == nil,
+                        windowMilliseconds: total,
+                        filteredMilliseconds: total
+                    )
+                    nextIndex += 1
+                }
+            }
+        case .unknown:
+            let unknownResult = try ListeningDatabase.statement(session.connection, """
+                SELECT a.resolved_genre, CAST(SUM(a.duration_ms) AS BIGINT)
+                FROM v_activity a
+                LEFT JOIN observations o ON o.row_id = a.event_id
+                WHERE a.local_day BETWEEN CAST(? AS DATE) AND CAST(? AS DATE)
+                  \(ListeningDatabase.artistJoinClause(for: .unknown, rowIDColumn: "a.event_id", obsJoinAlias: "o"))
+                GROUP BY a.resolved_genre
+                """, [request.startDate, request.endDate])
+            let uGenres = unknownResult[0].cast(to: String.self)
+            let uTotals = unknownResult[1].cast(to: Int64.self)
+            for index in 0..<unknownResult.rowCount {
+                let i = DBInt(index)
+                guard let total = uTotals[i], total > 0 else { continue }
+                let key = GenreKey(name: genreName(for: uGenres[i]))
+                if var existing = accumulators[key] {
+                    existing.filteredMilliseconds = SafeMath.saturatingAdd(existing.filteredMilliseconds, total)
+                    accumulators[key] = existing
+                } else {
+                    accumulators[key] = GenreAccumulator(
+                        index: nextIndex,
+                        name: key.name ?? "Unknown genre",
+                        isUnknown: key.name == nil,
+                        windowMilliseconds: total,
+                        filteredMilliseconds: total
+                    )
+                    nextIndex += 1
+                }
+            }
+        case .unmatched:
+            break
         }
 
         var filteredTotal: Int64 = 0
         for accumulator in accumulators.values {
             filteredTotal = SafeMath.saturatingAdd(filteredTotal, accumulator.filteredMilliseconds)
+        }
+        if case .ids(let ids) = artistScope, ids.count > 1 {
+            return makeBreakdown(accumulators: Array(accumulators.values), totalMilliseconds: filteredTotal)
         }
         guard filteredTotal == expected else { throw ListeningDatabaseError.invalidDatabase }
         return makeBreakdown(accumulators: Array(accumulators.values), totalMilliseconds: expected)

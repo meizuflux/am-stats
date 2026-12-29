@@ -9,8 +9,9 @@ extension ListeningDatabase {
     }
 
     private struct ScopedSongAccumulator {
-        let artistKey: String
-        let songKey: String
+        let id: String
+        let recordingID: Int64?
+        let standaloneTrackID: Int64?
         var title: String
         var artist: String?
         var months: [String: ScopedMonthTotals] = [:]
@@ -22,149 +23,127 @@ extension ListeningDatabase {
         return trimmed.isEmpty ? nil : trimmed
     }
 
-    private static func scopedArtistPredicate(_ artist: HomeSelection.Artist) -> (sql: String, binds: [String?]) {
-        switch artist {
-        case .none:
-            return ("", [])
-        case .named(let name):
-            return (" AND artist_key = ?", [canonicalArtistKey(name)])
-        case .unknown:
-            return (" AND (artist_key IS NULL OR trim(artist_key) = '')", [])
-        }
-    }
-
     private static func scopedQuery(for selection: HomeSelection) -> ListeningQuery {
         ListeningQuery(
             startDate: selection.startDate,
             endDate: selection.endDate,
-            artist: selection.artist.key
+            artist: selection.artist.isUnknown ? nil : selection.artist.key,
+            artistIsUnknown: selection.artist.isUnknown
         )
     }
 
     /// Full DuckDB-scoped song list for a resolved Overview selection.
-    /// Plays come from `daily_song_plays`; listening-time ordering uses the
-    /// distinct `(artist_key, song_key)` rows in `activity_duration`.
+    /// Uses typed v2 `(recording_id, standalone_track_id)` identities and keeps
+    /// `source_day` plays separate from `local_day` listening time.
     static func scopedSongs(at url: URL, selection: HomeSelection) throws -> [SongRecord] {
         try withReadOnlySession(at: url) { session in
             let query = scopedQuery(for: selection)
             let activityCoverage = session.coverage.activityCoverage(for: query)
             let dailyCoverage = session.coverage.dailyTracksCoverage(for: query)
-            let predicate = scopedArtistPredicate(selection.artist)
+            let artistScope = try resolveArtistScope(connection: session.connection, for: query)
             let usesPlays = selection.measure == .plays
 
             if usesPlays && dailyCoverage == .none { return [] }
             if !usesPlays && activityCoverage == .none { return [] }
 
-            func loadActivityRows(into accumulators: inout [String: ScopedSongAccumulator], onlyExisting: Bool) throws {
-                let sql = """
-                    SELECT substr(local_date, 1, 7) AS month,
-                           COALESCE(artist_key, '') AS artist_key,
-                           MAX(artist_name) AS artist_name,
-                           song_key,
-                           MAX(song_title) AS song_title,
-                           CAST(SUM(duration_ms) AS BIGINT) AS milliseconds
-                    FROM activity_duration
-                    WHERE local_date >= ? AND local_date <= ?
-                      AND song_key IS NOT NULL AND trim(song_key) <> ''
-                      \(predicate.sql)
-                    GROUP BY 1, 2, 4
-                    """
-                let result = try statement(
-                    session.connection,
-                    sql,
-                    [selection.startDate, selection.endDate] + predicate.binds
+            var accumulators: [String: ScopedSongAccumulator] = [:]
+            if usesPlays {
+                let artistSQL = artistJoinClause(
+                    for: artistScope,
+                    rowIDColumn: "d.count_id",
+                    obsJoinAlias: artistScope == .unknown ? "o" : nil
                 )
-                let months = result[0].cast(to: String.self)
-                let artistKeys = result[1].cast(to: String.self)
-                let artistNames = result[2].cast(to: String.self)
-                let songKeys = result[3].cast(to: String.self)
-                let songTitles = result[4].cast(to: String.self)
-                let durations = result[5].cast(to: Int64.self)
-                for index in 0..<result.rowCount {
-                    let i = DBInt(index)
-                    guard let month = months[i], let songKey = songKeys[i], let ms = durations[i] else { continue }
-                    let artistKey = artistKeys[i] ?? ""
-                    let key = artistKey + "\u{1f}" + songKey
-                    if onlyExisting && accumulators[key] == nil { continue }
-                    var acc = accumulators[key] ?? ScopedSongAccumulator(
-                        artistKey: artistKey,
-                        songKey: songKey,
-                        title: cleanScopedText(songTitles[i]) ?? songKey,
-                        artist: cleanScopedText(artistNames[i]),
-                        months: [:]
-                    )
-                    if acc.title.isEmpty, let title = cleanScopedText(songTitles[i]) { acc.title = title }
-                    if acc.artist == nil, let artist = cleanScopedText(artistNames[i]) { acc.artist = artist }
-                    var totals = acc.months[month] ?? ScopedMonthTotals()
-                    totals.milliseconds = SafeMath.saturatingAdd(totals.milliseconds, ms)
-                    acc.months[month] = totals
-                    accumulators[key] = acc
-                }
-            }
-
-            func loadPlayRows(into accumulators: inout [String: ScopedSongAccumulator], onlyExisting: Bool) throws {
                 let sql = """
-                    SELECT substr(local_date, 1, 7) AS month,
-                           COALESCE(artist_key, '') AS artist_key,
-                           MAX(artist_name) AS artist_name,
-                           song_key,
-                           MAX(song_title) AS song_title,
-                           CAST(SUM(plays) AS BIGINT) AS plays,
-                           CAST(SUM(skips) AS BIGINT) AS skips
-                    FROM daily_song_plays
-                    WHERE local_date >= ? AND local_date <= ?
-                      \(predicate.sql)
-                    GROUP BY 1, 2, 4
+                    SELECT strftime(d.source_day, '%Y-%m') AS month,
+                           d.recording_id,
+                           CASE WHEN d.recording_id IS NULL THEN d.track_id END AS standalone_track_id,
+                           MAX(coalesce(t.title, r.title, o.title)) AS title,
+                           MAX(coalesce(ar.name, o.artist)) AS artist,
+                           CAST(SUM(d.plays) AS BIGINT) AS plays,
+                           CAST(SUM(d.skips) AS BIGINT) AS skips
+                    FROM v_counts d
+                    LEFT JOIN observations o ON o.row_id = d.count_id
+                    LEFT JOIN tracks t ON t.track_id = d.track_id
+                    LEFT JOIN recordings r ON r.recording_id = d.recording_id
+                    LEFT JOIN artists ar ON ar.artist_id = d.artist_id
+                    WHERE d.source_day BETWEEN CAST(? AS DATE) AND CAST(? AS DATE)
+                      AND (d.recording_id IS NOT NULL OR d.track_id IS NOT NULL)
+                      \(artistSQL)
+                    GROUP BY 1, 2, 3
                     """
-                let result = try statement(
-                    session.connection,
-                    sql,
-                    [selection.startDate, selection.endDate] + predicate.binds
-                )
+                let result = try statement(session.connection, sql, [selection.startDate, selection.endDate])
                 let months = result[0].cast(to: String.self)
-                let artistKeys = result[1].cast(to: String.self)
-                let artistNames = result[2].cast(to: String.self)
-                let songKeys = result[3].cast(to: String.self)
-                let songTitles = result[4].cast(to: String.self)
+                let recIDs = result[1].cast(to: Int64.self)
+                let trackIDs = result[2].cast(to: Int64.self)
+                let titles = result[3].cast(to: String.self)
+                let artists = result[4].cast(to: String.self)
                 let plays = result[5].cast(to: Int64.self)
                 let skips = result[6].cast(to: Int64.self)
                 for index in 0..<result.rowCount {
                     let i = DBInt(index)
-                    guard let month = months[i], let songKey = songKeys[i] else { continue }
-                    let artistKey = artistKeys[i] ?? ""
-                    let key = artistKey + "\u{1f}" + songKey
-                    if onlyExisting && accumulators[key] == nil { continue }
-                    var acc = accumulators[key] ?? ScopedSongAccumulator(
-                        artistKey: artistKey,
-                        songKey: songKey,
-                        title: cleanScopedText(songTitles[i]) ?? songKey,
-                        artist: cleanScopedText(artistNames[i]),
-                        months: [:]
+                    guard let month = months[i],
+                          let songID = canonicalSongKey(recordingID: recIDs[i], trackID: trackIDs[i]) else { continue }
+                    var acc = accumulators[songID] ?? ScopedSongAccumulator(
+                        id: songID,
+                        recordingID: recIDs[i],
+                        standaloneTrackID: trackIDs[i],
+                        title: cleanScopedText(titles[i]) ?? songID,
+                        artist: cleanScopedText(artists[i])
                     )
-                    if acc.title.isEmpty, let title = cleanScopedText(songTitles[i]) { acc.title = title }
-                    if acc.artist == nil, let artist = cleanScopedText(artistNames[i]) { acc.artist = artist }
+                    if acc.artist == nil, let artist = cleanScopedText(artists[i]) { acc.artist = artist }
                     var totals = acc.months[month] ?? ScopedMonthTotals()
                     totals.plays = SafeMath.saturatingAdd(totals.plays, plays[i] ?? 0)
                     totals.skips = SafeMath.saturatingAdd(totals.skips, skips[i] ?? 0)
                     acc.months[month] = totals
-                    accumulators[key] = acc
-                }
-            }
-
-            var accumulators: [String: ScopedSongAccumulator] = [:]
-            if usesPlays {
-                if dailyCoverage != .none {
-                    try loadPlayRows(into: &accumulators, onlyExisting: false)
-                }
-                if activityCoverage != .none {
-                    try loadActivityRows(into: &accumulators, onlyExisting: true)
+                    accumulators[songID] = acc
                 }
             } else {
-                if activityCoverage != .none {
-                    try loadActivityRows(into: &accumulators, onlyExisting: false)
-                }
-                if dailyCoverage != .none {
-                    try loadPlayRows(into: &accumulators, onlyExisting: true)
+                let artistSQL = artistJoinClause(
+                    for: artistScope,
+                    rowIDColumn: "a.event_id",
+                    obsJoinAlias: artistScope == .unknown ? "o" : nil
+                )
+                let sql = """
+                    SELECT strftime(a.local_day, '%Y-%m') AS month,
+                           a.recording_id,
+                           CASE WHEN a.recording_id IS NULL THEN a.track_id END AS standalone_track_id,
+                           MAX(coalesce(t.title, r.title, o.title)) AS title,
+                           MAX(coalesce(ar.name, a.resolved_artist, o.artist)) AS artist,
+                           CAST(SUM(a.duration_ms) AS BIGINT) AS milliseconds
+                    FROM v_activity a
+                    LEFT JOIN observations o ON o.row_id = a.event_id
+                    LEFT JOIN tracks t ON t.track_id = a.track_id
+                    LEFT JOIN recordings r ON r.recording_id = a.recording_id
+                    LEFT JOIN artists ar ON ar.artist_id = a.artist_id
+                    WHERE a.local_day BETWEEN CAST(? AS DATE) AND CAST(? AS DATE)
+                      AND (a.recording_id IS NOT NULL OR a.track_id IS NOT NULL)
+                      \(artistSQL)
+                    GROUP BY 1, 2, 3
+                    """
+                let result = try statement(session.connection, sql, [selection.startDate, selection.endDate])
+                let months = result[0].cast(to: String.self)
+                let recIDs = result[1].cast(to: Int64.self)
+                let trackIDs = result[2].cast(to: Int64.self)
+                let titles = result[3].cast(to: String.self)
+                let artists = result[4].cast(to: String.self)
+                let durations = result[5].cast(to: Int64.self)
+                for index in 0..<result.rowCount {
+                    let i = DBInt(index)
+                    guard let month = months[i],
+                          let songID = canonicalSongKey(recordingID: recIDs[i], trackID: trackIDs[i]),
+                          let ms = durations[i] else { continue }
+                    var acc = accumulators[songID] ?? ScopedSongAccumulator(
+                        id: songID,
+                        recordingID: recIDs[i],
+                        standaloneTrackID: trackIDs[i],
+                        title: cleanScopedText(titles[i]) ?? songID,
+                        artist: cleanScopedText(artists[i])
+                    )
+                    if acc.artist == nil, let artist = cleanScopedText(artists[i]) { acc.artist = artist }
+                    var totals = acc.months[month] ?? ScopedMonthTotals()
+                    totals.milliseconds = SafeMath.saturatingAdd(totals.milliseconds, ms)
+                    acc.months[month] = totals
+                    accumulators[songID] = acc
                 }
             }
 
@@ -180,10 +159,13 @@ extension ListeningDatabase {
                 }
                 guard !months.isEmpty else { return nil }
                 return SongRecord(
-                    id: "scoped:" + acc.artistKey + "\u{1f}" + acc.songKey,
+                    id: acc.id,
                     title: acc.title,
                     artist: acc.artist,
-                    months: months
+                    months: months,
+                    recordingKey: acc.recordingID.map { "recording:\($0)" },
+                    recordingID: acc.recordingID,
+                    standaloneTrackID: acc.standaloneTrackID
                 )
             }
             return records.sorted { lhs, rhs in
@@ -207,122 +189,83 @@ extension ListeningDatabase {
     }
 
     /// Full DuckDB-scoped artist list ordered by the requested measure.
+    /// Keeps `source_day` plays and `local_day` listening time separate.
     static func scopedArtists(at url: URL, selection: HomeSelection) throws -> [MusicArtistBrowseEntry] {
         if selection.artist.isUnknown { return [] }
         return try withReadOnlySession(at: url) { session in
             let query = scopedQuery(for: selection)
             let activityCoverage = session.coverage.activityCoverage(for: query)
             let dailyCoverage = session.coverage.dailyTracksCoverage(for: query)
-            let predicate = scopedArtistPredicate(selection.artist)
+            let artistScope = try resolveArtistScope(connection: session.connection, for: query)
             let usesPlays = selection.measure == .plays
 
             if usesPlays && dailyCoverage == .none { return [] }
             if !usesPlays && activityCoverage == .none { return [] }
 
-            struct ArtistAccumulator {
-                var name: String
-                var milliseconds: Int64?
-                var plays: Int64?
-            }
-            var accumulators: [String: ArtistAccumulator] = [:]
-
-            func loadActivity() throws {
-                let sql = """
-                    SELECT artist_key,
-                           MAX(artist_name) AS artist_name,
-                           CAST(SUM(duration_ms) AS BIGINT) AS milliseconds
-                    FROM activity_duration
-                    WHERE local_date >= ? AND local_date <= ?
-                      AND artist_key IS NOT NULL AND trim(artist_key) <> ''
-                      \(predicate.sql)
-                    GROUP BY artist_key
-                    """
-                let result = try statement(
-                    session.connection,
-                    sql,
-                    [selection.startDate, selection.endDate] + predicate.binds
-                )
-                let keys = result[0].cast(to: String.self)
-                let names = result[1].cast(to: String.self)
-                let totals = result[2].cast(to: Int64.self)
-                for index in 0..<result.rowCount {
-                    let i = DBInt(index)
-                    guard let key = keys[i], !key.isEmpty, let ms = totals[i] else { continue }
-                    let name = cleanScopedText(names[i]) ?? key
-                    var acc = accumulators[key] ?? ArtistAccumulator(name: name, milliseconds: nil, plays: nil)
-                    if acc.name.isEmpty { acc.name = name }
-                    acc.milliseconds = SafeMath.saturatingAdd(acc.milliseconds ?? 0, ms)
-                    accumulators[key] = acc
-                }
-            }
-
-            func loadPlays(onlyExisting: Bool) throws {
-                let sql = """
-                    SELECT artist_key,
-                           MAX(artist_name) AS artist_name,
-                           CAST(SUM(plays) AS BIGINT) AS plays
-                    FROM daily_song_plays
-                    WHERE local_date >= ? AND local_date <= ?
-                      AND artist_key IS NOT NULL AND trim(artist_key) <> ''
-                      \(predicate.sql)
-                    GROUP BY artist_key
-                    """
-                let result = try statement(
-                    session.connection,
-                    sql,
-                    [selection.startDate, selection.endDate] + predicate.binds
-                )
-                let keys = result[0].cast(to: String.self)
-                let names = result[1].cast(to: String.self)
-                let plays = result[2].cast(to: Int64.self)
-                for index in 0..<result.rowCount {
-                    let i = DBInt(index)
-                    guard let key = keys[i], !key.isEmpty, let count = plays[i] else { continue }
-                    if onlyExisting && accumulators[key] == nil { continue }
-                    let name = cleanScopedText(names[i]) ?? key
-                    var acc = accumulators[key] ?? ArtistAccumulator(name: name, milliseconds: nil, plays: nil)
-                    if acc.name.isEmpty { acc.name = name }
-                    acc.plays = SafeMath.saturatingAdd(acc.plays ?? 0, count)
-                    accumulators[key] = acc
-                }
+            let scopeClause: String
+            switch artistScope {
+            case .all: scopeClause = ""
+            case .ids(let ids): scopeClause = " AND fa.artist_id IN (\(idListSQL(ids)))"
+            case .unknown, .unmatched: return []
             }
 
             if usesPlays {
-                try loadPlays(onlyExisting: false)
-                if activityCoverage != .none {
-                    // Enrich existing play rows with listening time for sorting/display.
-                    let existing = Set(accumulators.keys)
-                    try loadActivity()
-                    for key in accumulators.keys where !existing.contains(key) {
-                        accumulators.removeValue(forKey: key)
-                    }
+                let sql = """
+                    SELECT fa.artist_id,
+                           MAX(ar.name) AS artist_name,
+                           CAST(SUM(d.plays) AS BIGINT) AS plays
+                    FROM v_counts d
+                    JOIN v_fact_artists fa ON fa.row_id = d.count_id
+                    LEFT JOIN artists ar ON ar.artist_id = fa.artist_id
+                    WHERE d.source_day BETWEEN CAST(? AS DATE) AND CAST(? AS DATE)
+                      AND d.plays IS NOT NULL
+                      \(scopeClause)
+                    GROUP BY fa.artist_id
+                    ORDER BY plays DESC NULLS LAST, artist_name ASC
+                    """
+                let result = try statement(session.connection, sql, [selection.startDate, selection.endDate])
+                let ids = result[0].cast(to: Int64.self)
+                let names = result[1].cast(to: String.self)
+                let plays = result[2].cast(to: Int64.self)
+                return (0..<result.rowCount).compactMap { index in
+                    let i = DBInt(index)
+                    guard let count = plays[i] else { return nil }
+                    let name = cleanScopedText(names[i]) ?? ids[i].map { "Artist \($0)" } ?? ""
+                    guard !name.isEmpty else { return nil }
+                    return MusicArtistBrowseEntry(
+                        name: name,
+                        creditedMilliseconds: nil,
+                        playCount: Int(clamping: count)
+                    )
                 }
             } else {
-                try loadActivity()
-                if dailyCoverage != .none { try loadPlays(onlyExisting: true) }
-            }
-
-            let entries = accumulators.values.map { acc in
-                MusicArtistBrowseEntry(
-                    name: acc.name,
-                    creditedMilliseconds: acc.milliseconds,
-                    playCount: acc.plays.map { Int(clamping: $0) }
-                )
-            }
-            return entries.sorted { lhs, rhs in
-                if usesPlays {
-                    let lp = lhs.playCount ?? Int.min, rp = rhs.playCount ?? Int.min
-                    if lp != rp { return lp > rp }
-                    let lm = lhs.creditedMilliseconds ?? Int64.min, rm = rhs.creditedMilliseconds ?? Int64.min
-                    if lm != rm { return lm > rm }
-                } else {
-                    let lm = lhs.creditedMilliseconds ?? Int64.min, rm = rhs.creditedMilliseconds ?? Int64.min
-                    if lm != rm { return lm > rm }
-                    let lp = lhs.playCount ?? Int.min, rp = rhs.playCount ?? Int.min
-                    if lp != rp { return lp > rp }
+                let sql = """
+                    SELECT fa.artist_id,
+                           MAX(ar.name) AS artist_name,
+                           CAST(SUM(a.duration_ms) AS BIGINT) AS milliseconds
+                    FROM v_activity a
+                    JOIN v_fact_artists fa ON fa.row_id = a.event_id
+                    LEFT JOIN artists ar ON ar.artist_id = fa.artist_id
+                    WHERE a.local_day BETWEEN CAST(? AS DATE) AND CAST(? AS DATE)
+                      \(scopeClause)
+                    GROUP BY fa.artist_id
+                    ORDER BY milliseconds DESC NULLS LAST, artist_name ASC
+                    """
+                let result = try statement(session.connection, sql, [selection.startDate, selection.endDate])
+                let ids = result[0].cast(to: Int64.self)
+                let names = result[1].cast(to: String.self)
+                let totals = result[2].cast(to: Int64.self)
+                return (0..<result.rowCount).compactMap { index in
+                    let i = DBInt(index)
+                    guard let ms = totals[i] else { return nil }
+                    let name = cleanScopedText(names[i]) ?? ids[i].map { "Artist \($0)" } ?? ""
+                    guard !name.isEmpty else { return nil }
+                    return MusicArtistBrowseEntry(
+                        name: name,
+                        creditedMilliseconds: ms,
+                        playCount: nil
+                    )
                 }
-                if lhs.name != rhs.name { return lhs.name < rhs.name }
-                return lhs.name < rhs.name
             }
         }
     }
