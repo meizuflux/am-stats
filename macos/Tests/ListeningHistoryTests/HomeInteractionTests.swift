@@ -167,27 +167,40 @@ final class HomeInteractionTests: XCTestCase {
         let store = DashboardStore.load(path: InsightTestSupport.dashboardFixtureURL.path)
         let controller = DashboardWindowController(store: store, sessionStore: SessionStateStore(defaults: defaults))
         defer { controller.window?.close() }
+        controller.usesSynchronousHomeDatabase = true
         controller.setRange(.allTime)
 
-        // Populate rankings with >5 songs so "See all" would appear if enabled.
-        let songs = (1...6).map { i in
-            SongRecord(id: "s\(i)", title: "Song \(i)", artist: "Artist \(i)", months: [
-                SongMonth(month: "2024-03", plays: i * 2, skips: 0, milliseconds: 60_000)
-            ])
+        // Populate rankings and playlists with >5 songs/artists so "See all" links appear.
+        let topSongs = (1...5).map { i in
+            ListeningRankItem(
+                artistKey: "artist \(i)",
+                songKey: "song \(i)",
+                title: "Song \(i)",
+                artist: "Artist \(i)",
+                milliseconds: 60_000,
+                plays: Int64(20 - i)
+            )
         }
-        controller.homeRankings.load(SongsArchive(schemaVersion: 1, through: "2024-03-15", songs: songs))
-        try await Task.sleep(nanoseconds: 200_000_000)
-
-        // Populate playlists so "Library" link would appear if enabled and a row exists.
+        let topArtists = (1...5).map { i in
+            ListeningRankItem(
+                artistKey: "artist \(i)",
+                songKey: nil,
+                title: "Artist \(i)",
+                artist: nil,
+                milliseconds: Int64((10 - i) * 60_000),
+                plays: nil
+            )
+        }
         let summary = ListeningSummary(
             query: ListeningQuery(startDate: "2024-01-01", endDate: "2024-03-15"),
-            coverage: ListeningDatabaseCoverage(activityStartDate: "2024-01-01", activityEndDate: "2024-03-15", dailyTracksAvailable: false, dailyTracksStartDate: nil, dailyTracksThroughDate: nil),
-            activityCoverage: .full, dailyTracksCoverage: .none, durationMilliseconds: 600_000, plays: nil,
-            distinctArtists: 1, distinctSongs: 1, topSongs: [], topArtists: [], dailyActivity: [],
+            coverage: ListeningDatabaseCoverage(activityStartDate: "2024-01-01", activityEndDate: "2024-03-15", dailyTracksAvailable: true, dailyTracksStartDate: "2024-01-01", dailyTracksThroughDate: "2024-03-15"),
+            activityCoverage: .full, dailyTracksCoverage: .full, durationMilliseconds: 600_000, plays: 90,
+            distinctArtists: 6, distinctSongs: 6, topSongs: topSongs, topArtists: topArtists, dailyActivity: [],
             heatmap: ListeningHeatmap(values: Array(repeating: Array<Int64?>(repeating: 0, count: 24), count: 7), coverage: .full)
         )
         let req = HomeDatabaseRequest(sourcePath: "synthetic", startDate: "2024-01-01", endDate: "2024-03-15", priorStartDate: nil, priorEndDate: nil, priorLabel: nil, priorSuffix: nil, artist: nil)
         let dbState = HomeDatabaseState(request: req, current: summary, prior: nil, playlists: [HomePlaylist(title: "Mix One", listenedMs: 300_000)])
+        controller.homeRankings.applyDatabase(dbState)
         controller.homePlaylistsView.apply(dbState, loading: false, covers: nil)
         let libraryInsights = LibraryInsights(
             schemaVersion: 1,
