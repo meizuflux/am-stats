@@ -99,10 +99,10 @@ test: test-python test-swift
 test-python:
     {{py_ml}} -m unittest discover -s analysis/tests
 
-# Run the Swift package tests in parallel (override worker count with SWIFT_TEST_WORKERS).
+# Run the Swift package tests in parallel (uses SwiftPM's CPU-count default; set SWIFT_TEST_WORKERS to cap).
 [group('tests')]
 test-swift:
-    {{swift}} test --package-path macos --disable-index-store --parallel --num-workers {{env("SWIFT_TEST_WORKERS", "4")}}
+    {{swift}} test --package-path macos --disable-index-store --parallel {{ if env("SWIFT_TEST_WORKERS", "") != "" { "--num-workers " + env("SWIFT_TEST_WORKERS", "") } else { "" } }}
 
 # Run the MusicLibraryBridge Swift package tests.
 [group('tests')]

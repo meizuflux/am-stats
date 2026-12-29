@@ -114,10 +114,11 @@ struct SessionStateStore {
     /// Production reads/writes standard defaults. Under the test runner each
     /// access gets a cleared volatile suite so unrelated controller tests never
     /// inherit UI state from one another; integration tests inject their own
-    /// isolated suite explicitly.
+    /// isolated suite explicitly. The suite is process-scoped so parallel test
+    /// workers cannot clear or overwrite each other's session state.
     static var shared: SessionStateStore {
         if isRunningUnderXCTest {
-            let suiteName = "ListeningHistory.SessionState.volatile"
+            let suiteName = "ListeningHistory.SessionState.volatile.\(ProcessInfo.processInfo.processIdentifier)"
             let defaults = UserDefaults(suiteName: suiteName)!
             defaults.removePersistentDomain(forName: suiteName)
             return SessionStateStore(defaults: defaults)
