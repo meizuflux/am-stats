@@ -8,7 +8,7 @@ Guidance for coding agents and Orca orchestration workers in `am-stats`.
 - **Privacy (hard rule):** `temp/` and `analysis/local/` are gitignored. Never commit, log, or paste personal rows, track/artist names, secrets, or home paths. Tests use synthetic fixtures only; external network lookups are opt-in and blocked in tests, imports, and captures.
 - **Commands:**
   - Focused tests: `env PYTHONPATH=analysis uv run --project analysis --extra ml python -m unittest <module>` or `swift test --package-path macos --filter <TestName>`
-  - Suites: `just test-python`, `just test-swift`, `just test-bridge`, `just privacy`
+  - Suites: `just test-python`, `just test-swift-core` (fast iteration), `just test-swift` (full), `just test-bridge`, `just privacy`; cap Swift workers with `SWIFT_TEST_WORKERS`
   - Full offline gate: `just check`
 
 ## Pre-1.0 standards

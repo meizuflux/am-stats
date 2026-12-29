@@ -249,8 +249,12 @@ Seed-based similar-song exploration from `discovery.json` (ranked by cosine simi
 Tests use only synthetic fixture data in `macos/Tests/ListeningHistoryTests/Fixtures/synthetic_snapshot.json` and temporary synthetic JSON files; no real snapshot is needed or printed.
 
 ```sh
-# Run Swift tests via the root justfile (uses local Xcode developer dir if present)
+# Fast core Swift tests for tight iteration (parallel; skips UI-heavy classes and slow async cache tests)
+just test-swift-core
+# Full Swift test suite (parallel; uses SwiftPM's CPU-count default)
 just test-swift
+# Cap parallel workers for either Swift recipe
+SWIFT_TEST_WORKERS=2 just test-swift-core
 # or directly with Xcode's developer dir supplying XCTest
 fish -c 'cd macos && env DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer swift test'
 
