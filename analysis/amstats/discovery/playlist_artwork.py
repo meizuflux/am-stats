@@ -1,15 +1,20 @@
 #!/usr/bin/env python3
-"""Extract custom playlist covers from local Music.app via AppleScript.
+"""Extract custom playlist covers from local Music.app and AMPArtworkAgent cache.
 
-Reads playlist titles from the local private ``library_insights.json`` (never
-prints titles, names, hashes, or paths), asks Music.app for ``artwork 1`` of
-each matching playlist via ``osascript`` using argv (no string interpolation),
-validates image bytes, and stores covers atomically (0600) under
-``analysis/local/artwork/playlists/<sha256>.<ext>`` using the same
-``artwork-key-v1`` hash scheme as Swift's ``ArtworkKeyHasher``.
+macOS Music.app no longer exposes playlist artwork via AppleScript's
+``artworks`` collection (it returns 0 items even for playlists with custom
+covers). Instead, this script:
 
-Playlists without a custom/downloaded playlist cover are skipped cleanly so
-the macOS app can fall back to the playlist's top-played song cover.
+1. Lists ``user playlist`` and ``subscription playlist`` ``(persistent ID, name)``
+   pairs from Music.app in a single ``osascript`` call.
+2. Maps each 64-bit hex persistent ID (as signed int64) to Apple's local
+   read-only ``AMPArtworkAgent`` SQLite database (``artworkd.sqlite``) and its
+   sibling ``artwork/`` directory.
+3. Validates image bytes, skips symlinks, and stores covers atomically (0600)
+   under ``analysis/local/artwork/playlists/<sha256>.<ext>`` using the same
+   ``artwork-key-v1`` hash scheme as Swift's ``ArtworkKeyHasher``.
+
+Never prints playlist titles, persistent IDs, hashes, or paths.
 """
 
 from __future__ import annotations
@@ -18,9 +23,9 @@ import argparse
 import hashlib
 import json
 import os
+import sqlite3
 import subprocess
 import sys
-import tempfile
 import unicodedata
 from pathlib import Path
 from typing import Callable, Sequence
@@ -29,38 +34,40 @@ from amstats.storage import private_io
 
 HASH_VERSION_PREFIX = "artwork-key-v1"
 DEFAULT_OUTPUT_DIR = Path("analysis/local/artwork/playlists")
-DEFAULT_CURRENT_JSON = Path("analysis/local/current.json")
-DEFAULT_LEGACY_INSIGHTS = Path("analysis/local/library_insights.json")
-DEFAULT_LIMIT = 20
-SUPPORTED_EXTENSIONS = (".jpg", ".png", ".jpeg", ".webp", ".heic")
+AMP_ARTWORK_INPUT_DB = (
+    Path.home() / "Library/Containers/com.apple.AMPArtworkAgent/Data/Documents/artworkd.sqlite"
+)
+AMP_ARTWORK_INPUT_DIR = AMP_ARTWORK_INPUT_DB.parent / "artwork"
+DEFAULT_LIMIT = 0
+SUPPORTED_EXTENSIONS = (".jpg", ".png", ".jpeg", ".webp", ".heic", ".tiff")
 
-APPLESCRIPT_SOURCE = """
-on run argv
-    set playlistName to item 1 of argv
-    set outPath to item 2 of argv
-    tell application "Music"
-        if not (exists playlist playlistName) then
-            return "missing"
+_UNIT_SEP = "\x1f"
+_RECORD_SEP = "\x1e"
+
+LIST_PLAYLISTS_APPLESCRIPT = """
+tell application "Music"
+    set us to ASCII character 31
+    set rs to ASCII character 30
+    set out to ""
+    repeat with p in playlists
+        set c to class of p
+        if c is user playlist or c is subscription playlist then
+            set out to out & (persistent ID of p) & us & (name of p) & rs
         end if
-        set targetPlaylist to playlist playlistName
-        if (count of artworks of targetPlaylist) = 0 then
-            return "no_artwork"
-        end if
-        set artData to raw data of artwork 1 of targetPlaylist
-    end tell
-    set fileRef to open for access POSIX file outPath with write permission
-    try
-        set eof of fileRef to 0
-        write artData to fileRef
-        close access fileRef
-    on error errMsg
-        try
-            close access fileRef
-        end try
-        error errMsg
-    end try
-    return "saved"
-end run
+    end repeat
+    return out
+end tell
+""".strip()
+
+_ARTWORK_LOOKUP_SQL = """
+SELECT i.ZHASHSTRING, i.ZKIND, c.ZCACHEID
+FROM ZDATABASEITEMINFO di
+JOIN ZSOURCEINFO s ON s.Z_PK = di.ZSOURCEINFO
+JOIN ZIMAGEINFO i ON i.Z_PK = s.ZIMAGEINFO
+LEFT JOIN ZCACHEITEM c ON c.ZIMAGEINFO = i.Z_PK
+WHERE di.ZPERSISTENTID = ?
+  AND i.ZHASHSTRING IS NOT NULL
+ORDER BY (COALESCE(c.ZWIDTH, 0) * COALESCE(c.ZHEIGHT, 0)) DESC, COALESCE(c.ZCACHEID, -1) DESC
 """.strip()
 
 
@@ -78,11 +85,29 @@ def playlist_artwork_key(title: str) -> str:
     return hashlib.sha256(payload).hexdigest()
 
 
+def persistent_id_to_signed_int64(persistent_id: str) -> int | None:
+    """Convert Music.app's 64-bit hex persistent ID into SQLite's signed int64."""
+    raw = persistent_id.strip()
+    if not raw or len(raw) > 16:
+        return None
+    try:
+        value = int(raw, 16)
+    except ValueError:
+        return None
+    if value < 0 or value >= (1 << 64):
+        return None
+    if value >= (1 << 63):
+        value -= 1 << 64
+    return value
+
+
 def detect_image_extension(data: bytes) -> str | None:
     if data.startswith(b"\xff\xd8\xff"):
         return ".jpg"
     if data.startswith(b"\x89PNG\r\n\x1a\n"):
         return ".png"
+    if data.startswith(b"II*\x00") or data.startswith(b"MM\x00*"):
+        return ".tiff"
     if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
         return ".webp"
     if len(data) >= 12 and data[4:8] == b"ftyp":
@@ -92,27 +117,18 @@ def detect_image_extension(data: bytes) -> str | None:
     return None
 
 
-def resolve_insights_path(explicit: Path | None = None) -> Path | None:
-    if explicit is not None:
-        return explicit if explicit.is_file() else None
-    if DEFAULT_CURRENT_JSON.is_file():
-        try:
-            current = json.loads(DEFAULT_CURRENT_JSON.read_text(encoding="utf-8"))
-            snap = current.get("snapshotPath") or current.get("path")
-            if isinstance(snap, str) and snap:
-                candidate = Path(snap).parent / "library_insights.json"
-                if candidate.is_file():
-                    return candidate
-            gen = current.get("generation") or current.get("id")
-            if isinstance(gen, str) and gen:
-                candidate = Path("analysis/local/snapshots") / gen / "library_insights.json"
-                if candidate.is_file():
-                    return candidate
-        except (OSError, json.JSONDecodeError, TypeError):
-            pass
-    if DEFAULT_LEGACY_INSIGHTS.is_file():
-        return DEFAULT_LEGACY_INSIGHTS
-    return None
+def parse_playlist_listing(stdout: str) -> list[tuple[str, str]]:
+    """Parse ``<persistent_id>\\x1f<title>\\x1e`` records from AppleScript."""
+    entries: list[tuple[str, str]] = []
+    for record in stdout.split(_RECORD_SEP):
+        if _UNIT_SEP not in record:
+            continue
+        pid, title = record.split(_UNIT_SEP, 1)
+        pid = pid.strip()
+        title = title.strip()
+        if pid and title:
+            entries.append((pid, title))
+    return entries
 
 
 def extract_playlist_titles(insights: dict, limit: int = DEFAULT_LIMIT) -> list[str]:
@@ -152,30 +168,84 @@ def existing_cover_path(output_dir: Path, key: str) -> Path | None:
     return None
 
 
-OsascriptRunner = Callable[[str, Path, float], tuple[int, str, str]]
+PlaylistLister = Callable[[float], tuple[int, str, str]]
 
 
-def default_osascript_runner(title: str, temp_path: Path, timeout: float) -> tuple[int, str, str]:
+def default_playlist_lister(timeout: float) -> tuple[int, str, str]:
     completed = subprocess.run(
-        ["/usr/bin/osascript", "-e", APPLESCRIPT_SOURCE, "--", title, str(temp_path)],
+        ["/usr/bin/osascript", "-e", LIST_PLAYLISTS_APPLESCRIPT],
         capture_output=True,
         text=True,
         timeout=timeout,
         check=False,
     )
-    return completed.returncode, completed.stdout.strip(), completed.stderr.strip()
+    return completed.returncode, completed.stdout, completed.stderr.strip()
+
+
+def _find_artwork_file(artwork_dir: Path, hash_string: str, kind: int, cache_id: int | None) -> Path | None:
+    if not hash_string or not all(ch.isalnum() or ch in "_-" for ch in hash_string):
+        return None
+    prefixes: list[str] = []
+    if cache_id is not None:
+        prefixes.append(f"{hash_string}_sk_{kind}_cid_{cache_id}.")
+    prefixes.append(f"{hash_string}_sk_{kind}_cid_")
+    for prefix in prefixes:
+        try:
+            candidates = sorted(
+                p for p in artwork_dir.glob(f"{prefix}*")
+                if p.is_file() and not p.is_symlink()
+            )
+        except OSError:
+            return None
+        if candidates:
+            return candidates[0]
+    return None
+
+
+def _lookup_artwork_file(
+    cursor: sqlite3.Cursor,
+    artwork_dir: Path,
+    persistent_id: str,
+) -> Path | None:
+    signed_id = persistent_id_to_signed_int64(persistent_id)
+    if signed_id is None:
+        return None
+    rows = cursor.execute(_ARTWORK_LOOKUP_SQL, (signed_id,)).fetchall()
+    for hash_string, kind, cache_id in rows:
+        if not isinstance(hash_string, str) or not isinstance(kind, int):
+            continue
+        cid = cache_id if isinstance(cache_id, int) else None
+        match = _find_artwork_file(artwork_dir, hash_string, kind, cid)
+        if match is not None:
+            return match
+    return None
+
+
+def _open_artwork_db_readonly(artwork_db: Path) -> sqlite3.Connection:
+    # URI-encode reserved characters while keeping path separators intact.
+    uri = f"file:{artwork_db.resolve().as_posix().replace('?', '%3f').replace('#', '%23')}?mode=ro"
+    return sqlite3.connect(uri, uri=True)
 
 
 def export_playlist_artwork(
-    titles: Sequence[str],
+    titles: Sequence[str] | None,
     output_dir: Path,
     *,
     force: bool = False,
-    runner: OsascriptRunner | None = None,
-    first_timeout: float = 60.0,
-    timeout: float = 15.0,
+    limit: int = DEFAULT_LIMIT,
+    artwork_db: Path = AMP_ARTWORK_INPUT_DB,
+    artwork_dir: Path = AMP_ARTWORK_INPUT_DIR,
+    lister: PlaylistLister | None = None,
+    timeout: float = 30.0,
 ) -> dict[str, int | bool]:
-    active_runner = runner or default_osascript_runner
+    """Export playlist covers into ``output_dir``.
+
+    When ``titles`` is provided, only those playlists are processed and titles
+    absent from Music.app are counted under ``missing``. When ``titles`` is
+    ``None``, all ``user playlist`` and ``subscription playlist`` entries from
+    Music.app are processed.
+    """
+    active_lister = lister or default_playlist_lister
     stats: dict[str, int | bool] = {
         "checked": 0,
         "saved": 0,
@@ -184,45 +254,103 @@ def export_playlist_artwork(
         "missing": 0,
         "errors": 0,
         "permission_denied": False,
+        "artwork_db_missing": False,
     }
     private_io.ensure_private_parent(output_dir / ".keep")
-    for idx, title in enumerate(titles):
+
+    try:
+        code, stdout, stderr = active_lister(timeout)
+    except (subprocess.TimeoutExpired, OSError):
+        stats["errors"] = 1
+        return stats
+    if code != 0:
+        if "-1743" in stderr or "not authorized" in stderr.lower():
+            stats["permission_denied"] = True
+        stats["errors"] = 1
+        return stats
+
+    music_playlists = parse_playlist_listing(stdout)
+    by_key: dict[str, list[str]] = {}
+    for pid, title in music_playlists:
         key = playlist_artwork_key(title)
-        if not key:
-            continue
+        if key:
+            by_key.setdefault(key, []).append(pid)
+
+    targets: list[tuple[str, list[str]]] = []
+    if titles is None:
+        seen_keys: set[str] = set()
+        for _pid, title in music_playlists:
+            key = playlist_artwork_key(title)
+            if not key or key in seen_keys:
+                continue
+            seen_keys.add(key)
+            targets.append((key, by_key.get(key, [])))
+            if limit > 0 and len(targets) >= limit:
+                break
+    else:
+        seen_keys = set()
+        for title in titles:
+            key = playlist_artwork_key(title)
+            if not key or key in seen_keys:
+                continue
+            seen_keys.add(key)
+            pids = by_key.get(key)
+            if not pids:
+                stats["missing"] = int(stats["missing"]) + 1
+                continue
+            targets.append((key, pids))
+            if limit > 0 and len(targets) >= limit:
+                break
+
+    if not targets:
+        return stats
+
+    pending: list[tuple[str, list[str]]] = []
+    for key, pids in targets:
         if not force and existing_cover_path(output_dir, key) is not None:
             stats["skipped_existing"] = int(stats["skipped_existing"]) + 1
             continue
-        stats["checked"] = int(stats["checked"]) + 1
-        fd, raw_temp = tempfile.mkstemp(prefix=f".{key}.", suffix=".art.tmp", dir=str(output_dir))
-        os.close(fd)
-        temp_path = Path(raw_temp)
-        try:
-            call_timeout = first_timeout if idx == 0 or int(stats["checked"]) == 1 else timeout
-            code, stdout, stderr = active_runner(title, temp_path, call_timeout)
-            if code != 0:
-                if "-1743" in stderr or "not authorized" in stderr.lower():
-                    stats["permission_denied"] = True
-                    stats["errors"] = int(stats["errors"]) + 1
-                    break
+        pending.append((key, pids))
+
+    if not pending:
+        return stats
+
+    if not artwork_db.is_file() or not artwork_dir.is_dir():
+        stats["artwork_db_missing"] = True
+        stats["errors"] = int(stats["errors"]) + len(pending)
+        return stats
+
+    try:
+        con = _open_artwork_db_readonly(artwork_db)
+    except (sqlite3.Error, OSError):
+        stats["errors"] = int(stats["errors"]) + len(pending)
+        return stats
+
+    try:
+        cursor = con.cursor()
+        for key, pids in pending:
+            stats["checked"] = int(stats["checked"]) + 1
+            source_file: Path | None = None
+            try:
+                for pid in pids:
+                    source_file = _lookup_artwork_file(cursor, artwork_dir, pid)
+                    if source_file is not None:
+                        break
+            except sqlite3.Error:
                 stats["errors"] = int(stats["errors"]) + 1
                 continue
-            status = stdout.strip().lower()
-            if status == "missing":
-                stats["missing"] = int(stats["missing"]) + 1
-                continue
-            if status == "no_artwork":
+            if source_file is None:
                 stats["no_custom_art"] = int(stats["no_custom_art"]) + 1
                 continue
-            if status != "saved" or not temp_path.is_file():
+            try:
+                data = source_file.read_bytes()
+            except OSError:
                 stats["errors"] = int(stats["errors"]) + 1
                 continue
-            data = temp_path.read_bytes()
             ext = detect_image_extension(data)
             if ext is None or not data:
                 stats["errors"] = int(stats["errors"]) + 1
                 continue
-            # Remove any stale extension for this key before writing atomically.
             for old_ext in SUPPORTED_EXTENSIONS:
                 old = output_dir / f"{key}{old_ext}"
                 if old_ext != ext and old.is_file() and not old.is_symlink():
@@ -230,47 +358,75 @@ def export_playlist_artwork(
                         old.unlink()
                     except OSError:
                         pass
-            private_io.write_bytes_atomic(output_dir / f"{key}{ext}", data)
-            stats["saved"] = int(stats["saved"]) + 1
-        except (subprocess.TimeoutExpired, OSError):
-            stats["errors"] = int(stats["errors"]) + 1
-        finally:
             try:
-                temp_path.unlink(missing_ok=True)
+                private_io.write_bytes_atomic(output_dir / f"{key}{ext}", data)
+                stats["saved"] = int(stats["saved"]) + 1
             except OSError:
-                pass
+                stats["errors"] = int(stats["errors"]) + 1
+    finally:
+        con.close()
     return stats
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description=(
-            "Extract custom playlist covers from local Music.app via AppleScript. "
-            "Writes hashed 0600 image files and prints aggregate counts only."
+            "Extract custom playlist covers from local Music.app and "
+            "AMPArtworkAgent's local cache. Writes hashed 0600 image files and "
+            "prints aggregate counts only."
         )
     )
-    parser.add_argument("--insights", type=Path, default=None, help="Path to library_insights.json")
+    parser.add_argument(
+        "--insights",
+        type=Path,
+        default=None,
+        help="Optional library_insights.json used to restrict which playlists are exported",
+    )
     parser.add_argument("--output-dir", type=Path, default=DEFAULT_OUTPUT_DIR, help="Output directory")
-    parser.add_argument("--limit", type=int, default=DEFAULT_LIMIT, help="Max playlists to inspect")
-    parser.add_argument("--force", action="store_true", help="Re-fetch covers that are already cached")
+    parser.add_argument(
+        "--artwork-db",
+        type=Path,
+        default=AMP_ARTWORK_INPUT_DB,
+        help="Path to AMPArtworkAgent artworkd.sqlite",
+    )
+    parser.add_argument(
+        "--artwork-dir",
+        type=Path,
+        default=AMP_ARTWORK_INPUT_DIR,
+        help="Path to AMPArtworkAgent artwork/ directory",
+    )
+    parser.add_argument(
+        "--limit",
+        type=int,
+        default=DEFAULT_LIMIT,
+        help="Max playlists to inspect (0 = no limit)",
+    )
+    parser.add_argument("--force", action="store_true", help="Re-copy covers that are already cached")
     args = parser.parse_args(argv)
 
-    insights_path = resolve_insights_path(args.insights)
-    if insights_path is None:
-        print("Error: library_insights.json not found; run 'just library-insights' first.", file=sys.stderr)
-        return 1
-    try:
-        insights = json.loads(insights_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        print("Error: unable to read library_insights.json", file=sys.stderr)
-        return 1
+    titles: list[str] | None = None
+    if args.insights is not None:
+        if not args.insights.is_file():
+            print("Error: library_insights.json not found.", file=sys.stderr)
+            return 1
+        try:
+            insights = json.loads(args.insights.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            print("Error: unable to read library_insights.json", file=sys.stderr)
+            return 1
+        titles = extract_playlist_titles(insights, limit=max(0, args.limit))
+        if not titles:
+            print("Playlist artwork: checked=0 saved=0 skipped_existing=0 no_custom_art=0 missing=0 errors=0")
+            return 0
 
-    titles = extract_playlist_titles(insights, limit=max(0, args.limit))
-    if not titles:
-        print("Playlist artwork: checked=0 saved=0 skipped_existing=0 no_custom_art=0 missing=0 errors=0")
-        return 0
-
-    stats = export_playlist_artwork(titles, args.output_dir, force=args.force)
+    stats = export_playlist_artwork(
+        titles,
+        args.output_dir,
+        force=args.force,
+        limit=max(0, args.limit),
+        artwork_db=args.artwork_db,
+        artwork_dir=args.artwork_dir,
+    )
     print(
         "Playlist artwork: "
         f"checked={stats['checked']} saved={stats['saved']} "
@@ -285,6 +441,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             file=sys.stderr,
         )
         return 2
+    if stats["artwork_db_missing"]:
+        print(
+            "Error: AMPArtworkAgent artwork cache was not found on disk.",
+            file=sys.stderr,
+        )
+        return 3
     return 0
 
 

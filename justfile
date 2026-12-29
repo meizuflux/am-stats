@@ -154,7 +154,7 @@ artwork:
     {{swift}} build -c release --package-path macos/MusicLibraryBridge
     macos/MusicLibraryBridge/.build/release/music-library-bridge --export-artwork
 
-# Extract custom playlist covers from local Music.app via AppleScript (private, hashed).
+# Extract custom playlist covers from Music.app and AMPArtworkAgent cache (private, hashed).
 [group('analysis')]
 playlist-artwork *args:
     {{py}} -m amstats.discovery.playlist_artwork {{args}}

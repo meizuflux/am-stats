@@ -114,7 +114,7 @@ enum ArtworkKeyHasher {
 /// `<artworkRoot>/playlists/<sha256>.<ext>`. Uses the same `artwork-key-v1`
 /// hashing as `ArtworkKeyHasher` and never touches the network.
 final class PlaylistArtworkStore: @unchecked Sendable {
-    static let supportedExtensions = ["jpg", "png", "jpeg", "webp", "heic"]
+    static let supportedExtensions = ["jpg", "png", "jpeg", "webp", "heic", "tiff"]
     let directoryURL: URL
     let fallbackDirectoryURL: URL?
     private let cache: BoundedImageCache

@@ -32,6 +32,13 @@ final class PlaylistArtworkTests: XCTestCase {
         XCTAssertNotNil(loaded)
         let missing = await store.image(title: "Not Cached")
         XCTAssertNil(missing)
+
+        let tiffKey = try XCTUnwrap(ArtworkKeyHasher.playlist(title: "Tiff Mix"))
+        let rep = try XCTUnwrap(NSBitmapImageRep(data: tinyPNG))
+        let tinyTIFF = try XCTUnwrap(rep.tiffRepresentation)
+        try tinyTIFF.write(to: tempDir.appendingPathComponent("\(tiffKey).tiff"))
+        let loadedTIFF = await store.image(title: "Tiff Mix")
+        XCTAssertNotNil(loadedTIFF)
     }
 
     @MainActor
