@@ -11,7 +11,7 @@ final class EraPeriodReaderTests: XCTestCase {
             DashboardRow(date: $0, artist: nil, genre: nil, milliseconds: 500)
         }
         let store = DashboardStore(rawRows: rows, endDate: CivilDate(year: 2024, month: 1, day: 13),
-                                   sourcePath: dir.appendingPathComponent("dashboard.json").path)
+                                   sourcePath: dir.appendingPathComponent(ListeningDatabaseLocation.fileName).path)
         return (store, dir)
     }
 

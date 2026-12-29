@@ -809,19 +809,22 @@ struct ImportService: Sendable {
     let baseEnvironment: [String: String]
     let fallbackDirectories: [String]
     let musicLibraryExport: (@Sendable (URL) throws -> Void)?
+    let exportPlaylistArtwork: Bool
 
     init(
         repoRoot: URL,
         python: PythonRunner,
         baseEnvironment: [String: String] = ProcessInfo.processInfo.environment,
         fallbackDirectories: [String] = PythonRunnerResolver.defaultFallbackDirectories,
-        musicLibraryExport: (@Sendable (URL) throws -> Void)? = nil
+        musicLibraryExport: (@Sendable (URL) throws -> Void)? = nil,
+        exportPlaylistArtwork: Bool = false
     ) {
         self.repoRoot = repoRoot.standardizedFileURL
         self.python = python
         self.baseEnvironment = baseEnvironment
         self.fallbackDirectories = fallbackDirectories
         self.musicLibraryExport = musicLibraryExport
+        self.exportPlaylistArtwork = exportPlaylistArtwork
     }
 
     static func resolve(
@@ -842,7 +845,8 @@ struct ImportService: Sendable {
                 ),
                 baseEnvironment: environment,
                 fallbackDirectories: fallbackDirectories,
-                musicLibraryExport: { try MusicLibrarySnapshot.export(to: $0) }
+                musicLibraryExport: { try MusicLibrarySnapshot.export(to: $0) },
+                exportPlaylistArtwork: true
             )
         }
         let root = repoRoot ?? RepoRootResolver.resolve(
@@ -870,7 +874,8 @@ struct ImportService: Sendable {
             python: runner,
             baseEnvironment: environment,
             fallbackDirectories: fallbackDirectories,
-            musicLibraryExport: { try MusicLibrarySnapshot.export(to: $0) }
+            musicLibraryExport: { try MusicLibrarySnapshot.export(to: $0) },
+            exportPlaylistArtwork: true
         )
     }
 
@@ -1090,13 +1095,75 @@ struct ImportService: Sendable {
         if availableITunesCache != nil {
             onOutput("iTunes lookup cache available for artist and genre matching.")
         }
+        let environment = processEnvironment
+        if exportPlaylistArtwork {
+            if runner.isCancelled { throw ImportFailure.cancelled }
+            let optionalArtworkJobs: [(id: String, title: String, module: String, subdirectory: String, skipNote: String)] = [
+                ("playlist_artwork", "Extract playlist covers", "amstats.discovery.playlist_artwork", "playlists", "Playlist covers unavailable; continuing import."),
+                ("artist_artwork", "Extract artist portraits", "amstats.discovery.artist_artwork", "artists", "Artist portraits unavailable; continuing import.")
+            ]
+            for job in optionalArtworkJobs {
+                if runner.isCancelled { throw ImportFailure.cancelled }
+                let outputDir = dataURL
+                    .appendingPathComponent("artwork", isDirectory: true)
+                    .appendingPathComponent(job.subdirectory, isDirectory: true)
+                let artworkCommand = makeCommand(
+                    id: job.id,
+                    title: job.title,
+                    module: job.module,
+                    arguments: ["--output-dir", outputDir.path],
+                    requiresML: false,
+                    isOptional: true
+                )
+                onEvent?(.stage(tsMs: 0, stage: job.id, phase: .prepare, status: .started))
+                let artworkStart = Date()
+                do {
+                    let artworkExit = try runner.run(artworkCommand, environment: environment) { line in
+                        onOutput(line)
+                    }
+                    if runner.isCancelled { throw ImportFailure.cancelled }
+                    let durationMs = max(0, Int(Date().timeIntervalSince(artworkStart) * 1000))
+                    if artworkExit == 0 {
+                        onEvent?(.stage(
+                            tsMs: durationMs,
+                            stage: job.id,
+                            phase: .prepare,
+                            status: .done,
+                            durationMs: durationMs
+                        ))
+                    } else {
+                        onEvent?(.stage(
+                            tsMs: durationMs,
+                            stage: job.id,
+                            phase: .prepare,
+                            status: .skipped,
+                            durationMs: durationMs,
+                            reasonCode: .missingOptionalFile
+                        ))
+                        onOutput(job.skipNote)
+                    }
+                } catch let failure as ImportFailure where failure == .cancelled {
+                    throw failure
+                } catch {
+                    let durationMs = max(0, Int(Date().timeIntervalSince(artworkStart) * 1000))
+                    onEvent?(.stage(
+                        tsMs: durationMs,
+                        stage: job.id,
+                        phase: .prepare,
+                        status: .skipped,
+                        durationMs: durationMs,
+                        reasonCode: .missingOptionalFile
+                    ))
+                    onOutput(job.skipNote)
+                }
+            }
+        }
         let command = pipelineCommand(
             input: inputURL,
             dataDir: generation.directory,
             musicLibrary: availableMusicSnapshot,
             itunesCache: availableITunesCache
         )
-        let environment = processEnvironment
         if runner.isCancelled { throw ImportFailure.cancelled }
         let captured = CapturedLines()
         let translator = PipelineProgressTranslator(

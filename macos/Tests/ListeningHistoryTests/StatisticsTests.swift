@@ -46,9 +46,9 @@ enum StatisticsTestSupport {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("statistics-tests-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        try FileManager.default.copyItem(
-            at: InsightTestSupport.dashboardFixtureURL,
-            to: dir.appendingPathComponent("dashboard.json")
+        try DuckDBTestFixture.writeDatabaseFromSnapshotJSON(
+            InsightTestSupport.dashboardJSONFixtureURL,
+            to: dir.appendingPathComponent(ListeningDatabaseLocation.fileName)
         )
         if includeStatistics { try write(to: dir) }
         return dir
@@ -59,7 +59,7 @@ final class StatisticsModelTests: XCTestCase {
     func testLoadsSiblingV1AndNormalizesOrdering() throws {
         let dir = try StatisticsTestSupport.makeDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }
-        let dashboard = dir.appendingPathComponent("dashboard.json").path
+        let dashboard = dir.appendingPathComponent(ListeningDatabaseLocation.fileName).path
         let archive = try XCTUnwrap(StatisticsArchive.load(beside: dashboard))
         XCTAssertEqual(archive.through, "2024-03-15")
         XCTAssertEqual(archive.periods.map(\.key), ["all", "2024", "2024-03"])

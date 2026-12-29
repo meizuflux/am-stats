@@ -64,7 +64,6 @@ enum StatisticsPresentation {
         let periods = "\(periodCount) \(periodCount == 1 ? "period" : "periods")"
         return FormatSupport.sourceSummary(
             files: StatisticsArchive.fileName,
-            besideDashboard: FormatSupport.isDashboardPath(sourcePath),
             through: throughText,
             details: [periods]
         )

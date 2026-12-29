@@ -11,15 +11,32 @@ final class DashboardStoreTests: XCTestCase {
     }
 
     private func fixtureStore() -> DashboardStore {
-        DashboardStore.load(path: fixtureURL.path)
+        let dbURL = DuckDBTestFixture.temporaryDatabaseURL(prefix: "dashboard-fixture")
+        defer { try? FileManager.default.removeItem(at: dbURL.deletingLastPathComponent()) }
+        do {
+            try DuckDBTestFixture.writeDatabaseFromSnapshotJSON(fixtureURL, to: dbURL)
+        } catch {
+            XCTFail("Failed to build DuckDB fixture: \(error)")
+        }
+        return DashboardStore.load(path: dbURL.path)
     }
 
     private func withTemporaryJSON(_ contents: String, body: (String) throws -> Void) throws {
-        let url = FileManager.default.temporaryDirectory
-            .appendingPathComponent("listening-history-test-\(UUID().uuidString).json")
-        try contents.write(to: url, atomically: true, encoding: .utf8)
-        defer { try? FileManager.default.removeItem(at: url) }
-        try body(url.path)
+        let url = DuckDBTestFixture.temporaryDatabaseURL(prefix: "dashboard-temp")
+        let dir = url.deletingLastPathComponent()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        if let data = contents.data(using: .utf8),
+           let doc = try? JSONDecoder().decode(DashboardDocument.self, from: data),
+           doc.schemaVersion == 1,
+           CivilDate.parseISO(doc.endDate) != nil {
+            try DuckDBTestFixture.writeDashboardDatabase(to: url, endDate: doc.endDate, rows: doc.rows)
+            try body(url.path)
+        } else {
+            let raw = dir.appendingPathComponent("invalid.json")
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            try contents.write(to: raw, atomically: true, encoding: .utf8)
+            try body(raw.path)
+        }
     }
 
 
@@ -319,64 +336,23 @@ final class DashboardStoreTests: XCTestCase {
 
 
     func testLoaderErrorsAreUsefulAndDoNotLeakRowNames() throws {
-        let missingStore = DashboardStore.load(path: "/private/tmp/listening-history-missing-dashboard.json")
+        let missingStore = DashboardStore.load(path: "/private/tmp/listening-history-missing.duckdb")
         let missingMessage = try XCTUnwrap(missingStore.loadError)
-        XCTAssertTrue(missingMessage.contains("Missing dashboard snapshot"))
-        XCTAssertTrue(missingMessage.contains("bundles no listening data"))
-        XCTAssertTrue(missingMessage.contains("Generate the shared handoff"))
-        XCTAssertTrue(missingMessage.contains("dashboard.json"))
+        XCTAssertTrue(missingMessage.contains("listening database"))
 
         let noPathMessage = try XCTUnwrap(DashboardStore.load(path: "").loadError)
-        XCTAssertTrue(noPathMessage.contains("No dashboard snapshot path"))
+        XCTAssertTrue(noPathMessage.contains("No listening database path"))
 
-        let relativeMessage = try XCTUnwrap(DashboardStore.load(path: "relative/dashboard.json").loadError)
+        let relativeMessage = try XCTUnwrap(DashboardStore.load(path: "relative/listening.duckdb").loadError)
         XCTAssertTrue(relativeMessage.contains("must be absolute"))
 
-        let base = { (schema: String, end: String, rows: String) in
-            "{\"schemaVersion\": \(schema), \"endDate\": \"\(end)\", \"rows\": [\(rows)]}"
-        }
-
-        try withTemporaryJSON(base("2", "2024-03-15", "")) { path in
-            let msg = DashboardStore.load(path: path).loadError ?? ""
-            XCTAssertTrue(msg.contains("schemaVersion 2"))
-            XCTAssertTrue(msg.contains("schemaVersion 1 only"))
-        }
-
-        try withTemporaryJSON(base("1", "2024-02-30", "")) { path in
-            let msg = DashboardStore.load(path: path).loadError ?? ""
-            XCTAssertTrue(msg.contains("invalid endDate"))
-        }
-
-        let secretRow = "{\"date\": \"2024-02-30\", \"artist\": \"Secret Name Should Not Leak\", \"genre\": \"G\", \"milliseconds\": 1000}"
-        try withTemporaryJSON(base("1", "2024-03-15", secretRow)) { path in
-            let msg = DashboardStore.load(path: path).loadError ?? ""
-            XCTAssertTrue(msg.contains("invalid row 1"))
-            XCTAssertTrue(msg.contains("date"))
-            XCTAssertFalse(msg.contains("Secret Name"))
-        }
-
-        let zeroRow = "{\"date\": \"2024-03-15\", \"artist\": \"A\", \"genre\": \"G\", \"milliseconds\": 0}"
-        try withTemporaryJSON(base("1", "2024-03-15", zeroRow)) { path in
-            let msg = DashboardStore.load(path: path).loadError ?? ""
-            XCTAssertTrue(msg.contains("invalid row 1"))
-            XCTAssertTrue(msg.contains("milliseconds must be a positive integer"))
-        }
-
-        let negativeRow = "{\"date\": \"2024-03-15\", \"artist\": \"A\", \"genre\": \"G\", \"milliseconds\": -5}"
-        try withTemporaryJSON(base("1", "2024-03-15", negativeRow)) { path in
-            let msg = DashboardStore.load(path: path).loadError ?? ""
-            XCTAssertTrue(msg.contains("milliseconds must be a positive integer"))
-        }
+        let legacyJSONMessage = try XCTUnwrap(DashboardStore.load(path: "/private/tmp/dashboard.json").loadError)
+        XCTAssertTrue(legacyJSONMessage.contains("Unsupported snapshot format"))
+        XCTAssertTrue(legacyJSONMessage.contains("listening.duckdb"))
 
         try withTemporaryJSON("{not json") { path in
             let msg = DashboardStore.load(path: path).loadError ?? ""
-            XCTAssertTrue(msg.contains("not valid schemaVersion 1 JSON"))
-        }
-
-        // Missing schemaVersion must also be rejected.
-        try withTemporaryJSON("{\"endDate\": \"2024-03-15\", \"rows\": []}") { path in
-            let msg = DashboardStore.load(path: path).loadError ?? ""
-            XCTAssertTrue(msg.contains("not valid schemaVersion 1 JSON"))
+            XCTAssertTrue(msg.contains("listening.duckdb"))
         }
     }
 
@@ -611,82 +587,18 @@ final class DashboardStoreTests: XCTestCase {
         }
     }
 
-    func testLoaderPreservesErrorPrecedenceWhenRowsAreMalformed() throws {
-        // Unsupported schema must win over malformed rows, as the header used to decode first.
-        try withTemporaryJSON("""
-        {"schemaVersion": 2, "endDate": "2024-03-15", "rows": "not-an-array"}
-        """) { path in
-            XCTAssertThrowsError(try ListeningDataLoader.load(atPath: path)) { error in
-                guard case let ListeningDataLoader.LoadError.unsupportedSchema(_, found) = error else {
-                    return XCTFail("Expected unsupportedSchema, got \(error)")
-                }
-                XCTAssertEqual(found, 2)
-            }
-            let msg = DashboardStore.load(path: path).loadError ?? ""
-            XCTAssertTrue(msg.contains("schemaVersion 2"))
+    func testLoaderRejectsNonDuckDBPathsAndRelativePaths() throws {
+        let jsonURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("non-duckdb-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: jsonURL) }
+        try #"{"schemaVersion": 1, "endDate": "2024-03-15", "rows": []}"#.write(to: jsonURL, atomically: true, encoding: .utf8)
+        let msg = DashboardStore.load(path: jsonURL.path).loadError ?? ""
+        XCTAssertTrue(msg.contains("listening.duckdb"), "Unexpected error: \(msg)")
+        XCTAssertThrowsError(try ListeningDataLoader.validateAbsolutePath("")) { error in
+            XCTAssertEqual(error as? ListeningDataLoader.LoadError, .pathMissing)
         }
-
-        // Invalid endDate must win over malformed rows too.
-        try withTemporaryJSON("""
-        {"schemaVersion": 1, "endDate": "2024-02-30", "rows": [{"date": 1}]}
-        """) { path in
-            XCTAssertThrowsError(try ListeningDataLoader.load(atPath: path)) { error in
-                guard case let ListeningDataLoader.LoadError.invalidEndDate(_, raw) = error else {
-                    return XCTFail("Expected invalidEndDate, got \(error)")
-                }
-                XCTAssertEqual(raw, "2024-02-30")
-            }
-        }
-
-        // A valid header followed by malformed rows is still invalidJSON.
-        try withTemporaryJSON("""
-        {"schemaVersion": 1, "endDate": "2024-03-15", "rows": [{"date": 1}]}
-        """) { path in
-            XCTAssertThrowsError(try ListeningDataLoader.load(atPath: path)) { error in
-                guard case ListeningDataLoader.LoadError.invalidJSON = error else {
-                    return XCTFail("Expected invalidJSON, got \(error)")
-                }
-            }
-        }
-
-        // Valid header and rows still produce the same document as direct decoding.
-        let json = """
-        {"schemaVersion": 1, "endDate": "2024-03-15", "rows": [
-          {"date": "2024-03-15", "artist": "A", "genre": "G", "milliseconds": 120000},
-          {"date": "2024-03-14", "artist": null, "genre": null, "milliseconds": 60000}
-        ]}
-        """
-        try withTemporaryJSON(json) { path in
-            let loaded = try ListeningDataLoader.load(atPath: path)
-            let direct = try JSONDecoder().decode(DashboardDocument.self, from: Data(json.utf8))
-            XCTAssertEqual(loaded.document, direct)
-            XCTAssertEqual(loaded.endDate.isoString, "2024-03-15")
-            XCTAssertEqual(loaded.url.path, path)
-        }
-    }
-
-
-    func testLoaderMissingHeaderFieldsStillReportInvalidJSON() throws {
-        try withTemporaryJSON("{\"endDate\": \"2024-03-15\", \"rows\": []}") { path in
-            XCTAssertThrowsError(try ListeningDataLoader.load(atPath: path)) { error in
-                guard case ListeningDataLoader.LoadError.invalidJSON = error else {
-                    return XCTFail("Expected invalidJSON, got \(error)")
-                }
-            }
-        }
-        try withTemporaryJSON("{\"schemaVersion\": 1, \"rows\": []}") { path in
-            XCTAssertThrowsError(try ListeningDataLoader.load(atPath: path)) { error in
-                guard case ListeningDataLoader.LoadError.invalidJSON = error else {
-                    return XCTFail("Expected invalidJSON, got \(error)")
-                }
-            }
-        }
-        try withTemporaryJSON("[]") { path in
-            XCTAssertThrowsError(try ListeningDataLoader.load(atPath: path)) { error in
-                guard case ListeningDataLoader.LoadError.invalidJSON = error else {
-                    return XCTFail("Expected invalidJSON, got \(error)")
-                }
-            }
+        XCTAssertThrowsError(try ListeningDataLoader.validateAbsolutePath("relative/listening.duckdb")) { error in
+            XCTAssertEqual(error as? ListeningDataLoader.LoadError, .pathNotAbsolute("relative/listening.duckdb"))
         }
     }
 }

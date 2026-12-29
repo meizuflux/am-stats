@@ -19,17 +19,32 @@ enum InsightTestSupport {
         return condition()
     }
 
-    static var dashboardFixtureURL: URL {
+    private static let cachedFixtureDatabaseURL: URL = {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("insight-shared-fixture-\(ProcessInfo.processInfo.processIdentifier)", isDirectory: true)
+            .appendingPathComponent(ListeningDatabaseLocation.fileName)
+        try? DuckDBTestFixture.writeDatabaseFromSnapshotJSON(dashboardJSONFixtureURL, to: url)
+        return url
+    }()
+
+    static var dashboardJSONFixtureURL: URL {
         URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
             .appendingPathComponent("Fixtures/synthetic_snapshot.json")
+    }
+
+    static var dashboardFixtureURL: URL {
+        cachedFixtureDatabaseURL
     }
 
     static func makeDirectory() throws -> URL {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("insight-tests-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        try FileManager.default.copyItem(at: dashboardFixtureURL, to: dir.appendingPathComponent("dashboard.json"))
+        try DuckDBTestFixture.writeDatabaseFromSnapshotJSON(
+            dashboardJSONFixtureURL,
+            to: dir.appendingPathComponent(ListeningDatabaseLocation.fileName)
+        )
         return dir
     }
 

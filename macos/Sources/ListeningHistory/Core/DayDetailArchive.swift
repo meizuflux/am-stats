@@ -83,19 +83,10 @@ struct DayDetailArchive: Sendable, Equatable {
         self.playCoverage = playCoverage
     }
 
-    /// Loads all day-detail rows from `listening.duckdb` (direct URL or sibling
-    /// of a legacy dashboard fixture). Explicit standalone JSON fixtures without
-    /// a database keep their isolated sibling `days.json`; database snapshots
-    /// never fall back to JSON when the table is absent or invalid.
+    /// Loads all day-detail rows from `listening.duckdb`.
     static func load(beside sourcePath: String?) -> DayDetailArchive? {
-        if let url = ListeningDatabaseLocation.url(beside: sourcePath) {
-            return try? DayDetailDatabaseReader.readAll(at: url)
-        }
-        guard let file = ListeningDatabaseLocation.standaloneReport(named: fileName, beside: sourcePath) else {
-            return nil
-        }
-        guard let data = try? Data(contentsOf: file, options: .mappedIfSafe) else { return nil }
-        return decode(data)
+        guard let url = ListeningDatabaseLocation.url(beside: sourcePath) else { return nil }
+        return try? DayDetailDatabaseReader.readAll(at: url)
     }
 
     static func decode(_ data: Data) -> DayDetailArchive? {

@@ -50,7 +50,7 @@ struct LibraryActivityChartPoint: Equatable, Sendable {
 }
 
 enum LibraryInsightsPresentation {
-    static let missingCommand = "just library-insights"
+    static let missingCommand = "Reimport your export"
     static let caveat = "Overlap compares recorded listening time with recordings saved in the library. It reflects matching in this snapshot, not whether a track was liked or played from the library."
 
     static func formatInteger(_ value: Int) -> String {
@@ -345,7 +345,6 @@ enum LibraryInsightsPresentation {
         let through = throughDate.map { formatDate($0) } ?? "unknown date"
         return FormatSupport.sourceSummary(
             files: ListeningDatabaseLocation.fileName,
-            besideDashboard: false,
             through: through
         )
     }

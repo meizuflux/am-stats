@@ -1,9 +1,8 @@
 import Foundation
 
-/// Resolves ranking display names to song records from `listening.duckdb` (or a
-/// legacy sibling `songs.json` fixture) so rows can pick a representative song
-/// cover without doing file I/O on the main actor. Missing, invalid, or
-/// unrelated sources resolve to `nil`.
+/// Resolves ranking display names to song records from `listening.duckdb` so
+/// rows can pick a representative song cover without doing file I/O on the
+/// main actor. Missing, invalid, or unrelated sources resolve to `nil`.
 struct ArtworkCatalogIndex: Sendable {
     struct PairKey: Hashable, Sendable {
         let title: String
@@ -18,17 +17,10 @@ struct ArtworkCatalogIndex: Sendable {
     private let fallbackIDsByPair: [PairKey: String]
     private let fallbackIDsByArtist: [String: [String]]
 
-    /// Loads and caches the songs index off the main actor for a database or
-    /// legacy dashboard fixture path. Database snapshots read the persisted
-    /// songs catalog through the cached read-only handle; standalone fixtures
-    /// without a database keep the isolated sibling `songs.json` path.
+    /// Loads and caches the songs index off the main actor from `listening.duckdb`.
     static func load(beside path: String?) async -> ArtworkCatalogIndex? {
-        guard let path, !path.isEmpty else { return nil }
-        if let database = ListeningDatabaseLocation.url(beside: path) {
-            return await ArtworkCatalogDatabaseCache.shared.load(database)
-        }
-        guard let fileURL = SongsArchive.siblingURL(beside: path) else { return nil }
-        return await ArtworkCatalogIndexCache.shared.load(fileURL: fileURL)
+        guard let database = ListeningDatabaseLocation.url(beside: path) else { return nil }
+        return await ArtworkCatalogDatabaseCache.shared.load(database)
     }
 
     init(songs: [SongRecord], fallbackIDsByPair: [String: String] = [:]) {
@@ -216,10 +208,6 @@ struct ArtworkCatalogIndex: Sendable {
     }
 }
 
-private enum ArtworkCatalogIndexCache {
-    static let shared = FileStampedLoadCache<ArtworkCatalogIndex>()
-}
-
 private actor ArtworkCatalogDatabaseCache {
     private struct CacheKey: Equatable, Sendable {
         let database: HandoffFileStamp
@@ -260,26 +248,5 @@ private actor ArtworkCatalogDatabaseCache {
         stamp = current
         value = loaded
         return loaded
-    }
-}
-
-extension FileStampedLoadCache where Value == ArtworkCatalogIndex {
-    func load(fileURL: URL) async -> ArtworkCatalogIndex? {
-        let outcome = await load(
-            fileURL: fileURL,
-            priority: .utility,
-            stampChangePolicy: .discard
-        ) { data, fileURL -> HandoffLoadOutcome<ArtworkCatalogIndex> in
-            guard let archive = SongsArchive.decode(data) else { return .invalid }
-            guard HandoffContract.throughCompatibleWithDashboard(archive.through, inDirectoryOf: fileURL) else {
-                return .invalid
-            }
-            if Task.isCancelled { return .cancelled }
-            let fallback = ArtworkCatalogIndex.loadITunesCacheFallbackIDs(beside: fileURL)
-            let base = ArtworkCatalogIndex(songs: archive.songs)
-            return .loaded(base.withFallbackIDs(fallback))
-        }
-        if case let .loaded(index) = outcome { return index }
-        return nil
     }
 }

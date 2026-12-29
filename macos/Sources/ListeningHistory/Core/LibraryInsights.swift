@@ -166,17 +166,10 @@ struct LibraryInsights: Codable, Equatable, Sendable {
     let limitations: [String]
     let extended: LibraryExtendedInsights?
 
-    /// Loads library data from `listening.duckdb` (direct URL or sibling of a
-    /// legacy dashboard fixture). Explicit standalone dashboard fixtures may
-    /// still resolve a sibling `library_insights.json` when no database is present.
+    /// Loads library data from `listening.duckdb`.
     static func load(beside snapshotPath: String?) -> LibraryInsights? {
-        guard let snapshotPath, !snapshotPath.isEmpty else { return nil }
-        if let database = ListeningDatabaseLocation.url(beside: snapshotPath) {
-            return try? LibraryDatabaseReader.read(database)
-        }
-        guard let url = ListeningDatabaseLocation.standaloneReport(named: fileName, beside: snapshotPath) else { return nil }
-        guard let data = try? Data(contentsOf: url) else { return nil }
-        return decode(data)
+        guard let database = ListeningDatabaseLocation.url(beside: snapshotPath) else { return nil }
+        return try? LibraryDatabaseReader.read(database)
     }
 
     static func decode(_ data: Data) -> LibraryInsights? {

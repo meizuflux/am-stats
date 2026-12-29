@@ -13,6 +13,8 @@ final class PlaylistArtworkTests: XCTestCase {
     func testPlaylistKeyMatchesPythonArtworkKeyV1Vector() {
         let key = ArtworkKeyHasher.playlist(title: "  \"MUSIC\"  ")
         XCTAssertEqual(key, "a5e8cd0f8cc3ee9547ea9db939c16e6251712b184f01a6bf9bc5d0631453b5b1")
+        let artistKey = ArtworkKeyHasher.artist(name: "  Artist   ONE ")
+        XCTAssertEqual(artistKey, "38cb49f146af0fe7e1681af112045b92551658b0f99ec74f103c751d1253175b")
     }
 
     func testPlaylistArtworkStoreLoadsValidImageAndSkipsMissing() async throws {

@@ -1,4 +1,5 @@
 import AppKit
+import DuckDB
 import XCTest
 @testable import ListeningHistory
 
@@ -105,13 +106,13 @@ final class SongsModelTests: XCTestCase {
             .appendingPathComponent("songs-tests-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
-        try SongTestSupport.write(SongsArchive(schemaVersion: 1, through: "2024-03-15", songs: [
-            SongTestSupport.song("s", "Sibling", months: [SongTestSupport.month("2024-03", plays: 1, ms: 100)])
-        ]), to: dir)
-        let dashboard = dir.appendingPathComponent("dashboard.json").path
-        let loaded = try XCTUnwrap(SongsArchive.load(beside: dashboard))
+        let dbURL = dir.appendingPathComponent(ListeningDatabaseLocation.fileName)
+        let records = [SongTestSupport.song("s", "Sibling", months: [SongTestSupport.month("2024-03", plays: 1, ms: 100)])]
+        try DuckDBTestFixture.writeDashboardDatabase(to: dbURL, endDate: "2024-03-15", rows: [], songs: (through: "2024-03-15", records: records))
+        let loaded = try XCTUnwrap(SongsArchive.load(beside: dbURL.path))
         XCTAssertEqual(loaded.songs.map(\.title), ["Sibling"])
         XCTAssertNil(SongsArchive.load(beside: nil))
+        XCTAssertNil(SongsArchive.load(beside: dir.appendingPathComponent("dashboard.json").path))
         XCTAssertNil(SongsArchive.load(beside: dir.appendingPathComponent("other.json").path))
     }
 
@@ -560,8 +561,14 @@ final class SongExplorerViewTests: XCTestCase {
         _ = NSApplication.shared
         let dir = try InsightTestSupport.makeDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }
-        try SongTestSupport.write(SongTestSupport.archive(), to: dir)
-        let store = DashboardStore.load(path: dir.appendingPathComponent("dashboard.json").path)
+        let dbURL = dir.appendingPathComponent(ListeningDatabaseLocation.fileName)
+        let archive = SongTestSupport.archive()
+        try DuckDBTestFixture.writeDatabaseFromSnapshotJSON(InsightTestSupport.dashboardJSONFixtureURL, to: dbURL)
+        let db = try Database(store: .file(at: dbURL))
+        let con = try db.connect()
+        try DuckDBTestFixture.writeSongsTables(on: con, through: archive.through, records: archive.songs)
+        try con.execute("CHECKPOINT")
+        let store = DashboardStore.load(path: dbURL.path)
         XCTAssertNil(store.loadError)
         let controller = DashboardWindowController(store: store)
         let window = try XCTUnwrap(controller.window)
@@ -616,14 +623,15 @@ final class SongExplorerViewTests: XCTestCase {
             .appendingPathComponent("songs-missing-async-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
-        let dashboard = dir.appendingPathComponent("dashboard.json").path
+        let dbURL = dir.appendingPathComponent(ListeningDatabaseLocation.fileName)
+        let dashboard = dbURL.path
 
         let missingView = SongExplorerView(prepared: nil, sourcePath: dashboard, loadAsync: true)
-        XCTAssertFalse(missingView.isLoading, "Missing songs.json must show empty state immediately without spinning")
+        XCTAssertFalse(missingView.isLoading, "Missing listening.duckdb must show empty state immediately without spinning")
         XCTAssertEqual(missingView.emptyStateTitleLabel.stringValue, "Song history not found")
 
-        // Empty songs.json completes cleanly with 0 songs and no stuck spinner.
-        try SongTestSupport.write(SongsArchive(schemaVersion: 1, through: "2024-03-15", songs: []), to: dir)
+        // Empty songs table completes cleanly with 0 songs and no stuck spinner.
+        try DuckDBTestFixture.writeDashboardDatabase(to: dbURL, endDate: "2024-03-15", rows: [], songs: (through: "2024-03-15", records: []))
         let emptyView = SongExplorerView(prepared: nil, sourcePath: dashboard, loadAsync: true)
         let (window, _) = InsightTestSupport.host(emptyView, size: NSSize(width: 900, height: 660))
         defer { window.close() }
@@ -644,8 +652,9 @@ final class SongExplorerViewTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: dir) }
 
         let large = SongTestSupport.archive(count: 2_500)
-        try SongTestSupport.write(large, to: dir)
-        let dashboard = dir.appendingPathComponent("dashboard.json").path
+        let dbURL = dir.appendingPathComponent(ListeningDatabaseLocation.fileName)
+        try DuckDBTestFixture.writeDashboardDatabase(to: dbURL, endDate: large.through, rows: [], songs: (through: large.through, records: large.songs))
+        let dashboard = dbURL.path
 
         await SongExplorerLoadCache.shared.clear()
 
@@ -685,8 +694,10 @@ final class SongExplorerViewTests: XCTestCase {
             .appendingPathComponent("songs-view-async-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
-        try SongTestSupport.write(SongTestSupport.archive(count: 150), to: dir)
-        let dashboard = dir.appendingPathComponent("dashboard.json").path
+        let archive = SongTestSupport.archive(count: 150)
+        let dbURL = dir.appendingPathComponent(ListeningDatabaseLocation.fileName)
+        try DuckDBTestFixture.writeDashboardDatabase(to: dbURL, endDate: archive.through, rows: [], songs: (through: archive.through, records: archive.songs))
+        let dashboard = dbURL.path
 
         let view = SongExplorerView(prepared: nil, sourcePath: dashboard, loadAsync: true)
         let (window, _) = InsightTestSupport.host(view, size: NSSize(width: 900, height: 660))

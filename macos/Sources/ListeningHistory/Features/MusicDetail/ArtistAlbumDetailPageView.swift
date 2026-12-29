@@ -444,7 +444,7 @@ final class ArtistAlbumDetailPageView: NSStackView {
 
         var songBody: [NSView] = []
         if page.songsStatus != .available {
-            songBody.append(MusicDetailUI.stateLabel("Unavailable — \(page.songsStatus.description(for: "Songs data")) Run `just songs` to generate song history."))
+            songBody.append(MusicDetailUI.stateLabel("Unavailable — \(page.songsStatus.description(for: "Songs data")) Reimport your export to rebuild song history."))
         } else if page.songs.isEmpty {
             songBody.append(MusicDetailUI.stateLabel("No songs in listening.duckdb credit this artist."))
         } else {

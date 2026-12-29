@@ -44,7 +44,6 @@ enum SongsPresentation {
             || SongsArchive.isDirectDatabasePath(sourcePath)
         return FormatSupport.sourceSummary(
             files: usesDatabase ? ListeningDatabaseLocation.fileName : SongsArchive.fileName,
-            besideDashboard: !usesDatabase && FormatSupport.isDashboardPath(sourcePath),
             through: throughText,
             details: [label]
         )

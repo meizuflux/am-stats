@@ -87,8 +87,8 @@ final class SongsDatabaseReaderTests: XCTestCase {
 
     func testCatalogAndDetailUseExactIDsAndInvalidateOnReplacement() async throws {
         let dir = try directory()
-        let path = dir.appendingPathComponent("dashboard.json").path
         let db = dir.appendingPathComponent("listening.duckdb")
+        let path = db.path
         try write(db)
         let archive = try await prepared(path)
         XCTAssertEqual(archive, SongsArchive.load(beside: path))
@@ -158,7 +158,7 @@ final class SongsDatabaseReaderTests: XCTestCase {
             )
         ])
         try JSONEncoder().encode(jsonArchive).write(to: oldDir.appendingPathComponent("songs.json"))
-        let old = try XCTUnwrap(SongsArchive.load(beside: oldPath))
+        let old = try XCTUnwrap(SongsArchive.load(beside: oldDB.path))
         XCTAssertEqual(old.songs.map(\.id), ["001", "other", "uncredited", "empty"])
         XCTAssertNil(old.songs[0].recordingKey)
         XCTAssertNil(old.songs[0].isrc)

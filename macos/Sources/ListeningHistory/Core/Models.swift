@@ -338,21 +338,8 @@ enum SafeMath {
 /// is a supported ISO date on or before the dashboard `endDate`; future,
 /// malformed, or wrong-schema dates are rejected.
 enum HandoffContract {
-    private struct DashboardHeader: Decodable {
-        let schemaVersion: Int
-        let endDate: String
-    }
-
     static func dashboardEndDate(inDirectoryOf fileURL: URL) -> String? {
         let directory = fileURL.deletingLastPathComponent()
-        let dashboardURL = directory.appendingPathComponent("dashboard.json")
-        if let data = try? Data(contentsOf: dashboardURL, options: .mappedIfSafe),
-           let header = try? JSONDecoder().decode(DashboardHeader.self, from: data),
-           header.schemaVersion == 1,
-           let date = CivilDate.parseISO(header.endDate),
-           CivilDate.isSupported(date) {
-            return header.endDate
-        }
         let databaseURL = directory.appendingPathComponent(ListeningDatabaseLocation.fileName)
         guard let coverage = try? ListeningDatabase.coverage(at: databaseURL) else { return nil }
         for candidate in [coverage.activityEndDate, coverage.dailyTracksThroughDate] {
@@ -477,21 +464,15 @@ enum FormatSupport {
         "\(Int((share * 100.0).rounded()))%"
     }
 
-    static func isDashboardPath(_ path: String?) -> Bool {
-        guard let path else { return false }
-        return URL(fileURLWithPath: path).lastPathComponent == "dashboard.json"
-    }
-
     static func sourceSummary(
         files: String,
-        besideDashboard: Bool,
         through: String? = nil,
         details: [String] = [],
         includeSourcePrefix: Bool = true
     ) -> String {
         var parts: [String] = []
         if includeSourcePrefix { parts.append("Source") }
-        parts.append(besideDashboard ? "\(files) beside dashboard.json" : files)
+        parts.append(files)
         if let through { parts.append("through \(through)") }
         parts.append(contentsOf: details)
         return parts.joined(separator: " · ")

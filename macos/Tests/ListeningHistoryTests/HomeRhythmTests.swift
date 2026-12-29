@@ -5,15 +5,16 @@ import XCTest
 final class HomeRhythmTests: XCTestCase {
     private func fixture() throws -> (URL, DashboardStore, TopographyArchive) {
         let dir = try InsightTestSupport.makeDirectory()
-        var rows: [[String:Any]] = []
+        var rows: [DashboardRow] = []
         for year in 2017...2026 {
             for i in 0..<24 {
-                rows.append(["date":"\(year)-01-\(String(format: "%02d", i+1))","artist":"Artist \(i+1)",
-                             "genre":"Electronic", "milliseconds":(24-i) * (year == 2025 ? 12_000_000 : 120_000)])
+                let ms: Int64 = Int64(24 - i) * (year == 2025 ? 12_000_000 : 120_000)
+                let day = String(format: "%02d", i + 1)
+                rows.append(DashboardRow(date: "\(year)-01-\(day)", artist: "Artist \(i + 1)", genre: "Electronic", milliseconds: ms))
             }
         }
-        let path = dir.appendingPathComponent("dashboard.json")
-        try JSONSerialization.data(withJSONObject: ["schemaVersion":1, "endDate":"2026-10-30", "rows":rows]).write(to:path)
+        let path = dir.appendingPathComponent(ListeningDatabaseLocation.fileName)
+        try DuckDBTestFixture.writeDashboardDatabase(to: path, endDate: "2026-10-30", rows: rows)
         let hours = (0..<24).map { Int64($0 * 60000) }
         var months = Array(repeating: [Int64](repeating: 0, count: 24), count: 12)
         months[0] = hours

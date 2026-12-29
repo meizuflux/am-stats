@@ -119,18 +119,15 @@ enum MusicDetailTestSupport {
         days: DayDetailArchive?
     ) throws -> (directory: URL, dashboardPath: String) {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        let dbURL = directory.appendingPathComponent(ListeningDatabaseLocation.fileName)
         let document = DashboardDocument(schemaVersion: 1, endDate: endISO, rows: rows)
-        try encoder.encode(document).write(to: directory.appendingPathComponent("dashboard.json"), options: .atomic)
-        if let songs {
-            try encoder.encode(songs).write(to: directory.appendingPathComponent("songs.json"), options: .atomic)
-        }
-        if let days {
-            let dayDocument = DayDetailDocument(schemaVersion: 1, days: days.days, playCoverage: days.playCoverage)
-            try encoder.encode(dayDocument).write(to: directory.appendingPathComponent("days.json"), options: .atomic)
-        }
-        return (directory, directory.appendingPathComponent("dashboard.json").path)
+        try FeatureDatabaseTestSupport.makeDatabase(
+            at: dbURL,
+            dashboard: document,
+            songs: songs,
+            days: days
+        )
+        return (directory, dbURL.path)
     }
 
     static func temporaryDirectory() -> URL {
@@ -785,13 +782,25 @@ final class MusicDetailIndexTests: XCTestCase {
         let decodesAfterSecond = await cache.decodeStartCount()
         XCTAssertEqual(decodesAfterSecond, 1)
 
-        // Replace songs.json atomically: snapshot key changes and the old data is gone.
+        // Replace listening.duckdb atomically: snapshot key changes and the old data is gone.
         let replacedSongs = MusicDetailTestSupport.songs([
             MusicDetailTestSupport.song("s2", "Second Version", artist: "Artist A", months: [MusicDetailTestSupport.month("2024-03", plays: 2, ms: 200)])
         ])
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        try encoder.encode(replacedSongs).write(to: dir.appendingPathComponent("songs.json"), options: .atomic)
+        let dbURL = URL(fileURLWithPath: snapshot.dashboardPath)
+        let tmpDB1 = dir.appendingPathComponent("replace1.duckdb")
+        let baseRows = [MusicDetailTestSupport.row(0, artist: "Artist A", genre: "Pop", milliseconds: 9_000)]
+        let baseDays = MusicDetailTestSupport.days([
+            (MusicDetailTestSupport.dayISO(0), [
+                MusicDetailTestSupport.dayRow(title: "First Version", album: "First Album", artist: "Artist A", ms: 9_000, plays: 1, skips: 0)
+            ])
+        ])
+        try FeatureDatabaseTestSupport.makeDatabase(
+            at: tmpDB1,
+            dashboard: DashboardDocument(schemaVersion: 1, endDate: MusicDetailTestSupport.endISO, rows: baseRows),
+            songs: replacedSongs,
+            days: baseDays
+        )
+        _ = try FileManager.default.replaceItemAt(dbURL, withItemAt: tmpDB1)
 
         let third = await cache.load(store: store, beside: snapshot.dashboardPath)
         guard case .loaded(let thirdIndex) = third else {
@@ -809,8 +818,14 @@ final class MusicDetailIndexTests: XCTestCase {
                 MusicDetailTestSupport.dayRow(title: "Second Version", album: "Replacement Album", artist: "Artist A", ms: 200, plays: 1, skips: 0)
             ])
         ])
-        let dayDocument = DayDetailDocument(schemaVersion: 1, days: replacedDays.days, playCoverage: replacedDays.playCoverage)
-        try encoder.encode(dayDocument).write(to: dir.appendingPathComponent("days.json"), options: .atomic)
+        let tmpDB2 = dir.appendingPathComponent("replace2.duckdb")
+        try FeatureDatabaseTestSupport.makeDatabase(
+            at: tmpDB2,
+            dashboard: DashboardDocument(schemaVersion: 1, endDate: MusicDetailTestSupport.endISO, rows: baseRows),
+            songs: replacedSongs,
+            days: replacedDays
+        )
+        _ = try FileManager.default.replaceItemAt(dbURL, withItemAt: tmpDB2)
         let fourth = await cache.load(store: store, beside: snapshot.dashboardPath)
         guard case .loaded(let fourthIndex) = fourth,
               case .artist(let albumArtist) = fourthIndex.page(for: .artist(name: "Artist A")) else {

@@ -4,10 +4,7 @@ import XCTest
 
 final class SettingsTests: XCTestCase {
     private var fixtureURL: URL {
-        URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .appendingPathComponent("Fixtures")
-            .appendingPathComponent("synthetic_snapshot.json")
+        InsightTestSupport.dashboardFixtureURL
     }
 
     @MainActor
@@ -202,7 +199,7 @@ final class SettingsTests: XCTestCase {
         XCTAssertTrue(summary.contains("123 min"))
         XCTAssertTrue(summary.contains("7409000 ms"))
 
-        let fixtureJSON = (try? String(contentsOf: fixtureURL, encoding: .utf8)) ?? ""
+        let fixtureJSON = (try? String(contentsOf: InsightTestSupport.dashboardJSONFixtureURL, encoding: .utf8)) ?? ""
         let artists = ["Artist 01", "Artist 02", "Artist 03", "Artist 04"]
         let genres = ["Genre 01", "Genre 02", "Genre 03", "Genre 04"]
         XCTAssertTrue(fixtureJSON.contains("Artist 01"), "fixture should contain private values")

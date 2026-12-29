@@ -95,7 +95,7 @@ final class StartupDatabaseTests: XCTestCase {
         ]
     }
 
-    func testLocationAcceptsDirectDatabaseAndLegacySiblingPaths() throws {
+    func testLocationAcceptsDirectDatabaseOnly() throws {
         let dir = try tempDirectory("location")
         let database = dir.appendingPathComponent("listening.duckdb")
         try Data("placeholder".utf8).write(to: database)
@@ -106,16 +106,13 @@ final class StartupDatabaseTests: XCTestCase {
             ListeningDatabaseLocation.url(beside: database.path)?.standardizedFileURL.path,
             database.standardizedFileURL.path
         )
-        XCTAssertEqual(
-            ListeningDatabaseLocation.url(beside: legacy.path)?.standardizedFileURL.path,
-            database.standardizedFileURL.path
-        )
+        XCTAssertNil(ListeningDatabaseLocation.url(beside: legacy.path))
         XCTAssertNil(ListeningDatabaseLocation.url(
             beside: dir.appendingPathComponent("other.json").path))
         XCTAssertNil(ListeningDatabaseLocation.url(
             beside: dir.appendingPathComponent("missing.duckdb").path))
         XCTAssertTrue(ListeningDatabaseLocation.acceptsSourcePath(database.path))
-        XCTAssertTrue(ListeningDatabaseLocation.acceptsSourcePath(legacy.path))
+        XCTAssertFalse(ListeningDatabaseLocation.acceptsSourcePath(legacy.path))
         XCTAssertFalse(ListeningDatabaseLocation.acceptsSourcePath(
             dir.appendingPathComponent("other.json").path))
     }

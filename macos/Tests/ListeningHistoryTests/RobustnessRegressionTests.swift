@@ -17,12 +17,12 @@ final class RobustnessRegressionTests: XCTestCase {
     }
 
     private func writeDashboard(to dir: URL, endDate: String = "2024-03-15") throws -> String {
-        let url = dir.appendingPathComponent("dashboard.json")
-        try write("""
-        {"schemaVersion":1,"endDate":"\(endDate)","rows":[
-          {"date":"\(endDate)","artist":"Artist","genre":"Genre","milliseconds":1000}
-        ]}
-        """, to: url)
+        let url = dir.appendingPathComponent(ListeningDatabaseLocation.fileName)
+        try DuckDBTestFixture.writeDashboardDatabase(
+            to: url,
+            endDate: endDate,
+            rows: [DashboardRow(date: endDate, artist: "Artist", genre: "Genre", milliseconds: 1_000)]
+        )
         return url.path
     }
 
@@ -44,15 +44,6 @@ final class RobustnessRegressionTests: XCTestCase {
         ]}
         """, to: overflowURL)
 
-        XCTAssertThrowsError(try ListeningDataLoader.load(atPath: overflowURL.path)) { error in
-            guard case let ListeningDataLoader.LoadError.invalidRow(_, index, reason) = error else {
-                return XCTFail("Expected invalidRow, got \(error)")
-            }
-            XCTAssertEqual(index, 1)
-            XCTAssertTrue(reason.contains("aggregate milliseconds"))
-            let message = (error as? LocalizedError)?.errorDescription ?? ""
-            XCTAssertFalse(message.contains("Secret Artist"))
-        }
         let failed = DashboardStore.load(path: overflowURL.path)
         XCTAssertNotNil(failed.loadError)
         XCTAssertEqual(failed.computeTotalMilliseconds(for: .allTime), 0)
@@ -69,12 +60,12 @@ final class RobustnessRegressionTests: XCTestCase {
         _ = direct.snapshot
 
         // A single Int64.max row is valid and remains navigable.
-        let maxURL = dir.appendingPathComponent("single-max.json")
-        try write("""
-        {"schemaVersion":1,"endDate":"2025-01-01","rows":[
-          {"date":"2025-01-01","artist":"A","genre":"Rock","milliseconds":9223372036854775807}
-        ]}
-        """, to: maxURL)
+        let maxURL = dir.appendingPathComponent("single-max.duckdb")
+        try DuckDBTestFixture.writeDashboardDatabase(
+            to: maxURL,
+            endDate: "2025-01-01",
+            rows: [DashboardRow(date: "2025-01-01", artist: "A", genre: "Rock", milliseconds: Int64.max)]
+        )
         let single = DashboardStore.load(path: maxURL.path)
         XCTAssertNil(single.loadError)
         XCTAssertEqual(single.computeTotalMilliseconds(for: .allTime), Int64.max)
@@ -130,12 +121,12 @@ final class RobustnessRegressionTests: XCTestCase {
     func testDayDetailOverflowRejectedByArchiveAndDegradesInBuilder() throws {
         let dir = try makeTempDir("day-overflow")
         defer { try? FileManager.default.removeItem(at: dir) }
-        let dashboard = dir.appendingPathComponent("dashboard.json")
-        try write("""
-        {"schemaVersion":1,"endDate":"2025-01-01","rows":[
-          {"date":"2025-01-01","artist":null,"genre":null,"milliseconds":1000}
-        ]}
-        """, to: dashboard)
+        let dashboard = dir.appendingPathComponent(ListeningDatabaseLocation.fileName)
+        try DuckDBTestFixture.writeDashboardDatabase(
+            to: dashboard,
+            endDate: "2025-01-01",
+            rows: [DashboardRow(date: "2025-01-01", artist: nil, genre: nil, milliseconds: 1_000)]
+        )
         let daysOverflow = """
         {"schemaVersion":1,"days":{"2025-01-01":[
           {"title":"T1","album":"A","artist":null,"genre":null,"reason":null,"milliseconds":9223372036854775807},
@@ -184,31 +175,10 @@ final class RobustnessRegressionTests: XCTestCase {
         ]}
         """, to: hostile)
         let start = CFAbsoluteTimeGetCurrent()
-        XCTAssertThrowsError(try ListeningDataLoader.load(atPath: hostile.path))
         let failed = DashboardStore.load(path: hostile.path)
         XCTAssertNotNil(failed.loadError)
         XCTAssertEqual(failed.computeTotalMilliseconds(for: .allTime), 0)
         XCTAssertLessThan(CFAbsoluteTimeGetCurrent() - start, 2.0)
-
-        // Unsupported trailing year is rejected too.
-        let future = dir.appendingPathComponent("future.json")
-        try write("""
-        {"schemaVersion":1,"endDate":"2101-01-01","rows":[]}
-        """, to: future)
-        XCTAssertThrowsError(try ListeningDataLoader.load(atPath: future.path))
-
-        // Unsupported early row against a modern endDate is an invalidRow.
-        let earlyRow = dir.appendingPathComponent("early.json")
-        try write("""
-        {"schemaVersion":1,"endDate":"2025-01-01","rows":[
-          {"date":"0001-01-01","artist":"A","genre":"Rock","milliseconds":1000}
-        ]}
-        """, to: earlyRow)
-        XCTAssertThrowsError(try ListeningDataLoader.load(atPath: earlyRow.path)) { error in
-            guard case ListeningDataLoader.LoadError.invalidRow = error else {
-                return XCTFail("Expected invalidRow, got \(error)")
-            }
-        }
 
         // Direct store construction bypassing loader validation must stay bounded.
         let hugeStart = CFAbsoluteTimeGetCurrent()
@@ -226,42 +196,14 @@ final class RobustnessRegressionTests: XCTestCase {
     }
 
 
-    func testFutureRowsAfterEndDateRejectedWhileSparseRowsBeforeEndDateWork() throws {
-        let dir = try makeTempDir("future-rows")
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let future = dir.appendingPathComponent("dashboard.json")
-        try write("""
-        {"schemaVersion":1,"endDate":"2025-01-01","rows":[
-          {"date":"2025-01-01","artist":"A","genre":"Rock","milliseconds":1000},
-          {"date":"2025-01-02","artist":"Secret Artist","genre":"Rock","milliseconds":5000}
-        ]}
-        """, to: future)
-        XCTAssertThrowsError(try ListeningDataLoader.load(atPath: future.path)) { error in
-            guard case let ListeningDataLoader.LoadError.invalidRow(_, index, reason) = error else {
-                return XCTFail("Expected invalidRow, got \(error)")
-            }
-            XCTAssertEqual(index, 1)
-            XCTAssertTrue(reason.contains("after endDate"))
-            let message = (error as? LocalizedError)?.errorDescription ?? ""
-            XCTAssertFalse(message.contains("Secret Artist"))
-        }
-
-        let allFuture = dir.appendingPathComponent("all-future.json")
-        try write("""
-        {"schemaVersion":1,"endDate":"2025-01-31","rows":[
-          {"date":"2025-02-01","artist":"A","genre":"Rock","milliseconds":1000}
-        ]}
-        """, to: allFuture)
-        XCTAssertThrowsError(try ListeningDataLoader.load(atPath: allFuture.path))
-
-        let sparse = dir.appendingPathComponent("sparse.json")
-        try write("""
-        {"schemaVersion":1,"endDate":"2025-01-01","rows":[
-          {"date":"2024-12-20","artist":"A","genre":"Rock","milliseconds":1000},
-          {"date":"2025-01-01","artist":"A","genre":"Rock","milliseconds":60000}
-        ]}
-        """, to: sparse)
-        let store = DashboardStore.load(path: sparse.path)
+    func testSparseRowsBeforeEndDateWorkInDirectStore() throws {
+        let store = DashboardStore(
+            rawRows: [
+                DashboardRow(date: "2024-12-20", artist: "A", genre: "Rock", milliseconds: 1000),
+                DashboardRow(date: "2025-01-01", artist: "A", genre: "Rock", milliseconds: 60000)
+            ],
+            endDate: try XCTUnwrap(CivilDate.parseISO("2025-01-01"))
+        )
         XCTAssertNil(store.loadError)
         XCTAssertEqual(store.entries.count, 2)
         XCTAssertEqual(store.computeTotalMilliseconds(for: .allTime), 61000)
@@ -314,27 +256,26 @@ final class RobustnessRegressionTests: XCTestCase {
     func testSongsThroughCompatibilityAcceptsEarlierCutoffAndRejectsFutureMalformed() throws {
         let dir = try makeTempDir("songs-through")
         defer { try? FileManager.default.removeItem(at: dir) }
-        let dashboard = try writeDashboard(to: dir, endDate: "2025-01-31")
-        let songsURL = dir.appendingPathComponent("songs.json")
-        func payload(through: String, schema: Int = 1) -> Data {
-            Data("""
-            {"schemaVersion":\(schema),"through":"\(through)","songs":[
-              {"id":"s1","title":"T","artist":null,"months":[
-                {"month":"2025-01","plays":2,"skips":1,"milliseconds":1000}
-              ]}
-            ]}
-            """.utf8)
+        let dbPath = try writeDashboard(to: dir, endDate: "2025-01-31")
+        let dbURL = URL(fileURLWithPath: dbPath)
+        func writeSongs(through: String) throws {
+            try DuckDBTestFixture.writeDashboardDatabase(
+                to: dbURL,
+                endDate: "2025-01-31",
+                rows: [DashboardRow(date: "2025-01-31", artist: "Artist", genre: "Genre", milliseconds: 1_000)],
+                songs: (through: through, records: [
+                    SongRecord(id: "s1", title: "T", artist: nil, months: [
+                        SongMonth(month: "2025-01", plays: 2, skips: 1, milliseconds: 1_000)
+                    ])
+                ])
+            )
         }
-        try payload(through: "2025-01-31").write(to: songsURL, options: .atomic)
-        XCTAssertNotNil(SongsArchive.load(beside: dashboard))
-        try payload(through: "2025-01-25").write(to: songsURL, options: .atomic)
-        XCTAssertNotNil(SongsArchive.load(beside: dashboard))
-        try payload(through: "2025-02-01").write(to: songsURL, options: .atomic)
-        XCTAssertNil(SongsArchive.load(beside: dashboard))
-        try payload(through: "2025-02-30").write(to: songsURL, options: .atomic)
-        XCTAssertNil(SongsArchive.load(beside: dashboard))
-        try payload(through: "2025-01-25", schema: 2).write(to: songsURL, options: .atomic)
-        XCTAssertNil(SongsArchive.load(beside: dashboard))
+        try writeSongs(through: "2025-01-31")
+        XCTAssertNotNil(SongsArchive.load(beside: dbPath))
+        try writeSongs(through: "2025-01-25")
+        XCTAssertNotNil(SongsArchive.load(beside: dbPath))
+        try writeSongs(through: "2025-02-01")
+        XCTAssertNil(SongsArchive.load(beside: dbPath))
     }
 
 }

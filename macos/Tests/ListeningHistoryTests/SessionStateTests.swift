@@ -16,7 +16,7 @@ final class SessionStateTests: XCTestCase {
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         try FileManager.default.copyItem(
             at: InsightTestSupport.dashboardFixtureURL,
-            to: dir.appendingPathComponent("dashboard.json")
+            to: dir.appendingPathComponent(ListeningDatabaseLocation.fileName)
         )
         return dir
     }
@@ -183,7 +183,7 @@ final class SessionStateTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: suite) }
         let (settings, settingsDefaults, settingsSuite) = makeSettings()
         defer { settingsDefaults.removePersistentDomain(forName: settingsSuite) }
-        let snapshotPath = dir.appendingPathComponent("dashboard.json").path
+        let snapshotPath = dir.appendingPathComponent(ListeningDatabaseLocation.fileName).path
 
         let first = DashboardWindowController(
             store: DashboardStore.load(path: snapshotPath),
@@ -236,7 +236,7 @@ final class SessionStateTests: XCTestCase {
         _ = NSApplication.shared
         let dir = try makeFixtureDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }
-        let snapshotPath = dir.appendingPathComponent("dashboard.json").path
+        let snapshotPath = dir.appendingPathComponent(ListeningDatabaseLocation.fileName).path
         let (settings, settingsDefaults, settingsSuite) = makeSettings()
         defer { settingsDefaults.removePersistentDomain(forName: settingsSuite) }
         settings.startWithSidebarCollapsed = true
@@ -273,7 +273,7 @@ final class SessionStateTests: XCTestCase {
         _ = NSApplication.shared
         let dir = try makeFixtureDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }
-        let snapshotPath = dir.appendingPathComponent("dashboard.json").path
+        let snapshotPath = dir.appendingPathComponent(ListeningDatabaseLocation.fileName).path
         let (sessionStore, defaults, suite) = makeStore("period")
         defer { defaults.removePersistentDomain(forName: suite) }
         let (settings, settingsDefaults, settingsSuite) = makeSettings()
@@ -313,7 +313,7 @@ final class SessionStateTests: XCTestCase {
         _ = NSApplication.shared
         let dir = try makeFixtureDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }
-        let snapshotPath = dir.appendingPathComponent("dashboard.json").path
+        let snapshotPath = dir.appendingPathComponent(ListeningDatabaseLocation.fileName).path
         let (sessionStore, defaults, suite) = makeStore("missing")
         defer { defaults.removePersistentDomain(forName: suite) }
         let (settings, settingsDefaults, settingsSuite) = makeSettings()
@@ -354,7 +354,7 @@ final class SessionStateTests: XCTestCase {
         _ = NSApplication.shared
         let dir = try makeFixtureDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }
-        let snapshotPath = dir.appendingPathComponent("dashboard.json").path
+        let snapshotPath = dir.appendingPathComponent(ListeningDatabaseLocation.fileName).path
         let (sessionStore, defaults, suite) = makeStore("reset")
         defer { defaults.removePersistentDomain(forName: suite) }
         let (settings, settingsDefaults, settingsSuite) = makeSettings()

@@ -42,7 +42,7 @@ private enum RankingArtworkFixture {
     }
 
     static func writeInflatedDashboard(to dir: URL) throws {
-        let data = try Data(contentsOf: InsightTestSupport.dashboardFixtureURL)
+        let data = try Data(contentsOf: InsightTestSupport.dashboardJSONFixtureURL)
         let object = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
         var rows = try XCTUnwrap(object["rows"] as? [[String: Any]])
         for index in rows.indices {
@@ -77,9 +77,16 @@ final class ArtworkCatalogIndexTests: XCTestCase {
             RankingArtworkFixture.song("pair-high", "Same Pair", "Pair Artist", plays: 9),
             RankingArtworkFixture.song("nil-artist", "Unattributed Song", nil, plays: 2)
         ]
-        try RankingArtworkFixture.writeSongs(songs, to: dir)
+        let dbURL = dir.appendingPathComponent(ListeningDatabaseLocation.fileName)
+        try DuckDBTestFixture.writeDashboardDatabase(
+            to: dbURL,
+            endDate: RankingArtworkFixture.through,
+            rows: [],
+            songs: (through: RankingArtworkFixture.through, records: songs)
+        )
+        _ = dashboard
 
-        let loaded = await ArtworkCatalogIndex.load(beside: dashboard)
+        let loaded = await ArtworkCatalogIndex.load(beside: dbURL.path)
         let index = try XCTUnwrap(loaded)
         // Artist-only picks the most played song, preferring time on a plays tie.
         XCTAssertEqual(index.resolve(title: nil, artist: "  aurora   lane ")?.id, "a-tie-ms")
@@ -107,11 +114,16 @@ final class ArtworkCatalogIndexTests: XCTestCase {
         XCTAssertNil(missingIndex)
 
         // Atomic replacement invalidates the cached index via file identity.
-        try RankingArtworkFixture.writeSongs(
-            [RankingArtworkFixture.song("replacement", "Replacement Song", "Aurora Lane", plays: 21)],
-            to: dir
+        try DuckDBTestFixture.writeDashboardDatabase(
+            to: dbURL,
+            endDate: RankingArtworkFixture.through,
+            rows: [],
+            songs: (
+                through: RankingArtworkFixture.through,
+                records: [RankingArtworkFixture.song("replacement", "Replacement Song", "Aurora Lane", plays: 21)]
+            )
         )
-        let reloaded = await ArtworkCatalogIndex.load(beside: dashboard)
+        let reloaded = await ArtworkCatalogIndex.load(beside: dbURL.path)
         let updated = try XCTUnwrap(reloaded)
         XCTAssertEqual(updated.resolve(title: nil, artist: "Aurora Lane")?.id, "replacement")
         XCTAssertEqual(updated.resolve(title: nil, artist: "Aurora Lane")?.title, "Replacement Song")

@@ -19,7 +19,7 @@ final class DayDetailTests: XCTestCase {
         for directory in [root, generation] {
             try data.write(to: directory.appendingPathComponent("days.json"))
         }
-        XCTAssertNotNil(DayDetailArchive.load(beside: root.appendingPathComponent("dashboard.json").path))
+        XCTAssertNil(DayDetailArchive.load(beside: root.appendingPathComponent("dashboard.json").path))
         XCTAssertNil(DayDetailArchive.load(beside: generation.appendingPathComponent("dashboard.json").path))
     }
 
@@ -55,18 +55,18 @@ final class DayDetailTests: XCTestCase {
           ]
         }
         """
-        let dashURL = dir.appendingPathComponent("dashboard.json")
         let dbURL = dir.appendingPathComponent("listening.duckdb")
-        try dashboard.write(to: dashURL, atomically: true, encoding: .utf8)
+        let document = try JSONDecoder().decode(DashboardDocument.self, from: Data(dashboard.utf8))
         if includeDays {
-            let document = try JSONDecoder().decode(DashboardDocument.self, from: Data(dashboard.utf8))
             try FeatureDatabaseTestSupport.makeDatabase(
                 at: dbURL,
                 dashboard: document,
                 days: syntheticDays()
             )
+        } else {
+            try DuckDBTestFixture.writeDashboardDatabase(to: dbURL, endDate: document.endDate, rows: document.rows)
         }
-        return (dashURL, dbURL)
+        return (dbURL, dbURL)
     }
 
     private func writeLongSpanDashboard(to dir: URL) throws -> URL {
@@ -81,9 +81,10 @@ final class DayDetailTests: XCTestCase {
           ]
         }
         """
-        let dashURL = dir.appendingPathComponent("dashboard.json")
-        try dashboard.write(to: dashURL, atomically: true, encoding: .utf8)
-        return dashURL
+        let dbURL = dir.appendingPathComponent("listening.duckdb")
+        let document = try JSONDecoder().decode(DashboardDocument.self, from: Data(dashboard.utf8))
+        try DuckDBTestFixture.writeDashboardDatabase(to: dbURL, endDate: document.endDate, rows: document.rows)
+        return dbURL
     }
 
     @MainActor
@@ -298,8 +299,13 @@ final class DayDetailTests: XCTestCase {
             playCoverage: days.playCoverage
         )
         days = updatedArchive
-        let dashboardText = try String(contentsOf: dashURL, encoding: .utf8)
-        let document = try JSONDecoder().decode(DashboardDocument.self, from: Data(dashboardText.utf8))
+        let document = DashboardDocument(schemaVersion: 1, endDate: "2024-10-30", rows: [
+            DashboardRow(date: "2024-10-28", artist: "Artist Alpha", genre: "Rock", milliseconds: 600_000),
+            DashboardRow(date: "2024-10-28", artist: "Artist Beta", genre: "Jazz", milliseconds: 240_000),
+            DashboardRow(date: "2024-10-28", artist: nil, genre: nil, milliseconds: 180_000),
+            DashboardRow(date: "2024-10-29", artist: "Artist Alpha", genre: "Rock", milliseconds: 300_000),
+            DashboardRow(date: "2024-10-30", artist: "Artist Beta", genre: "Jazz", milliseconds: 420_000)
+        ])
         try FeatureDatabaseTestSupport.makeDatabase(at: replacementURL, dashboard: document, days: days)
         _ = try FileManager.default.replaceItemAt(dbURL, withItemAt: replacementURL)
         XCTAssertTrue(controller.selectDay("2024-10-28"))

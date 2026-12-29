@@ -829,8 +829,7 @@ final class ArtworkTests: XCTestCase {
         let dir = ArtworkFixture.temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let dashboardURL = dir.appendingPathComponent("dashboard.json")
-        try Data("{}".utf8).write(to: dashboardURL)
+        let dbURL = dir.appendingPathComponent(ListeningDatabaseLocation.fileName)
         func song(_ id: String, _ title: String, _ artist: String, plays: Int) -> SongRecord {
             SongRecord(
                 id: id,
@@ -839,13 +838,18 @@ final class ArtworkTests: XCTestCase {
                 months: [SongMonth(month: "2024-03", plays: plays, skips: 0, milliseconds: Int64(plays) * 1_000)]
             )
         }
-        let archive = SongsArchive(schemaVersion: 1, through: "2024-03-15", songs: [
+        let songs = [
             song("100001", "Stale Top", "Fallback Artist", plays: 100),
             song("100002", "Next Song", "Fallback Artist", plays: 10),
             song("200001", "Exact Stale", "Other Artist", plays: 100),
             song("200002", "Other Good", "Other Artist", plays: 10)
-        ])
-        try JSONEncoder().encode(archive).write(to: dir.appendingPathComponent("songs.json"))
+        ]
+        try DuckDBTestFixture.writeDashboardDatabase(
+            to: dbURL,
+            endDate: "2024-03-15",
+            rows: [],
+            songs: (through: "2024-03-15", records: songs)
+        )
 
         let appCache = AppArtworkCache(directoryURL: dir.appendingPathComponent("app-cache", isDirectory: true))
         try appCache.ensureDirectories()
@@ -867,7 +871,7 @@ final class ArtworkTests: XCTestCase {
             sleeper: { _ in }
         )
         let library = try XCTUnwrap(CoverLibrary(
-            sourcePath: dashboardURL.path,
+            sourcePath: dbURL.path,
             remoteFetcher: fetcher,
             isRemoteFetchEnabled: { true },
             requireVisibleWindow: false,
@@ -897,47 +901,6 @@ final class ArtworkTests: XCTestCase {
     }
 
     @MainActor
-    func testLegacyRemoteCacheMigratesOnceIntoAppWideCache() async throws {
-        let dir = ArtworkFixture.temporaryDirectory()
-        defer { try? FileManager.default.removeItem(at: dir) }
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let dashboardURL = dir.appendingPathComponent("dashboard.json")
-        try Data("{}".utf8).write(to: dashboardURL)
-
-        let png = makePNG(width: 20, height: 20, red: 0.8, green: 0.5, blue: 0.2)
-        let legacyRemote = dir.appendingPathComponent("artwork/remote", isDirectory: true)
-        try FileManager.default.createDirectory(at: legacyRemote, withIntermediateDirectories: true)
-        let hash = try XCTUnwrap(ArtworkKeyHasher.catalogID("1662160915"))
-        try png.write(to: legacyRemote.appendingPathComponent("\(hash).img"))
-        try Data("not an image".utf8).write(to: legacyRemote.appendingPathComponent("misses.json"))
-        let secondHash = try XCTUnwrap(ArtworkKeyHasher.catalogID("1662160914"))
-        try png.write(to: legacyRemote.appendingPathComponent("\(secondHash).img"))
-
-        let appCache = AppArtworkCache(directoryURL: dir.appendingPathComponent("app-cache", isDirectory: true))
-        try appCache.ensureDirectories()
-        let library = try XCTUnwrap(CoverLibrary(
-            sourcePath: dashboardURL.path,
-            isRemoteFetchEnabled: { false },
-            requireVisibleWindow: false,
-            artworkCache: appCache
-        ))
-        let image = await library.image(
-            id: "1662160915",
-            title: "TBH",
-            artist: "PARTYNEXTDOOR",
-            album: nil
-        )
-        XCTAssertNotNil(image)
-        XCTAssertTrue(FileManager.default.fileExists(atPath: appCache.remoteDirectoryURL.appendingPathComponent("\(hash).img").path))
-        XCTAssertTrue(FileManager.default.fileExists(atPath: appCache.remoteDirectoryURL.appendingPathComponent("\(secondHash).img").path))
-        XCTAssertFalse(FileManager.default.fileExists(atPath: appCache.remoteDirectoryURL.appendingPathComponent("misses.json").path))
-
-        // The migration marker prevents a second copy after cache clearing.
-        try FileManager.default.removeItem(at: appCache.remoteDirectoryURL.appendingPathComponent("\(secondHash).img"))
-        XCTAssertEqual(appCache.migrateLegacyRemoteCache(from: legacyRemote), 0)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: appCache.remoteDirectoryURL.appendingPathComponent("\(secondHash).img").path))
-    }
-
     func testRemoteDiskCacheEvictsLeastRecentlyUsedAtByteLimit() async throws {
         let dir = ArtworkFixture.temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }

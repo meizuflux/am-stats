@@ -256,11 +256,8 @@ final class ListeningDatabaseTests: XCTestCase {
     }
 
     func testHomeRequestBuildsCurrentAndPriorRangesForRollingAndCalendarScopes() throws {
-        let fixture = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .appendingPathComponent("Fixtures/synthetic_snapshot.json")
-        let store = DashboardStore.load(path: fixture.path)
-        let source = "/tmp/dashboard.json"
+        let store = DashboardStore.load(path: InsightTestSupport.dashboardFixtureURL.path)
+        let source = InsightTestSupport.dashboardFixtureURL.path
 
         let rolling30 = try XCTUnwrap(HomeDatabaseRequest.make(
             store: store,
@@ -495,6 +492,7 @@ final class ListeningDatabaseTests: XCTestCase {
                     WHERE artist_key = 'artist a';
                 UPDATE activity_duration SET playlist_id = 'b', playlist_title = 'Second'
                     WHERE artist_key IN ('sample f','sample b');
+                UPDATE metadata SET value = '2024-03-15' WHERE key = 'activity_end_date';
                 """)
         }
         try ListeningDatabase.withReadOnlySession(at: url) { session in
@@ -503,7 +501,7 @@ final class ListeningDatabaseTests: XCTestCase {
             let empty = ListeningQuery(startDate: "2024-02-01", endDate: "2024-02-01", artist: "Sample C")
             XCTAssertEqual(try session.playlists(query: empty), [])
         }
-        let store = DashboardStore.load(path: dashboard.path)
+        let store = DashboardStore.load(path: url.path)
         let controller = DashboardWindowController(store: store, afterImport: true)
         defer { controller.close() }
         let view = controller.homePlaylistsView
@@ -544,16 +542,12 @@ final class ListeningDatabaseTests: XCTestCase {
     func testHomeDatabaseCoordinatorLoadsOffMainAndCaches() async throws {
         let dir = try makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }
-        let fixture = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .appendingPathComponent("Fixtures/synthetic_snapshot.json")
-        let dashboard = dir.appendingPathComponent("dashboard.json")
-        try FileManager.default.copyItem(at: fixture, to: dashboard)
-        try writeDatabase(to: dir.appendingPathComponent("listening.duckdb"))
-        let store = DashboardStore.load(path: dashboard.path)
+        let url = dir.appendingPathComponent("listening.duckdb")
+        try writeDatabase(to: url)
+        let store = DashboardStore.load(path: url.path)
         let coordinator = HomeDatabaseCoordinator()
         let immediate = coordinator.resolve(
-            sourcePath: dashboard.path,
+            sourcePath: url.path,
             store: store,
             snapshot: store.snapshot,
             effectivePeriod: nil,
@@ -575,7 +569,7 @@ final class ListeningDatabaseTests: XCTestCase {
         view.apply(state, loading: false, covers: nil)
         XCTAssertTrue(view.emptyTextForTesting.contains("Reimport"))
         let cached = coordinator.resolve(
-            sourcePath: dashboard.path,
+            sourcePath: url.path,
             store: store,
             snapshot: store.snapshot,
             effectivePeriod: nil,
@@ -648,7 +642,7 @@ final class ListeningDatabaseTests: XCTestCase {
         // Request 3 days in Oct (Oct 1–3) against 3 days in Sep (Sep 1–3); Oct 3 is outside coverage.
         // Matched days must strictly be Oct 1–2 vs Sep 1–2 (ignoring Sep 3's 50 plays & 2 extra songs!).
         let request = HomeDatabaseRequest(
-            sourcePath: dir.appendingPathComponent("dashboard.json").path,
+            sourcePath: dir.appendingPathComponent("listening.duckdb").path,
             startDate: "2026-10-01",
             endDate: "2026-10-03",
             priorStartDate: "2026-09-01",

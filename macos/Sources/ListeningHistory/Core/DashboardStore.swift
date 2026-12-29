@@ -5,209 +5,41 @@ enum ListeningDataLoader {
     enum LoadError: LocalizedError, Equatable {
         case pathMissing
         case pathNotAbsolute(String)
-        case fileMissing(String)
-        case unreadable(path: String, reason: String)
-        case invalidJSON(path: String, reason: String)
-        case unsupportedSchema(path: String, found: Int)
-        case invalidEndDate(path: String, raw: String)
-        case invalidRow(path: String, index: Int, reason: String)
+        case unsupportedFormat(String)
 
         var errorDescription: String? {
             switch self {
             case .pathMissing:
                 return """
-                No dashboard snapshot path was supplied.
+                No listening database path was supplied.
 
-                This app bundles no listening data. Pass the absolute path of the shared handoff snapshot:
-                  run.command /absolute/path/to/analysis/local/dashboard.json
+                This app bundles no listening data. Pass the absolute path of a listening.duckdb snapshot:
+                  macos/run.command /absolute/path/to/analysis/local/listening.duckdb
                 """
             case .pathNotAbsolute(let path):
                 return """
                 The snapshot path must be absolute: "\(path)"
 
                 Example:
-                  run.command /absolute/path/to/analysis/local/dashboard.json
+                  macos/run.command /absolute/path/to/analysis/local/listening.duckdb
                 """
-            case .fileMissing(let path):
+            case .unsupportedFormat(let path):
                 return """
-                Missing dashboard snapshot at:
+                Unsupported snapshot format at:
                 \(path)
 
-                This app bundles no listening data. Generate the shared handoff at analysis/local/dashboard.json from your local Apple Music export (schemaVersion 1: endDate plus rows of date, artist, genre, milliseconds), or launch with another snapshot:
-                  macos/run.command /absolute/path/to/dashboard.json
-                """
-            case .unreadable(let path, let reason):
-                return """
-                Could not read the dashboard snapshot at:
-                \(path)
-
-                \(reason)
-                """
-            case .invalidJSON(let path, let reason):
-                return """
-                The dashboard snapshot at:
-                \(path)
-                is not valid schemaVersion 1 JSON.
-
-                \(reason)
-
-                Expected a UTF-8 JSON object with integer schemaVersion = 1, endDate (ISO YYYY-MM-DD), and rows containing date, nullable artist, nullable genre, and positive integer milliseconds.
-                """
-            case .unsupportedSchema(let path, let found):
-                return """
-                Unsupported dashboard snapshot schemaVersion \(found) at:
-                \(path)
-
-                This app supports schemaVersion 1 only. Regenerate the shared handoff at analysis/local/dashboard.json with schemaVersion 1.
-                """
-            case .invalidEndDate(let path, let raw):
-                return """
-                The dashboard snapshot at:
-                \(path)
-                has an invalid endDate: "\(raw)".
-
-                Expected endDate to be an ISO civil date in YYYY-MM-DD form representing the latest included local day.
-                """
-            case .invalidRow(let path, let index, let reason):
-                return """
-                The dashboard snapshot at:
-                \(path)
-                has an invalid row \(index + 1): \(reason)
-
-                Each row needs a valid ISO YYYY-MM-DD date, nullable string artist and genre, and a positive integer milliseconds value.
+                This app reads listening.duckdb snapshots only. Import your Apple Music export or pass a listening.duckdb path.
                 """
             }
         }
-    }
-
-    private enum DecodeIssue: Error {
-        case unsupportedSchema(Int)
-        case invalidEndDate(String)
-    }
-
-    /// Single-pass decode: validates header fields before decoding rows so error
-    /// precedence matches the historical two-pass loader.
-    private struct DocumentEnvelope: Decodable {
-        let schemaVersion: Int
-        let endDate: String
-        let rows: [DashboardRow]
-
-        private enum CodingKeys: String, CodingKey {
-            case schemaVersion, endDate, rows
-        }
-
-        init(from decoder: Decoder) throws {
-            let container = try decoder.container(keyedBy: CodingKeys.self)
-            let schemaVersion = try container.decode(Int.self, forKey: .schemaVersion)
-            let endDate = try container.decode(String.self, forKey: .endDate)
-            guard schemaVersion == 1 else {
-                throw DecodeIssue.unsupportedSchema(schemaVersion)
-            }
-            guard CivilDate.parseISO(endDate) != nil else {
-                throw DecodeIssue.invalidEndDate(endDate)
-            }
-            self.schemaVersion = schemaVersion
-            self.endDate = endDate
-            self.rows = try container.decode([DashboardRow].self, forKey: .rows)
-        }
-    }
-
-    struct LoadedSnapshot: Sendable {
-        let document: DashboardDocument
-        let endDate: CivilDate
-        let url: URL
-    }
-
-    private static func containsControlCharacter(_ value: String) -> Bool {
-        for byte in value.utf8 {
-            if byte == 0 || (byte >= 10 && byte <= 13) { return true }
-        }
-        for scalar in value.unicodeScalars {
-            let v = scalar.value
-            if v == 0x85 || v == 0x2028 || v == 0x2029 { return true }
-        }
-        return false
     }
 
     static func validateAbsolutePath(_ path: String) throws -> URL {
-        let trimmed = path
-        guard !trimmed.isEmpty else { throw LoadError.pathMissing }
-        guard (trimmed as NSString).isAbsolutePath else {
-            throw LoadError.pathNotAbsolute(trimmed)
+        guard !path.isEmpty else { throw LoadError.pathMissing }
+        guard (path as NSString).isAbsolutePath else {
+            throw LoadError.pathNotAbsolute(path)
         }
-        return URL(fileURLWithPath: trimmed)
-    }
-
-    static func load(atPath path: String) throws -> LoadedSnapshot {
-        let url = try validateAbsolutePath(path)
-        let displayPath = url.path
-
-        var isDirectory: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: displayPath, isDirectory: &isDirectory), !isDirectory.boolValue else {
-            throw LoadError.fileMissing(displayPath)
-        }
-
-        let data: Data
-        do {
-            data = try Data(contentsOf: url, options: .mappedIfSafe)
-        } catch {
-            throw LoadError.unreadable(path: displayPath, reason: error.localizedDescription)
-        }
-
-        let envelope: DocumentEnvelope
-        do {
-            envelope = try JSONDecoder().decode(DocumentEnvelope.self, from: data)
-        } catch let issue as DecodeIssue {
-            switch issue {
-            case .unsupportedSchema(let found):
-                throw LoadError.unsupportedSchema(path: displayPath, found: found)
-            case .invalidEndDate(let raw):
-                throw LoadError.invalidEndDate(path: displayPath, raw: raw)
-            }
-        } catch {
-            throw LoadError.invalidJSON(path: displayPath, reason: error.localizedDescription)
-        }
-        let endDate = CivilDate.parseISO(envelope.endDate)!
-        guard CivilDate.isSupported(endDate) else {
-            throw LoadError.invalidEndDate(path: displayPath, raw: envelope.endDate)
-        }
-        let document = DashboardDocument(
-            schemaVersion: envelope.schemaVersion,
-            endDate: envelope.endDate,
-            rows: envelope.rows
-        )
-
-        let endDay = endDate.dayNumber
-        var totalMilliseconds: Int64 = 0
-        for (index, row) in document.rows.enumerated() {
-            guard let rowDate = CivilDate.parseISO(row.date) else {
-                throw LoadError.invalidRow(path: displayPath, index: index, reason: "date is not a valid ISO YYYY-MM-DD civil date")
-            }
-            guard CivilDate.isSupported(rowDate) else {
-                throw LoadError.invalidRow(path: displayPath, index: index, reason: "date year is outside the supported 1900-2100 range")
-            }
-            guard rowDate.dayNumber <= endDay else {
-                throw LoadError.invalidRow(path: displayPath, index: index, reason: "date is after endDate; endDate must be the latest included local day")
-            }
-            guard endDay - rowDate.dayNumber <= CivilDate.maximumSupportedSpanDays else {
-                throw LoadError.invalidRow(path: displayPath, index: index, reason: "date span from endDate exceeds the supported 50-year limit")
-            }
-            guard row.milliseconds > 0 else {
-                throw LoadError.invalidRow(path: displayPath, index: index, reason: "milliseconds must be a positive integer")
-            }
-            if let artist = row.artist, containsControlCharacter(artist) {
-                throw LoadError.invalidRow(path: displayPath, index: index, reason: "artist contains control characters")
-            }
-            if let genre = row.genre, containsControlCharacter(genre) {
-                throw LoadError.invalidRow(path: displayPath, index: index, reason: "genre contains control characters")
-            }
-            guard let nextTotal = SafeMath.adding(totalMilliseconds, row.milliseconds) else {
-                throw LoadError.invalidRow(path: displayPath, index: index, reason: "aggregate milliseconds exceed the supported Int64 total")
-            }
-            totalMilliseconds = nextTotal
-        }
-
-        return LoadedSnapshot(document: document, endDate: endDate, url: url)
+        return URL(fileURLWithPath: path)
     }
 }
 
@@ -512,45 +344,31 @@ final class DashboardStore: @unchecked Sendable {
         return DashboardStore(rawRows: [], endDate: placeholder, sourcePath: sourcePath, loadError: loadError)
     }
 
-    /// Loads the shared handoff snapshot from an absolute path. A direct
-    /// `listening.duckdb` path is read through the cached read-only handle
-    /// with its archive coverage boundaries; standalone JSON fixtures keep the
-    /// existing literal loader. Errors are captured in `loadError` so the
-    /// window can present missing-data instructions.
+    /// Loads a `listening.duckdb` snapshot from an absolute path through the
+    /// cached read-only handle with its archive coverage boundaries. Errors are
+    /// captured in `loadError` so the window can present missing-data guidance.
     static func load(path: String) -> DashboardStore {
-        let isDatabasePath = URL(fileURLWithPath: path).pathExtension.lowercased() == "duckdb"
-        if isDatabasePath {
-            do {
-                let url = try ListeningDataLoader.validateAbsolutePath(path)
-                let snapshot = try ListeningDatabase.dashboardSnapshot(at: url)
-                let endDate = try databaseEndDate(
-                    coverage: snapshot.coverage, rows: snapshot.rows)
-                let archiveStart = try databaseArchiveStart(
-                    coverage: snapshot.coverage, endDate: endDate)
-                return DashboardStore(
-                    rawRows: snapshot.rows,
-                    endDate: endDate,
-                    sourcePath: url.path,
-                    loadError: nil,
-                    archiveStartDate: archiveStart
-                )
-            } catch let error as ListeningDatabaseError {
-                let detail = error.errorDescription ?? "The listening database could not be read."
-                let message = "Could not open listening database at:\n\(path)\n\n\(detail)"
-                return failed(loadError: message, sourcePath: path.isEmpty ? nil : path)
-            } catch {
-                let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
-                return failed(loadError: message, sourcePath: path.isEmpty ? nil : path)
-            }
-        }
         do {
-            let loaded = try ListeningDataLoader.load(atPath: path)
+            let url = try ListeningDataLoader.validateAbsolutePath(path)
+            guard url.pathExtension.lowercased() == "duckdb" else {
+                throw ListeningDataLoader.LoadError.unsupportedFormat(url.path)
+            }
+            let snapshot = try ListeningDatabase.dashboardSnapshot(at: url)
+            let endDate = try databaseEndDate(
+                coverage: snapshot.coverage, rows: snapshot.rows)
+            let archiveStart = try databaseArchiveStart(
+                coverage: snapshot.coverage, endDate: endDate)
             return DashboardStore(
-                rawRows: loaded.document.rows,
-                endDate: loaded.endDate,
-                sourcePath: loaded.url.path,
-                loadError: nil
+                rawRows: snapshot.rows,
+                endDate: endDate,
+                sourcePath: url.path,
+                loadError: nil,
+                archiveStartDate: archiveStart
             )
+        } catch let error as ListeningDatabaseError {
+            let detail = error.errorDescription ?? "The listening database could not be read."
+            let message = "Could not open listening database at:\n\(path)\n\n\(detail)"
+            return failed(loadError: message, sourcePath: path.isEmpty ? nil : path)
         } catch {
             let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
             return failed(loadError: message, sourcePath: path.isEmpty ? nil : path)

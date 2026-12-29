@@ -712,6 +712,51 @@ final class ImportServiceTests: XCTestCase {
         XCTAssertEqual(try manifestVersion(of: dashboard), 3)
     }
 
+    func testPlaylistArtworkRunsInPrepareAndDoesNotBlockImportOnFailure() throws {
+        let repo = try makeFakeRepo()
+        let input = try makeTempDirectory("input")
+        let dataDir = try makeTempDirectory("data")
+        defer {
+            try? FileManager.default.removeItem(at: repo)
+            try? FileManager.default.removeItem(at: input)
+            try? FileManager.default.removeItem(at: dataDir)
+        }
+        let service = ImportService(
+            repoRoot: repo,
+            python: .virtualEnvironment(python: repo.appendingPathComponent("analysis/.venv/bin/python")),
+            exportPlaylistArtwork: true
+        )
+        let core = coreImportHandler()
+        let runner = MockImportRunner { command, onLine in
+            if command.id == "playlist_artwork" {
+                onLine("Playlist artwork: checked=1 saved=0 skipped_existing=0 no_custom_art=0 missing=0 errors=1")
+                return 2
+            }
+            return try core(command, onLine)
+        }
+        let events = LockedBox<[ImportProgressEvent]>([])
+        let dashboard = try service.runPipeline(
+            input: input,
+            dataDir: dataDir,
+            runner: runner,
+            onEvent: { event in events.withValue { $0.append(event) } }
+        )
+        let invokedIDs = runner.invocations.map { $0.command.id }
+        XCTAssertEqual(invokedIDs, ["playlist_artwork", "artist_artwork", "import"])
+        let artCmd = runner.invocations[0].command
+        XCTAssertTrue(artCmd.arguments.contains("amstats.discovery.playlist_artwork"))
+        let outDir = try XCTUnwrap(flagValue("--output-dir", in: artCmd))
+        XCTAssertTrue(outDir.hasSuffix("/artwork/playlists"))
+        let skipped = events.current.contains { event in
+            event.type == .stage
+                && event.stage == "playlist_artwork"
+                && event.phase == .prepare
+                && event.stageStatus == .skipped
+        }
+        XCTAssertTrue(skipped)
+        try assertPublishedGeneration(dashboard, in: dataDir, matching: input)
+    }
+
     func testMusicSnapshotIsPassedToPipelineAndRemoved() throws {
         let repo = try makeFakeRepo()
         let input = try makeTempDirectory("input")
@@ -1324,13 +1369,14 @@ final class SnapshotPreparerTests: XCTestCase {
         for name in ["dashboard.json", "days.json", "songs.json", "library_insights.json", "discovery.json"] {
             XCTAssertFalse(FileManager.default.fileExists(atPath: generationDir.appendingPathComponent(name).path))
         }
-        XCTAssertEqual(runner.invocations.map(\.command.id), ["import"])
+        XCTAssertEqual(runner.invocations.map(\.command.id), ["playlist_artwork", "artist_artwork", "import"])
+        let importCommand = try XCTUnwrap(runner.invocations.last?.command)
         XCTAssertEqual(
-            flagValue("--output-dir", in: try XCTUnwrap(runner.invocations.last?.command)),
+            flagValue("--output-dir", in: importCommand),
             generationDir.standardizedFileURL.path
         )
-        XCTAssertEqual(flagValue("--profile", in: try XCTUnwrap(runner.invocations.first?.command)), "core")
-        XCTAssertEqual(flagValue("--progress-jsonl", in: try XCTUnwrap(runner.invocations.first?.command)), "-")
+        XCTAssertEqual(flagValue("--profile", in: importCommand), "core")
+        XCTAssertEqual(flagValue("--progress-jsonl", in: importCommand), "-")
     }
 
     func testGenerateForcesPipelineEvenWhenDashboardExists() throws {
@@ -1447,7 +1493,7 @@ final class SnapshotPreparerTests: XCTestCase {
             runnerFactory: { runner }
         )
         try assertPublishedGeneration(result, in: repo.appendingPathComponent("local/out"), matching: temp)
-        let dashboard = try XCTUnwrap(runner.invocations.first)
+        let dashboard = try XCTUnwrap(runner.invocations.first { $0.command.id == "import" })
         let inputArg = try XCTUnwrap(dashboard.command.arguments.firstIndex(of: "--input")).advanced(by: 1)
         XCTAssertEqual(dashboard.command.arguments[inputArg], temp.standardizedFileURL.path)
     }

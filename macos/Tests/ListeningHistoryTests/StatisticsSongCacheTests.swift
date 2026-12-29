@@ -87,11 +87,10 @@ final class StatisticsSongCacheTests: XCTestCase {
     func testSongCacheColdWarmAtomicInvalidationCorruptMissingAndBounded() async throws {
         let dir = try makeDir("song-cache")
         defer { try? FileManager.default.removeItem(at: dir) }
-        let dashboard = dir.appendingPathComponent("dashboard.json").path
-        try Data("{}".utf8).write(to: dir.appendingPathComponent("dashboard.json"))
-        let songsURL = dir.appendingPathComponent("songs.json")
+        let dbURL = dir.appendingPathComponent(ListeningDatabaseLocation.fileName)
+        let dashboard = dbURL.path
         let firstArchive = syntheticSongs(count: 120)
-        try SongTestSupport.write(firstArchive, to: dir)
+        try DuckDBTestFixture.writeDashboardDatabase(to: dbURL, endDate: firstArchive.through, rows: [], songs: (through: firstArchive.through, records: firstArchive.songs))
 
         await SongExplorerLoadCache.shared.clear()
         let coldStart = CFAbsoluteTimeGetCurrent()
@@ -121,29 +120,22 @@ final class StatisticsSongCacheTests: XCTestCase {
             }
             return song
         })
-        try SongTestSupport.write(changed, to: dir)
+        try DuckDBTestFixture.writeDashboardDatabase(to: dbURL, endDate: changed.through, rows: [], songs: (through: changed.through, records: changed.songs))
 
         let replaced = await SongsArchive.loadPrepared(beside: dashboard)
         guard case let .loaded(replacedData) = replaced else { return XCTFail("replacement load failed") }
         XCTAssertEqual(replacedData.archive.songs[0].months[0].plays, changed.songs[0].months[0].plays)
         XCTAssertEqual(replacedData.archive.songs[0].months[0].plays, firstArchive.songs[0].months[0].plays + 1)
 
-        // Corrupt file returns invalid and clears the retained entry.
-        try Data("{not json".utf8).write(to: songsURL, options: .atomic)
-        let corrupt = await SongsArchive.loadPrepared(beside: dashboard)
-        if case .invalid = corrupt {} else { XCTFail("expected invalid") }
-        let afterCorrupt = await SongExplorerLoadCache.shared.cachedEntryCount
-        XCTAssertEqual(afterCorrupt, 0)
-
         // Missing file returns missing and clears cache.
-        try FileManager.default.removeItem(at: songsURL)
+        try FileManager.default.removeItem(at: dbURL)
         let missing = await SongsArchive.loadPrepared(beside: dashboard)
         if case .missing = missing {} else { XCTFail("expected missing") }
         let afterMissing = await SongExplorerLoadCache.shared.cachedEntryCount
         XCTAssertEqual(afterMissing, 0)
 
-        // Recovery loads fresh data after missing/corrupt states.
-        try SongTestSupport.write(changed, to: dir)
+        // Recovery loads fresh data after missing state.
+        try DuckDBTestFixture.writeDashboardDatabase(to: dbURL, endDate: changed.through, rows: [], songs: (through: changed.through, records: changed.songs))
         let recovered = await SongsArchive.loadPrepared(beside: dashboard)
         guard case let .loaded(recoveredData) = recovered else { return XCTFail("recovery load failed") }
         XCTAssertEqual(recoveredData.archive.songs.count, 120)
@@ -151,9 +143,10 @@ final class StatisticsSongCacheTests: XCTestCase {
         // Single-entry cache remains bounded when alternating between files.
         let otherDir = try makeDir("song-cache-other")
         defer { try? FileManager.default.removeItem(at: otherDir) }
-        try Data("{}".utf8).write(to: otherDir.appendingPathComponent("dashboard.json"))
-        try SongTestSupport.write(syntheticSongs(count: 30), to: otherDir)
-        _ = await SongsArchive.loadPrepared(beside: otherDir.appendingPathComponent("dashboard.json").path)
+        let otherDB = otherDir.appendingPathComponent(ListeningDatabaseLocation.fileName)
+        let otherSongs = syntheticSongs(count: 30)
+        try DuckDBTestFixture.writeDashboardDatabase(to: otherDB, endDate: otherSongs.through, rows: [], songs: (through: otherSongs.through, records: otherSongs.songs))
+        _ = await SongsArchive.loadPrepared(beside: otherDB.path)
         let bounded = await SongExplorerLoadCache.shared.cachedEntryCount
         XCTAssertEqual(bounded, 1)
         let back = await SongsArchive.loadPrepared(beside: dashboard)
@@ -164,9 +157,10 @@ final class StatisticsSongCacheTests: XCTestCase {
     func testSongCancellationDoesNotPoisonCacheAndStaleEntryIsReplaced() async throws {
         let dir = try makeDir("song-cancel")
         defer { try? FileManager.default.removeItem(at: dir) }
-        let dashboard = dir.appendingPathComponent("dashboard.json").path
-        try Data("{}".utf8).write(to: dir.appendingPathComponent("dashboard.json"))
-        try SongTestSupport.write(syntheticSongs(count: 1_500), to: dir)
+        let dbURL = dir.appendingPathComponent(ListeningDatabaseLocation.fileName)
+        let dashboard = dbURL.path
+        let initial = syntheticSongs(count: 1_500)
+        try DuckDBTestFixture.writeDashboardDatabase(to: dbURL, endDate: initial.through, rows: [], songs: (through: initial.through, records: initial.songs))
 
         await SongExplorerLoadCache.shared.clear()
         let cancelledTask = Task { () -> SongExplorerLoadResult in
@@ -187,7 +181,7 @@ final class StatisticsSongCacheTests: XCTestCase {
         let changed = SongsArchive(schemaVersion: 1, through: base.through, songs: base.songs.enumerated().map { index, song in
             index == 0 ? SongRecord(id: song.id, title: "Changed Title", artist: song.artist, months: song.months) : song
         })
-        try SongTestSupport.write(changed, to: dir)
+        try DuckDBTestFixture.writeDashboardDatabase(to: dbURL, endDate: changed.through, rows: [], songs: (through: changed.through, records: changed.songs))
         let second = await SongsArchive.loadPrepared(beside: dashboard)
         guard case let .loaded(secondData) = second else { return XCTFail("second load failed") }
         XCTAssertEqual(secondData.archive.songs.count, 20)
@@ -225,8 +219,7 @@ final class StatisticsSongCacheTests: XCTestCase {
     func testStatisticsCacheColdWarmParityAtomicInvalidationCorruptMissingAndBounded() async throws {
         let dir = try makeDir("stats-cache")
         defer { try? FileManager.default.removeItem(at: dir) }
-        try Data("{}".utf8).write(to: dir.appendingPathComponent("dashboard.json"))
-        let dashboard = dir.appendingPathComponent("dashboard.json").path
+        let dashboard = dir.appendingPathComponent(ListeningDatabaseLocation.fileName).path
         let statsURL = dir.appendingPathComponent("statistics.json")
         let firstArchive = syntheticStatistics(periods: 4, ranks: 30)
         try StatisticsTestSupport.write(firstArchive, to: dir)
@@ -302,8 +295,7 @@ final class StatisticsSongCacheTests: XCTestCase {
     func testStatisticsCancellationAndStaleCacheInvalidation() async throws {
         let dir = try makeDir("stats-cancel")
         defer { try? FileManager.default.removeItem(at: dir) }
-        try Data("{}".utf8).write(to: dir.appendingPathComponent("dashboard.json"))
-        let dashboard = dir.appendingPathComponent("dashboard.json").path
+        let dashboard = dir.appendingPathComponent(ListeningDatabaseLocation.fileName).path
         let firstArchive = syntheticStatistics(periods: 12, ranks: 100)
         try StatisticsTestSupport.write(firstArchive, to: dir)
 
@@ -382,9 +374,9 @@ final class StatisticsSongCacheTests: XCTestCase {
     func testStatisticsAndSongsColdWarmParityAndCorruptionFallback() async throws {
         let dir = try makeDir("cache-review-stats")
         defer { try? FileManager.default.removeItem(at: dir) }
-        let dashboard = dir.appendingPathComponent("dashboard.json").path
+        let dbURL = dir.appendingPathComponent(ListeningDatabaseLocation.fileName)
+        let dashboard = dbURL.path
         let statsURL = dir.appendingPathComponent("statistics.json")
-        let songsURL = dir.appendingPathComponent("songs.json")
 
         await StatisticsLoadCache.shared.clear()
         await SongExplorerLoadCache.shared.clear()
@@ -394,14 +386,14 @@ final class StatisticsSongCacheTests: XCTestCase {
         XCTAssertNil(missingStats)
         if case .missing = await SongsArchive.loadPrepared(beside: dashboard) {
         } else {
-            XCTFail("Expected .missing for absent songs.json")
+            XCTFail("Expected .missing for absent listening.duckdb")
         }
 
         // Write valid archives and confirm cold/warm exact parity.
         let stats = makeStatsArchive(artistName: "Artist Alpha", plays: 10)
         let songs = makeSongsArchive(title: "Title Alpha", plays: 10)
         try encodeSorted(stats).write(to: statsURL)
-        try encodeSorted(songs).write(to: songsURL)
+        try DuckDBTestFixture.writeDashboardDatabase(to: dbURL, endDate: songs.through, rows: [], songs: (through: songs.through, records: songs.songs))
 
         let statsCold = await StatisticsArchive.loadPrepared(beside: dashboard)
         let statsWarm = await StatisticsArchive.loadPrepared(beside: dashboard)
@@ -418,14 +410,8 @@ final class StatisticsSongCacheTests: XCTestCase {
         // Corrupt JSON at a newer timestamp must fall back cleanly instead of throwing or serving stale.
         let future = Date().addingTimeInterval(10)
         try atomicReplace(Data("{corrupt".utf8), at: statsURL, preservingMtime: future)
-        try atomicReplace(Data("{corrupt".utf8), at: songsURL, preservingMtime: future)
-
         let corruptStats = await StatisticsArchive.loadPrepared(beside: dashboard)
         XCTAssertNil(corruptStats)
-        if case .invalid = await SongsArchive.loadPrepared(beside: dashboard) {
-        } else {
-            XCTFail("Expected .invalid for corrupt songs.json")
-        }
     }
 
 

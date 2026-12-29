@@ -158,14 +158,13 @@ final class HomeLoadRecoveryTests: XCTestCase {
     @MainActor func testIdenticalInFlightRequestLoadsOnce() async throws {
         let dir = try recoveryTempDirectory("home-inflight")
         defer { try? FileManager.default.removeItem(at: dir) }
-        let dashboard = dir.appendingPathComponent("dashboard.json")
-        try FileManager.default.copyItem(at: recoveryFixtureURL(), to: dashboard)
-        try writeRecoveryDatabase(to: dir.appendingPathComponent("listening.duckdb"), milliseconds: 60_000)
-        let store = DashboardStore.load(path: dashboard.path)
+        let databaseURL = dir.appendingPathComponent("listening.duckdb")
+        try writeRecoveryDatabase(to: databaseURL, milliseconds: 60_000)
+        let store = DashboardStore.load(path: databaseURL.path)
         let coordinator = HomeDatabaseCoordinator()
         var callbacks = 0
         func resolve() -> HomeDatabaseState? {
-            coordinator.resolve(sourcePath: dashboard.path, store: store, snapshot: store.snapshot, effectivePeriod: nil) { _ in callbacks += 1 }
+            coordinator.resolve(sourcePath: databaseURL.path, store: store, snapshot: store.snapshot, effectivePeriod: nil) { _ in callbacks += 1 }
         }
         for _ in 0..<3 { XCTAssertNil(resolve()) }
         await waitForRecovery { coordinator.state != nil }
@@ -207,15 +206,14 @@ final class HomeLoadRecoveryTests: XCTestCase {
     @MainActor func testTransientFailureRetriesAndBoundedFallbackRecoversAfterInvalidate() async throws {
         let dir = try recoveryTempDirectory("home-transient")
         defer { try? FileManager.default.removeItem(at: dir) }
-        let dashboard = dir.appendingPathComponent("dashboard.json")
-        try FileManager.default.copyItem(at: recoveryFixtureURL(), to: dashboard)
         let databaseURL = dir.appendingPathComponent("listening.duckdb")
+        try writeRecoveryDatabase(to: databaseURL, milliseconds: 60_000)
+        let store = DashboardStore.load(path: databaseURL.path)
         try Data("not a database".utf8).write(to: databaseURL)
-        let store = DashboardStore.load(path: dashboard.path)
         let coordinator = HomeDatabaseCoordinator()
         var callbacks: [HomeDatabaseState?] = []
         func resolve(_ target: HomeDatabaseCoordinator = coordinator, _ onChange: @escaping @MainActor (HomeDatabaseState?) -> Void) -> HomeDatabaseState? {
-            target.resolve(sourcePath: dashboard.path, store: store, snapshot: store.snapshot, effectivePeriod: nil, onChange: onChange)
+            target.resolve(sourcePath: databaseURL.path, store: store, snapshot: store.snapshot, effectivePeriod: nil, onChange: onChange)
         }
         _ = resolve { callbacks.append($0) }
         await waitForRecovery { callbacks.count == 1 }
@@ -289,39 +287,27 @@ final class HomeLoadRecoveryTests: XCTestCase {
             try FileManager.default.copyItem(at: recoveryFixtureURL(), to: dir.appendingPathComponent("dashboard.json"))
             try writeRecoveryStatisticsAndTopography(in: dir)
         }
-        try writeRecoveryDatabase(to: databaseDir.appendingPathComponent("listening.duckdb"), milliseconds: 120_000)
-        let databaseDashboard = databaseDir.appendingPathComponent("dashboard.json")
+        let databaseURL = databaseDir.appendingPathComponent("listening.duckdb")
+        try writeRecoveryDatabase(to: databaseURL, milliseconds: 120_000)
         let legacyDashboard = legacyDir.appendingPathComponent("dashboard.json")
-        XCTAssertNotNil(ListeningDatabaseLocation.url(beside: databaseDashboard.path))
+        XCTAssertNotNil(ListeningDatabaseLocation.url(beside: databaseURL.path))
         XCTAssertNil(ListeningDatabaseLocation.url(beside: legacyDashboard.path))
-        XCTAssertNotNil(StatisticsArchive.load(beside: databaseDashboard.path))
-        XCTAssertNotNil(TopographyArchive.load(beside: databaseDashboard.path))
+        XCTAssertNotNil(StatisticsArchive.load(beside: databaseURL.path))
+        XCTAssertNotNil(TopographyArchive.load(beside: databaseURL.path))
 
         let suiteName = "HomePreloadGateTests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
         defer { defaults.removePersistentDomain(forName: suiteName) }
         let databaseController = DashboardWindowController(
-            store: DashboardStore.load(path: databaseDashboard.path),
+            store: DashboardStore.load(path: databaseURL.path),
             sessionStore: SessionStateStore(defaults: defaults)
         )
         defer { databaseController.window?.close() }
-        let legacyController = DashboardWindowController(
-            store: DashboardStore.load(path: legacyDashboard.path),
-            sessionStore: SessionStateStore(defaults: defaults)
-        )
-        defer { legacyController.window?.close() }
-
-        let legacyLoaded = await InsightTestSupport.waitUntil {
-            legacyController.homeStatsArchive != nil && legacyController.homeChartsPair.topographyArchive != nil
-        }
-        XCTAssertTrue(legacyLoaded)
         try await Task.sleep(nanoseconds: 200_000_000)
         XCTAssertNil(databaseController.homeStatsArchive)
         XCTAssertNil(databaseController.homeChartsPair.topographyArchive)
         XCTAssertNil(databaseController.homeSongsArchive)
         XCTAssertTrue(databaseController.homeSongScopeIndex.isEmpty)
-        XCTAssertNotNil(legacyController.homeStatsArchive)
-        XCTAssertNotNil(legacyController.homeChartsPair.topographyArchive)
     }
 }
 
@@ -347,15 +333,14 @@ final class HomeListeningContextTests: XCTestCase {
     @MainActor func testSamePathReplacementDuringLoadAndAfterCache() async throws {
         let dir = try recoveryTempDirectory("home-context")
         defer { try? FileManager.default.removeItem(at: dir) }
-        let dashboard = dir.appendingPathComponent("dashboard.json")
         let db = dir.appendingPathComponent("listening.duckdb")
-        try FileManager.default.copyItem(at: recoveryFixtureURL(), to: dashboard)
-        let store = DashboardStore.load(path: dashboard.path)
+        try DuckDBTestFixture.writeDatabaseFromSnapshotJSON(recoveryFixtureURL(), to: db)
+        let store = DashboardStore.load(path: db.path)
         store.setCustomRange(days: 43)
         let coordinator = HomeDatabaseCoordinator()
         var callbacks = 0
         func resolve() -> HomeDatabaseState? {
-            coordinator.resolve(sourcePath: dashboard.path, store: store, snapshot: store.snapshot,
+            coordinator.resolve(sourcePath: db.path, store: store, snapshot: store.snapshot,
                                 effectivePeriod: nil) { _ in callbacks += 1 }
         }
         XCTAssertNil(resolve())

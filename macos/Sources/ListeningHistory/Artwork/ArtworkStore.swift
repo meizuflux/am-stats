@@ -108,35 +108,44 @@ enum ArtworkKeyHasher {
         guard !normalized.isEmpty else { return nil }
         return hash(kind: "playlist", parts: [normalized])
     }
+
+    static func artist(name: String?) -> String? {
+        let normalized = normalize(name ?? "")
+        guard !normalized.isEmpty else { return nil }
+        return hash(kind: "artist", parts: [normalized])
+    }
 }
 
-/// Local-only cache for custom playlist covers extracted from Music.app into
-/// `<artworkRoot>/playlists/<sha256>.<ext>`. Uses the same `artwork-key-v1`
-/// hashing as `ArtworkKeyHasher` and never touches the network.
+/// Local-only cache for extracted playlist covers (`<artworkRoot>/playlists/`)
+/// and artist portraits (`<artworkRoot>/artists/`). Uses `artwork-key-v1`
+/// hashing and never touches the network.
 final class PlaylistArtworkStore: @unchecked Sendable {
     static let supportedExtensions = ["jpg", "png", "jpeg", "webp", "heic", "tiff"]
     let directoryURL: URL
     let fallbackDirectoryURL: URL?
+    private let keyBuilder: @Sendable (String?) -> String?
     private let cache: BoundedImageCache
 
     init(
         directoryURL: URL,
         fallbackDirectoryURL: URL? = nil,
+        keyBuilder: @escaping @Sendable (String?) -> String? = ArtworkKeyHasher.playlist(title:),
         cacheEntryLimit: Int = 32,
         cacheByteLimit: Int = 16 * 1024 * 1024
     ) {
         self.directoryURL = directoryURL
         self.fallbackDirectoryURL = fallbackDirectoryURL
+        self.keyBuilder = keyBuilder
         self.cache = BoundedImageCache(maxEntries: cacheEntryLimit, maxBytes: cacheByteLimit)
     }
 
-    static func directoryURL(beside snapshotURL: URL) -> URL {
+    static func directoryURL(beside snapshotURL: URL, subdirectory: String = "playlists") -> URL {
         ArtworkStore.artworkRootURL(beside: snapshotURL)
-            .appendingPathComponent("playlists", isDirectory: true)
+            .appendingPathComponent(subdirectory, isDirectory: true)
     }
 
     func image(title: String?) async -> NSImage? {
-        guard let key = ArtworkKeyHasher.playlist(title: title), !Task.isCancelled else { return nil }
+        guard let key = keyBuilder(title), !Task.isCancelled else { return nil }
         if let cached = cache.get(key) { return cached }
         let directories = [directoryURL, fallbackDirectoryURL].compactMap { $0 }
         guard !directories.isEmpty else { return nil }
@@ -554,6 +563,10 @@ final class AppArtworkCache: @unchecked Sendable {
         directoryURL.appendingPathComponent("playlists", isDirectory: true)
     }
 
+    var artistsDirectoryURL: URL {
+        directoryURL.appendingPathComponent("artists", isDirectory: true)
+    }
+
     var localManifestURL: URL {
         localDirectoryURL.appendingPathComponent("manifest.json", isDirectory: false)
     }
@@ -582,73 +595,6 @@ final class AppArtworkCache: @unchecked Sendable {
             )
             try fileManager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: bucketURL.path)
         }
-    }
-
-    private static let legacyRemoteMigrationLock = NSLock()
-    private static let legacyRemoteMigrationMarker = ".legacy-remote-migrated"
-
-    private static func isRemoteImageFilename(_ name: String) -> Bool {
-        guard name.hasSuffix(".img") else { return false }
-        let stem = name.dropLast(4)
-        return stem.count == 64 && stem.utf8.allSatisfy {
-            ($0 >= 0x30 && $0 <= 0x39) || ($0 >= 0x61 && $0 <= 0x66)
-        }
-    }
-
-    @discardableResult
-    func migrateLegacyRemoteCache(from legacyDirectory: URL) -> Int {
-        Self.legacyRemoteMigrationLock.lock()
-        defer { Self.legacyRemoteMigrationLock.unlock() }
-
-        let markerURL = directoryURL.appendingPathComponent(Self.legacyRemoteMigrationMarker, isDirectory: false)
-        guard !fileManager.fileExists(atPath: markerURL.path) else { return 0 }
-        var isDirectory: ObjCBool = false
-        guard fileManager.fileExists(atPath: legacyDirectory.path, isDirectory: &isDirectory),
-              isDirectory.boolValue else { return 0 }
-        if let values = try? legacyDirectory.resourceValues(forKeys: [.isSymbolicLinkKey]),
-           values.isSymbolicLink == true {
-            return 0
-        }
-        do {
-            try ensureDirectories()
-        } catch {
-            return 0
-        }
-
-        let destination = remoteDirectoryURL
-        let urls = (try? fileManager.contentsOfDirectory(
-            at: legacyDirectory,
-            includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey],
-            options: [.skipsHiddenFiles]
-        )) ?? []
-        var copied = 0
-        for url in urls {
-            let name = url.lastPathComponent
-            guard Self.isRemoteImageFilename(name),
-                  let values = try? url.resourceValues(
-                      forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]
-                  ),
-                  values.isRegularFile == true,
-                  values.isSymbolicLink != true,
-                  let size = values.fileSize,
-                  size > 0,
-                  size <= AppleArtworkFetcher.maxArtworkBytes else { continue }
-            let target = destination.appendingPathComponent(name, isDirectory: false)
-            guard !fileManager.fileExists(atPath: target.path) else { continue }
-            do {
-                try fileManager.copyItem(at: url, to: target)
-                try? fileManager.setAttributes(
-                    [.posixPermissions: 0o600, .modificationDate: Date()],
-                    ofItemAtPath: target.path
-                )
-                copied += 1
-            } catch {
-                continue
-            }
-        }
-        try? Data("1".utf8).write(to: markerURL, options: .atomic)
-        try? fileManager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: markerURL.path)
-        return copied
     }
 
     func clearBucket(_ bucket: ArtworkCacheBucket) throws {

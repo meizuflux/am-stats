@@ -31,99 +31,39 @@ struct MusicDetailFileStamp: Hashable, Sendable {
 private struct MusicDetailSnapshotKey: Hashable, Sendable {
     let sourcePath: String?
     let dashboardEndDateISO: String
-    let dashboard: MusicDetailFileStamp?
     let database: MusicDetailFileStamp?
-    let legacySongs: MusicDetailFileStamp?
-    let legacyDays: MusicDetailFileStamp?
 
     init(store: DashboardStore, path: String?) {
         let resolved = path ?? store.sourcePath
         sourcePath = resolved
         dashboardEndDateISO = store.endDate.isoString
         database = MusicDetailFileStamp(path: ListeningDatabaseLocation.url(beside: resolved)?.path)
-        if let resolved, FormatSupport.isDashboardPath(resolved) {
-            dashboard = MusicDetailFileStamp(path: resolved)
-            if database == nil {
-                legacySongs = MusicDetailFileStamp(path: SongsArchive.siblingURL(beside: resolved)?.path)
-                legacyDays = MusicDetailFileStamp(path: MusicDetailFileLoader.legacyDaysURL(beside: resolved)?.path)
-            } else {
-                legacySongs = nil
-                legacyDays = nil
-            }
-        } else {
-            dashboard = nil
-            legacySongs = nil
-            legacyDays = nil
-        }
     }
 }
 
 private enum MusicDetailFileLoader {
-    static func legacyDaysURL(beside path: String?) -> URL? {
-        ListeningDatabaseLocation.standaloneReport(named: DayDetailArchive.fileName, beside: path)
-    }
-
-    static func loadSongs(
-        at databaseURL: URL?,
-        legacyURL: URL?
-    ) -> (SongsArchive?, MusicSourceStatus) {
-        if let databaseURL {
-            do {
-                if let songs = try SongsDatabaseReader.read(databaseURL) {
-                    return (songs, .available)
-                }
-                return (nil, .missing)
-            } catch {
-                return (nil, .invalid)
+    static func loadSongs(at databaseURL: URL?) -> (SongsArchive?, MusicSourceStatus) {
+        guard let databaseURL else { return (nil, .missing) }
+        do {
+            if let songs = try SongsDatabaseReader.read(databaseURL) {
+                return (songs, .available)
             }
-        }
-        guard let legacyURL else { return (nil, .missing) }
-        var isDirectory: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: legacyURL.path, isDirectory: &isDirectory) else {
             return (nil, .missing)
-        }
-        guard !isDirectory.boolValue,
-              let data = try? Data(contentsOf: legacyURL, options: .mappedIfSafe),
-              let raw = try? JSONDecoder().decode(SongsArchive.self, from: data),
-              let normalized = SongsArchive.normalized(raw, checkCancellation: true),
-              HandoffContract.throughCompatibleWithDashboard(normalized.through, inDirectoryOf: legacyURL) else {
+        } catch {
             return (nil, .invalid)
         }
-        return (normalized, .available)
     }
 
-    static func loadDays(
-        at databaseURL: URL?,
-        legacyURL: URL?
-    ) -> (DayDetailArchive?, MusicSourceStatus) {
-        if let databaseURL {
-            do {
-                if let days = try DayDetailDatabaseReader.readAll(at: databaseURL) {
-                    return (days, .available)
-                }
-                return (nil, .missing)
-            } catch {
-                return (nil, .invalid)
+    static func loadDays(at databaseURL: URL?) -> (DayDetailArchive?, MusicSourceStatus) {
+        guard let databaseURL else { return (nil, .missing) }
+        do {
+            if let days = try DayDetailDatabaseReader.readAll(at: databaseURL) {
+                return (days, .available)
             }
-        }
-        guard let legacyURL else { return (nil, .missing) }
-        var isDirectory: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: legacyURL.path, isDirectory: &isDirectory) else {
             return (nil, .missing)
-        }
-        guard !isDirectory.boolValue,
-              let data = try? Data(contentsOf: legacyURL, options: .mappedIfSafe),
-              let archive = DayDetailArchive.decode(data),
-              Self.daysThroughCompatible(archive, inDirectoryOf: legacyURL) else {
+        } catch {
             return (nil, .invalid)
         }
-        return (archive, .available)
-    }
-
-    private static func daysThroughCompatible(_ archive: DayDetailArchive, inDirectoryOf url: URL) -> Bool {
-        let through = archive.days.keys.max()
-        guard let through, !through.isEmpty else { return true }
-        return HandoffContract.throughCompatibleWithDashboard(through, inDirectoryOf: url)
     }
 }
 
@@ -167,21 +107,13 @@ actor MusicDetailIndexCache {
 
         let resolvedPath = path ?? store.sourcePath
         let databaseURL = ListeningDatabaseLocation.url(beside: resolvedPath)
-        let legacySongsURL: URL? = databaseURL == nil
-            ? resolvedPath.flatMap { SongsArchive.siblingURL(beside: $0) }
-            : nil
-        let legacyDaysURL: URL? = databaseURL == nil
-            ? MusicDetailFileLoader.legacyDaysURL(beside: resolvedPath)
-            : nil
         let epoch = cacheEpoch
         decodesStarted += 1
         let task = Task.detached(priority: .userInitiated) { () -> MusicDetailIndex? in
             if Task.isCancelled { return nil }
-            let songsResult = MusicDetailFileLoader.loadSongs(
-                at: databaseURL, legacyURL: legacySongsURL)
+            let songsResult = MusicDetailFileLoader.loadSongs(at: databaseURL)
             if Task.isCancelled { return nil }
-            let daysResult = MusicDetailFileLoader.loadDays(
-                at: databaseURL, legacyURL: legacyDaysURL)
+            let daysResult = MusicDetailFileLoader.loadDays(at: databaseURL)
             if Task.isCancelled { return nil }
             let index = MusicDetailIndex(
                 store: store,

@@ -278,9 +278,8 @@ final class LibraryInsightsModelTests: XCTestCase {
     func testLoadsValidFixtureBesideDashboardAndDecodesAllSections() throws {
         let dir = try LibraryInsightsTestSupport.makeDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }
-        let dashboard = dir.appendingPathComponent("dashboard.json").path
-
-        let insights = try XCTUnwrap(LibraryInsights.load(beside: dashboard))
+        let json = try XCTUnwrap(Data(LibraryInsightsTestSupport.validJSON.utf8))
+        let insights = try XCTUnwrap(LibraryInsights.decode(json))
         XCTAssertEqual(insights.schemaVersion, 1)
         XCTAssertEqual(insights.throughDate, "2024-03-15")
         XCTAssertEqual(insights.summary.tracks, 12480)
@@ -344,11 +343,12 @@ final class LibraryInsightsModelTests: XCTestCase {
         XCTAssertEqual(insights.listening.topArtists.count, 2)
         XCTAssertEqual(insights.limitations.count, 2)
 
-        // Only dashboard.json snapshots load a sibling handoff.
+        // Only listening.duckdb snapshots load library insights.
         XCTAssertNil(LibraryInsights.load(beside: nil))
         XCTAssertNil(LibraryInsights.load(beside: ""))
+        XCTAssertNil(LibraryInsights.load(beside: dir.appendingPathComponent("dashboard.json").path))
         XCTAssertNil(LibraryInsights.load(beside: dir.appendingPathComponent("other.json").path))
-        XCTAssertNil(LibraryInsights.load(beside: dir.appendingPathComponent("missing/dashboard.json").path))
+        XCTAssertNil(LibraryInsights.load(beside: dir.appendingPathComponent("missing/listening.duckdb").path))
     }
 
     func testMissingFileAndMalformedContractsFailGracefully() throws {
@@ -508,8 +508,8 @@ final class LibraryInsightsPresentationTests: XCTestCase {
         XCTAssertEqual(P.typeLabel("added_track"), "Added Track")
         XCTAssertEqual(P.typeLabel("smart-playlist"), "Smart Playlist")
         XCTAssertEqual(P.typeLabel("  "), "Other")
-        XCTAssertEqual(P.missingCommand, "just library-insights")
-        XCTAssertEqual(LibraryMissingStateView.libraryCommand, "just library-insights")
+        XCTAssertEqual(P.missingCommand, "Reimport your export")
+        XCTAssertEqual(LibraryMissingStateView.libraryCommand, "Reimport your export")
         XCTAssertTrue(P.caveat.contains("not whether a track was liked"))
         XCTAssertEqual(P.sourceSummary(throughDate: "2024-03-15"),
                        "Source · listening.duckdb · through Mar 15, 2024")

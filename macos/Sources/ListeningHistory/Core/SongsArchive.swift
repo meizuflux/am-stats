@@ -43,28 +43,10 @@ struct SongsArchive: Codable, Sendable, Equatable {
 
     static let fileName = "songs.json"
 
-    /// Resolves the sibling `songs.json` file URL for a standalone legacy
-    /// `dashboard.json` fixture outside managed snapshot generations.
-    static func siblingURL(beside path: String?) -> URL? {
-        ListeningDatabaseLocation.standaloneReport(named: fileName, beside: path)
-    }
-
-    /// Loads song history from `listening.duckdb` (direct URL or sibling of a
-    /// legacy dashboard fixture). Explicit standalone dashboard fixtures may
-    /// still resolve a sibling `songs.json` when no database is present.
+    /// Loads song history from `listening.duckdb`.
     static func load(beside path: String?) -> Self? {
-        if let database = ListeningDatabaseLocation.url(beside: path) {
-            do {
-                return try SongsDatabaseReader.read(database)
-            } catch {
-                return nil
-            }
-        }
-        guard let file = siblingURL(beside: path),
-              let data = try? Data(contentsOf: file) else { return nil }
-        guard let archive = decode(data),
-              HandoffContract.throughCompatibleWithDashboard(archive.through, besideDashboardPath: path) else { return nil }
-        return archive
+        guard let database = ListeningDatabaseLocation.url(beside: path) else { return nil }
+        return try? SongsDatabaseReader.read(database)
     }
 
     static func isDirectDatabasePath(_ path: String?) -> Bool {
@@ -74,11 +56,7 @@ struct SongsArchive: Codable, Sendable, Equatable {
 
     /// Whether the async explorer should attempt a load for this source path.
     static func hasSource(beside path: String?) -> Bool {
-        if ListeningDatabaseLocation.url(beside: path) != nil { return true }
-        guard let file = siblingURL(beside: path) else { return false }
-        var isDirectory: ObjCBool = false
-        return FileManager.default.fileExists(atPath: file.path, isDirectory: &isDirectory)
-            && !isDirectory.boolValue
+        ListeningDatabaseLocation.url(beside: path) != nil
     }
 
     static func decode(_ data: Data) -> Self? {

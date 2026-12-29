@@ -55,7 +55,7 @@ final class ImportRevealTests: XCTestCase {
         _ = NSApplication.shared
         let dir = try InsightTestSupport.makeDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }
-        let store = DashboardStore.load(path: dir.appendingPathComponent("dashboard.json").path)
+        let store = DashboardStore.load(path: dir.appendingPathComponent(ListeningDatabaseLocation.fileName).path)
         let latest = try XCTUnwrap(ListeningPeriod.years(in: store).last)
         let controller = DashboardWindowController(store: store, afterImport: true)
         defer { controller.window?.close() }

@@ -338,7 +338,7 @@ enum DayDetailBuilder {
             )
         }
 
-        // Legacy fallback: dashboard.json aggregates only (no song titles or reason codes).
+        // Fallback: in-memory aggregate rows only (no song titles or reason codes).
         let filteredEntries: [Int: Int64]
         if let selectedArtistIndex {
             if let ms = dashboardArtistTotals[selectedArtistIndex], ms > 0 {

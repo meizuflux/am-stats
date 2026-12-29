@@ -1,4 +1,5 @@
 import AppKit
+import DuckDB
 import XCTest
 @testable import ListeningHistory
 
@@ -12,24 +13,18 @@ final class YearPeriodNavigationTests: XCTestCase {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("year-period-nav-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        var rows: [[String: Any]] = []
+        var rows: [DashboardRow] = []
         for year in 2020...2024 {
             for month in 1...12 {
                 let date = CivilDate(year: year, month: month, day: 15)
                 if date.isoString > "2024-03-15" { continue }
-                rows.append([
-                    "date": date.isoString, "artist": "Artist A", "genre": "Pop",
-                    "milliseconds": 600_000
-                ])
+                rows.append(DashboardRow(date: date.isoString, artist: "Artist A", genre: "Pop", milliseconds: 600_000))
             }
         }
-        rows.append([
-            "date": "2024-02-15", "artist": "Artist B", "genre": "Rock",
-            "milliseconds": 300_000
-        ])
-        let json: [String: Any] = ["schemaVersion": 1, "endDate": "2024-03-15", "rows": rows]
-        try JSONSerialization.data(withJSONObject: json).write(to: dir.appendingPathComponent("dashboard.json"))
-        let store = DashboardStore.load(path: dir.appendingPathComponent("dashboard.json").path)
+        rows.append(DashboardRow(date: "2024-02-15", artist: "Artist B", genre: "Rock", milliseconds: 300_000))
+        let dbURL = dir.appendingPathComponent(ListeningDatabaseLocation.fileName)
+        try DuckDBTestFixture.writeDashboardDatabase(to: dbURL, endDate: "2024-03-15", rows: rows)
+        let store = DashboardStore.load(path: dbURL.path)
         XCTAssertNil(store.loadError)
         let controller = DashboardWindowController(store: store, sessionStore: sessionStore, settings: settings)
         let window = try XCTUnwrap(controller.window)
@@ -391,8 +386,13 @@ final class YearPeriodNavigationTests: XCTestCase {
         let dir = try InsightTestSupport.makeDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }
         let archive = SongTestSupport.archive()
-        try SongTestSupport.write(archive, to: dir)
-        let store = DashboardStore.load(path: dir.appendingPathComponent("dashboard.json").path)
+        let dbURL = dir.appendingPathComponent(ListeningDatabaseLocation.fileName)
+        try DuckDBTestFixture.writeDatabaseFromSnapshotJSON(InsightTestSupport.dashboardJSONFixtureURL, to: dbURL)
+        let db = try Database(store: .file(at: dbURL))
+        let con = try db.connect()
+        try DuckDBTestFixture.writeSongsTables(on: con, through: archive.through, records: archive.songs)
+        try con.execute("CHECKPOINT")
+        let store = DashboardStore.load(path: dbURL.path)
         let controller = DashboardWindowController(store: store)
         let window = try XCTUnwrap(controller.window)
         window.setContentSize(NSSize(width: 1140, height: 854))

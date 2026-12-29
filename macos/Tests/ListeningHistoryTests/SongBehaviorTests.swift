@@ -43,7 +43,7 @@ final class SongBehaviorModelTests: XCTestCase {
             .appendingPathComponent("behavior-load-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
-        let dashboard = dir.appendingPathComponent("dashboard.json").path
+        let dashboard = dir.appendingPathComponent(ListeningDatabaseLocation.fileName).path
         if case .missing = SongBehaviorArchive.load(beside: dashboard) {} else { XCTFail("Expected missing") }
         try Data("bad".utf8).write(to: dir.appendingPathComponent("song_behavior.json"))
         if case .invalid = SongBehaviorArchive.load(beside: dashboard) {} else { XCTFail("Expected invalid") }
@@ -183,11 +183,13 @@ final class SongBehaviorViewTests: XCTestCase {
           ]
          }}
         """
-        let dashURL = dir.appendingPathComponent("dashboard.json")
-        try dashboard.write(to: dashURL, atomically: true, encoding: .utf8)
-        try days.write(to: dir.appendingPathComponent("days.json"), atomically: true, encoding: .utf8)
-        let store = DashboardStore.load(path: dashURL.path)
-        let archive = try XCTUnwrap(DayDetailArchive.load(beside: dashURL.path))
+        let dbURL = dir.appendingPathComponent(ListeningDatabaseLocation.fileName)
+        try DuckDBTestFixture.writeDashboardDatabase(to: dbURL, endDate: "2024-10-28", rows: [
+            DashboardRow(date: "2024-10-28", artist: "Artist Alpha", genre: "Rock", milliseconds: 900_000),
+            DashboardRow(date: "2024-10-27", artist: "Artist Alpha", genre: "Rock", milliseconds: 400_000),
+        ])
+        let store = DashboardStore.load(path: dbURL.path)
+        let archive = try XCTUnwrap(DayDetailArchive.decode(Data(days.utf8)))
         let withPlays = try XCTUnwrap(DayDetailBuilder.build(isoDay: "2024-10-28", store: store, archive: archive, selectedArtistIndex: nil))
         XCTAssertTrue(withPlays.playCountsAvailable)
         XCTAssertEqual(withPlays.playCoverageThrough, "2024-10-28")

@@ -167,33 +167,26 @@ struct SnapshotDataControls: Sendable {
         return type == .typeDirectory
     }
 
-    private typealias Context = (UUID?, Bool)
-    private func context() throws -> Context {
+    private func context() throws -> UUID? {
         guard root.isFileURL,
               root.path == root.resolvingSymlinksInPath().standardizedFileURL.path,
               isDirectory(root), isDirectory(snapshots) else { throw Failure.unsafe }
         let names = try fm.contentsOfDirectory(atPath: root.path)
-        // A regular flat dashboard can coexist with a managed import. Keep it
-        // untouched and suppress automatic fallback after explicit removal.
-        let flat = root.appendingPathComponent("dashboard.json")
-        let flatSize = (try? fm.attributesOfItem(atPath: flat.path))?[.size] as? Int
-        let legacy = names.contains { $0.lowercased() == "dashboard.json" }
-            && isRegularFile(flat) && flatSize == 0
         guard fm.fileExists(atPath: pointer.path) else {
             guard !names.contains(where: { $0.lowercased() == "current.json" }) else { throw Failure.unsafe }
-            return (nil, legacy)
+            return nil
         }
         guard isRegularFile(pointer) else { throw Failure.unsafe }
         let data = try Data(contentsOf: pointer)
         let value = try JSONDecoder().decode(Pointer.self, from: data)
-        return (value.id, legacy)
+        return value.id
     }
 
     private func directory(_ id: UUID) -> URL {
         snapshots.appendingPathComponent(id.uuidString, isDirectory: true)
     }
 
-    private func inspect(_ id: UUID, state: Context) throws -> Item {
+    private func inspect(_ id: UUID, activeID: UUID?) throws -> Item {
         let folder = directory(id)
         guard isDirectory(folder) else { throw Failure.unsafe }
         let manifestURL = folder.appendingPathComponent("manifest.json")
@@ -211,22 +204,22 @@ struct SnapshotDataControls: Sendable {
         guard manifest.version == 3, manifest.id == id,
               manifest.source.count == 32, manifest.database != nil else { throw Failure.unsafe }
         let verified = try SnapshotGeneration.checkedDashboard(in: folder, matching: nil)
-        let active = state.0 == id
+        let active = activeID == id
         return Item(id: id, date: manifest.generatedAt, bytes: bytes, active: active,
-                    removable: !active || !state.1,
+                    removable: true,
                     sourcePath: verified.resolvingSymlinksInPath().standardizedFileURL.path)
     }
 
     func list() throws -> [Item] {
-        let state = try context()
+        let activeID = try context()
         return try fm.contentsOfDirectory(atPath: snapshots.path).compactMap { name -> Item? in
             guard let id = UUID(uuidString: name), id.uuidString == name else { return nil }
-            return try? inspect(id, state: state)
+            return try? inspect(id, activeID: activeID)
         }.sorted { $0.date > $1.date }
     }
 
     func verifiedURL(_ item: Item) throws -> URL {
-        guard try inspect(item.id, state: context()) == item else { throw Failure.unsafe }
+        guard try inspect(item.id, activeID: context()) == item else { throw Failure.unsafe }
         return directory(item.id)
     }
 
@@ -272,7 +265,7 @@ struct SnapshotDataControls: Sendable {
             var targets: [(Item, URL)] = []
             targets.reserveCapacity(unique.count)
             for item in unique {
-                guard try inspect(item.id, state: state) == item else { throw Failure.unsafe }
+                guard try inspect(item.id, activeID: state) == item else { throw Failure.unsafe }
                 targets.append((item, directory(item.id)))
             }
             // Remove inactive snapshots first so current.json stays intact if an early trash fails.

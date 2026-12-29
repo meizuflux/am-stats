@@ -12,7 +12,7 @@ final class CoverLibrary {
         }.value
     }
     private let playlistStore: PlaylistArtworkStore
-    private let legacyMigration: Task<Void, Never>
+    private let artistStore: PlaylistArtworkStore
     private let remoteFetcher: AppleArtworkFetcher?
     private let isRemoteFetchEnabled: @MainActor () -> Bool
     private let catalogIDResolver: (@Sendable (String?, String?) async -> String?)?
@@ -38,12 +38,13 @@ final class CoverLibrary {
             directoryURL: artworkCache.playlistsDirectoryURL,
             fallbackDirectoryURL: PlaylistArtworkStore.directoryURL(beside: snapshotURL)
         )
-        let legacyRemote = ArtworkStore.artworkRootURL(beside: snapshotURL)
-            .appendingPathComponent("remote", isDirectory: true)
-        let cache = artworkCache
-        self.legacyMigration = Task.detached(priority: .utility) {
-            cache.migrateLegacyRemoteCache(from: legacyRemote)
-        }
+        self.artistStore = PlaylistArtworkStore(
+            directoryURL: artworkCache.artistsDirectoryURL,
+            fallbackDirectoryURL: PlaylistArtworkStore.directoryURL(beside: snapshotURL, subdirectory: "artists"),
+            keyBuilder: ArtworkKeyHasher.artist(name:),
+            cacheEntryLimit: 64,
+            cacheByteLimit: 32 * 1024 * 1024
+        )
         self.remoteFetcher = remoteFetcher ?? AppleArtworkFetcher(
             cacheDirectory: artworkCache.remoteDirectoryURL
         )
@@ -98,8 +99,16 @@ final class CoverLibrary {
         await playlistStore.image(title: title)
     }
 
+    func artistImage(name: String?) async -> NSImage? {
+        await artistStore.image(title: name)
+    }
+
     /// Local-only lookup; never triggers network I/O or waits for visibility/debounce.
     func localImage(id: String?, title: String?, artist: String?, album: String?) async -> NSImage? {
+        if id == nil, title == nil, album == nil, let artist, !artist.isEmpty,
+           let portrait = await artistStore.image(title: artist) {
+            return portrait
+        }
         guard let primaryStore = await loading.value, !Task.isCancelled else { return nil }
         let orderedStores = [primaryStore]
         var matched = firstMatchingEntry(
@@ -170,7 +179,6 @@ final class CoverLibrary {
             return local
         }
         guard !Task.isCancelled, let fetcher = remoteFetcher else { return nil }
-        await legacyMigration.value
         let catalogIDs = await resolveCatalogIDs(id: id, title: title, artist: artist)
         for catalogID in catalogIDs {
             if Task.isCancelled { return nil }
@@ -217,13 +225,11 @@ final class CoverLibrary {
 
     func cachedRemoteImage(catalogID: String?) async -> NSImage? {
         guard let fetcher = remoteFetcher else { return nil }
-        await legacyMigration.value
         return await fetcher.image(forCatalogID: catalogID, allowNetwork: false)
     }
 
     func fetchRemoteImage(catalogID: String, priority: Int = Int.max / 2) async -> NSImage? {
         guard canFetchRemotely, let fetcher = remoteFetcher else { return nil }
-        await legacyMigration.value
         return await fetcher.image(forCatalogID: catalogID, allowNetwork: true, priority: priority)
     }
 
@@ -240,7 +246,6 @@ final class CoverLibrary {
 
     func fetchRemoteImages(catalogIDs: [String], priority: Int = Int.max / 2) async -> [String: NSImage] {
         guard canFetchRemotely, let fetcher = remoteFetcher else { return [:] }
-        await legacyMigration.value
         return await fetcher.images(forCatalogIDs: catalogIDs, allowNetwork: true, priority: priority)
     }
 }

@@ -1,14 +1,13 @@
 import Foundation
 
 extension SongsArchive {
-    /// Loads, validates, indexes, and pre-sorts the song archive off the main thread.
-    /// Reuses cached results when the file path, modification date, and size match.
+    /// Loads, validates, indexes, and pre-sorts the song archive from `listening.duckdb`.
     static func loadPrepared(beside path: String?) async -> SongExplorerLoadResult {
-        if let database = ListeningDatabaseLocation.url(beside: path) {
-            return await SongExplorerLoadCache.shared.loadDatabase(database)
+        guard let database = ListeningDatabaseLocation.url(beside: path) else {
+            await SongExplorerLoadCache.shared.clear()
+            return .missing
         }
-        guard let file = siblingURL(beside: path) else { return .missing }
-        return await SongExplorerLoadCache.shared.load(fileURL: file)
+        return await SongExplorerLoadCache.shared.loadDatabase(database)
     }
 }
 

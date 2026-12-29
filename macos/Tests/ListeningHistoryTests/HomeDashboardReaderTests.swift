@@ -50,21 +50,19 @@ final class HomeDashboardReaderTests: XCTestCase {
             DashboardRow(date: day, artist: "A-B", genre: "Pop", milliseconds: 5000),
             DashboardRow(date: day, artist: nil, genre: nil, milliseconds: 6000)
         ]
-        let path = url.deletingLastPathComponent().appendingPathComponent("dashboard.json")
-        try JSONEncoder().encode(DashboardDocument(schemaVersion: 1, endDate: day, rows: expected)).write(to: path)
-        let legacy = try ListeningDataLoader.load(atPath: path.path)
+        let endDate = try XCTUnwrap(CivilDate.parseISO(day))
         try ListeningDatabase.withReadOnlySession(at: url) { session in
             let rows = try XCTUnwrap(session.dashboardRows(startDate: day, endDate: day))
-            XCTAssertEqual(rows, legacy.document.rows)
-            let scoped = DashboardStore(rawRows: rows, endDate: legacy.endDate)
+            XCTAssertEqual(rows, expected)
+            let scoped = DashboardStore(rawRows: rows, endDate: endDate)
             XCTAssertEqual(scoped.snapshot.unassignedArtist?.milliseconds, 6000)
             XCTAssertThrowsError(try session.dashboardRows(startDate: "2024-02-02", endDate: day))
             XCTAssertThrowsError(try session.dashboardRows(startDate: "1900-01-01", endDate: day))
         }
-        let state = await HomeDatabaseLoader.load(beside: path.path, request: request())
+        let state = await HomeDatabaseLoader.load(beside: url.path, request: request())
         XCTAssertEqual(state?.current.activityCoverage, .partial)
         let genres = try XCTUnwrap(state?.genres)
-        XCTAssertEqual(genres.items, DashboardStore.load(path: path.path).snapshot.genreBreakdown)
+        XCTAssertEqual(genres.items, DashboardStore(rawRows: expected, endDate: endDate).snapshot.genreBreakdown)
         XCTAssertEqual(genres.totalMilliseconds, 18000)
     }
 
