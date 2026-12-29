@@ -5,6 +5,11 @@ from itertools import combinations
 from types import SimpleNamespace
 
 from amstats.identity.recording_identity import DURATION_TOLERANCE_MS, normalize_isrc
+from amstats.identity.song_catalog import (
+    _albums_formatting_equivalent,
+    _artists_formatting_equivalent,
+    _titles_formatting_equivalent,
+)
 from amstats.ingestion.library import normalize_text
 from amstats.storage.duckdb_bulk import insert_rows
 
@@ -39,9 +44,9 @@ def compatible(group, *, release):
     return not lengths or max(lengths) - min(lengths) <= DURATION_TOLERANCE_MS
 
 
-def evidence(stage, subject, field, ref, rule, origin, selected=True, external_id=""):
+def evidence(stage, subject, field, ref, rule, origin, selected=True, external_id="", direction=None):
     stage.add("field_evidence", row_id=subject, field_name=field, evidence_row=ref,
-              rule_code=rule, direction="supports" if selected else "conflicts",
+              rule_code=rule, direction=direction or ("supports" if selected else "conflicts"),
               selected=selected, origin=origin, external_id=external_id)
 
 
@@ -101,8 +106,53 @@ def release_groups(tracks, ids):
     return targets
 
 
+def import_formatting_equivalent(imp, track):
+    """True when an import row differs from a clean track only in Spotify-style formatting or 1-day date skew."""
+    if (imp.duration_ms is not None and track.duration_ms is not None
+            and abs(imp.duration_ms - track.duration_ms) > DURATION_TOLERANCE_MS):
+        return False
+    if (imp.explicit_flag is not None and track.explicit_flag is not None
+            and imp.explicit_flag != track.explicit_flag):
+        return False
+    if (imp.disc_no is not None and track.disc_no is not None
+            and imp.disc_no != track.disc_no):
+        return False
+    if (imp.track_no is not None and track.track_no is not None
+            and imp.track_no != track.track_no):
+        return False
+    if (imp.release_date is not None and track.release_date is not None
+            and abs((imp.release_date - track.release_date).days) > 1):
+        return False
+    imp_view = SimpleNamespace(
+        title=imp.title, artist=imp.artist, album=imp.album,
+        n_title=imp.title_key, n_artist=imp.artist_key, n_album=imp.album_key,
+    )
+    track_view = SimpleNamespace(
+        title=track.title, artist=track.artist, album=track.album,
+        n_title=track.title_key, n_artist=track.artist_key, n_album=track.album_key,
+    )
+    if not _titles_formatting_equivalent(track_view, imp_view):
+        return False
+    if not _artists_formatting_equivalent(track_view, imp_view):
+        return False
+    if not _albums_formatting_equivalent(track_view, imp_view):
+        return False
+    if imp.album_artist and track.album_artist:
+        imp_aa = SimpleNamespace(artist=imp.album_artist, n_artist=normalize_text(imp.album_artist))
+        track_aa = SimpleNamespace(artist=track.album_artist, n_artist=normalize_text(track.album_artist))
+        if not _artists_formatting_equivalent(track_aa, imp_aa):
+            return False
+    return True
+
+
 def entities(stage, items, tracks):
     artist_ids, album_ids, credits = defaultdict(set), defaultdict(set), defaultdict(set)
+    album_compilations = defaultdict(set)
+    album_tracks = defaultdict(list)
+    for row in tracks.values():
+        if row.album_key:
+            credits[row.album_key].add(normalize_text(row.album_artist or row.artist))
+            album_compilations[row.album_key].add(row.compilation)
     for row in items:
         rid = row.row_id
         if row.item_kind == "artist" and row.artist_key:
@@ -112,13 +162,6 @@ def entities(stage, items, tracks):
             evidence(stage, rid, "artist_id", rid, "library_artist", "artists")
         if row.item_kind == "album" and row.album_key:
             album_ids[row.album_key].add(rid)
-            edition = EDITION.search(row.album)
-            stage.add("albums", album_id=rid, source_row=rid, catalog_album_id=row.catalog_ref,
-                      title=row.album, title_key=row.album_key, edition=edition[0] if edition else None)
-            evidence(stage, rid, "album_id", rid, "library_album", "albums")
-    for row in tracks.values():
-        if row.album_key:
-            credits[row.album_key].add(normalize_text(row.album_artist or row.artist))
     for row in tracks.values():
         rid = row.row_id
         row.artist_id = only(artist_ids[row.artist_key])
@@ -131,10 +174,27 @@ def entities(stage, items, tracks):
             evidence(stage, rid, "artist_id", row.artist_id, "unique_library_credit", "artists")
         if row.genre:
             evidence(stage, rid, "genre", rid, "original_genre", "tracks")
-        if only(credits[row.album_key]):
+        is_compilation = album_compilations.get(row.album_key) == {True}
+        if only(credits[row.album_key]) or is_compilation:
             row.album_id = only(album_ids[row.album_key])
         if row.album_id:
+            album_tracks[row.album_id].append(row)
             evidence(stage, rid, "album_id", row.album_id, "unique_release_and_credit", "albums")
+    for row in items:
+        if row.item_kind == "album" and row.album_key:
+            rid = row.row_id
+            members = album_tracks.get(rid, ())
+            years = {x.release_year for x in members if x.release_year is not None}
+            dates = {x.release_date for x in members if x.release_date is not None}
+            comps = {x.compilation for x in members if x.compilation is not None}
+            year = row.release_year if row.release_year is not None else only(years)
+            rel_date = row.release_date if row.release_date is not None else only(dates)
+            comp = row.compilation if row.compilation is not None else only(comps)
+            edition = EDITION.search(row.album)
+            stage.add("albums", album_id=rid, source_row=rid, catalog_album_id=row.catalog_ref,
+                      title=row.album, title_key=row.album_key, edition=edition[0] if edition else None,
+                      release_year=year, release_date=rel_date, compilation=comp)
+            evidence(stage, rid, "album_id", rid, "library_album", "albums")
     album_credits = {}
     for row in tracks.values():
         if row.album_id and row.album_artist:
@@ -230,7 +290,7 @@ def recordings(stage, tracks, corroboration, observations, placements):
 def resolve_catalog(stage):
     db = stage.db
     items = rows(db, """SELECT o.*, i.item_kind, i.library_ref, i.catalog_ref, i.match_state,
-        i.library_state, i.matched_id_count FROM st_library_items i
+        i.library_state, i.matched_id_count, i.release_year, i.compilation FROM st_library_items i
         JOIN st_observations o USING(row_id) ORDER BY row_id""")
     library = {x.row_id:x for x in items if x.item_kind == "track"}
     ids = defaultdict(set)
@@ -255,19 +315,27 @@ def resolve_catalog(stage):
         if row.item_kind != "import_track":
             continue
         rid = row.row_id
-        if code := normalize_isrc(row.isrc):
-            observations[code].append(row)
         if (row.library_state != "ADDED" or row.match_state != "MATCHED_BY_SERVICE"
                 or row.matched_id_count != 1 or rid not in matched):
             continue
+        if code := normalize_isrc(row.isrc):
+            observations[code].append(row)
         tid = only(aliases.get(("apple_music", matched[rid]), set()))
         local = aliases.get(("library", row.library_ref), set())
         if not tid:
             continue
-        if ((row.library_ref and local != {tid}) or not row.album_key or not row.artist_key
-                or not row.title_key or not tracks[tid].album_key or not tracks[tid].artist_key
-                or not tracks[tid].title_key or not compatible([row, tracks[tid]], release=True)):
+        if (row.library_ref and local != {tid}) or not row.album_key or not row.artist_key or not row.title_key or not tracks[tid].album_key or not tracks[tid].artist_key or not tracks[tid].title_key:
             evidence(stage, rid, "track_id", tid, "import_conflict", "tracks", False)
+            continue
+        if not compatible([row, tracks[tid]], release=True):
+            if import_formatting_equivalent(row, tracks[tid]):
+                # Keep the formatting-equivalent import in observations[code]
+                # only for global ISRC collision checks; never let it confirm
+                # a recording key or masquerade as an exact import_conflict.
+                evidence(stage, tid, "recording_id", rid, "import_formatting_equivalent",
+                         "imports", False, direction="missing")
+            else:
+                evidence(stage, rid, "track_id", tid, "import_conflict", "tracks", False)
             continue
         targets[rid] = tid
         corroboration[tid].append(row)

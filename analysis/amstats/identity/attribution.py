@@ -125,18 +125,16 @@ def favorites(db):
           FROM aliases a JOIN st_observations o ON a.track_id=o.row_id
           JOIN favorite_labels l ON l.label=o.artist_key||' - '||o.title_key
           WHERE f.row_id=l.row_id AND lower(f.favorite_type) IN ('song','track')
-            AND a.namespace='apple_music' AND a.external_id=f.target_ref;
+            AND a.namespace IN ('apple_music','purchased') AND a.external_id=f.target_ref;
         INSERT INTO st_field_evidence (row_id, field_name, evidence_row, rule_code, direction, selected, origin, external_id)
           SELECT row_id,'track_id',track_id,'favorite_catalog_credit','supports',true,'tracks',''
           FROM st_favorites WHERE track_id IS NOT NULL;
     """)
-    for entity, key, origin in (("artist","name_key","artists"), ("album","title_key","albums"),
-                                ("playlist","title","playlists")):
-        ref = "playlist_ref" if entity == "playlist" else "catalog_" + entity + "_id"
-        label = "lower(trim(title))" if entity == "playlist" else key
+    for entity, key, origin in (("artist","name_key","artists"), ("album","title_key","albums")):
+        ref = "catalog_" + entity + "_id"
         db.execute(f"""
             UPDATE st_favorites f SET {entity}_id=c.target
-              FROM (SELECT {ref} AS external_id, min({entity}_id) AS target, min({label}) AS label
+              FROM (SELECT {ref} AS external_id, min({entity}_id) AS target, min({key}) AS label
                     FROM st_{origin} GROUP BY {ref} HAVING count(*)=1) c
               JOIN favorite_labels l ON c.label=l.label
               WHERE f.row_id=l.row_id AND lower(f.favorite_type)='{entity}' AND f.target_ref=c.external_id;
@@ -144,19 +142,63 @@ def favorites(db):
               SELECT row_id,'{entity}_id',{entity}_id,'favorite_reference_label','supports',true,'{origin}',''
               FROM st_favorites WHERE {entity}_id IS NOT NULL;
         """)
+    playlist_titles = db.execute("""
+        SELECT playlist_id, playlist_ref, title FROM st_playlists
+        WHERE NOT imported AND playlist_ref IS NOT NULL
+    """).fetchall()
+    db.execute("CREATE TEMP TABLE playlist_favorite_labels(playlist_id BIGINT, external_id VARCHAR, label VARCHAR)")
+    insert_rows(db, "playlist_favorite_labels",
+                ((pid, pref, normalize_text(title)) for pid, pref, title in playlist_titles))
+    db.execute("""
+        UPDATE st_favorites f SET playlist_id=c.target
+          FROM (SELECT external_id, min(playlist_id) AS target, min(label) AS label
+                FROM playlist_favorite_labels GROUP BY external_id HAVING count(*)=1) c
+          JOIN favorite_labels l ON c.label=l.label
+          WHERE f.row_id=l.row_id AND lower(f.favorite_type)='playlist' AND f.target_ref=c.external_id;
+        INSERT INTO st_field_evidence (row_id, field_name, evidence_row, rule_code, direction, selected, origin, external_id)
+          SELECT row_id,'playlist_id',playlist_id,'favorite_reference_label','supports',true,'playlists',''
+          FROM st_favorites WHERE playlist_id IS NOT NULL;
+    """)
 
 
 def library_links(db):
     db.execute("""
         CREATE TEMP TABLE item_refs AS
-          SELECT library_ref, min(item_id) item_id, min(track_id) track_id
-          FROM st_library_items WHERE item_kind='track' AND library_ref IS NOT NULL
-          GROUP BY library_ref HAVING count(*)=1;
+          WITH all_refs AS (
+            SELECT library_ref AS ref, 'library_ref' AS reason, item_id, track_id
+            FROM st_library_items WHERE item_kind='track' AND library_ref IS NOT NULL
+            UNION ALL
+            SELECT DISTINCT ti.external_id AS ref,
+                   CASE ti.namespace WHEN 'apple_music' THEN 'catalog_ref' ELSE 'purchased_ref' END AS reason,
+                   li.item_id, li.track_id
+            FROM st_track_identifiers ti
+            JOIN st_library_items li ON li.row_id=ti.row_id AND li.item_kind='track'
+            WHERE ti.namespace IN ('apple_music','purchased')
+          ),
+          per_ref AS (
+            SELECT ref,
+                   count(*) FILTER (WHERE track_id IS NULL) AS unresolved_rows,
+                   count(DISTINCT track_id) AS track_count,
+                   min(track_id) AS track_id,
+                   count(DISTINCT item_id) AS item_count,
+                   min(item_id) AS item_id,
+                   min(reason) FILTER (WHERE reason='library_ref') AS lib_reason,
+                   min(reason) FILTER (WHERE reason='catalog_ref') AS cat_reason,
+                   min(reason) FILTER (WHERE reason='purchased_ref') AS pur_reason
+            FROM all_refs GROUP BY ref
+          )
+          SELECT ref,
+                 CASE WHEN item_count=1 THEN item_id END AS item_id,
+                 track_id,
+                 coalesce(lib_reason, cat_reason, pur_reason) AS reason
+          FROM per_ref
+          WHERE unresolved_rows=0 AND track_count=1;
         UPDATE st_playlist_items p SET item_id=i.item_id, track_id=i.track_id,
-          match_reason='library_ref' FROM item_refs i WHERE p.item_ref=i.library_ref;
+          match_reason=i.reason FROM item_refs i WHERE p.item_ref=i.ref;
         UPDATE st_playlist_items SET match_reason='unknown_or_conflicting_ref' WHERE match_reason='pending';
         UPDATE st_transaction_items t SET item_id=i.item_id FROM item_refs i
-          WHERE t.operation IN ('track','track_ref','append','playlist_item') AND t.item_ref=i.library_ref
+          WHERE t.operation IN ('track','track_ref','append','playlist_item') AND t.item_ref=i.ref
+          AND i.item_id IS NOT NULL
           AND NOT EXISTS (SELECT 1 FROM st_track_identifiers x JOIN aliases a USING(namespace,external_id)
              WHERE x.row_id=t.row_id AND a.track_id IS DISTINCT FROM i.track_id);
         CREATE TEMP TABLE playlist_refs AS SELECT playlist_ref, min(playlist_id) playlist_id
@@ -167,12 +209,13 @@ def library_links(db):
         UPDATE st_activity_events a SET playlist_id=p.playlist_id FROM playlist_refs p
           WHERE a.playlist_ref=p.playlist_ref AND upper(a.context_type) LIKE '%PLAYLIST%';
         INSERT INTO st_field_evidence (row_id, field_name, evidence_row, rule_code, direction, selected, origin, external_id)
-          SELECT row_id,'item_id',item_id,'library_ref','supports',true,'tracks',''
+          SELECT row_id,'item_id',item_id,match_reason,'supports',true,'tracks',''
           FROM st_playlist_items WHERE item_id IS NOT NULL UNION ALL
-          SELECT row_id,'track_id',item_id,'library_ref','supports',true,'tracks',''
+          SELECT row_id,'track_id',coalesce(item_id,track_id),match_reason,'supports',true,'tracks',''
           FROM st_playlist_items WHERE track_id IS NOT NULL UNION ALL
-          SELECT row_id,'item_id',item_id,'library_ref','supports',true,'tracks',''
-          FROM st_transaction_items WHERE item_id IS NOT NULL UNION ALL
+          SELECT t.row_id,'item_id',t.item_id,coalesce(i.reason,'library_ref'),'supports',true,'tracks',''
+          FROM st_transaction_items t LEFT JOIN item_refs i ON t.item_ref=i.ref AND t.item_id=i.item_id
+          WHERE t.item_id IS NOT NULL UNION ALL
           SELECT row_id,'playlist_id',playlist_id,'playlist_ref','supports',true,'playlists',''
           FROM st_library_transactions WHERE playlist_id IS NOT NULL UNION ALL
           SELECT event_id,'playlist_id',playlist_id,'playlist_context','supports',true,'playlists',''
@@ -183,13 +226,25 @@ def library_links(db):
 def daily_links(db):
     # Daily IDs have no declared namespace. Require independent exact credits
     # and agreement across all matching typed namespaces, even across days.
+    daily_descs = db.execute("""
+        SELECT d.count_id, o.description FROM st_daily_track_counts d
+        JOIN st_observations o ON o.row_id=d.count_id
+        WHERE d.raw_track_id IS NOT NULL
+    """).fetchall()
+    db.execute("CREATE TEMP TABLE daily_norm_descriptions(count_id BIGINT, norm_desc VARCHAR)")
+    insert_rows(db, "daily_norm_descriptions",
+                ((cid, normalize_text(desc) or None) for cid, desc in daily_descs))
     db.execute("""
         CREATE TEMP TABLE daily_keys AS
-          SELECT raw_track_id, min(count_id) anchor, min(o.title_key) title_key,
-                 min(o.artist_key) artist_key, min(o.description) description,
-                 count(DISTINCT o.description)>1 AS conflict
+          SELECT d.raw_track_id,
+                 coalesce(min(d.count_id) FILTER (WHERE o.description IS NOT NULL), min(d.count_id)) anchor,
+                 min(o.title_key) title_key,
+                 min(o.artist_key) artist_key,
+                 min(o.description) description,
+                 count(DISTINCT n.norm_desc)>1 AS conflict
           FROM st_daily_track_counts d JOIN st_observations o ON o.row_id=d.count_id
-          WHERE raw_track_id IS NOT NULL GROUP BY raw_track_id;
+          JOIN daily_norm_descriptions n ON n.count_id=d.count_id
+          WHERE d.raw_track_id IS NOT NULL GROUP BY d.raw_track_id;
         CREATE TEMP TABLE daily_map AS
           SELECT d.raw_track_id, d.anchor,
             CASE WHEN d.conflict THEN 'description_conflict'
@@ -431,8 +486,8 @@ def resolve(stage, utc_end):
     daily_links(stage.db)
     activity_links(stage.db)
     allocate_days(stage.db, utc_end)
-    for name in ("placements", "aliases", "conflicting_ids", "favorite_labels", "item_refs",
-                 "playlist_refs", "daily_keys", "daily_map", "shadow_conflicts",
-                 "masked_activity_titles", "exact_event_candidates", "event_candidates",
+    for name in ("placements", "aliases", "conflicting_ids", "favorite_labels", "playlist_favorite_labels",
+                 "item_refs", "playlist_refs", "daily_keys", "daily_norm_descriptions", "daily_map",
+                 "shadow_conflicts", "masked_activity_titles", "exact_event_candidates", "event_candidates",
                  "event_choices", "day_candidates", "day_choices"):
         stage.db.execute(f"DROP TABLE IF EXISTS temp.{name}")

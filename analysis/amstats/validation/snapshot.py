@@ -21,7 +21,7 @@ def validate(db):
         "library_transactions": ("row_id", "playlist_id"),
         "transaction_items": ("row_id", "item_id"),
         "activity_events": ("event_id", "track_id direct_recording_id artist_id resolved_artist resolved_genre item_id playlist_id"),
-        "daily_track_counts": ("count_id", "track_id artist_id local_day"),
+        "daily_track_counts": ("count_id", "track_id direct_recording_id artist_id local_day"),
     }
     for table, (key, fields) in required.items():
         checks = " UNION ALL ".join(
@@ -31,9 +31,27 @@ def validate(db):
             SELECT 1 FROM required ANTI JOIN (SELECT row_id,field_name FROM field_evidence WHERE selected)
             USING(row_id,field_name) LIMIT 1""").fetchone():
             raise ValueError(f"Missing evidence in {table}")
-    if db.execute("""SELECT 1 FROM tracks WHERE recording_id IS NOT NULL GROUP BY recording_id
-        HAVING max(duration_ms)-min(duration_ms)>1000 OR count(DISTINCT title_key)>1
-        OR count(duration_ms)<>count(*)""").fetchone():
+    if db.execute("""SELECT 1 FROM tracks t
+        WHERE t.recording_id IS NOT NULL GROUP BY t.recording_id
+        HAVING max(t.duration_ms)-min(t.duration_ms)>1000 OR count(DISTINCT t.title_key)>1
+        OR count(t.duration_ms)<>count(*)
+        OR count(DISTINCT t.explicit_flag)>1""").fetchone():
+        raise ValueError("Incompatible recording members")
+    artist_rows = db.execute("""
+        SELECT t.recording_id, ta.credited_as, o.artist_key
+        FROM tracks t
+        LEFT JOIN observations o ON o.row_id=t.source_row
+        LEFT JOIN track_artists ta ON ta.track_id=t.track_id AND ta.credit_no=1
+        WHERE t.recording_id IS NOT NULL
+    """).fetchall()
+    from amstats.ingestion.library import normalize_text
+    rec_artists = {}
+    for rec_id, credited_as, artist_key in artist_rows:
+        norm = normalize_text(credited_as) if credited_as is not None else artist_key
+        if not norm:
+            raise ValueError("Incompatible recording members")
+        rec_artists.setdefault(rec_id, set()).add(norm)
+    if any(len(vals) > 1 for vals in rec_artists.values()):
         raise ValueError("Incompatible recording members")
     if db.execute("""SELECT 1 FROM tracks a JOIN tracks b ON a.recording_id=b.recording_id
         AND a.track_id<b.track_id LEFT JOIN duplicate_candidates c

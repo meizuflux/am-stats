@@ -438,3 +438,328 @@ class ResolutionTests(MusicFixture):
             FROM track_identifiers WHERE namespace='service_matched'"""),
             [("100", "unresolved", None)])
         self.assertEqual(self.query("SELECT count(*) FROM recordings"), [(0,)])
+
+    def test_unmatched_or_blank_duration_import_does_not_poison_valid_isrc_bucket(self):
+        self.music(["Record", "Record (Deluxe)"], [20000, 20500], ids=["100", "101"])
+        imports = library.load_json_zip(self.root / lib.IMPORT_TRACKS_ZIP)
+        imports.extend([
+            {"Track Name": "Test", "Track Artist Name": "Credit",
+             "Album Name": "Record", "Track Duration": "",
+             "ISRC ID": "USABC2300001", "Match State": "NO_MATCH",
+             "Library State": "NOT_ADDED", "Matched IDs": [],
+             "Imported Library Track ID": "90"},
+            {"Track Name": "Other Variant", "Track Artist Name": "Credit",
+             "Album Name": "Other Album", "Track Duration": 45000,
+             "ISRC ID": "USABC2300001", "Match State": "MATCHED_BY_SERVICE",
+             "Library State": "ADDED", "Matched IDs": ["100", "101"],
+             "Imported Library Track ID": "91"},
+        ])
+        self.archive(lib.IMPORT_TRACKS_ZIP, imports)
+        self.resolve()
+        self.assertEqual(self.query("SELECT count(DISTINCT recording_id), count(recording_id) FROM tracks"),
+                         [(1, 2)])
+        self.assertEqual(self.query("SELECT count(*) FROM recordings"), [(1,)])
+
+    def test_formatting_equivalent_import_is_non_corroborating_and_not_conflict(self):
+        self.music(["Record"], [20000], titles=["Test (feat. Guest)"], ids=["100"])
+        tracks = library.load_json_zip(self.root / library.TRACKS_ZIP)
+        tracks[0]["Artist"] = "Credit & Guest"
+        tracks[0]["Album Artist"] = "Credit & Guest"
+        tracks[0]["Album"] = "Record - Single"
+        tracks[0]["Release Date"] = "2024-01-01T00:00:00Z"
+        self.archive(library.TRACKS_ZIP, tracks)
+        self.archive(lib.ALBUMS_ZIP, [{"Title": "Record - Single", "Album ID": 1}])
+        self.archive(lib.ARTISTS_ZIP, [{"Artist Name": "Credit & Guest", "Artist Identifier": 1}])
+        self.archive(lib.IMPORT_TRACKS_ZIP, [{
+            "Track Name": "Test", "Track Artist Name": "Credit",
+            "Album Name": "Record", "Track Duration": 20200,
+            "Release Date": "2024-01-02T00:00:00Z",
+            "ISRC ID": "USABC2300001", "Match State": "MATCHED_BY_SERVICE",
+            "Library State": "ADDED", "Matched IDs": ["100"],
+            "Imported Library Track ID": "1",
+        }])
+        self.resolve()
+        # Formatting-equivalent import must NOT confirm a recording key, and
+        # must record distinct non-corroborating evidence instead of import_conflict.
+        self.assertEqual(self.query("SELECT count(recording_id) FROM tracks"), [(0,)])
+        self.assertEqual(self.query("SELECT count(*) FROM recordings"), [(0,)])
+        self.assertEqual(self.query("""SELECT rule_code, direction, selected, origin
+            FROM field_evidence WHERE rule_code IN ('import_conflict', 'import_formatting_equivalent')
+            ORDER BY rule_code"""), [
+            ("import_formatting_equivalent", "missing", False, "imports"),
+        ])
+
+    def test_formatting_equivalent_import_still_blocks_cross_track_isrc_collision(self):
+        self.music(["Record", "Other"], [20000, 20000], titles=["Test (feat. Guest)", "Other"], ids=["100", "101"])
+        tracks = library.load_json_zip(self.root / library.TRACKS_ZIP)
+        tracks[0]["Artist"] = "Credit & Guest"
+        tracks[0]["Album Artist"] = "Credit & Guest"
+        tracks[0]["Album"] = "Record - Single"
+        tracks[1]["Artist"] = "Second Artist"
+        tracks[1]["Album Artist"] = "Second Artist"
+        self.archive(library.TRACKS_ZIP, tracks)
+        self.archive(lib.ALBUMS_ZIP, [
+            {"Title": "Record - Single", "Album ID": 1},
+            {"Title": "Other", "Album ID": 2},
+        ])
+        self.archive(lib.ARTISTS_ZIP, [
+            {"Artist Name": "Credit & Guest", "Artist Identifier": 1},
+            {"Artist Name": "Second Artist", "Artist Identifier": 2},
+        ])
+        self.archive(lib.IMPORT_TRACKS_ZIP, [
+            {"Track Name": "Test", "Track Artist Name": "Credit",
+             "Album Name": "Record", "Track Duration": 20000,
+             "ISRC ID": "USABC2300001", "Match State": "MATCHED_BY_SERVICE",
+             "Library State": "ADDED", "Matched IDs": ["100"],
+             "Imported Library Track ID": "1"},
+            {"Track Name": "Other", "Track Artist Name": "Second Artist",
+             "Album Name": "Other", "Track Duration": 20000,
+             "ISRC ID": "USABC2300001", "Match State": "MATCHED_BY_SERVICE",
+             "Library State": "ADDED", "Matched IDs": ["101"],
+             "Imported Library Track ID": "2"},
+        ])
+        self.resolve()
+        self.assertEqual(self.query("SELECT count(recording_id) FROM tracks"), [(0,)])
+        self.assertEqual(self.query("SELECT count(*) FROM recordings"), [(0,)])
+
+    def test_compilation_album_retains_album_id_when_album_artist_blank(self):
+        tracks = [
+            {"Title": "Song One", "Album": "Sampler", "Artist": "Alpha",
+             "Album Artist": "", "Track Duration": 20000, "Is Part of Compilation": True,
+             "Track Year": 2022, "Release Date": "2022-05-01T00:00:00Z",
+             "Apple Music Track Identifier": "100", "Track Identifier": "1"},
+            {"Title": "Song Two", "Album": "Sampler", "Artist": "Beta",
+             "Album Artist": "", "Track Duration": 21000, "Is Part of Compilation": True,
+             "Track Year": 2022, "Release Date": "2022-05-01T00:00:00Z",
+             "Apple Music Track Identifier": "101", "Track Identifier": "2"},
+        ]
+        self.archive(library.TRACKS_ZIP, tracks)
+        self.archive(lib.ALBUMS_ZIP, [{"Title": "Sampler", "Album ID": 1}])
+        self.archive(lib.ARTISTS_ZIP, [
+            {"Artist Name": "Alpha", "Artist Identifier": 1},
+            {"Artist Name": "Beta", "Artist Identifier": 2},
+        ])
+        self.resolve()
+        self.assertEqual(self.query("SELECT count(album_id), count(DISTINCT album_id) FROM tracks"),
+                         [(2, 1)])
+        # Non-compilation album with distinct track artists and blank album artist stays unlinked.
+        self.db = duckdb.connect()
+        self.addCleanup(self.db.close)
+        for row in tracks:
+            row["Is Part of Compilation"] = False
+        self.archive(library.TRACKS_ZIP, tracks)
+        self.resolve()
+        self.assertEqual(self.query("SELECT count(album_id) FROM tracks"), [(0,)])
+
+    def test_daily_links_normalizes_descriptions_and_prefers_non_blank_anchor(self):
+        self.music(["Record"], [20000], ids=["100"])
+        self.csv(library.DAILY_TRACKS_CSV, [
+            {"Media type": "AUDIO", "Date Played": "20250102", "Hours": "0",
+             "Track Description": "Credit  -  Test", "Track Identifier": "100", "Play Count": "2"},
+            {"Media type": "AUDIO", "Date Played": "20250103", "Hours": "0",
+             "Track Description": "credit - test", "Track Identifier": "100", "Play Count": "3"},
+            {"Media type": "AUDIO", "Date Played": "20250102", "Hours": "0",
+             "Track Description": "", "Track Identifier": "999", "Play Count": "1"},
+            {"Media type": "AUDIO", "Date Played": "20250103", "Hours": "0",
+             "Track Description": "Other - Unknown", "Track Identifier": "999", "Play Count": "4"},
+        ])
+        self.resolve()
+        self.assertEqual(self.query("""SELECT raw_track_id, match_reason, sum(plays)
+            FROM daily_track_counts GROUP BY ALL ORDER BY raw_track_id"""), [
+            ("100", "typed_id_and_credit", 5),
+            ("999", "daily_only", 5),
+        ])
+        self.assertEqual(self.query("""SELECT t.title, ta.credited_as FROM tracks t
+            LEFT JOIN track_artists ta ON ta.track_id=t.track_id AND ta.credit_no=1
+            WHERE t.recording_reason='daily_only'"""), [("Unknown", "Other")])
+
+    def test_favorites_normalizes_playlists_ignores_imported_and_matches_purchased_song(self):
+        self.music(["Record"], [20000], ids=["100"])
+        tracks = library.load_json_zip(self.root / library.TRACKS_ZIP)
+        tracks[0]["Purchased Track Identifier"] = "555"
+        self.archive(library.TRACKS_ZIP, tracks)
+        self.archive(library.PLAYLISTS_ZIP, [
+            {"Title": "Late   Night\u00a0Mix", "Container Identifier": "p1",
+             "Playlist Item Identifiers": ["1"]},
+        ])
+        self.archive(lib.IMPORT_PLAYLISTS_ZIP, [
+            {"Playlist Name": "Late Night Mix", "Imported Playlist ID": "p1",
+             "Playlist Item Identifiers": ["1"]},
+        ])
+        self.csv(lib.FAVORITES_CSV, [
+            {"Favorite Type": "Song", "Item Reference": "555",
+             "Item Description": "Credit - Test"},
+            {"Favorite Type": "Playlist", "Item Reference": "p1",
+             "Item Description": "late night mix"},
+        ])
+        self.resolve()
+        self.assertEqual(self.query("""SELECT lower(favorite_type), track_id IS NOT NULL,
+            playlist_id IS NOT NULL FROM favorites ORDER BY lower(favorite_type)"""), [
+            ("playlist", False, True),
+            ("song", True, False),
+        ])
+
+    def test_snapshot_validate_checks_daily_direct_recording_explicit_and_artist(self):
+        from amstats.validation import snapshot
+
+        self.music(["Record", "Record (Deluxe)"], [20000, 20500])
+        self.resolve()
+        # 1. direct_recording_id on daily_track_counts requires selected evidence.
+        row = self.db.execute("SELECT * FROM daily_track_counts").fetchone()
+        self.db.execute("DELETE FROM daily_track_counts")
+        # columns: count_id=0, ..., track_id=10, direct_recording_id=11
+        cols = [d[0] for d in self.db.execute("SELECT * FROM daily_track_counts LIMIT 0").description]
+        vals = list(row)
+        vals[cols.index("track_id")] = None
+        vals[cols.index("direct_recording_id")] = 1
+        placeholders = ",".join("?" for _ in cols)
+        self.db.execute(f"INSERT INTO daily_track_counts VALUES ({placeholders})", vals)
+        with self.assertRaisesRegex(ValueError, "Missing evidence in daily_track_counts"):
+            snapshot.validate(self.db)
+        # Restore valid state.
+        self.db = duckdb.connect()
+        self.addCleanup(self.db.close)
+        self.resolve()
+        # 2. explicit_flag mismatch among recording members must fail.
+        tids = [r[0] for r in self.query("SELECT track_id FROM tracks ORDER BY track_id")]
+        self.db.execute("UPDATE tracks SET explicit_flag=true WHERE track_id=?", [tids[0]])
+        self.db.execute("UPDATE tracks SET explicit_flag=false WHERE track_id=?", [tids[1]])
+        with self.assertRaisesRegex(ValueError, "Incompatible recording members"):
+            snapshot.validate(self.db)
+        # 3. primary artist mismatch among recording members must fail.
+        self.db.execute("UPDATE tracks SET explicit_flag=NULL")
+        row = self.db.execute(
+            "SELECT * FROM track_artists WHERE track_id=? AND credit_no=1",
+            [tids[1]],
+        ).fetchone()
+        self.db.execute("DELETE FROM track_artists WHERE track_id=? AND credit_no=1", [tids[1]])
+        self.db.execute(
+            "INSERT INTO track_artists VALUES (?, ?, ?, ?, ?)",
+            [row[0], row[1], None, "Other Artist", row[4]],
+        )
+        with self.assertRaisesRegex(ValueError, "Incompatible recording members"):
+            snapshot.validate(self.db)
+        # 4. missing/empty primary artist on a recording member must also fail.
+        self.db.execute("DELETE FROM track_artists WHERE track_id=? AND credit_no=1", [tids[1]])
+        obs_row = self.db.execute(
+            "SELECT * FROM observations WHERE row_id=(SELECT source_row FROM tracks WHERE track_id=?)",
+            [tids[1]],
+        ).fetchone()
+        obs_cols = [d[0] for d in self.db.execute("SELECT * FROM observations LIMIT 0").description]
+        obs_vals = list(obs_row)
+        obs_vals[obs_cols.index("artist")] = None
+        obs_vals[obs_cols.index("artist_key")] = None
+        self.db.execute("DELETE FROM observations WHERE row_id=?", [obs_row[0]])
+        obs_ph = ",".join("?" for _ in obs_cols)
+        self.db.execute(f"INSERT INTO observations VALUES ({obs_ph})", obs_vals)
+        with self.assertRaisesRegex(ValueError, "Incompatible recording members"):
+            snapshot.validate(self.db)
+
+    def test_album_metadata_columns_populated_without_guessing_conflicts(self):
+        tracks = [
+            {"Title": "One", "Album": "Consistent", "Artist": "Credit",
+             "Album Artist": "Credit", "Track Duration": 20000,
+             "Track Year": 2021, "Release Date": "2021-06-15T00:00:00Z",
+             "Is Part of Compilation": True,
+             "Apple Music Track Identifier": "100", "Track Identifier": "1"},
+            {"Title": "Two", "Album": "Consistent", "Artist": "Credit",
+             "Album Artist": "Credit", "Track Duration": 21000,
+             "Track Year": 2021, "Release Date": "2021-06-15T00:00:00Z",
+             "Is Part of Compilation": True,
+             "Apple Music Track Identifier": "101", "Track Identifier": "2"},
+            {"Title": "Three", "Album": "Conflicting", "Artist": "Credit",
+             "Album Artist": "Credit", "Track Duration": 20000,
+             "Track Year": 2019, "Release Date": "2019-01-01T00:00:00Z",
+             "Is Part of Compilation": False,
+             "Apple Music Track Identifier": "102", "Track Identifier": "3"},
+            {"Title": "Four", "Album": "Conflicting", "Artist": "Credit",
+             "Album Artist": "Credit", "Track Duration": 21000,
+             "Track Year": 2020, "Release Date": "2020-02-02T00:00:00Z",
+             "Is Part of Compilation": True,
+             "Apple Music Track Identifier": "103", "Track Identifier": "4"},
+        ]
+        self.archive(library.TRACKS_ZIP, tracks)
+        self.archive(lib.ALBUMS_ZIP, [
+            {"Title": "Consistent", "Album ID": 1},
+            {"Title": "Conflicting", "Album ID": 2},
+        ])
+        self.archive(lib.ARTISTS_ZIP, [{"Artist Name": "Credit", "Artist Identifier": 1}])
+        self.resolve()
+        import datetime as dt
+        self.assertEqual(self.query("""SELECT title, release_year, release_date, compilation
+            FROM albums ORDER BY title"""), [
+            ("Conflicting", None, None, None),
+            ("Consistent", 2021, dt.date(2021, 6, 15), True),
+        ])
+
+    def test_playlist_and_transaction_items_resolve_catalog_and_purchased_refs(self):
+        self.music(["Record", "Other", "Third"], [20000, 20000, 20000], ids=["100", "200", "300"])
+        tracks = library.load_json_zip(self.root / library.TRACKS_ZIP)
+        # Track 1 (library=1, apple=100, purchased=500); Track 2 (library=2, apple=200);
+        # Track 3 (library=3, apple=300) and a fourth row sharing apple=300 (conflicting alias).
+        tracks[0]["Purchased Track Identifier"] = "500"
+        tracks.append({
+            "Title": "Conflict", "Album": "Fourth", "Artist": "Credit",
+            "Album Artist": "Credit", "Track Duration": 20000,
+            "Apple Music Track Identifier": "300", "Track Identifier": "4",
+            "Playlist Only Track": False,
+        })
+        # Also test a track_ref where library_ref="200" (points to Track 2) conflicts with
+        # apple_music alias "200" (we instead make library_ref="500" point to Track 2 while
+        # purchased="500" points to Track 1).
+        tracks[1]["Track Identifier"] = "500"
+        self.archive(library.TRACKS_ZIP, tracks)
+        self.archive(library.PLAYLISTS_ZIP, [
+            {"Playlist Item Identifiers": ["100", "500", "300"]},
+        ])
+        self.archive(lib.ACTIVITY_ZIP, [
+            {"Transaction Type": "addItems",
+             "Track Identifiers": ["100", "200", "500", "300"]},
+        ])
+        self.resolve()
+        # Playlist pos 1 ("100" -> apple_music unique -> track 1, item_id=1)
+        # Playlist pos 2 ("500" -> library_ref=Track 2 vs purchased=Track 1 -> conflict, unlinked!)
+        # Playlist pos 3 ("300" -> conflicting apple_music alias -> unlinked!)
+        # Also test clean purchased ref on a separate playlist row via second DB below.
+        self.assertEqual(self.query("""SELECT position, item_ref, item_id IS NOT NULL,
+            track_id IS NOT NULL, match_reason FROM playlist_items ORDER BY position"""), [
+            (1, "100", True, True, "catalog_ref"),
+            (2, "500", False, False, "unknown_or_conflicting_ref"),
+            (3, "300", False, False, "unknown_or_conflicting_ref"),
+        ])
+        self.assertEqual(self.query("""SELECT position, item_ref, item_id IS NOT NULL
+            FROM transaction_items ORDER BY position"""), [
+            (1, "100", True),
+            (2, "200", True),
+            (3, "500", False),
+            (4, "300", False),
+        ])
+        self.assertEqual(self.query("""SELECT t.position, e.rule_code
+            FROM transaction_items t JOIN field_evidence e ON e.row_id=t.row_id
+            WHERE e.field_name='item_id' AND e.selected
+            ORDER BY t.position"""), [
+            (1, "catalog_ref"),
+            (2, "catalog_ref"),
+        ])
+
+        # Clean purchased ref AND shared alias (track_id resolved directly, item_id NULL).
+        self.db = duckdb.connect()
+        self.addCleanup(self.db.close)
+        self.music(["Record", "Record"], [20000, 20000], ids=["100", "100"], codes=[None, None])
+        tracks = library.load_json_zip(self.root / library.TRACKS_ZIP)
+        tracks[0]["Purchased Track Identifier"] = "700"
+        tracks[1]["Purchased Track Identifier"] = "700"
+        self.archive(library.TRACKS_ZIP, tracks)
+        self.archive(library.PLAYLISTS_ZIP, [
+            {"Playlist Item Identifiers": ["700", "100"]},
+        ])
+        self.archive(lib.ACTIVITY_ZIP, [
+            {"Transaction Type": "addItems", "Track Identifiers": ["700"]},
+        ])
+        self.resolve()
+        self.assertEqual(self.query("""SELECT position, item_ref, item_id, track_id, match_reason
+            FROM playlist_items ORDER BY position"""), [
+            (1, "700", None, 1, "purchased_ref"),
+            (2, "100", None, 1, "catalog_ref"),
+        ])
+        self.assertEqual(self.query("SELECT count(item_id) FROM transaction_items"), [(0,)])
