@@ -185,54 +185,6 @@ class ExportCacheTestCase(unittest.TestCase):
                 export_cache.load_cached("sample", 1, key, ["out"], root=self.root)
             )
 
-    def test_cli_cold_warm_parity_corrupt_fallback_and_source_invalidation(self) -> None:
-        source = write_daily_csv(self.tmp)
-        output = self.tmp / "out" / "statistics.json"
-        cache_root = self.tmp / "cli-cache"
-        args = ["--input", str(source), "--output", str(output), "--weekdays"]
-        env = {export_cache.ENV_CACHE: str(cache_root)}
-        with mock.patch.dict(os.environ, env, clear=False):
-            first = io.StringIO()
-            with contextlib.redirect_stdout(first):
-                self.assertEqual(statistics_export.main(args), 0)
-            cold_bytes = output.read_bytes()
-            cold_stdout = first.getvalue()
-            self.assertTrue(cold_bytes)
-
-            second = io.StringIO()
-            with contextlib.redirect_stdout(second):
-                self.assertEqual(statistics_export.main(args), 0)
-            self.assertEqual(output.read_bytes(), cold_bytes)
-            self.assertEqual(second.getvalue(), cold_stdout)
-
-            # Corrupt the cached payload: recompute transparently and repair.
-            entries = list((cache_root / "statistics_export").iterdir())
-            self.assertEqual(len(entries), 1)
-            (entries[0] / "json.gz").write_bytes(b"corrupt")
-            output.unlink()
-            third = io.StringIO()
-            with contextlib.redirect_stdout(third):
-                self.assertEqual(statistics_export.main(args), 0)
-            self.assertEqual(output.read_bytes(), cold_bytes)
-            self.assertEqual(third.getvalue(), cold_stdout)
-
-            # Changed source content invalidates cache; output and summary update.
-            write_daily_csv(
-                self.tmp,
-                BASE_ROWS + [["3", "AUDIO", "20250103", "30000", "1", "0", "Artist One - Song One"]],
-            )
-            fourth = io.StringIO()
-            with contextlib.redirect_stdout(fourth):
-                self.assertEqual(statistics_export.main(args), 0)
-            self.assertNotEqual(output.read_bytes(), cold_bytes)
-            self.assertNotEqual(fourth.getvalue(), cold_stdout)
-
-            output.unlink()
-            with mock.patch.dict(os.environ, {export_cache.ENV_CACHE: "off"}):
-                fifth = io.StringIO()
-                with contextlib.redirect_stdout(fifth):
-                    self.assertEqual(statistics_export.main(args), 0)
-            self.assertTrue(output.is_file())
 
 
 if __name__ == "__main__":

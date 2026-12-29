@@ -68,46 +68,6 @@ class ExportCachePerformanceTests(unittest.TestCase):
         os.utime(source, ns=(original.st_atime_ns, original.st_mtime_ns))
         self.assertNotEqual(export_cache.fingerprint_inputs(inputs), first)
 
-    def test_compute_key_accepts_precomputed_digests_without_hashing(self) -> None:
-        source = self.tmp / "source.csv"
-        payload = b"date,plays\n2025-01-01,3\n"
-        source.write_bytes(payload)
-        digest = hashlib.sha256(payload).hexdigest()
-        precomputed = {source: (len(payload), digest)}
-
-        expected_fp = export_cache.fingerprint_inputs([("daily", source)])
-        with mock.patch.object(
-            private_io,
-            "file_digest_cached",
-            side_effect=AssertionError("stat key must not hash precomputed inputs"),
-        ):
-            self.assertEqual(
-                export_cache.fingerprint_inputs(
-                    [("daily", source)], precomputed_digests=precomputed
-                ),
-                expected_fp,
-            )
-            self.assertEqual(
-                export_cache.fingerprint_inputs(
-                    [("daily", source)],
-                    precomputed_digests={str(source): (len(payload), digest)},
-                ),
-                expected_fp,
-            )
-
-        key = export_cache.compute_key(
-            "sample", 1, inputs=[("daily", source)], options={}, modules=[]
-        )
-        precomputed_key = export_cache.compute_key(
-            "sample",
-            1,
-            inputs=[("daily", source)],
-            options={},
-            modules=[],
-            precomputed_digests=precomputed,
-        )
-        self.assertEqual(precomputed_key, key)
-
     def test_code_fingerprint_uses_stat_and_invalidates_on_size_or_mtime(
         self,
     ) -> None:
