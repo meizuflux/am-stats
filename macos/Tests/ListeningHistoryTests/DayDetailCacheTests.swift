@@ -1,3 +1,4 @@
+import Dispatch
 import Foundation
 import XCTest
 @testable import ListeningHistory
@@ -179,19 +180,41 @@ final class DayDetailCacheTests: XCTestCase {
             days: dayArchive()
         )
         let counter = DayQueryCounter()
+        let readerStarted = expectation(description: "reader started")
+        let tasksStarted = expectation(description: "tasks started")
+        tasksStarted.expectedFulfillmentCount = 6
+        let releaseReader = DispatchSemaphore(value: 0)
         let cache = DayDetailLoadCache(maxSnapshots: 2) { url, day in
-            _ = counter.increment()
-            Thread.sleep(forTimeInterval: 0.06)
+            let isFirst = counter.increment() == 1
+            if isFirst {
+                readerStarted.fulfill()
+                _ = releaseReader.wait(timeout: .now() + 5)
+            }
             return try DayDetailDatabaseReader.readDay(at: url, isoDay: day)
         }
-        let results = await withTaskGroup(of: DayDetailLoadResult.self) { group in
-            for _ in 0..<6 {
-                group.addTask { await cache.load(isoDay: "2024-03-15", at: dbURL) }
+        let groupTask = Task {
+            await withTaskGroup(of: DayDetailLoadResult.self) { group in
+                for _ in 0..<6 {
+                    group.addTask {
+                        tasksStarted.fulfill()
+                        return await cache.load(isoDay: "2024-03-15", at: dbURL)
+                    }
+                }
+                var out: [DayDetailLoadResult] = []
+                for await result in group { out.append(result) }
+                return out
             }
-            var out: [DayDetailLoadResult] = []
-            for await result in group { out.append(result) }
-            return out
         }
+        await fulfillment(of: [readerStarted, tasksStarted], timeout: 5)
+        var spins = 0
+        while await cache.activeWaiterCount() < 6 && spins < 10_000 {
+            await Task.yield()
+            spins += 1
+        }
+        let activeWaiters = await cache.activeWaiterCount()
+        XCTAssertEqual(activeWaiters, 6)
+        releaseReader.signal()
+        let results = await groupTask.value
         XCTAssertEqual(counter.value, 1, "Concurrent loads of the same day must coalesce")
         for result in results {
             guard case .loaded(let day, _) = result else {

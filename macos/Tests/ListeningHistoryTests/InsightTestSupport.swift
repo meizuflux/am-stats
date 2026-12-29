@@ -14,7 +14,7 @@ enum InsightTestSupport {
         while !condition() {
             let now = DispatchTime.now().uptimeNanoseconds
             guard now < deadline, !Task.isCancelled else { break }
-            try? await Task.sleep(nanoseconds: min(10_000_000, deadline - now))
+            try? await Task.sleep(nanoseconds: min(1_000_000, deadline - now))
         }
         return condition()
     }
@@ -87,6 +87,40 @@ enum InsightTestSupport {
         window.contentView = container
         window.orderFrontRegardless()
         return window
+    }
+}
+
+final class AsyncTestGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var armed = false
+    private var waiter: CheckedContinuation<Void, Never>?
+
+    func arm() {
+        lock.withLock { armed = true }
+    }
+
+    func wait() async {
+        let shouldWait = lock.withLock { armed }
+        guard shouldWait else { return }
+        await withCheckedContinuation { continuation in
+            lock.withLock {
+                if armed {
+                    waiter = continuation
+                } else {
+                    continuation.resume()
+                }
+            }
+        }
+    }
+
+    func release() {
+        let pending: CheckedContinuation<Void, Never>? = lock.withLock {
+            armed = false
+            let current = waiter
+            waiter = nil
+            return current
+        }
+        pending?.resume()
     }
 }
 

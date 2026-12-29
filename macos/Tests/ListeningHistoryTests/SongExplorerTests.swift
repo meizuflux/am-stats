@@ -60,9 +60,7 @@ enum SongTestSupport {
     }
 
     static func write(_ archive: SongsArchive, to dir: URL) throws {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        try encoder.encode(archive).write(to: dir.appendingPathComponent("songs.json"))
+        try JSONEncoder().encode(archive).write(to: dir.appendingPathComponent("songs.json"))
     }
 }
 
@@ -583,9 +581,14 @@ final class SongExplorerViewTests: XCTestCase {
         XCTAssertEqual(nav.currentSection, .songs)
         let songsView = try XCTUnwrap(controller.songsView)
         XCTAssertFalse(songsView.scrollView.isHidden)
-        let deadline = Date().addingTimeInterval(3)
-        while songsView.explorer.displayedSongs.isEmpty && Date() < deadline {
-            try await Task.sleep(nanoseconds: 20_000_000)
+        if songsView.explorer.archive == nil {
+            let loaded = expectation(description: "songs archive loaded")
+            let previous = songsView.explorer.onArchiveUpdated
+            songsView.explorer.onArchiveUpdated = { archive in
+                previous?(archive)
+                if archive != nil { loaded.fulfill() }
+            }
+            await fulfillment(of: [loaded], timeout: 3)
         }
         XCTAssertEqual(songsView.explorer.displayedSongs.count, 150)
 
@@ -635,9 +638,12 @@ final class SongExplorerViewTests: XCTestCase {
         let emptyView = SongExplorerView(prepared: nil, sourcePath: dashboard, loadAsync: true)
         let (window, _) = InsightTestSupport.host(emptyView, size: NSSize(width: 900, height: 660))
         defer { window.close() }
-        let deadline = Date().addingTimeInterval(3)
-        while emptyView.isLoading && Date() < deadline {
-            try await Task.sleep(nanoseconds: 20_000_000)
+        if emptyView.isLoading || emptyView.archive == nil {
+            let loaded = expectation(description: "empty songs archive loaded")
+            emptyView.onArchiveUpdated = { archive in
+                if archive != nil { loaded.fulfill() }
+            }
+            await fulfillment(of: [loaded], timeout: 3)
         }
         XCTAssertFalse(emptyView.isLoading)
         XCTAssertEqual(emptyView.displayedSongs.count, 0)
@@ -678,14 +684,21 @@ final class SongExplorerViewTests: XCTestCase {
         print(String(format: "SongExplorer 2,500-song profile: cold off-main=%.1fms, warm cache=%.2fms", coldMs, warmMs))
 
         // Cancellation returns cleanly without throwing or caching partial state.
+        let gate = AsyncTestGate()
+        gate.arm()
         let cancelledTask = Task { () -> SongExplorerLoadResult in
+            await gate.wait()
             await SongExplorerLoadCache.shared.clear()
             return await SongsArchive.loadPrepared(beside: dashboard)
         }
         cancelledTask.cancel()
+        gate.release()
         let cancelled = await cancelledTask.value
-        if case .cancelled = cancelled {
+        guard case .cancelled = cancelled else {
+            return XCTFail("Expected cancelled result, got \(cancelled)")
         }
+        let countAfterCancel = await SongExplorerLoadCache.shared.cachedEntryCount
+        XCTAssertEqual(countAfterCancel, 0, "cancelled load must not populate the cache")
     }
 
     @MainActor
@@ -703,9 +716,12 @@ final class SongExplorerViewTests: XCTestCase {
         let (window, _) = InsightTestSupport.host(view, size: NSSize(width: 900, height: 660))
         defer { window.close() }
 
-        let deadline = Date().addingTimeInterval(3)
-        while view.displayedSongs.isEmpty && Date() < deadline {
-            try await Task.sleep(nanoseconds: 20_000_000)
+        if view.displayedSongs.isEmpty {
+            let loaded = expectation(description: "songs archive loaded")
+            view.onArchiveUpdated = { archive in
+                if archive != nil { loaded.fulfill() }
+            }
+            await fulfillment(of: [loaded], timeout: 3)
         }
         XCTAssertFalse(view.isLoading)
         XCTAssertEqual(view.displayedSongs.count, 150)

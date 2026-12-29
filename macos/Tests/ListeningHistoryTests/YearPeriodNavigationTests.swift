@@ -400,8 +400,17 @@ final class YearPeriodNavigationTests: XCTestCase {
 
         controller.navigation.select(.songs)
         let initialSongs = try XCTUnwrap(controller.songsView)
-        let loaded = await InsightTestSupport.waitUntil { initialSongs.explorer.archive != nil }
-        XCTAssertTrue(loaded)
+        if initialSongs.explorer.archive == nil {
+            let loaded = expectation(description: "initial songs archive loaded")
+            let previous = initialSongs.explorer.onArchiveUpdated
+            initialSongs.explorer.onArchiveUpdated = { archive in
+                previous?(archive)
+                loaded.fulfill()
+            }
+            await fulfillment(of: [loaded], timeout: 5)
+            initialSongs.explorer.onArchiveUpdated = previous
+        }
+        XCTAssertNotNil(initialSongs.explorer.archive)
         initialSongs.explorer.setSort(.skips)
         initialSongs.explorer.setSearchQuery("track 00")
         let targetID = try XCTUnwrap(initialSongs.explorer.displayedSongs.first?.id)
@@ -414,8 +423,17 @@ final class YearPeriodNavigationTests: XCTestCase {
         XCTAssertTrue(controller.traverseSections(forward: false))
         XCTAssertEqual(controller.currentSection, .songs)
         let rebuilt = try XCTUnwrap(controller.songsView)
-        let reloaded = await InsightTestSupport.waitUntil { rebuilt.explorer.archive != nil }
-        XCTAssertTrue(reloaded)
+        if rebuilt.explorer.archive == nil {
+            let reloaded = expectation(description: "rebuilt songs archive loaded")
+            let previous = rebuilt.explorer.onArchiveUpdated
+            rebuilt.explorer.onArchiveUpdated = { archive in
+                previous?(archive)
+                reloaded.fulfill()
+            }
+            await fulfillment(of: [reloaded], timeout: 5)
+            rebuilt.explorer.onArchiveUpdated = previous
+        }
+        XCTAssertNotNil(rebuilt.explorer.archive)
         XCTAssertEqual(rebuilt.explorer.sort, .skips)
         XCTAssertEqual(rebuilt.explorer.query, "track 00")
         XCTAssertEqual(rebuilt.explorer.selectedSongID, targetID)

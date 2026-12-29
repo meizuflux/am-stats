@@ -234,8 +234,9 @@ final class DayDetailTests: XCTestCase {
         timeout: TimeInterval = 3
     ) async {
         let deadline = Date().addingTimeInterval(timeout)
-        while controller.calendarJournalView.inspectorView.summary?.source != source && Date() < deadline {
-            try? await Task.sleep(nanoseconds: 5_000_000)
+        while controller.calendarJournalView.inspectorView.summary?.source != source,
+              Date() < deadline, !Task.isCancelled {
+            await Task.yield()
         }
     }
 

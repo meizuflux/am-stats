@@ -163,15 +163,20 @@ final class StatisticsSongCacheTests: XCTestCase {
         try DuckDBTestFixture.writeDashboardDatabase(to: dbURL, endDate: initial.through, rows: [], songs: (through: initial.through, records: initial.songs))
 
         await SongExplorerLoadCache.shared.clear()
+        let gate = AsyncTestGate()
+        gate.arm()
         let cancelledTask = Task { () -> SongExplorerLoadResult in
-            await SongsArchive.loadPrepared(beside: dashboard)
+            await gate.wait()
+            return await SongsArchive.loadPrepared(beside: dashboard)
         }
         cancelledTask.cancel()
+        gate.release()
         let cancelled = await cancelledTask.value
-        if case .cancelled = cancelled {
-            let count = await SongExplorerLoadCache.shared.cachedEntryCount
-            XCTAssertEqual(count, 0, "cancelled load must not populate the cache")
+        guard case .cancelled = cancelled else {
+            return XCTFail("cancelled load should report cancellation")
         }
+        let count = await SongExplorerLoadCache.shared.cachedEntryCount
+        XCTAssertEqual(count, 0, "cancelled load must not populate the cache")
 
         let loaded = await SongsArchive.loadPrepared(beside: dashboard)
         guard case let .loaded(first) = loaded else { return XCTFail("load after cancel failed") }
@@ -300,15 +305,18 @@ final class StatisticsSongCacheTests: XCTestCase {
         try StatisticsTestSupport.write(firstArchive, to: dir)
 
         await StatisticsLoadCache.shared.clear()
+        let gate = AsyncTestGate()
+        gate.arm()
         let cancelledTask = Task { () -> StatisticsArchive? in
-            await StatisticsArchive.loadPrepared(beside: dashboard)
+            await gate.wait()
+            return await StatisticsArchive.loadPrepared(beside: dashboard)
         }
         cancelledTask.cancel()
+        gate.release()
         let cancelled = await cancelledTask.value
-        if cancelled == nil {
-            let count = await StatisticsLoadCache.shared.cachedEntryCount
-            XCTAssertEqual(count, 0, "cancelled load must not populate the cache")
-        }
+        XCTAssertNil(cancelled)
+        let count = await StatisticsLoadCache.shared.cachedEntryCount
+        XCTAssertEqual(count, 0, "cancelled load must not populate the cache")
 
         let firstValue = await StatisticsArchive.loadPrepared(beside: dashboard)
         let first = try XCTUnwrap(firstValue)

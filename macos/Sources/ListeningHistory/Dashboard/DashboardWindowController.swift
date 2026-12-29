@@ -7,6 +7,10 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
     private let launchedAfterImport: Bool
     /// Overrides system Reduce Motion for deterministic tests or previews.
     var reduceMotionOverride: Bool?
+    /// Test seam for shortening the import reveal animation; nil keeps production timings.
+    var importMorphDuration: TimeInterval?
+    /// Test seam fired after the import reveal completes and retires the Ready window.
+    var onImportMorphFinished: (() -> Void)?
     private(set) var isImportMorphAnimating = false
     var didBuildDashboard = false
     var navigationRouter = DashboardNavigationRouter()
@@ -249,7 +253,7 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
             if previous.frame != window.frame, previous.screen == window.screen,
                !previous.styleMask.contains(.fullScreen) {
                 await NSAnimationContext.runAnimationGroup { context in
-                    context.duration = 0.38
+                    context.duration = importMorphDuration ?? 0.38
                     context.timingFunction = Motion.timingFunction(.standard)
                     previous.animator().setFrame(window.frame, display: true)
                     // Recede into the opaque canvas as the edges expand.
@@ -261,7 +265,7 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
 
             revealOverview()
             await NSAnimationContext.runAnimationGroup { context in
-                context.duration = Motion.emphasis
+                context.duration = importMorphDuration ?? Motion.emphasis
                 context.timingFunction = Motion.timingFunction(.enter)
                 window.animator().alphaValue = 1
                 // Keep matching frames opaque underneath to avoid a desktop flash.
@@ -272,6 +276,7 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
             guard isImportMorphAnimating else { return }
             isImportMorphAnimating = false
             saveSessionState()
+            onImportMorphFinished?()
         }
     }
 

@@ -37,18 +37,6 @@ final class SettingsTests: XCTestCase {
     }
 
     @MainActor
-    private func waitUntil(
-        timeout: TimeInterval = 3,
-        _ condition: @MainActor () -> Bool
-    ) async throws {
-        let deadline = Date().addingTimeInterval(timeout)
-        while !condition() && Date() < deadline {
-            try await Task.sleep(nanoseconds: 20_000_000)
-        }
-    }
-
-
-    @MainActor
     func testDefaults() {
         let (settings, defaults, suite) = makeSettings()
         defer { cleanup(defaults, suite: suite) }

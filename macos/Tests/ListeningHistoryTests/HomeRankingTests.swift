@@ -66,9 +66,9 @@ final class HomeRankingTests: XCTestCase {
     @MainActor
     private func waitUntilRankings(timeout: TimeInterval = 5, _ condition: @MainActor () -> Bool) async {
         let deadline = Date().addingTimeInterval(timeout)
-        while Date() < deadline {
+        while Date() < deadline, !Task.isCancelled {
             if condition() { return }
-            try? await Task.sleep(nanoseconds: 5_000_000)
+            await Task.yield()
         }
     }
 

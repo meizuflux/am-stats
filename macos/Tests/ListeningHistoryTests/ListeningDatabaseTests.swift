@@ -513,19 +513,22 @@ final class ListeningDatabaseTests: XCTestCase {
             store.selectPeriod(period)
             controller.render(store.snapshot)
         }
-        func settle() async throws {
-            for _ in 0..<300 {
-                if controller.homeDatabaseCoordinator.state != nil { return }
-                try await Task.sleep(nanoseconds: 10_000_000)
+        func settle() async {
+            let deadline = Date().addingTimeInterval(3)
+            while controller.homeDatabaseCoordinator.state == nil,
+                  Date() < deadline, !Task.isCancelled {
+                await Task.yield()
             }
-            XCTFail("Home query timed out")
+            if controller.homeDatabaseCoordinator.state == nil {
+                XCTFail("Home query timed out")
+            }
         }
         try select(1)
-        try await settle()
+        await settle()
         XCTAssertEqual(titles(), ["First", "Second"])
         try select(2)
         XCTAssertEqual(titles(), [])
-        try await settle()
+        await settle()
         XCTAssertEqual(titles(), ["Second", "First"])
         XCTAssertEqual(controller.homeDatabaseCoordinator.state?.playlists?.map(\.listenedMs), [120000, 30000])
         view.update(insights: nil, resolved: true)
@@ -534,7 +537,7 @@ final class ListeningDatabaseTests: XCTestCase {
         try select(1)
         XCTAssertEqual(titles(), ["First", "Second"])
         try select(3)
-        try await settle()
+        await settle()
         XCTAssertEqual(titles(), [])
     }
 
@@ -546,22 +549,20 @@ final class ListeningDatabaseTests: XCTestCase {
         try writeDatabase(to: url)
         let store = DashboardStore.load(path: url.path)
         let coordinator = HomeDatabaseCoordinator()
+        let loadedExpectation = expectation(description: "Home database loaded off main")
+        var loaded: HomeDatabaseState?
         let immediate = coordinator.resolve(
             sourcePath: url.path,
             store: store,
             snapshot: store.snapshot,
             effectivePeriod: nil,
-            onChange: { _ in }
+            onChange: { state in
+                loaded = state
+                loadedExpectation.fulfill()
+            }
         )
         XCTAssertNil(immediate)
-        var loaded: HomeDatabaseState?
-        for _ in 0..<250 {
-            if let state = coordinator.state {
-                loaded = state
-                break
-            }
-            try await Task.sleep(nanoseconds: 10_000_000)
-        }
+        await fulfillment(of: [loadedExpectation], timeout: 3)
         let state = try XCTUnwrap(loaded)
         XCTAssertEqual(state.request, coordinator.request)
         XCTAssertNil(state.playlists)

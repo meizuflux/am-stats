@@ -47,6 +47,14 @@ final class DashboardPreloadCoordinator {
         background = nil
     }
 
+    /// Test seam: awaits the preload tasks started by `start(beside:apply:)`.
+    func waitForCompletion() async {
+        let tasks = [background, catalog, topography].compactMap { $0 }
+        for task in tasks {
+            _ = await task.value
+        }
+    }
+
     func start(beside path: String?, apply: @escaping @MainActor (Update) -> Void) {
         cancelBackgroundLoad()
         catalog?.cancel()

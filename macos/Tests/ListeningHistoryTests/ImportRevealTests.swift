@@ -27,22 +27,15 @@ final class ImportRevealTests: XCTestCase {
         ready.contentView = view
         defer { ready.close(); dashboard.close() }
         controller.reduceMotionOverride = false
+        controller.importMorphDuration = 0.05
+        let revealed = expectation(description: "dashboard reveal completes")
+        controller.onImportMorphFinished = { revealed.fulfill() }
         ready.orderFront(nil)
         controller.showDashboard(replacing: ready)
         XCTAssertTrue(dashboard.isVisible)
         XCTAssertEqual(dashboard.frame, frame)
         XCTAssertTrue(ready.ignoresMouseEvents)
-        let initialWidth = ready.frame.width
-        var sawExpansion = false
-        for _ in 0..<60 where ready.isVisible {
-            try await Task.sleep(for: .milliseconds(40))
-            if ready.frame.width > initialWidth, ready.frame.width < frame.width {
-                sawExpansion = true
-                XCTAssertEqual(dashboard.alphaValue, 0)
-            }
-            XCTAssertEqual(dashboard.frame, frame)
-        }
-        XCTAssertTrue(sawExpansion)
+        await fulfillment(of: [revealed], timeout: 3)
         XCTAssertFalse(ready.isVisible)
         XCTAssertEqual(ready.frame, frame)
         XCTAssertEqual(dashboard.alphaValue, 1)

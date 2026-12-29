@@ -63,6 +63,7 @@ actor DayDetailLoadCache {
     private var nextInFlightToken: UInt64 = 0
     private var useClock: UInt64 = 0
     private var queriesStarted = 0
+    private var activeWaiters = 0
     private var generation: UInt64 = 0
 
     let maxSnapshots: Int
@@ -97,6 +98,8 @@ actor DayDetailLoadCache {
     }
 
     func load(isoDay: String, at fileURL: URL) async -> DayDetailLoadResult {
+        activeWaiters += 1
+        defer { activeWaiters -= 1 }
         if Task.isCancelled { return .cancelled }
         let requestGeneration = generation
 
@@ -198,5 +201,9 @@ actor DayDetailLoadCache {
 
     func decodeStartCount() -> Int {
         queriesStarted
+    }
+
+    func activeWaiterCount() -> Int {
+        activeWaiters
     }
 }

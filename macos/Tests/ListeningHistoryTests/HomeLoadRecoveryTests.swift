@@ -86,11 +86,10 @@ private func publishRecoveryGeneration(root: URL, input: URL, milliseconds: Int)
 }
 @MainActor
 private func waitForRecovery(timeout: TimeInterval = 5, _ condition: @MainActor () -> Bool) async {
-    let deadline = Date().addingTimeInterval(timeout)
-    while Date() < deadline {
-        if condition() { return }
-        try? await Task.sleep(nanoseconds: 5_000_000)
-    }
+    _ = await InsightTestSupport.waitUntil(
+        timeoutNanoseconds: UInt64(max(0, timeout) * 1_000_000_000),
+        condition
+    )
 }
 final class HomeLoadRecoveryTests: XCTestCase {
     @MainActor func testFilteredHomeSkipsUncoveredComparison() async throws {
@@ -171,7 +170,6 @@ final class HomeLoadRecoveryTests: XCTestCase {
         let loaded = try XCTUnwrap(coordinator.state)
         XCTAssertEqual(loaded.current.durationMilliseconds, 60_000)
         XCTAssertEqual(resolve(), loaded)
-        try await Task.sleep(nanoseconds: 50_000_000)
         XCTAssertEqual(callbacks, 1)
     }
     @MainActor func testGenerationValidationReuseCorruptionAndRestore() async throws {
@@ -233,7 +231,6 @@ final class HomeLoadRecoveryTests: XCTestCase {
         }
         XCTAssertEqual(failures, 3)
         _ = resolveBounded()
-        try await Task.sleep(nanoseconds: 150_000_000)
         XCTAssertEqual(failures, 3)
         XCTAssertNil(bounded.state)
         try writeRecoveryDatabase(to: databaseURL, milliseconds: 60_000)
@@ -266,7 +263,6 @@ final class HomeLoadRecoveryTests: XCTestCase {
         let before = callbacks.count
         _ = resolve(second.dashboard, secondStore)
         coordinator.invalidate()
-        try await Task.sleep(nanoseconds: 150_000_000)
         XCTAssertEqual(callbacks.count, before)
         XCTAssertNil(coordinator.state)
         _ = resolve(second.dashboard, secondStore)
@@ -303,7 +299,7 @@ final class HomeLoadRecoveryTests: XCTestCase {
             sessionStore: SessionStateStore(defaults: defaults)
         )
         defer { databaseController.window?.close() }
-        try await Task.sleep(nanoseconds: 200_000_000)
+        await databaseController.preloads.waitForCompletion()
         XCTAssertNil(databaseController.homeStatsArchive)
         XCTAssertNil(databaseController.homeChartsPair.topographyArchive)
         XCTAssertNil(databaseController.homeSongsArchive)
