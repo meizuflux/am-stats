@@ -19,11 +19,8 @@ enum SnapshotFormat {
         let database: Report?
     }
 
-    static let disposableCoreReports = ["dashboard", "days", "songs", "library_insights"]
     static let optionalReports = ["replay", "insights", "statistics", "song_behavior", "eras", "topography", "discovery"]
-    // Older generations may still list core JSON reports; they remain readable
-    // only when the required listening database is present.
-    static let allReports = optionalReports + disposableCoreReports
+    static let allReports = optionalReports
     static let version = 3
     // Identity of the export location, not a freshness check. --generate refreshes in-place changes.
     static func identity(_ input: URL) -> String {

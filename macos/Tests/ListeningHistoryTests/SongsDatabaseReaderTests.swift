@@ -7,18 +7,13 @@ final class SongsDatabaseReaderTests: XCTestCase {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         addTeardownBlock { try FileManager.default.removeItem(at: url) }
-        let dashboard = DashboardDocument(schemaVersion: 1, endDate: "2025-03-31", rows: [
-            DashboardRow(date: "2025-03-01", artist: nil, genre: nil, milliseconds: 1000)
-        ])
-        try JSONEncoder().encode(dashboard).write(to: url.appendingPathComponent("dashboard.json"))
         return url
     }
 
-    private func write(_ url: URL, legacy: Bool = false, extra: String = "") throws {
+    private func write(_ url: URL, extra: String = "") throws {
         let database = try Database(store: .file(at: url))
         let con = try database.connect()
         try con.execute("CREATE TABLE metadata AS SELECT 'schema_version' AS key, '1' AS value")
-        guard !legacy else { return }
         try con.execute("""
             CREATE TABLE songs_metadata(id INTEGER PRIMARY KEY, schema_version INTEGER, through DATE);
             INSERT INTO songs_metadata VALUES (1,1,'2025-03-02');
@@ -114,7 +109,7 @@ final class SongsDatabaseReaderTests: XCTestCase {
     }
 
 
-    func testReadsEnrichedMetadataAndKeepsOlderCatalogColumnsNilWithoutJSONFill() throws {
+    func testReadsEnrichedMetadataAndKeepsOlderCatalogColumnsNil() throws {
         let dir = try directory()
         let enrichedURL = dir.appendingPathComponent("enriched.duckdb")
         try writeEnriched(enrichedURL)
@@ -142,22 +137,10 @@ final class SongsDatabaseReaderTests: XCTestCase {
         XCTAssertNil(second.metadataSource)
         XCTAssertEqual(second.memberIDs, ["meta-b"])
 
-        // Older schema 1 catalogs keep working with nil metadata. A sibling
-        // songs.json must never fill metadata missing from listening.duckdb.
+        // Older schema 1 catalogs keep working with nil metadata.
         let oldDir = try directory()
-        let oldPath = oldDir.appendingPathComponent("dashboard.json").path
         let oldDB = oldDir.appendingPathComponent("listening.duckdb")
         try write(oldDB)
-        let jsonArchive = SongsArchive(schemaVersion: 1, through: "2025-03-02", songs: [
-            SongTestSupport.song(
-                "001", "Same", artist: "Alias",
-                months: [SongTestSupport.month("2025-03", plays: 1, ms: 100)],
-                recordingKey: "isrc:json", isrc: "US-S1Z-24-00009",
-                albumTitle: "JSON Album", genre: "Jazz", durationMS: 123_000,
-                catalogID: "999999", identityStatus: "confirmed", metadataSource: "json"
-            )
-        ])
-        try JSONEncoder().encode(jsonArchive).write(to: oldDir.appendingPathComponent("songs.json"))
         let old = try XCTUnwrap(SongsArchive.load(beside: oldDB.path))
         XCTAssertEqual(old.songs.map(\.id), ["001", "other", "uncredited", "empty"])
         XCTAssertNil(old.songs[0].recordingKey)

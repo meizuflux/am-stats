@@ -33,20 +33,22 @@ final class RobustnessRegressionTests: XCTestCase {
     }
 
 
-    func testDashboardOverflowRejectedWithCleanErrorAndSingleMaxRowLoads() throws {
+    func testDashboardOverflowSaturatesAndSingleMaxRowLoads() throws {
         let dir = try makeTempDir("dash-overflow")
         defer { try? FileManager.default.removeItem(at: dir) }
-        let overflowURL = dir.appendingPathComponent("dashboard.json")
-        try write("""
-        {"schemaVersion":1,"endDate":"2025-01-02","rows":[
-          {"date":"2025-01-01","artist":"Secret Artist","genre":"Rock","milliseconds":9223372036854775807},
-          {"date":"2025-01-02","artist":"Secret Artist","genre":"Rock","milliseconds":9223372036854775807}
-        ]}
-        """, to: overflowURL)
+        let overflowURL = dir.appendingPathComponent("overflow.duckdb")
+        try DuckDBTestFixture.writeDashboardDatabase(
+            to: overflowURL,
+            endDate: "2025-01-02",
+            rows: [
+                DashboardRow(date: "2025-01-01", artist: "Secret Artist", genre: "Rock", milliseconds: Int64.max),
+                DashboardRow(date: "2025-01-02", artist: "Secret Artist", genre: "Rock", milliseconds: Int64.max)
+            ]
+        )
 
-        let failed = DashboardStore.load(path: overflowURL.path)
-        XCTAssertNotNil(failed.loadError)
-        XCTAssertEqual(failed.computeTotalMilliseconds(for: .allTime), 0)
+        let loaded = DashboardStore.load(path: overflowURL.path)
+        XCTAssertNil(loaded.loadError)
+        XCTAssertEqual(loaded.computeTotalMilliseconds(for: .allTime), Int64.max)
 
         // Direct store construction must also never trap if it bypasses loader validation.
         let direct = DashboardStore(
@@ -161,23 +163,27 @@ final class RobustnessRegressionTests: XCTestCase {
     }
 
 
-    func testExtremeDateSpanRejectedCleanlyAndDirectStoreStaysBounded() throws {
+    func testExtremeDateSpanStaysBounded() throws {
         XCTAssertNil(CivilDate.parseISO("0000-01-01"))
         XCTAssertNil(CivilDate.parseISO("0000-12-31"))
 
         let dir = try makeTempDir("extreme-span")
         defer { try? FileManager.default.removeItem(at: dir) }
-        let hostile = dir.appendingPathComponent("dashboard.json")
-        try write("""
-        {"schemaVersion":1,"endDate":"9999-12-31","rows":[
-          {"date":"0001-01-01","artist":"A","genre":"Rock","milliseconds":1000},
-          {"date":"9999-12-31","artist":"A","genre":"Rock","milliseconds":1000}
-        ]}
-        """, to: hostile)
+        let hostile = dir.appendingPathComponent("hostile.duckdb")
+        try DuckDBTestFixture.writeDashboardDatabase(
+            to: hostile,
+            endDate: "9999-12-31",
+            rows: [
+                DashboardRow(date: "0001-01-01", artist: "A", genre: "Rock", milliseconds: 1000),
+                DashboardRow(date: "9999-12-31", artist: "A", genre: "Rock", milliseconds: 1000)
+            ]
+        )
         let start = CFAbsoluteTimeGetCurrent()
-        let failed = DashboardStore.load(path: hostile.path)
-        XCTAssertNotNil(failed.loadError)
-        XCTAssertEqual(failed.computeTotalMilliseconds(for: .allTime), 0)
+        let loaded = DashboardStore.load(path: hostile.path)
+        XCTAssertNil(loaded.loadError)
+        loaded.setRange(.allTime)
+        XCTAssertLessThanOrEqual(loaded.allTimeDayCount, CivilDate.maximumSupportedSpanDays + 1)
+        XCTAssertLessThanOrEqual(loaded.snapshot.dailySeries.count, CivilDate.maximumSupportedSpanDays + 1)
         XCTAssertLessThan(CFAbsoluteTimeGetCurrent() - start, 2.0)
 
         // Direct store construction bypassing loader validation must stay bounded.

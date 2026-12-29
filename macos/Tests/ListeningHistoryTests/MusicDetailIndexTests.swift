@@ -651,7 +651,7 @@ final class MusicDetailIndexTests: XCTestCase {
         XCTAssertEqual(observed.albums.map(\.title), ["Greatest Hits"])
         XCTAssertEqual(observed.albums.first?.route, .album(title: "Greatest Hits", artist: "Artist A", artistIsKnown: true))
 
-        // Observed-only song (not in songs.json) remains usable with honest notes.
+        // Observed-only song (not in listening.duckdb songs) remains usable with honest notes.
         guard case .song(let partialSong) = fullIndex.page(for: .song(id: nil, title: "Only In Days", artist: "Artist A")) else {
             return XCTFail("Expected partial observed song page")
         }
@@ -665,11 +665,11 @@ final class MusicDetailIndexTests: XCTestCase {
         XCTAssertEqual(partialSong.observed?.albums.map(\.title), ["Basement Tapes"])
         XCTAssertTrue(partialSong.notes.joined(separator: " ").contains("not in listening.duckdb songs"))
 
-        // Missing songs.json still offers partial day-detail pages and an explicit missing state.
+        // Missing songs data still offers partial day-detail pages and an explicit missing state.
         let missingSongsIndex = MusicDetailTestSupport.index(store: store, songs: nil, days: days)
         XCTAssertEqual(missingSongsIndex.songsStatus, .missing)
         guard case .song(let partialMissing) = missingSongsIndex.page(for: .song(id: nil, title: "Only In Days", artist: "Artist A")) else {
-            return XCTFail("Expected partial page when songs.json is missing")
+            return XCTFail("Expected partial page when songs data is missing")
         }
         XCTAssertTrue(partialMissing.isPartial)
         XCTAssertTrue(partialMissing.notes.joined(separator: " ").contains("Songs data is missing from listening.duckdb"))
@@ -679,7 +679,7 @@ final class MusicDetailIndexTests: XCTestCase {
         XCTAssertEqual(unavailableSong.reason, .sourcesUnavailable)
         XCTAssertTrue(unavailableSong.message.contains("Songs data is missing from listening.duckdb"))
 
-        // Invalid songs.json is rejected as a whole and reported as invalid, not empty.
+        // Invalid songs archive is rejected as a whole and reported as invalid, not empty.
         let invalidSongs = SongsArchive(schemaVersion: 1, through: MusicDetailTestSupport.endISO, songs: [
             MusicDetailTestSupport.song("dup", "One"),
             MusicDetailTestSupport.song("dup", "Two")
@@ -719,7 +719,7 @@ final class MusicDetailIndexTests: XCTestCase {
         }
         XCTAssertEqual(missingAlbum.reason, .notFound)
 
-        // days.json missing: album detail reports the source gap, not "empty album".
+        // Day detail missing: album detail reports the source gap, not "empty album".
         let noDaysIndex = MusicDetailTestSupport.index(store: store, songs: MusicDetailTestSupport.songs([]), days: nil)
         guard case .unavailable(let unavailableAlbum) = noDaysIndex.page(for: .album(title: "No Album", artist: "Dashboard Only", artistIsKnown: true)) else {
             return XCTFail("Expected unavailable album")

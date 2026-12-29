@@ -346,10 +346,6 @@ final class DashboardStoreTests: XCTestCase {
         let relativeMessage = try XCTUnwrap(DashboardStore.load(path: "relative/listening.duckdb").loadError)
         XCTAssertTrue(relativeMessage.contains("must be absolute"))
 
-        let legacyJSONMessage = try XCTUnwrap(DashboardStore.load(path: "/private/tmp/dashboard.json").loadError)
-        XCTAssertTrue(legacyJSONMessage.contains("Unsupported snapshot format"))
-        XCTAssertTrue(legacyJSONMessage.contains("listening.duckdb"))
-
         try withTemporaryJSON("{not json") { path in
             let msg = DashboardStore.load(path: path).loadError ?? ""
             XCTAssertTrue(msg.contains("listening.duckdb"))

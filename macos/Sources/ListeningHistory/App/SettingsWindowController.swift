@@ -161,18 +161,16 @@ final class SettingsWindowController: NSWindowController {
     }
 
     private func confirmDeleteAll() {
-        let targets = items.filter(\.removable)
+        let targets = items
         guard !targets.isEmpty, let window, let controls, canModify() else { return unavailable() }
         let alert = NSAlert()
         let count = targets.count
         let includesCurrent = current.map { c in targets.contains(c) } ?? false
         alert.messageText = count == 1 ? "Delete 1 snapshot?" : "Delete all \(count) snapshots?"
-        let skipped = items.count - targets.count
         let effect = includesCurrent
             ? "This dashboard will close and Welcome will open."
             : "This dashboard will stay open."
-        let skippedNote = skipped > 0 ? " \(skipped) protected legacy \(skipped == 1 ? "snapshot" : "snapshots") will be skipped." : ""
-        alert.informativeText = "\(effect) Your original export will stay untouched.\(skippedNote)"
+        alert.informativeText = "\(effect) Your original export will stay untouched."
         alert.addButton(withTitle: "Cancel").keyEquivalent = "\r"
         alert.addButton(withTitle: count == 1 ? "Delete" : "Delete All").hasDestructiveAction = true
         alert.beginSheetModal(for: window) { [weak self] response in

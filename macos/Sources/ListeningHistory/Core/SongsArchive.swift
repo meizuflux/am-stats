@@ -1,10 +1,9 @@
 import Foundation
 
 
-/// Monthly per-song history stored in `listening.duckdb` (or in a standalone
-/// legacy `songs.json` fixture beside `dashboard.json` outside managed
-/// generations). Unlike trimmed top-100 ranks, this carries every song so the
-/// explorer can search beyond the top 100.
+/// Monthly per-song history stored in `listening.duckdb`. Unlike trimmed
+/// top-100 ranks, this carries every song so the explorer can search beyond
+/// the top 100.
 struct SongsArchive: Codable, Sendable, Equatable {
     let schemaVersion: Int
     let through: String

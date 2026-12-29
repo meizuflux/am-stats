@@ -81,9 +81,6 @@ STAGES: tuple[Stage, ...] = (
         tier="core",
         depends_on=("preflight",),
         outputs=(
-            "dashboard.json",
-            "days.json",
-            "dashboard-report.json",
             "listening.duckdb",
             "reconciliation.json",
         ),
@@ -94,7 +91,6 @@ STAGES: tuple[Stage, ...] = (
         title="Songs",
         tier="core",
         depends_on=("reconcile",),
-        outputs=("songs.json",),
         duckdb_writer="songs",
     ),
     Stage(
@@ -129,7 +125,6 @@ STAGES: tuple[Stage, ...] = (
         title="Library insights (optional)",
         tier="core",
         depends_on=("preflight",),
-        outputs=("library_insights.json",),
         duckdb_writer="library",
         optional=True,
     ),

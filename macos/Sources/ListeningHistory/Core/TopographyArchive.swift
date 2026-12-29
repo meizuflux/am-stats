@@ -118,9 +118,8 @@ struct TopographyArchive: Codable, Sendable, Equatable {
         return archive
     }
 
-    /// Loads `topography.json` beside `listening.duckdb` or a legacy
-    /// `dashboard.json`, returning nil when the handout is missing, unreadable,
-    /// malformed, or has a foreign schema.
+    /// Loads `topography.json` beside `listening.duckdb`, returning nil when
+    /// the handout is missing, unreadable, malformed, or has a foreign schema.
     static func load(beside dashboardPath: String?) -> TopographyArchive? {
         guard let dashboardPath, ListeningDatabaseLocation.acceptsSourcePath(dashboardPath) else {
             return nil

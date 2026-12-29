@@ -81,20 +81,7 @@ struct SnapshotGeneration {
         try SnapshotValidator.validate(databaseURL)
         if cancelled() { throw ImportFailure.cancelled }
         let fm = FileManager.default
-        // Core data lives only in listening.duckdb. Remove known disposable
-        // staged duplicates only after the database has validated.
-        for name in SnapshotFormat.disposableCoreReports {
-            if cancelled() { throw ImportFailure.cancelled }
-            let file = directory.appendingPathComponent("\(name).json")
-            guard fm.fileExists(atPath: file.path) else { continue }
-            do {
-                try fm.removeItem(at: file)
-            } catch {
-                throw ImportFailure.validationFailed(
-                    "Could not remove temporary import file \(file.lastPathComponent): \(error.localizedDescription)"
-                )
-            }
-        }
+        // Core data lives only in listening.duckdb.
         var reports: [String: Report] = [:]
         for name in SnapshotFormat.optionalReports {
             if cancelled() { throw ImportFailure.cancelled }

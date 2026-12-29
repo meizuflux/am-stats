@@ -16,14 +16,11 @@ struct DataSettingsSection: View {
         let snapshotExists = SettingsDataInspector.snapshotExists(for: snapshotPath)
         let statuses = SettingsDataInspector.siblingStatuses(for: snapshotPath)
         let otherItems = actions.items.filter { $0.id != actions.current?.id }
-        let removableItems = actions.items.filter(\.removable)
         let totalBytes = actions.items.reduce(Int64(0)) { $0 + $1.bytes }
 
         SettingsGlassCard(
             "Open dashboard",
-            footer: actions.current?.removable == false
-                ? "An unsafe legacy dashboard prevents deletion. You can still reimport."
-                : "Reimport creates a fresh snapshot. Your original export stays untouched."
+            footer: "Reimport creates a fresh snapshot. Your original export stays untouched."
         ) {
             SettingsCardRow {
                 VStack(alignment: .leading, spacing: 12) {
@@ -74,7 +71,6 @@ struct DataSettingsSection: View {
                             Label("Delete…", systemImage: "trash")
                         }
                         .settingsGlassButton(.destructive)
-                        .disabled(actions.current?.removable != true)
                     }
                 }
             }
@@ -263,7 +259,6 @@ struct DataSettingsSection: View {
                                 Text("Delete…")
                             }
                             .settingsGlassButton(.destructive, compact: true)
-                            .disabled(!item.removable)
                             .accessibilityLabel("Delete snapshot from \(title)")
                         }
                     }
@@ -286,7 +281,7 @@ struct DataSettingsSection: View {
                             Label("Delete All…", systemImage: "trash")
                         }
                         .settingsGlassButton(.destructive, compact: true)
-                        .disabled(removableItems.isEmpty)
+                        .disabled(actions.items.isEmpty)
                         .accessibilityLabel("Delete all snapshots")
                     }
                 }

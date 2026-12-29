@@ -65,9 +65,6 @@ final class FeatureDatabaseCutoverTests: XCTestCase {
             songs: songsArchive(),
             days: daysArchive()
         )
-        XCTAssertFalse(FileManager.default.fileExists(atPath: dir.appendingPathComponent("songs.json").path))
-        XCTAssertFalse(FileManager.default.fileExists(atPath: dir.appendingPathComponent("days.json").path))
-
         let cache = MusicDetailIndexCache()
         let result = await cache.load(store: store(), beside: dbURL.path)
         guard case let .loaded(index) = result else {
@@ -159,7 +156,6 @@ final class FeatureDatabaseCutoverTests: XCTestCase {
         }
         XCTAssertEqual(album.reason, .sourcesUnavailable)
         XCTAssertTrue(album.message.contains("listening.duckdb"))
-        XCTAssertFalse(album.message.contains("days.json"))
     }
 
     func testSongsAndLibraryPathGuardsAcceptDirectDatabaseURL() async throws {
@@ -179,7 +175,6 @@ final class FeatureDatabaseCutoverTests: XCTestCase {
         let summary = SongsPresentation.sourceSummary(
             sourcePath: dbURL.path, through: loaded.through, songCount: loaded.songs.count)
         XCTAssertTrue(summary.contains("listening.duckdb"))
-        XCTAssertFalse(summary.contains("songs.json"))
 
         // A database without songs tables is missing, not an empty archive.
         let emptyDir = dir.appendingPathComponent("no-songs")
@@ -208,14 +203,8 @@ final class FeatureDatabaseCutoverTests: XCTestCase {
         let dir = try tempDir()
         let dbURL = dir.appendingPathComponent("listening.duckdb")
         try FeatureDatabaseTestSupport.makeDatabase(at: dbURL)
-        // No library tables => nil, but the path guard still accepts the database URL
-        // without reading a sibling JSON document.
-        XCTAssertNil(LibraryInsights.load(beside: dbURL.path))
-        try Data(LibraryInsightsTestSupport.validJSON.utf8)
-            .write(to: dir.appendingPathComponent("library_insights.json"))
         XCTAssertNil(LibraryInsights.load(beside: dbURL.path))
         let summary = LibraryInsightsPresentation.sourceSummary(throughDate: "2024-03-15")
         XCTAssertTrue(summary.contains("listening.duckdb"))
-        XCTAssertFalse(summary.contains("library_insights.json"))
     }
 }

@@ -37,7 +37,7 @@ enum DayDetailReasonPresentation {
 struct DayDetailSummary: Sendable, Equatable {
     enum Source: Sendable, Equatable {
         case daysFile
-        case legacyFallback
+        case aggregateFallback
         case loadingDaysFile
     }
 
@@ -404,7 +404,7 @@ enum DayDetailBuilder {
         return DayDetailSummary(
             isoDay: isoDay,
             displayDate: civil.tooltipLabel,
-            source: isLoading ? .loadingDaysFile : .legacyFallback,
+            source: isLoading ? .loadingDaysFile : .aggregateFallback,
             filteredArtistName: selectedName,
             filteredArtistIsUnassigned: selectedIsUnassigned,
             totalMilliseconds: filteredTotalMs,

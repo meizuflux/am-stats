@@ -350,14 +350,6 @@ class DemoSmallPipelineTests(unittest.TestCase):
                 "eras.md",
             ):
                 self.assertTrue((data_dir / filename).is_file(), filename)
-            for omitted in (
-                "dashboard.json",
-                "dashboard-report.json",
-                "days.json",
-                "songs.json",
-                "library_insights.json",
-            ):
-                self.assertFalse((data_dir / omitted).exists(), omitted)
             if discovery_available:
                 self.assertTrue((data_dir / "discovery.json").is_file())
 

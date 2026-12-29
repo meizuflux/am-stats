@@ -2,8 +2,8 @@ import DuckDB
 import Foundation
 
 enum SongsDatabaseReader {
-    /// A missing capability permits legacy JSON. A present but invalid report
-    /// must not be replaced by stale sibling data.
+    /// Returns `nil` when the songs tables are absent. A present but invalid
+    /// report must not be replaced by stale sibling data.
     static func read(_ database: URL) throws -> SongsArchive? {
         let db = try ListeningDatabase.readOnlyDatabase(at: database)
         let connection = try db.connect()

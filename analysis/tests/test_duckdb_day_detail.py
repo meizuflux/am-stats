@@ -213,14 +213,6 @@ class DayDetailDatabaseTests(unittest.TestCase):
                 profile="core",
             )
         self.assertEqual(rc, 0)
-        for omitted in (
-            "dashboard.json",
-            "dashboard-report.json",
-            "days.json",
-            "songs.json",
-            "library_insights.json",
-        ):
-            self.assertFalse((output / omitted).exists(), omitted)
         self.assertTrue((output / "reconciliation.json").is_file())
         self.assertTrue((output / "listening.duckdb").is_file())
         con = duckdb.connect(str(output / "listening.duckdb"), read_only=True)

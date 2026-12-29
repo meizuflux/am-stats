@@ -10,19 +10,6 @@ final class DayDetailTests: XCTestCase {
         return dir
     }
 
-    func testManagedGenerationDoesNotLoadStandaloneDays() throws {
-        let root = try makeTempDir()
-        defer { try? FileManager.default.removeItem(at: root) }
-        let generation = root.appendingPathComponent("snapshots").appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: generation, withIntermediateDirectories: true)
-        let data = Data(#"{"schemaVersion":1,"days":{}}"#.utf8)
-        for directory in [root, generation] {
-            try data.write(to: directory.appendingPathComponent("days.json"))
-        }
-        XCTAssertNil(DayDetailArchive.load(beside: root.appendingPathComponent("dashboard.json").path))
-        XCTAssertNil(DayDetailArchive.load(beside: generation.appendingPathComponent("dashboard.json").path))
-    }
-
     private func syntheticDays() -> DayDetailArchive {
         DayDetailArchive(days: [
             "2024-10-28": [
@@ -137,7 +124,6 @@ final class DayDetailTests: XCTestCase {
         let dir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
         let (dashURL, dbURL) = try writeSyntheticDashboardAndDays(to: dir, includeDays: true)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: dir.appendingPathComponent("days.json").path))
         XCTAssertTrue(FileManager.default.fileExists(atPath: dbURL.path))
         let store = DashboardStore.load(path: dashURL.path)
         XCTAssertNil(store.loadError)

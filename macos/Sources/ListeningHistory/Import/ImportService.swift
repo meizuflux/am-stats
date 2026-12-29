@@ -986,9 +986,9 @@ struct ImportService: Sendable {
         )
     }
 
-    /// User-facing plan. The backend now runs one single-process pipeline
-    /// command; the explicit music-library snapshot is prepared by the caller
-    /// before that command (the legacy `commands` signature stays compatible).
+    /// User-facing plan. The backend runs one single-process pipeline command;
+    /// the explicit music-library snapshot is prepared by the caller before
+    /// that command.
     func commands(
         input: URL,
         dataDir: URL,

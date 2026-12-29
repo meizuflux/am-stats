@@ -11,14 +11,11 @@ struct SiblingFileStatus: Identifiable, Equatable, Sendable {
 enum SettingsDataInspector {
     static let siblingFileNames: [String] = [
         "listening.duckdb",
-        "days.json",
         "replay.json",
         "insights.json",
         "statistics.json",
-        "songs.json",
         "song_behavior.json",
         "eras.json",
-        "library_insights.json",
         "discovery.json",
         "topography.json"
     ]

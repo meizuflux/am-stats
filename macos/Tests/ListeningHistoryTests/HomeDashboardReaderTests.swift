@@ -3,7 +3,7 @@ import XCTest
 @testable import ListeningHistory
 
 final class HomeDashboardReaderTests: XCTestCase {
-    private func fixture(legacy: Bool = false, extra: String = "") throws -> URL {
+    private func fixture(extra: String = "") throws -> URL {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         addTeardownBlock { try FileManager.default.removeItem(at: dir) }
@@ -26,11 +26,7 @@ final class HomeDashboardReaderTests: XCTestCase {
                 ('2024-02-01', 5, NULL, NULL, NULL, NULL, 6000, NULL),
                 ('2024-02-02', 6, NULL, NULL, NULL, NULL, 7000, NULL);
             """)
-        if legacy {
-            try con.execute("ALTER TABLE activity_duration DROP COLUMN genre")
-        } else {
-            try con.execute("INSERT INTO metadata VALUES ('activity_genre_version','1')")
-        }
+        try con.execute("INSERT INTO metadata VALUES ('activity_genre_version','1')")
         if !extra.isEmpty { try con.execute(extra) }
         return url
     }

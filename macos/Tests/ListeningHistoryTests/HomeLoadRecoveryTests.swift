@@ -1,7 +1,7 @@
 import DuckDB
 import XCTest
 @testable import ListeningHistory
-private let recoveryReports = ["dashboard", "days", "replay", "insights", "statistics", "songs", "song_behavior", "eras"]
+private let recoveryReports = ["replay", "insights", "statistics", "song_behavior", "eras"]
 private func recoveryTempDirectory(_ label: String) throws -> URL {
     let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(label)-\(UUID().uuidString)", isDirectory: true)
     try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
@@ -68,11 +68,11 @@ private func writeRecoveryStatisticsAndTopography(in directory: URL) throws {
     try encoder.encode(topography).write(to: directory.appendingPathComponent("topography.json"))
 }
 private func writeRecoveryReports(in directory: URL) throws {
-    try FileManager.default.copyItem(at: recoveryFixtureURL(), to: directory.appendingPathComponent("dashboard.json"))
     let reports: [(String, [String: Any])] = [
-        ("days", ["schemaVersion": 1, "days": [String: Any]()]), ("replay", ["schemaVersion": 1, "through": "2024-03-15", "periods": [Any]()]),
-        ("insights", ["schemaVersion": 1, "through": "2024-03-15", "insights": [Any]()]), ("statistics", ["schemaVersion": 1, "through": "2024-03-15", "periods": [Any]()]),
-        ("songs", ["schemaVersion": 1, "through": "2024-03-15", "songs": [Any]()]), ("song_behavior", ["schemaVersion": 1, "through": "2024-03-15", "songs": [Any]()]),
+        ("replay", ["schemaVersion": 1, "through": "2024-03-15", "periods": [Any]()]),
+        ("insights", ["schemaVersion": 1, "through": "2024-03-15", "insights": [Any]()]),
+        ("statistics", ["schemaVersion": 1, "through": "2024-03-15", "periods": [Any]()]),
+        ("song_behavior", ["schemaVersion": 1, "through": "2024-03-15", "songs": [Any]()]),
         ("eras", ["schema_version": 1, "through": "2024-03-15", "primary": [String: Any]()])
     ]
     for (name, object) in reports { try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]).write(to: directory.appendingPathComponent("\(name).json")) }
@@ -271,23 +271,14 @@ final class HomeLoadRecoveryTests: XCTestCase {
         XCTAssertEqual(callbacks.count, before + 1)
     }
 
-    @MainActor func testDatabaseStartupSkipsDisabledStatisticsAndTopographyPreloadsWhileLegacyFallsBack() async throws {
+    @MainActor func testDatabaseStartupSkipsDisabledStatisticsAndTopographyPreloads() async throws {
         _ = NSApplication.shared
         let databaseDir = try recoveryTempDirectory("home-db-preload")
-        let legacyDir = try recoveryTempDirectory("home-legacy-preload")
-        defer {
-            try? FileManager.default.removeItem(at: databaseDir)
-            try? FileManager.default.removeItem(at: legacyDir)
-        }
-        for dir in [databaseDir, legacyDir] {
-            try FileManager.default.copyItem(at: recoveryFixtureURL(), to: dir.appendingPathComponent("dashboard.json"))
-            try writeRecoveryStatisticsAndTopography(in: dir)
-        }
+        defer { try? FileManager.default.removeItem(at: databaseDir) }
+        try writeRecoveryStatisticsAndTopography(in: databaseDir)
         let databaseURL = databaseDir.appendingPathComponent("listening.duckdb")
         try writeRecoveryDatabase(to: databaseURL, milliseconds: 120_000)
-        let legacyDashboard = legacyDir.appendingPathComponent("dashboard.json")
         XCTAssertNotNil(ListeningDatabaseLocation.url(beside: databaseURL.path))
-        XCTAssertNil(ListeningDatabaseLocation.url(beside: legacyDashboard.path))
         XCTAssertNotNil(StatisticsArchive.load(beside: databaseURL.path))
         XCTAssertNotNil(TopographyArchive.load(beside: databaseURL.path))
 

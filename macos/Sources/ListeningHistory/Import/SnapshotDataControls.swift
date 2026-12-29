@@ -8,7 +8,6 @@ struct SnapshotDataControls: Sendable {
         let date: Date
         let bytes: Int64
         let active: Bool
-        let removable: Bool
         fileprivate let sourcePath: String
     }
 
@@ -206,7 +205,6 @@ struct SnapshotDataControls: Sendable {
         let verified = try SnapshotGeneration.checkedDashboard(in: folder, matching: nil)
         let active = activeID == id
         return Item(id: id, date: manifest.generatedAt, bytes: bytes, active: active,
-                    removable: true,
                     sourcePath: verified.resolvingSymlinksInPath().standardizedFileURL.path)
     }
 
@@ -226,7 +224,6 @@ struct SnapshotDataControls: Sendable {
     func moveToTrash(_ item: Item, trash: (URL) throws -> Void = {
         try FileManager.default.trashItem(at: $0, resultingItemURL: nil)
     }) throws {
-        guard item.removable else { throw Failure.unsafe }
         try Self.exclusive(root) {
             let target = try verifiedURL(item)
             // A sibling backup keeps the generation unchanged for Finder Put Back.
@@ -255,7 +252,6 @@ struct SnapshotDataControls: Sendable {
         try FileManager.default.trashItem(at: $0, resultingItemURL: nil)
     }) throws {
         guard !items.isEmpty else { return }
-        guard items.allSatisfy(\.removable) else { throw Failure.unsafe }
         // Deduplicate while preserving order so the same generation is never trashed twice.
         var seen = Set<UUID>()
         let unique = items.filter { seen.insert($0.id).inserted }

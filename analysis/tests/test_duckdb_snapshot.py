@@ -186,7 +186,7 @@ class DuckDBSnapshotTests(unittest.TestCase):
                 ("2024-02-01", "alpha", "song one", 4, 0),
             ],
         )
-        counts, legacy_stats = dashboard.load_daily_tracks_day_counts(path)
+        counts, wrapper_stats = dashboard.load_daily_tracks_day_counts(path)
         self.assertEqual(
             counts,
             {
@@ -194,8 +194,8 @@ class DuckDBSnapshotTests(unittest.TestCase):
                 ("2024-02-01", "song one", "alpha"): {"plays": 4, "skips": 0},
             },
         )
-        self.assertEqual(legacy_stats["matchedKeys"], 2)
-        self.assertEqual(legacy_stats["ambiguousKeys"], 1)
+        self.assertEqual(wrapper_stats["matchedKeys"], 2)
+        self.assertEqual(wrapper_stats["ambiguousKeys"], 1)
 
     def assert_dashboard_projection(self, con, dashboard_path: Path) -> None:
         rows = json.loads(dashboard_path.read_text())["rows"]
@@ -654,7 +654,7 @@ class DuckDBSnapshotTests(unittest.TestCase):
             "2024-02-03", 4, None, None, "Epsilon Song", "Artist D",
             None, 5000,
         )
-        # Legacy shared-buffer rows (as appended by the reconciler) remain valid.
+        # Shared-buffer rows (as appended by the reconciler) remain valid.
         builder.normalized_buffer.append(
             ("2024-02-04", 5, "Zeta Song", "Artist E", None, 6000, None, None)
         )
@@ -684,12 +684,12 @@ class DuckDBSnapshotTests(unittest.TestCase):
                     ("2024-02-04", 5, "Artist E", "Zeta Song", 6000, None),
                 ],
             )
-            legacy = con.execute(
+            core_columns = con.execute(
                 "SELECT local_date, artist_name, song_title, duration_ms "
                 "FROM activity_duration ORDER BY local_date, local_hour"
             ).fetchall()
             self.assertEqual(
-                legacy,
+                core_columns,
                 [
                     ("2024-02-01", "Artist A", "Alpha Song", 1000),
                     ("2024-02-01", "Artist A", "Beta Song", 2000),

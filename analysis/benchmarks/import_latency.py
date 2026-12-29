@@ -435,14 +435,10 @@ def main(argv: list[str] | None = None) -> int:
                         help="Print per-stage cold/warm timings from JSONL stage events plus peak RSS")
     parser.add_argument("--enable-stage", action="append", default=[], metavar="ID",
                         help="Enable an extra WIP stage on top of --profile core (repeatable)")
-    parser.add_argument("--skip-discovery", action="store_true",
-                        help="Legacy flag; core profile already excludes optional ML discovery")
     parser.add_argument("--music-library", type=Path, default=None, help="Optional music library snapshot JSON")
     parser.add_argument("--itunes-cache", type=Path, default=None, help="Optional US iTunes lookup cache JSON")
     args = parser.parse_args(argv)
     enable_stages = list(args.enable_stage)
-    if args.skip_discovery and "discovery" in enable_stages:
-        enable_stages.remove("discovery")
 
     with tempfile.TemporaryDirectory(prefix="amstats-import-latency-") as tmp:
         root = Path(tmp)

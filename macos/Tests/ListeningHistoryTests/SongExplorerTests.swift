@@ -99,7 +99,7 @@ final class SongsModelTests: XCTestCase {
         XCTAssertEqual(archive.songs[0].monthsNewestFirst[0].plays, 2)
     }
 
-    func testLoadsSiblingSongsBesideDashboard() throws {
+    func testLoadsSongsFromDatabase() throws {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("songs-tests-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -110,7 +110,6 @@ final class SongsModelTests: XCTestCase {
         let loaded = try XCTUnwrap(SongsArchive.load(beside: dbURL.path))
         XCTAssertEqual(loaded.songs.map(\.title), ["Sibling"])
         XCTAssertNil(SongsArchive.load(beside: nil))
-        XCTAssertNil(SongsArchive.load(beside: dir.appendingPathComponent("dashboard.json").path))
         XCTAssertNil(SongsArchive.load(beside: dir.appendingPathComponent("other.json").path))
     }
 

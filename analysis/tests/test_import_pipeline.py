@@ -169,14 +169,6 @@ class UnifiedPipelineTests(unittest.TestCase):
             ["eras", "replay", "insights", "statistics", "song_behavior", "topography", "discovery"],
         )
 
-        for omitted in (
-            "dashboard.json",
-            "dashboard-report.json",
-            "days.json",
-            "songs.json",
-            "library_insights.json",
-        ):
-            self.assertFalse((output / omitted).exists(), omitted)
         self.assertTrue((output / "listening.duckdb").is_file())
         self.assertTrue((output / "reconciliation.json").is_file())
 
@@ -350,7 +342,6 @@ class UnifiedPipelineTests(unittest.TestCase):
         before = set(Path(tempfile.gettempdir()).glob("amstats-export-*"))
         rc, output, events, _ = self.run_core(input_path=zip_path, name="zip-gen")
         self.assertEqual(rc, 0)
-        self.assertFalse((output / "dashboard.json").exists())
         self.assertTrue((output / "listening.duckdb").is_file())
         self.assertEqual(events[-1]["type"], "complete")
         after = set(Path(tempfile.gettempdir()).glob("amstats-export-*"))
@@ -650,9 +641,6 @@ class UnifiedPipelineTests(unittest.TestCase):
         rc, output, events, _ = self.run_core(input_path=export_copy, name="partial-gen")
         self.assertEqual(rc, 0)
         self.assertNotIn("error", {event["type"] for event in events})
-        self.assertFalse((output / "dashboard.json").exists())
-        self.assertFalse((output / "songs.json").exists())
-        self.assertFalse((output / "library_insights.json").exists())
         with duckdb.connect(str(output / "listening.duckdb"), read_only=True) as con:
             self.assertEqual(
                 con.execute("SELECT COUNT(*) FROM songs_catalog").fetchone()[0], 0
@@ -977,7 +965,6 @@ class PerformanceRegressionTests(unittest.TestCase):
         with mock.patch.dict(os.environ, env, clear=False):
             p_cold = self.root / "cold.jsonl"
             p_warm = self.root / "warm.jsonl"
-            p_legacy = self.root / "legacy.jsonl"
             self.assertEqual(
                 import_pipeline.run_pipeline(
                     input_path=export,
@@ -1022,34 +1009,6 @@ class PerformanceRegressionTests(unittest.TestCase):
             ):
                 self.assertEqual(warm_summary[field], cold_summary[field])
 
-            # Older manifests without summary still fall back cleanly.
-            reconcile_manifest.pop("summary", None)
-            reconcile_manifest_paths[0].write_text(
-                json.dumps(reconcile_manifest), encoding="utf-8"
-            )
-            songs_manifest.pop("summary", None)
-            songs_manifest_paths[0].write_text(
-                json.dumps(songs_manifest), encoding="utf-8"
-            )
-            self.assertEqual(
-                import_pipeline.run_pipeline(
-                    input_path=export,
-                    output_dir=self.root / "out-legacy",
-                    progress_jsonl=str(p_legacy),
-                ),
-                0,
-            )
-            legacy_summary = read_complete(p_legacy)
-            self.assertEqual(legacy_summary["cacheHits"], 3)
-            for field in (
-                "totalMilliseconds",
-                "distinctArtists",
-                "distinctSongs",
-                "distinctDays",
-                "startDate",
-                "endDate",
-            ):
-                self.assertEqual(legacy_summary[field], cold_summary[field])
 
 
 if __name__ == "__main__":

@@ -500,7 +500,7 @@ def _load_daily_tracks_records_python(
 
     Returns ``(records, stats, coverage)``.  This stdlib ``csv.DictReader``
     failsafe is used for malformed/duplicate headers, oversized fields, and
-    other unusual CSV shapes so behavior matches the legacy parser exactly.
+    other unusual CSV shapes so behavior matches the streaming parser exactly.
     """
     from amstats.reports import dashboard as dashboard_report
 
@@ -667,7 +667,7 @@ def _load_daily_tracks_records_python(
 
 
 def counts_by_key(records: Iterable[dict[str, Any]]) -> dict[tuple[str, str, str], dict[str, int]]:
-    """Shape Polars-grouped records into the legacy days payload count map."""
+    """Shape Polars-grouped records into the days payload count map."""
     return {
         (record["local_date"], record["song_key"], record["artist_key"]): {
             "plays": int(record["plays"]),

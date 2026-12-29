@@ -89,7 +89,7 @@ actor DayDetailLoadCache {
         }
     }
 
-    /// Resolves a direct `listening.duckdb` URL or legacy sibling database path.
+    /// Resolves a direct `listening.duckdb` URL.
     func load(isoDay: String, beside sourcePath: String?) async -> DayDetailLoadResult {
         guard let fileURL = ListeningDatabaseLocation.url(beside: sourcePath) else {
             return .missing

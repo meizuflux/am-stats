@@ -475,10 +475,6 @@ final class ListeningDatabaseTests: XCTestCase {
     func testHomePlaylistRangeChange() async throws {
         let dir = try makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }
-        let dashboard = dir.appendingPathComponent("dashboard.json")
-        let fixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-            .appendingPathComponent("Fixtures/synthetic_snapshot.json")
-        try FileManager.default.copyItem(at: fixture, to: dashboard)
         let url = dir.appendingPathComponent("listening.duckdb")
         try writeDatabase(to: url)
         do {

@@ -45,8 +45,8 @@ final class PlaylistArtworkTests: XCTestCase {
 
     @MainActor
     func testHomeNeverRanksLibraryMembershipTotals() throws {
-        let legacy = try XCTUnwrap(LibraryInsights.decode(Data(LibraryInsightsTestSupport.validJSON.utf8)))
-        XCTAssertNil(legacy.playlists.topByPlayTime)
+        let withoutPlaytime = try XCTUnwrap(LibraryInsights.decode(Data(LibraryInsightsTestSupport.validJSON.utf8)))
+        XCTAssertNil(withoutPlaytime.playlists.topByPlayTime)
 
         let homeView = HomePlaylistsView(frame: .zero)
         let (window, _) = InsightTestSupport.host(homeView, size: NSSize(width: 520, height: 320))
@@ -54,7 +54,7 @@ final class PlaylistArtworkTests: XCTestCase {
 
         homeView.apply(nil, loading: false, covers: nil)
         // Missing topByPlayTime never falls back to track counts on Home.
-        homeView.update(insights: legacy, covers: nil, resolved: true)
+        homeView.update(insights: withoutPlaytime, covers: nil, resolved: true)
         XCTAssertEqual(homeView.emptyTextForTesting, "No playlist data available for this selection.")
         XCTAssertFalse(homeView.emptyTextForTesting.contains("182 tracks"))
         XCTAssertFalse(homeView.emptyTextForTesting.contains("By track count"))

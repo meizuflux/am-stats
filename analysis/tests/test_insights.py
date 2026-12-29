@@ -1338,9 +1338,9 @@ class PresentationPayloadTests(unittest.TestCase):
             for bar in pres.get("visual", {}).get("bars", []):
                 self.assertGreaterEqual(bar["fraction"], 0.0)
                 self.assertLessEqual(bar["fraction"], 1.0)
-            # Legacy fields remain untouched and present alongside presentation.
-            for legacy in ("id", "kind", "period", "title", "detail", "evidence", "score", "comparison"):
-                self.assertIn(legacy, row)
+            # Stable fields remain untouched and present alongside presentation.
+            for field in ("id", "kind", "period", "title", "detail", "evidence", "score", "comparison"):
+                self.assertIn(field, row)
 
     def test_year_over_year_artist_movers_and_strict_matching(self):
         data = self.generate()
@@ -1482,7 +1482,7 @@ class PresentationPayloadTests(unittest.TestCase):
         self.assertTrue(all(m["status"] == "steady" for m in artists["movers"]))
 
     def test_presentation_is_additive_only(self):
-        # Ranking order and scores depend on legacy fields only; adding the
+        # Ranking order and scores depend on stable fields only; adding the
         # presentation builder must not change candidate ordering.
         data = self.generate()
         scores = [row["score"] for row in data["insights"]]

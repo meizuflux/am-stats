@@ -789,11 +789,10 @@ final class ArtworkTests: XCTestCase {
     }
 
     @MainActor
-    func testNewRemoteCoversWriteToAppWideCacheNotLegacySnapshotDirectory() async throws {
+    func testNewRemoteCoversWriteToAppWideCache() async throws {
         let dir = ArtworkFixture.temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }
         let snapshotURL = dir.appendingPathComponent("dashboard.json")
-        let legacyRemoteDir = ArtworkStore.artworkRootURL(beside: snapshotURL).appendingPathComponent("remote", isDirectory: true)
         let appCache = AppArtworkCache(directoryURL: dir.appendingPathComponent("app-cache", isDirectory: true))
         try appCache.ensureDirectories()
 
@@ -805,7 +804,6 @@ final class ArtworkTests: XCTestCase {
         }
         let fetcher = AppleArtworkFetcher(
             cacheDirectory: appCache.remoteDirectoryURL,
-            fallbackCacheDirectories: [legacyRemoteDir],
             transport: transport,
             minInterval: 0,
             sleeper: { _ in }
@@ -822,8 +820,6 @@ final class ArtworkTests: XCTestCase {
         XCTAssertNotNil(image)
         let appFiles = try FileManager.default.contentsOfDirectory(at: appCache.remoteDirectoryURL, includingPropertiesForKeys: nil)
         XCTAssertEqual(appFiles.filter { $0.pathExtension == "img" }.count, 1)
-        let legacyFiles = (try? FileManager.default.contentsOfDirectory(at: legacyRemoteDir, includingPropertiesForKeys: nil)) ?? []
-        XCTAssertTrue(legacyFiles.isEmpty)
 
         let stats = await ArtworkCacheInspector(cache: appCache).stats()
         XCTAssertEqual(stats.remoteCount, 1)

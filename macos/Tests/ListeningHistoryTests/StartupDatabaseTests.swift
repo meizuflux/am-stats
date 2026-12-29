@@ -99,20 +99,15 @@ final class StartupDatabaseTests: XCTestCase {
         let dir = try tempDirectory("location")
         let database = dir.appendingPathComponent("listening.duckdb")
         try Data("placeholder".utf8).write(to: database)
-        let legacy = dir.appendingPathComponent("dashboard.json")
-        try Data("{}".utf8).write(to: legacy)
-
         XCTAssertEqual(
             ListeningDatabaseLocation.url(beside: database.path)?.standardizedFileURL.path,
             database.standardizedFileURL.path
         )
-        XCTAssertNil(ListeningDatabaseLocation.url(beside: legacy.path))
         XCTAssertNil(ListeningDatabaseLocation.url(
             beside: dir.appendingPathComponent("other.json").path))
         XCTAssertNil(ListeningDatabaseLocation.url(
             beside: dir.appendingPathComponent("missing.duckdb").path))
         XCTAssertTrue(ListeningDatabaseLocation.acceptsSourcePath(database.path))
-        XCTAssertFalse(ListeningDatabaseLocation.acceptsSourcePath(legacy.path))
         XCTAssertFalse(ListeningDatabaseLocation.acceptsSourcePath(
             dir.appendingPathComponent("other.json").path))
     }

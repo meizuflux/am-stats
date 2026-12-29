@@ -232,8 +232,6 @@ final class AppSettings: ObservableObject {
         for key in Key.all {
             defaults.removeObject(forKey: key)
         }
-        // Legacy dark/light/system preference from older builds; the app is dark-only.
-        defaults.removeObject(forKey: "amstats.settings.appearance")
         didChange()
     }
 

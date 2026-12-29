@@ -484,7 +484,7 @@ class ReplaySyntheticTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             activity = write_fixture(Path(tmp), daily=daily, play=play)
             archive = replay.build_archive(activity)
-            legacy = replay.load_album_totals(activity / replay.PLAY_ACTIVITY_CSV)
+            album_totals = replay.load_album_totals(activity / replay.PLAY_ACTIVITY_CSV)
 
         march = period_by_key(archive, "2024-03")
         self.assertEqual(
@@ -494,7 +494,7 @@ class ReplaySyntheticTests(unittest.TestCase):
         for item in march["albums"]:
             self.assertIsNone(item["albumContextMilliseconds"])
             self.assertIsNone(item["unknownContextMilliseconds"])
-        self.assertEqual(dict(legacy["2024-03"]), {"Album A": 1000, "Album B": 5000})
+        self.assertEqual(dict(album_totals["2024-03"]), {"Album A": 1000, "Album B": 5000})
 
     def test_album_context_zero_when_column_present_with_only_other_contexts(self) -> None:
         daily = [daily_row(track_id="song-1", date="2024-03-01", description="Artist - Song")]

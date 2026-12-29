@@ -74,7 +74,6 @@ final class DayDetailCacheTests: XCTestCase {
             dashboard: DashboardDocument(schemaVersion: 1, endDate: "2024-03-15", rows: []),
             days: dayArchive()
         )
-        XCTAssertFalse(FileManager.default.fileExists(atPath: dir.appendingPathComponent("days.json").path))
 
         let cache = DayDetailLoadCache(maxSnapshots: 2)
         let first = await cache.load(isoDay: "2024-03-15", beside: dbURL.path)

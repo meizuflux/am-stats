@@ -106,20 +106,6 @@ final class AuditRegressionTests: XCTestCase {
         XCTAssertNotEqual(album, song)
     }
 
-    func testEraPeriodReaderDoesNotFallBackToLegacyErasJSON() throws {
-        let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("era-no-fallback-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: dir) }
-
-        let legacyEras = """
-        {"validation":{"actual_recorded_ms":1000},"primary":{"eras_compact":[{"block_start_monday":"2024-01-01","start_monday":"2024-01-01","end_sunday":"2024-01-07","supported_weeks":1,"confidence":"high"}]}}
-        """
-        try Data(legacyEras.utf8).write(to: dir.appendingPathComponent("eras.json"))
-        let dashboardURL = dir.appendingPathComponent("dashboard.json")
-        XCTAssertThrowsError(try EraPeriodReader.load(beside: dashboardURL))
-    }
-
     @MainActor
     func testCalendarJournalViewFilterChipAndEmptyDataState() {
         let view = CalendarJournalView(frame: NSRect(x: 0, y: 0, width: 900, height: 600))

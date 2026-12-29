@@ -863,7 +863,7 @@ final class CalendarDayInspectorView: NSView {
         case .loadingDaysFile:
             statusBanner.stringValue = "Loading track breakdown…"
             statusBanner.isHidden = false
-        case .legacyFallback:
+        case .aggregateFallback:
             if hasHourlyData {
                 statusBanner.isHidden = true
             } else {

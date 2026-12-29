@@ -171,7 +171,7 @@ def round6(value: float) -> float:
 
 # Structured presentation payload (additive, optional for older readers)
 #
-# Every insight keeps its legacy `title`, `detail`, `evidence`, `score` and
+# Every insight keeps its stable `title`, `detail`, `evidence`, `score` and
 # `comparison` fields unchanged. `presentation` adds a human-facing layer:
 #   version     int, currently 1
 #   kicker      short category label

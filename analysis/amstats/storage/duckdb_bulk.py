@@ -59,7 +59,7 @@ def insert_polars(
     ``frame.__arrow_c_stream__()`` exposes the DataFrame without a pyarrow
     dependency, and ``connection.from_arrow(...)`` consumes it without
     copying rows through SQL text or Python tuples.  Non-finite float values
-    keep the legacy ``sql_literal`` behavior of becoming SQL NULL.
+    keep the ``sql_literal`` behavior of becoming SQL NULL.
     """
     if not isinstance(frame, pl.DataFrame):
         raise TypeError("insert_polars expects a Polars DataFrame")
@@ -125,7 +125,7 @@ def insert_rows(
     bounded multi-row ``VALUES`` chunks to keep metadata inserts minimal.
     Larger batches are converted to Polars frames in bounded ``batch_size``
     pieces and inserted through the Arrow C stream, preserving positional
-    column order and legacy non-finite float -> NULL semantics.
+    column order and non-finite float -> NULL semantics.
     """
     if chunk_size <= 0:
         raise ValueError("chunk_size must be positive")

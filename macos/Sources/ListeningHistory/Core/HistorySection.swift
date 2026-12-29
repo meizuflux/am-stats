@@ -1,4 +1,4 @@
-/// Top-level sections in the sidebar and legacy saved-route compatibility.
+/// Top-level sections in the sidebar.
 /// Raw IDs 0..10 are preserved so existing saved sessions remain valid.
 enum HistorySection: Int, CaseIterable, Sendable {
     case overview = 0

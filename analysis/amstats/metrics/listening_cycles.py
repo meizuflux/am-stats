@@ -1447,7 +1447,7 @@ def analyze_events(
 
     primary_plays = filter_plays(all_plays, cfg, mode="autoplay_off")
     # Chronological replication splits the analyzed primary population's span,
-    # avoiding sparse legacy rows pulling the boundary outside observed data.
+    # avoiding sparse rows pulling the boundary outside observed data.
     if primary_plays:
         cutoff_ms, cutoff_date = _cutoff_from_dates([p.local_date for p in primary_plays])
     else:

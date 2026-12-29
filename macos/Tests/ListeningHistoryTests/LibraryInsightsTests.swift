@@ -258,26 +258,11 @@ enum LibraryInsightsTestSupport {
     }
     """
 
-    static func makeDirectory(json: String? = validJSON) throws -> URL {
-        let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("library-insights-tests-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        try FileManager.default.copyItem(
-            at: InsightTestSupport.dashboardFixtureURL,
-            to: dir.appendingPathComponent("dashboard.json")
-        )
-        if let json {
-            try Data(json.utf8).write(to: dir.appendingPathComponent("library_insights.json"))
-        }
-        return dir
-    }
 }
 
 
 final class LibraryInsightsModelTests: XCTestCase {
-    func testLoadsValidFixtureBesideDashboardAndDecodesAllSections() throws {
-        let dir = try LibraryInsightsTestSupport.makeDirectory()
-        defer { try? FileManager.default.removeItem(at: dir) }
+    func testDecodesValidFixtureAndAllSections() throws {
         let json = try XCTUnwrap(Data(LibraryInsightsTestSupport.validJSON.utf8))
         let insights = try XCTUnwrap(LibraryInsights.decode(json))
         XCTAssertEqual(insights.schemaVersion, 1)
@@ -342,21 +327,9 @@ final class LibraryInsightsModelTests: XCTestCase {
         XCTAssertEqual(insights.listening.libraryTracksUnplayed, 1160)
         XCTAssertEqual(insights.listening.topArtists.count, 2)
         XCTAssertEqual(insights.limitations.count, 2)
-
-        // Only listening.duckdb snapshots load library insights.
-        XCTAssertNil(LibraryInsights.load(beside: nil))
-        XCTAssertNil(LibraryInsights.load(beside: ""))
-        XCTAssertNil(LibraryInsights.load(beside: dir.appendingPathComponent("dashboard.json").path))
-        XCTAssertNil(LibraryInsights.load(beside: dir.appendingPathComponent("other.json").path))
-        XCTAssertNil(LibraryInsights.load(beside: dir.appendingPathComponent("missing/listening.duckdb").path))
     }
 
     func testMissingFileAndMalformedContractsFailGracefully() throws {
-        let dir = try LibraryInsightsTestSupport.makeDirectory(json: nil)
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let dashboard = dir.appendingPathComponent("dashboard.json").path
-        XCTAssertNil(LibraryInsights.load(beside: dashboard))
-
         XCTAssertNil(LibraryInsights.decode(Data("{not json".utf8)))
         XCTAssertNil(LibraryInsights.decode(Data("[]".utf8)))
         XCTAssertNil(LibraryInsights.decode(Data()))

@@ -33,20 +33,16 @@ final class SnapshotDataControlsTests: XCTestCase {
     private func publish(input: URL? = nil, companions: ((URL) throws -> Void)? = nil) throws -> URL {
         let generation = try SnapshotGeneration(root: root, input: input ?? repo)
         let dir = generation.directory
-        let fixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-            .appendingPathComponent("Fixtures/synthetic_snapshot.json")
-        try fm.copyItem(at: fixture, to: dir.appendingPathComponent("dashboard.json"))
-        for (name, key) in ["replay": "periods", "statistics": "periods", "songs": "songs",
+        for (name, key) in ["replay": "periods", "statistics": "periods",
                             "song_behavior": "songs", "insights": "insights"] {
             try JSONSerialization.data(withJSONObject: ["schemaVersion": 1, "through": "2025-01-01", key: []] as [String: Any])
                 .write(to: dir.appendingPathComponent(name + ".json"))
         }
-        try Data(#"{"schemaVersion":1,"days":{}}"#.utf8).write(to: dir.appendingPathComponent("days.json"))
         try Data(#"{"schema_version":1,"primary":{}}"#.utf8).write(to: dir.appendingPathComponent("eras.json"))
         try writeControlsDatabase(to: dir.appendingPathComponent("listening.duckdb"))
         try companions?(dir)
         return try generation.publish(
-            successful: ["replay", "insights", "statistics", "songs", "song_behavior", "eras"],
+            successful: ["replay", "insights", "statistics", "song_behavior", "eras"],
             cancelled: { false }
         )
     }
@@ -249,24 +245,11 @@ final class SnapshotDataControlsTests: XCTestCase {
         XCTAssertNil(controls.reimportSource(opened: dashboard, recent: [otherRecent, matchingRecent], fallback: other))
     }
 
-    func testManifestV3CoreGenerationInventoryAndExtraSiblings() throws {
+    func testManifestV3GenerationInventoryAndExtraSiblings() throws {
         let generation = try SnapshotGeneration(root: root, input: repo)
         let dir = generation.directory
-        let fixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-            .appendingPathComponent("Fixtures/synthetic_snapshot.json")
-        try fm.copyItem(at: fixture, to: dir.appendingPathComponent("dashboard.json"))
-        try Data(#"{"schemaVersion":1,"days":{}}"#.utf8).write(to: dir.appendingPathComponent("days.json"))
-        try Data(#"{"schemaVersion":1,"through":"2024-03-15","songs":[]}"#.utf8)
-            .write(to: dir.appendingPathComponent("songs.json"))
-        try Data(#"{"schemaVersion":1,"throughDate":"2024-03-15","summary":{"tracks":0}}"#.utf8)
-            .write(to: dir.appendingPathComponent("library_insights.json"))
         try writeControlsDatabase(to: dir.appendingPathComponent("listening.duckdb"))
-        try Data(#"{"schemaVersion":1,"mode":"reconciled-dashboard","endDate":"2024-03-15","conservation":{"preserved":true}}"#.utf8)
-            .write(to: dir.appendingPathComponent("dashboard-report.json"))
-        let dashboard = try generation.publish(
-            successful: ["dashboard", "days", "songs", "library_insights"],
-            cancelled: { false }
-        )
+        let dashboard = try generation.publish(successful: [], cancelled: { false })
         let manifest = try XCTUnwrap(
             JSONSerialization.jsonObject(with: Data(contentsOf: dir.appendingPathComponent("manifest.json"))) as? [String: Any]
         )

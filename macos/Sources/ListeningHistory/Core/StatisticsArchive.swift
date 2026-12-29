@@ -1,9 +1,8 @@
 import Foundation
 
 
-/// Optional statistics handoff at `statistics.json` beside `listening.duckdb`
-/// or a legacy `dashboard.json` fixture. Aggregates come from Daily Tracks
-/// audio and exclude explicit Apple radio stations.
+/// Optional statistics handoff at `statistics.json` beside `listening.duckdb`.
+/// Aggregates come from Daily Tracks audio and exclude explicit Apple radio stations.
 struct StatisticsArchive: Codable, Sendable, Equatable {
     let schemaVersion: Int
     let through: String
@@ -43,8 +42,8 @@ struct StatisticsArchive: Codable, Sendable, Equatable {
     static let fileName = "statistics.json"
     static let maximumRankCount = 100
 
-    /// Loads and validates sibling statistics beside `listening.duckdb` or a
-    /// legacy `dashboard.json` fixture. Returns nil for missing or invalid data.
+    /// Loads and validates sibling statistics beside `listening.duckdb`.
+    /// Returns nil for missing or invalid data.
     static func load(beside path: String?) -> Self? {
         guard let file = ListeningDatabaseLocation.siblingURL(named: fileName, beside: path) else { return nil }
         guard let data = try? Data(contentsOf: file),

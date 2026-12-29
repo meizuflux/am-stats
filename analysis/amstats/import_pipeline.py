@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Single-process unified import pipeline with JSONL progress and DuckDB staging.
 
-Replaces the legacy per-report subprocess loop: every enabled stage runs in one
-Python process driven by the declarative registry in ``amstats.pipeline_stages``.
+Every enabled stage runs in one Python process driven by the declarative
+registry in ``amstats.pipeline_stages``.
 Progress is emitted as compact v1 JSONL events (counts, durations, ISO dates,
 and fixed enum IDs only; never personal metadata or raw paths).
 
@@ -1548,6 +1548,8 @@ def run_pipeline(
                             output_path / "songs.json",
                             daily_tracks_provider=shared_sources.daily_tracks,
                             candidates_provider=shared_sources.candidates,
+                            music_library_path=music_library_path,
+                            itunes_cache=itunes_cache_path,
                             precomputed_digests=file_digests,
                             write_json=False,
                             load_payload=not reconcile_cached,

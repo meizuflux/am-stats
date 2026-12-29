@@ -32,7 +32,7 @@ macos/run.command --input temp --import-only   # headless import, no window
 
 When `--input` is supplied, the app records a source identity from the export folder's canonical path in the generation manifest. A verified current generation matching that path reopens immediately unless `--generate` or `--import-only` is set. A mismatched current generation or flat database cannot prove its source and is regenerated. `--generate` always runs the pipeline into a new generation; with no `--input` and no explicit snapshot it uses `<repo>/temp`. `--no-generate` never runs the pipeline: with `--input` it requires a matching current generation, otherwise it resolves `current.json` or the flat database.
 
-GUI imports resolve the export folder (relative paths check the working directory, then the repository root), show step-by-step progress and an aggregate-only streaming log, run the offline pipeline into a new generation under `<data-dir>`, validate `listening.duckdb`, remove disposable staged core JSON duplicates, update `current.json`, and transition into the dashboard. Core data comes from `listening.duckdb`; optional WIP sibling JSON files (`replay.json`, `insights.json`, `statistics.json`, `song_behavior.json`, `eras.json`, optional `topography.json`, optional `discovery.json`) are discovered automatically. `--skip-discovery` omits only the optional ML discovery step.
+GUI imports resolve the export folder (relative paths check the working directory, then the repository root), show step-by-step progress and an aggregate-only streaming log, run the offline pipeline into a new generation under `<data-dir>`, validate `listening.duckdb`, update `current.json`, and transition into the dashboard. Core data comes from `listening.duckdb`; optional WIP sibling JSON files (`replay.json`, `insights.json`, `statistics.json`, `song_behavior.json`, `eras.json`, optional `topography.json`, optional `discovery.json`) are discovered automatically. `--skip-discovery` omits only the optional ML discovery step.
 
 `just run` invokes the launcher unchanged. Bare `just run` resolves `current.json` or the flat database; explicit paths and flags pass through literally. `just dev` runs the debug watcher (`macos/dev.py`) and rebuilds/relaunches on Swift/Metal edits; `just dev "/path/to/listening.duckdb"` uses that path literally. Standalone analysis modules remain available via `uv run --project analysis python -m <module>` (see `analysis/README.md`).
 
@@ -115,14 +115,14 @@ Core app data is read from `listening.duckdb`; optional WIP JSON siblings resolv
 | File | Produced by | Used by / fallback |
 | --- | --- | --- |
 | `listening.duckdb` | `amstats.identity.reconcile` / `amstats.import_pipeline` | Sole core data store for Overview, Calendar/day detail, Songs, Artists/Albums, and Library/Playlists. |
-| `days.json` | `amstats.reports.dashboard --days-output` | Legacy standalone report only; imports no longer require or publish it. |
+| `days.json` | `amstats.reports.dashboard --days-output` | Standalone CLI report only; imports neither require nor publish it. |
 | `eras.json` | `amstats.reports.eras` | Listening eras timeline (WIP). Validated against all-time recorded total; mismatch or invalid disables the entry. |
 | `replay.json` | `amstats.reports.replay` | Replay and Insights archive (schema 1). Missing/invalid shows a missing-archive card. |
 | `insights.json` | `amstats.reports.insights` | Optional ranked signals for Insights/Replay when schema 1 and `through` matches `replay.json`. |
 | `statistics.json` | `amstats.metrics.statistics_export --weekdays` | Statistics rankings (schema 1, top 100 per period); missing/invalid shows an expected-path card. |
-| `songs.json` | `amstats.metrics.song_explorer` | Legacy standalone report only; imports persist Songs in `listening.duckdb`. |
+| `songs.json` | `amstats.metrics.song_explorer` | Standalone CLI report only; imports persist Songs in `listening.duckdb`. |
 | `song_behavior.json` | `amstats.metrics.song_behavior` | Optional per-song behavior sibling for Song Explorer; missing/uncovered states are shown honestly. |
-| `library_insights.json` | `amstats.reports.library_insights` | Legacy standalone report only; imports persist Library data in `listening.duckdb`. |
+| `library_insights.json` | `amstats.reports.library_insights` | Standalone CLI report only; imports persist Library data in `listening.duckdb`. |
 | `topography.json` | `amstats.metrics.topography` | Optional listening topography/rhythm data. |
 | `discovery.json` | `amstats.discovery.discovery` (needs `--extra ml`) | Discovery data (schema 1, finite scores, valid neighbor IDs); missing/invalid shows an expected-path card. |
 | `weekly_profile.json` / `.md` | `amstats.metrics.weekly_profile` | Optional offline analysis report; the app does not load it. |
