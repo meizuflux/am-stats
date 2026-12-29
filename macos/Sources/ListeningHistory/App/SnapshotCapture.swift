@@ -152,10 +152,12 @@ enum SnapshotCapture {
             controller.setCaptureSidebarCollapsed(collapsed ?? (size.width <= 708))
             window.setContentSize(size)
             content.layoutSubtreeIfNeeded()
-            content.displayIfNeeded()
+            let surface = window.contentView?.superview ?? content
+            surface.layoutSubtreeIfNeeded()
+            surface.displayIfNeeded()
             let file = dirURL.appendingPathComponent("\(namePrefix)\(name)-\(Int(size.width))x\(Int(size.height)).png")
             try autoreleasepool {
-                try renderView(content, scale: 2.0, to: file)
+                try renderView(surface, scale: 2.0, to: file)
             }
         }
 
@@ -180,10 +182,12 @@ enum SnapshotCapture {
             controller.setCaptureSidebarCollapsed(size.width <= 708)
             window.setContentSize(size)
             content.layoutSubtreeIfNeeded()
-            content.displayIfNeeded()
+            let surface = window.contentView?.superview ?? content
+            surface.layoutSubtreeIfNeeded()
+            surface.displayIfNeeded()
             let file = dirURL.appendingPathComponent("\(namePrefix)songs-\(Int(size.width))x\(Int(size.height)).png")
             try autoreleasepool {
-                try renderView(content, scale: 2.0, to: file)
+                try renderView(surface, scale: 2.0, to: file)
             }
         }
 
@@ -193,13 +197,51 @@ enum SnapshotCapture {
                 controller.setCaptureSidebarCollapsed(size.width <= 708)
                 window.setContentSize(size)
                 content.layoutSubtreeIfNeeded()
-                content.displayIfNeeded()
+                let surface = window.contentView?.superview ?? content
+                surface.layoutSubtreeIfNeeded()
+                surface.displayIfNeeded()
                 let dayFile = dirURL.appendingPathComponent("\(namePrefix)day-detail-\(Int(size.width))x\(Int(size.height)).png")
                 try autoreleasepool {
-                    try renderView(content, scale: 2.0, to: dayFile)
+                    try renderView(surface, scale: 2.0, to: dayFile)
                 }
             }
             controller.clearSelectedDay()
+        }
+
+        try captureImportAnimationFrames(outputDir: dirURL)
+    }
+
+    /// Renders a seamless loop of the Metal import hero shader for the README GIF.
+    static func captureImportAnimationFrames(
+        outputDir: URL,
+        size: NSSize = NSSize(width: 720, height: 260),
+        frameCount: Int = 70,
+        loopDuration: Double = 4.68
+    ) throws {
+        let framesDir = outputDir.appendingPathComponent("import-animation", isDirectory: true)
+        try preparePrivateDirectory(framesDir)
+        let view = ImportFlowView(frame: NSRect(origin: .zero, size: size))
+        view.frame = NSRect(origin: .zero, size: size)
+        view.layoutSubtreeIfNeeded()
+        // Start one grid period in so the wave has fully gathered while the
+        // shader beat starts at zero; the cycle then loops seamlessly.
+        let startTime = 0.32 + loopDuration
+        for index in 0..<frameCount {
+            let time = Float(startTime + Double(index) * loopDuration / Double(frameCount))
+            guard let image = view.renderOffscreenCGImage(
+                size: size,
+                timeOverride: time,
+                phaseOverride: 2.0,
+                reducedMotionOverride: 0.0
+            ) else {
+                throw CocoaError(.featureUnsupported)
+            }
+            let rep = NSBitmapImageRep(cgImage: image)
+            guard let png = rep.representation(using: .png, properties: [:]) else {
+                throw CocoaError(.fileWriteUnknown)
+            }
+            let file = framesDir.appendingPathComponent(String(format: "frame-%03d.png", index))
+            try writePrivatePNG(png, to: file)
         }
     }
 

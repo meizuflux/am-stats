@@ -6,8 +6,10 @@ usage() {
 Usage: scripts/capture_overview_screenshot.sh [options]
 
 Generates a deterministic synthetic demo dataset in a temporary directory,
-builds the debug ListeningHistory binary, captures the Overview view at 2x
-Retina scale (1140x854 logical), and saves it to docs/assets/overview.png.
+builds the debug ListeningHistory binary, captures the Overview window at 2x
+Retina scale (1140x854 logical) to docs/assets/overview.png, and renders a
+transparent import shader animation GIF to docs/assets/import-animation.gif.
+Requires ffmpeg or ImageMagick (`magick`) for GIF encoding.
 
 Never reads or modifies temp/ or analysis/local/.
 
@@ -34,6 +36,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd -P)"
 OUTPUT_DIR="$REPO_ROOT/docs/assets"
 OUTPUT_FILE="$OUTPUT_DIR/overview.png"
+OUTPUT_GIF="$OUTPUT_DIR/import-animation.gif"
 
 TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/am-stats-screenshot.XXXXXX")"
 chmod 700 "$TMP_DIR"
@@ -96,3 +99,25 @@ PIXEL_H="$(sips -g pixelHeight "$OUTPUT_FILE" | awk '/pixelHeight/ {print $2}')"
 FILE_SIZE="$(ls -lh "$OUTPUT_FILE" | awk '{print $5}')"
 
 echo "Saved $OUTPUT_FILE (${PIXEL_W}x${PIXEL_H} px, ${FILE_SIZE})"
+
+FRAMES_DIR="$TMP_DIR/captures/import-animation"
+if [[ ! -f "$FRAMES_DIR/frame-000.png" ]]; then
+  echo "Expected import shader frames not found at: $FRAMES_DIR" >&2
+  exit 1
+fi
+
+if command -v magick >/dev/null 2>&1; then
+  magick -delay 7 -dispose Background -loop 0 "$FRAMES_DIR"/frame-*.png \
+    -channel A -threshold 35% +channel -colors 256 "$OUTPUT_GIF"
+elif command -v ffmpeg >/dev/null 2>&1; then
+  ffmpeg -y -loglevel error -framerate 15 \
+    -i "$FRAMES_DIR/frame-%03d.png" \
+    -filter_complex "[0:v]split[a][b];[a]palettegen=reserve_transparent=1:stats_mode=full[p];[b][p]paletteuse=alpha_threshold=128:diff_mode=rectangle" \
+    -loop 0 "$OUTPUT_GIF"
+else
+  echo "ImageMagick (magick) or ffmpeg is required to encode $OUTPUT_GIF" >&2
+  exit 1
+fi
+chmod 644 "$OUTPUT_GIF"
+GIF_SIZE="$(ls -lh "$OUTPUT_GIF" | awk '{print $5}')"
+echo "Saved $OUTPUT_GIF (${GIF_SIZE})"

@@ -4,6 +4,8 @@ A native macOS app for exploring your Apple Music listening history locally. Dro
 
 ![Listening History Overview](docs/assets/overview.png)
 
+<img src="docs/assets/import-animation.gif" alt="Import shader animation" width="720">
+
 ## Features
 
 - **Overview:** 7-day, 30-day, 90-day, and All Time stats with activity/rhythm charts, a day-by-hour listening heatmap, Top Songs and Top Artists rankings, playlist highlights, genre shares, artist filtering, scoped metric browsers, and day drilldowns.
