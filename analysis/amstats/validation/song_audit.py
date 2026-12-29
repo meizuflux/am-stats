@@ -1,0 +1,147 @@
+"""Private phase 4 audit. Persist only aggregate measures and fixed category names."""
+import argparse
+import json
+import tempfile
+import traceback
+from contextlib import closing
+from pathlib import Path
+from time import perf_counter
+from uuid import uuid4
+
+import duckdb
+
+from amstats.storage import facts, private_io, songs
+
+DEFAULT_REPORT = Path(__file__).resolve().parents[2] / "local" / "song-audit.json"
+MEASURES = ("plays","skips","reported_ms","activity_ms")
+
+
+def total(values):
+    present = [x for x in values if x is not None]
+    return sum(present) if present else None
+
+
+def verify_song(db, tid):
+    detail = songs.detail(db,tid)
+    recording = detail["recording_id"]
+    ids = [x["track_id"] for x in detail["releases"]]
+    # Independently re-sum the original facts, including recording-only rows exactly once.
+    where = " WHERE list_contains(?,track_id) OR direct_recording_id=?"
+    raw = db.execute("SELECT sum(plays),sum(skips),sum(reported_ms) FROM daily_track_counts"+where,
+                     [ids,recording]).fetchone()
+    raw += db.execute("SELECT sum(duration_ms) FROM activity_events"+where,[ids,recording]).fetchone()
+    for key,expected in zip(MEASURES,raw,strict=True):
+        by_release = total(x[key] for x in detail["releases"]+[detail["without_track"]])
+        by_day = total(x[key] for x in detail["local"]+detail["source"])
+        if not expected == detail["totals"][key] == by_release == by_day:
+            raise ValueError("Song measures changed")
+    positions = db.execute("SELECT count(*) FROM playlist_items WHERE list_contains(?,track_id)",[ids]).fetchone()[0]
+    if len(detail["positions"]) != positions:
+        raise ValueError("Playlist positions changed")
+    return detail
+
+
+def audit(db, report):
+    result = {}
+    timings = result["elapsed_ms"] = {}
+
+    def timed(name, action):
+        start = perf_counter()
+        value = action()
+        timings[name] = round((perf_counter()-start)*1000,2)
+        return value
+
+    samples = timed("review",lambda:db.execute("""
+        WITH examples AS (
+          SELECT left_track,right_track,c.status,
+            CASE WHEN status='confirmed' THEN 'confirmed'
+                 WHEN status='rejected' THEN 'conflict'
+                 WHEN status='ambiguous' THEN 'labels_only'
+                 WHEN reason LIKE '%:deluxe' THEN 'deluxe'
+                 WHEN reason LIKE '%:single' THEN 'single'
+                 WHEN reason LIKE '%:anniversary' THEN 'anniversary'
+                 ELSE 'other_probable' END AS category,
+            least(coalesce(a.plays,0),coalesce(b.plays,0)) AS both_plays,
+            least(coalesce(a.activity_ms,0),coalesce(b.activity_ms,0)) AS both_time
+          FROM duplicate_candidates c
+          LEFT JOIN v_release_totals a ON a.track_id=left_track
+          LEFT JOIN v_release_totals b ON b.track_id=right_track)
+        SELECT category,status,left_track,right_track FROM examples
+        QUALIFY row_number() OVER (PARTITION BY category ORDER BY both_plays DESC,
+            both_time DESC,left_track,right_track)=1 ORDER BY category""").fetchall())
+    result["examples"] = {}
+    for category,status,left,right in samples:
+        a,b = timed(category,lambda:[verify_song(db,k) for k in (left,right)])
+        linked = any(x["track_id"]==right for x in a["releases"])
+        if linked != (status=="confirmed") or (linked and a["totals"]!=b["totals"]):
+            raise ValueError("Candidate changed membership")
+        result["examples"][category] = dict(status=status, songs=[
+            dict(**d["totals"],positions=len(d["positions"]),releases=len(d["releases"]),
+                 unallocated_plays=total(x["plays"] for x in d["unallocated"]))
+            for d in ([a] if linked else [a,b])])
+    ranked = timed("rankings",lambda:songs.rankings(db))
+    residual = songs.query(db,"SELECT "+songs.SUMS+" FROM v_unattributed")[0]
+    result["unattributed"] = residual
+    for key in MEASURES:
+        basis = "local" if key=="activity_ms" else "source"
+        calendar = db.execute("SELECT sum(amount) FROM v_day_measures WHERE basis=? AND measure=?",
+                              [basis,key]).fetchone()[0]
+        monthly = "v_song_activity_months" if key=="activity_ms" else "v_song_months"
+        assigned = db.execute(f"SELECT sum({key}) FROM {monthly}").fetchone()[0]
+        if (assigned != total(x[key] for x in ranked)
+                or total([assigned,residual[key]]) != report[key] or calendar != report[key]):
+            raise ValueError("Inconsistent song, month or calendar totals")
+        if key!="activity_ms":
+            allocated = db.execute("SELECT sum(amount) FROM v_day_measures WHERE basis='local' AND measure=?",
+                                   [key]).fetchone()[0]
+            pending = db.execute(f"SELECT sum({key}) FROM v_unallocated").fetchone()[0]
+            if total([allocated,pending])!=report[key]:
+                raise ValueError("Local allocation changed totals")
+    end = db.execute("SELECT max(day) FROM v_song_facts").fetchone()[0]
+    if end:
+        timed("date_filter", lambda:songs.rankings(db,first=end,last=end))
+    artist = db.execute("SELECT min(artist_id) FROM artists").fetchone()[0]
+    if artist is not None:
+        timed("artist_filter",lambda:songs.rankings(db,artist_id=artist))
+    result["coverage"] = dict(db.execute("SELECT reason,count(*) FROM coverage GROUP BY reason").fetchall())
+    result["saved_items_played"] = db.execute("""SELECT count(*) FROM v_library_membership
+        WHERE membership='saved' AND activity_ms IS NOT NULL""").fetchone()[0]
+    return result
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--input",type=Path,default=Path("temp"))
+    parser.add_argument("--music-library",type=Path)
+    parser.add_argument("--utc-end",action="store_true")
+    parser.add_argument("--compare",action="store_true")
+    args = parser.parse_args()
+    private_io.ensure_private_parent(DEFAULT_REPORT)
+    root = DEFAULT_REPORT.parent
+    inputs = {"itunes_lookup_us":root/"itunes-lookup/cache.json"}
+    if args.music_library:
+        inputs["music_library"] = args.music_library.resolve()
+    with tempfile.TemporaryDirectory(dir=root) as folder:
+        path = str(Path(folder)/"songs.duckdb")
+        with closing(duckdb.connect(path)) as db:
+            report = facts.build(db,args.input,uuid4(),resolve=True,utc_end=args.utc_end,supplements=inputs)
+            songs.install(db)
+            db.execute("CHECKPOINT")
+        with closing(duckdb.connect(path,read_only=True)) as db:
+            report["songs"] = audit(db,report)
+        if args.compare:
+            baseline = json.loads((root/"identity-audit.json").read_text())
+            facts.compare(report,baseline)
+            old = baseline["published"]
+            report["legacy_plays"] = {k:old[k]["plays"] for k in ("home","detail","songs")}
+            report["legacy_detail_causes"] = old["detail_contributions"]
+        private_io.write_json_atomic(DEFAULT_REPORT,report)
+    print("Song audit passed.")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception as exc:
+        # Do not expose DuckDB literals or private paths.
+        raise SystemExit(f"Song audit failed ({type(exc).__name__}, line {traceback.extract_tb(exc.__traceback__)[-1].lineno})") from None
