@@ -32,7 +32,7 @@ import time
 import zipfile
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Any, Callable, Iterable, Sequence
+from typing import Any, Callable, Sequence
 from uuid import uuid4
 
 from amstats import pipeline_stages
@@ -639,7 +639,6 @@ def _collect_source_digests(
 def _load_shared_activity_frame(path: Path) -> Any | None:
     try:
         import polars as pl
-        from amstats.reports import dashboard as dashboard_module
     except ImportError:
         return None
     try:
@@ -655,22 +654,10 @@ def _load_shared_activity_frame(path: Path) -> Any | None:
         return None
     if not header or len(set(header)) != len(header):
         return None
-    if any(
-        name not in header for name in dashboard_module.REQUIRED_COLUMNS
-    ):
+    required = (*library.PLAY_ACTIVITY_REQUIRED_COLUMNS, "Item Type", "Media Duration In Milliseconds")
+    if any(name not in header for name in required):
         return None
-    if any(
-        name not in header
-        for name in (
-            "Item Type",
-            "Media Type",
-            "Song Name",
-            "Album Name",
-            "Media Duration In Milliseconds",
-        )
-    ):
-        return None
-    needed = [name for name in header if name in dashboard_module._ACTIVITY_COLUMNS]
+    needed = [name for name in header if name in library.PLAY_ACTIVITY_COLUMNS]
     try:
         frame = pl.read_csv(
             path,
@@ -738,16 +725,6 @@ class _SharedSources:
         self.activity_dir = Path(activity_dir) if activity_dir is not None else None
         self._tracks: Any = _UNSET
         self._play_activity: Any = _UNSET
-        self._daily_tracks: Any = _UNSET
-        self._candidates: Any = _UNSET
-
-    def set_candidates(self, candidates: list[dict[str, Any]]) -> None:
-        self._candidates = candidates
-
-    def candidates(self) -> list[dict[str, Any]] | None:
-        if self._candidates is _UNSET:
-            return None
-        return self._candidates
 
     def tracks(self) -> Any:
         if self._tracks is _UNSET:
@@ -774,16 +751,6 @@ class _SharedSources:
             self._play_activity = value
         return self._play_activity
 
-    def daily_tracks(self) -> Any:
-        if self._daily_tracks is _UNSET:
-            value: Any = None
-            if self.activity_dir is not None:
-                value = _load_shared_daily_frame(
-                    self.activity_dir / DAILY_TRACKS_CSV
-                )
-            self._daily_tracks = value
-        return self._daily_tracks
-
 
 def _emit_logs(
     emitter: ProgressEmitter,
@@ -804,8 +771,6 @@ def _stage_commands(
     output_dir: Path,
     *,
     database_path: Path | None = None,
-    music_library: Path | None,
-    itunes_cache: Path | None,
 ) -> tuple[str, list[str]] | None:
     if stage_id == "replay":
         return (
@@ -1179,69 +1144,6 @@ def _cleanup_temp_db(path: Path | None) -> None:
                 pass
 
 
-def _validate_staged_database(
-    database: Path,
-    items: Sequence[tuple[str, Mapping[str, Any], Any]],
-    *,
-    expected_snapshot_id: str | None = None,
-) -> None:
-    import duckdb
-
-    if not database.is_file() or database.is_symlink():
-        raise StageFailure(
-            "reconcile",
-            "read",
-            "The staged listening database is missing.",
-            code="staged_database_invalid",
-        )
-    connection = duckdb.connect(str(database), read_only=True)
-    try:
-        _validate_staged_connection(
-            connection, items, expected_snapshot_id=expected_snapshot_id
-        )
-    finally:
-        connection.close()
-
-
-def _stage_duckdb_reports(
-    database: Path,
-    items: Sequence[tuple[str, Mapping[str, Any], Any]],
-) -> None:
-    if not items:
-        return
-    import duckdb
-
-    if not database.is_file() or database.is_symlink():
-        raise StageFailure(
-            "reconcile",
-            "read",
-            "The staged listening database is missing.",
-            code="staged_database_invalid",
-        )
-    connection = duckdb.connect(str(database))
-    try:
-        version = connection.execute(
-            "SELECT value FROM metadata WHERE key = 'schema_version'"
-        ).fetchone()
-        if version != ("2",):
-            raise ValueError("Unsupported snapshot schema")
-        connection.begin()
-        try:
-            for _stage_id, report, writer in items:
-                writer(connection, report)
-            connection.commit()
-        except BaseException:
-            try:
-                connection.rollback()
-            except Exception:
-                pass
-            raise
-        connection.execute("CHECKPOINT")
-    finally:
-        connection.close()
-    _validate_staged_database(database, items)
-
-
 def _completion_summary(
     *,
     stats: Mapping[str, Any],
@@ -1611,8 +1513,6 @@ def run_pipeline(
                     resolved_input,
                     output_path,
                     database_path=temp_db,
-                    music_library=music_library_path,
-                    itunes_cache=itunes_cache_path,
                 )
                 if command is None:
                     stage_ok = True

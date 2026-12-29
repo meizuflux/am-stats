@@ -56,31 +56,8 @@ DEFAULT_OUTPUT = "analysis/local/dashboard.json"
 DAY_MS = 86_400_000
 WEEK_MS = 604_800_000
 
-REQUIRED_COLUMNS = (
-    "Event Type",
-    "Media Type",
-    "Event Start Timestamp",
-    "UTC Offset In Seconds",
-    "Play Duration Milliseconds",
-    "Song Name",
-    "Album Name",
-)
-_ACTIVITY_COLUMNS = (
-    "Event Type",
-    "Media Type",
-    "Play Duration Milliseconds",
-    "Media Duration In Milliseconds",
-    "Song Name",
-    "Album Name",
-    "Event Start Timestamp",
-    "UTC Offset In Seconds",
-    "Item Type",
-    "Container Type",
-    "Container ID",
-    "Container iTunes Playlist ID",
-    "Container Description",
-    "Container Name",
-)
+REQUIRED_COLUMNS = library.PLAY_ACTIVITY_REQUIRED_COLUMNS
+_ACTIVITY_COLUMNS = library.PLAY_ACTIVITY_COLUMNS
 
 DURATION_EXCLUSION_CATEGORIES = (
     "zero",

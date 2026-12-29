@@ -34,6 +34,32 @@ TRACKS_ZIP = "Apple Music Library Tracks.json.zip"
 PLAYLISTS_ZIP = "Apple Music Library Playlists.json.zip"
 PLAY_ACTIVITY_CSV = "Apple Music Play Activity.csv"
 DAILY_TRACKS_CSV = "Apple Music - Play History Daily Tracks.csv"
+PLAY_ACTIVITY_REQUIRED_COLUMNS = (
+    "Event Type",
+    "Media Type",
+    "Event Start Timestamp",
+    "UTC Offset In Seconds",
+    "Play Duration Milliseconds",
+    "Song Name",
+    "Album Name",
+)
+PLAY_ACTIVITY_COLUMNS = (
+    "Event Type",
+    "Media Type",
+    "Play Duration Milliseconds",
+    "Media Duration In Milliseconds",
+    "Song Name",
+    "Album Name",
+    "Event Start Timestamp",
+    "UTC Offset In Seconds",
+    "Item Type",
+    "Container Type",
+    "Container ID",
+    "Container iTunes Playlist ID",
+    "Container Description",
+    "Container Name",
+)
+
 REQUIRED_FILES = (TRACKS_ZIP, PLAYLISTS_ZIP, PLAY_ACTIVITY_CSV, DAILY_TRACKS_CSV)
 MAX_STORABLE_DURATION_MS = (1 << 63) - 1
 

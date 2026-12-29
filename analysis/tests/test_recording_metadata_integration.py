@@ -22,7 +22,7 @@ import duckdb  # noqa: E402
 
 from amstats import import_pipeline  # noqa: E402
 from amstats.metrics import song_explorer  # noqa: E402
-from amstats.storage import demo, duckdb_songs, export_cache  # noqa: E402
+from amstats.storage import demo, export_cache  # noqa: E402
 from tests import test_song_explorer  # noqa: E402
 
 METADATA_FIELDS = (

@@ -3,7 +3,7 @@
 
 Reads the local export read-only and writes a private schemaVersion 1 JSON
 summary (0600, atomic replace) under analysis/local/ by default. Uses standard
-library plus local analysis helpers (library, private_io, dashboard). No network
+library plus local analysis helpers (library, private_io, timestamps). No network
 access is used.
 Stdout prints aggregate counts and diagnostics only; never titles, names, IDs,
 or row values.
@@ -26,9 +26,8 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 
-from amstats.reports import dashboard  # noqa: E402
 from amstats.reports import library_extended  # noqa: E402
-from amstats.ingestion import library  # noqa: E402
+from amstats.ingestion import library, timestamps  # noqa: E402
 from amstats.storage import private_io  # noqa: E402
 
 SCHEMA_VERSION = 1
@@ -697,7 +696,7 @@ def build_activity(
 def _parse_local_event_start(
     timestamp_raw: str | None, offset_raw: str | None
 ) -> dt.datetime | None:
-    local_dt, status = dashboard.parse_local_event_start(timestamp_raw, offset_raw)
+    local_dt, status = timestamps.parse_local_event_start(timestamp_raw, offset_raw)
     return local_dt if status == "ok" else None
 
 
@@ -877,7 +876,7 @@ def _summarize_activity_frame_fast(
         or frame["_offset"].null_count() > 0
     ):
         return None
-    max_offset = dashboard.MAX_ABS_OFFSET_SECONDS
+    max_offset = timestamps.MAX_ABS_OFFSET_SECONDS
     frame = frame.with_columns(
         pl.col("_ts_text")
         .str.strptime(pl.Datetime, "%Y-%m-%dT%H:%M:%SZ", strict=False)
@@ -1084,7 +1083,7 @@ def summarize_play_activity(
     clean_display = library.clean_display
     int_or_zero = library_extended._int_or_zero
     max_ms = library.MAX_STORABLE_DURATION_MS
-    max_offset = dashboard.MAX_ABS_OFFSET_SECONDS
+    max_offset = timestamps.MAX_ABS_OFFSET_SECONDS
 
     norm_cache: dict[Any, str] = {}
     clean_cache: dict[Any, str] = {}
@@ -2070,7 +2069,7 @@ def _stage_cache_key(
             sys.modules[__name__],
             library_extended,
             library,
-            dashboard,
+            timestamps,
             private_io,
         ],
         precomputed_digests=precomputed_digests,
