@@ -549,11 +549,11 @@ struct MusicDetailIndex: Sendable {
     ) -> MusicDetailPage {
         if scope.isAllTime {
             switch route {
-            case .artist(let name):
+            case .artist(_, let name):
                 return resolveArtist(name)
-            case .album(let title, let artist, let artistIsKnown):
+            case .album(_, let title, let artist, let artistIsKnown):
                 return resolveAlbum(title: title, artist: artist, artistIsKnown: artistIsKnown)
-            case .song(let id, let title, let artist):
+            case .song(_, _, let id, let title, let artist):
                 return resolveSong(id: id, title: title, artist: artist)
             }
         }
@@ -566,7 +566,7 @@ struct MusicDetailIndex: Sendable {
         store: DashboardStore?
     ) -> MusicDetailPage {
         switch route {
-        case .song(let id, let title, let artist):
+        case .song(_, _, let id, let title, let artist):
             let base = resolveSong(id: id, title: title, artist: artist)
             guard case .song(let page) = base else { return base }
             var notes = page.notes
@@ -609,7 +609,7 @@ struct MusicDetailIndex: Sendable {
                 notes: notes
             ))
 
-        case .artist(let name):
+        case .artist(_, let name):
             let base = resolveArtist(name)
             guard case .artist(let page) = base else { return base }
             guard let key = MusicIdentity.normalized(page.name) else { return base }
@@ -672,7 +672,7 @@ struct MusicDetailIndex: Sendable {
                     observedMilliseconds: ms,
                     observedDayCount: dates.count,
                     trackCount: titles.count,
-                    route: .album(title: acc.titleDisplay, artist: acc.artistDisplay, artistIsKnown: true),
+                    route: .album(id: nil, title: acc.titleDisplay, artist: acc.artistDisplay, artistIsKnown: true),
                     representativeSongID: rep?.id,
                     representativeSongTitle: rep?.title
                 )
@@ -693,7 +693,7 @@ struct MusicDetailIndex: Sendable {
                 notes: notes
             ))
 
-        case .album(let title, let artist, let artistIsKnown):
+        case .album(_, let title, let artist, let artistIsKnown):
             let base = resolveAlbum(title: title, artist: artist, artistIsKnown: artistIsKnown)
             guard case .album(let page) = base else { return base }
             guard let titleKey = MusicIdentity.normalized(page.title) else { return base }
@@ -892,7 +892,7 @@ struct MusicDetailIndex: Sendable {
 
         return .artist(MusicArtistPage(
             name: displayName,
-            route: .artist(name: displayName),
+            route: .artist(id: nil, name: displayName),
             playActivity: activity,
             songs: songLinks,
             albums: albumLinks,
@@ -1018,7 +1018,7 @@ struct MusicDetailIndex: Sendable {
             observedMilliseconds: acc.milliseconds,
             observedDayCount: acc.dates.count,
             trackCount: acc.tracks.count,
-            route: .album(title: acc.titleDisplay, artist: acc.artistDisplay, artistIsKnown: true),
+            route: .album(id: nil, title: acc.titleDisplay, artist: acc.artistDisplay, artistIsKnown: true),
             representativeSongID: rep?.id,
             representativeSongTitle: rep?.title
         )
@@ -1076,7 +1076,7 @@ struct MusicDetailIndex: Sendable {
             plays: plays,
             skips: skips,
             tracks: tracks,
-            route: .album(title: acc.titleDisplay, artist: acc.artistDisplay, artistIsKnown: true),
+            route: .album(id: nil, title: acc.titleDisplay, artist: acc.artistDisplay, artistIsKnown: true),
             songsStatus: songsStatus,
             daysStatus: daysStatus,
             notes: notes
@@ -1097,7 +1097,7 @@ struct MusicDetailIndex: Sendable {
             )
         case .many(let records):
             return .ambiguous(
-                route: .song(id: nil, title: title, artist: artist),
+                route: .song(recordingID: nil, trackID: nil, id: nil, title: title, artist: artist),
                 candidateCount: records.count
             )
         }
@@ -1290,7 +1290,7 @@ struct MusicDetailIndex: Sendable {
             artist: resolvedArtist,
             artistRoute: resolvedArtist.flatMap { MusicRoute.artistLink($0) },
             record: nil,
-            route: .song(id: nil, title: title, artist: resolvedArtist),
+            route: .song(recordingID: nil, trackID: nil, id: nil, title: title, artist: resolvedArtist),
             songsStatus: songsStatus,
             daysStatus: daysStatus,
             observed: observed,
@@ -1407,7 +1407,7 @@ struct MusicDetailIndex: Sendable {
                 observedMilliseconds: group.milliseconds,
                 observedDayCount: group.dates.count,
                 trackCount: group.titles.count,
-                route: .album(title: group.title, artist: group.artist, artistIsKnown: true)
+                route: .album(id: nil, title: group.title, artist: group.artist, artistIsKnown: true)
             )
         }.sorted { lhs, rhs in
             if lhs.observedMilliseconds != rhs.observedMilliseconds {

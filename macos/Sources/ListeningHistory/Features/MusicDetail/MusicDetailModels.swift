@@ -299,7 +299,7 @@ struct MusicSongCandidate: Equatable, Sendable {
     }
 
     var route: MusicRoute {
-        .song(id: id, title: title, artist: artist)
+        .song(recordingID: nil, trackID: nil, id: id, title: title, artist: artist)
     }
 
     /// Only metadata-backed album text is shown; never inferred from a title.
@@ -355,7 +355,7 @@ struct MusicAlbumCandidate: Equatable, Sendable {
     let trackCount: Int
 
     var route: MusicRoute {
-        .album(title: title, artist: artist, artistIsKnown: true)
+        .album(id: nil, title: title, artist: artist, artistIsKnown: true)
     }
 }
 

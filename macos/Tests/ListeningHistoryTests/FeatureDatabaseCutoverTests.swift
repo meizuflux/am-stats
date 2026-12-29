@@ -12,7 +12,7 @@ final class FeatureDatabaseCutoverTests: XCTestCase {
     }
 
     private func songsArchive() -> SongsArchive {
-        SongsArchive(schemaVersion: 1, through: "2024-03-15", songs: [
+        SongsArchive(schemaVersion: 2, through: "2024-03-15", songs: [
             SongRecord(id: "s1", title: "Track One", artist: "Artist A", months: [
                 SongMonth(month: "2024-02", plays: 2, skips: 0, milliseconds: 1_000),
                 SongMonth(month: "2024-03", plays: 5, skips: 1, milliseconds: 2_500)
@@ -77,7 +77,7 @@ final class FeatureDatabaseCutoverTests: XCTestCase {
         XCTAssertEqual(index.scopeLabel.contains("listening.duckdb"), false)
         XCTAssertEqual(index.scopeLabel.contains("Day detail through 2024-03-15"), true)
 
-        guard case let .artist(artist) = index.page(for: .artist(name: "Artist A")) else {
+        guard case let .artist(artist) = index.page(for: .artist(id: nil, name: "Artist A")) else {
             return XCTFail("Expected artist page")
         }
         XCTAssertEqual(artist.songs.map(\.id), ["s1", "s2"])
@@ -85,7 +85,7 @@ final class FeatureDatabaseCutoverTests: XCTestCase {
         XCTAssertEqual(artist.playActivity?.creditedMilliseconds, 3_500)
         XCTAssertEqual(artist.playActivity?.topGenres.map(\.name), ["Pop"])
 
-        guard case let .album(album) = index.page(for: .album(title: "Greatest Hits", artist: "Artist A", artistIsKnown: true)) else {
+        guard case let .album(album) = index.page(for: .album(id: nil, title: "Greatest Hits", artist: "Artist A", artistIsKnown: true)) else {
             return XCTFail("Expected album page")
         }
         XCTAssertEqual(album.observedMilliseconds, 3_300)
@@ -96,9 +96,9 @@ final class FeatureDatabaseCutoverTests: XCTestCase {
         XCTAssertEqual(album.tracks.map(\.title), ["Track One", "Track Two"])
         XCTAssertEqual(album.tracks.first?.songResolution, .resolved(
             id: "s1", title: "Track One", artist: "Artist A",
-            route: .song(id: "s1", title: "Track One", artist: "Artist A")))
+            route: .song(recordingID: nil, trackID: nil, id: "s1", title: "Track One", artist: "Artist A")))
 
-        guard case let .song(song) = index.page(for: .song(id: "s1", title: nil, artist: nil)),
+        guard case let .song(song) = index.page(for: .song(recordingID: nil, trackID: nil, id: "s1", title: nil, artist: nil)),
               let observed = song.observed else {
             return XCTFail("Expected observed song page")
         }
@@ -126,7 +126,7 @@ final class FeatureDatabaseCutoverTests: XCTestCase {
         _ = try FileManager.default.replaceItemAt(dbURL, withItemAt: replacementURL)
         let refreshed = await cache.load(store: store(), beside: dbURL.path)
         guard case let .loaded(refreshedIndex) = refreshed,
-              case let .artist(refreshedArtist) = refreshedIndex.page(for: .artist(name: "Artist A")) else {
+              case let .artist(refreshedArtist) = refreshedIndex.page(for: .artist(id: nil, name: "Artist A")) else {
             return XCTFail("Expected refreshed index")
         }
         // Only one observation moved. The other two still credit the original album.
@@ -151,7 +151,7 @@ final class FeatureDatabaseCutoverTests: XCTestCase {
         }
         XCTAssertEqual(index.songsStatus, .available)
         XCTAssertEqual(index.daysStatus, .missing)
-        guard case let .unavailable(album) = index.page(for: .album(title: "Any", artist: "Artist A", artistIsKnown: true)) else {
+        guard case let .unavailable(album) = index.page(for: .album(id: nil, title: "Any", artist: "Artist A", artistIsKnown: true)) else {
             return XCTFail("Expected unavailable album")
         }
         XCTAssertEqual(album.reason, .sourcesUnavailable)
@@ -189,10 +189,10 @@ final class FeatureDatabaseCutoverTests: XCTestCase {
         }
 
         let behavior = SongBehaviorArchive.decode(Data("""
-            {"schemaVersion":1,"through":"2024-03-15","songs":[]}
+            {"schemaVersion":2,"through":"2024-03-15","hoursBasis":"utc_end","songs":[]}
             """.utf8))
         XCTAssertNotNil(behavior)
-        try Data(#"{"schemaVersion":1,"through":"2024-03-15","songs":[]}"#.utf8)
+        try Data(#"{"schemaVersion":2,"through":"2024-03-15","hoursBasis":"utc_end","songs":[]}"#.utf8)
             .write(to: dir.appendingPathComponent("song_behavior.json"))
         if case .loaded = SongBehaviorArchive.load(beside: dbURL.path) {} else {
             XCTFail("Expected optional behavior JSON beside listening.duckdb")

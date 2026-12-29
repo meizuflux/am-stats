@@ -182,9 +182,19 @@ final class MusicDetailNavigationTests: XCTestCase {
             expandedRanking: .songs,
             expandedRankingQuery: "band"
         )
-        let artist = MusicRoute.artist(name: "The Band")
-        let song = MusicRoute.song(id: "s1", title: "First Song", artist: "The Band")
-        let album = MusicRoute.album(title: "First Album", artist: "The Band", artistIsKnown: true)
+        let artist = MusicRoute.artist(id: nil, name: "The Band")
+        let song = MusicRoute.song(recordingID: nil, trackID: nil, id: "s1", title: "First Song", artist: "The Band")
+        let album = MusicRoute.album(id: nil, title: "First Album", artist: "The Band", artistIsKnown: true)
+
+        XCTAssertEqual(MusicRoute.artistLink("The Band", id: 7)?.artistID, 7)
+        XCTAssertEqual(MusicRoute.creditedAlbum(title: "First Album", artist: "The Band", id: 9)?.albumID, 9)
+        let typedRec = MusicRoute.songLink(id: "recording:42", title: "First Song", artist: "The Band", recordingID: 42)
+        XCTAssertEqual(typedRec?.recordingID, 42)
+        XCTAssertEqual(typedRec?.canonicalSongKey, "recording:42")
+        let typedTrack = MusicRoute.songLink(SongRecord(id: "track:11", title: "Single", artist: "The Band", months: []))
+        XCTAssertEqual(typedTrack.trackID, 11)
+        XCTAssertEqual(typedTrack.canonicalSongKey, "track:11")
+        XCTAssertNil(song.canonicalSongKey)
 
         model.open(artist, from: origin)
         XCTAssertEqual(model.depth, 1)
@@ -245,12 +255,12 @@ final class MusicDetailNavigationTests: XCTestCase {
         var songsActions: [MusicSongsAction] = []
         view.onOpenSongs = { songsActions.append($0) }
 
-        view.show(index: index, route: .artist(name: "Artist A"), canGoBack: false)
+        view.show(index: index, route: .artist(id: nil, name: "Artist A"), canGoBack: false)
         XCTAssertTrue(view.backButton.isHidden)
         XCTAssertFalse(view.performBack())
         XCTAssertEqual(backCount, 0)
 
-        view.show(index: index, route: .artist(name: "Artist A"), canGoBack: true)
+        view.show(index: index, route: .artist(id: nil, name: "Artist A"), canGoBack: true)
         XCTAssertFalse(view.backButton.isHidden)
         view.backButton.performClick(nil)
         XCTAssertEqual(backCount, 1)
@@ -264,39 +274,39 @@ final class MusicDetailNavigationTests: XCTestCase {
         view.cancelOperation(nil)
         XCTAssertEqual(backCount, 5)
 
-        view.show(index: index, route: .artist(name: "Artist A"), canGoBack: true)
+        view.show(index: index, route: .artist(id: nil, name: "Artist A"), canGoBack: true)
         guard case .artist(let artistPage)? = view.currentPage else {
             return XCTFail("Expected artist page")
         }
         XCTAssertEqual(view.displayedTitle, "Artist A")
         XCTAssertTrue(artistPage.notes.contains { $0.contains("not added together") })
         XCTAssertEqual(view.navigationButtons.count, 3) // 2 songs + 1 album
-        let albumButton = try XCTUnwrap(view.navigationButtons.first { $0.route == .album(title: "Greatest Hits", artist: "Artist A", artistIsKnown: true) })
+        let albumButton = try XCTUnwrap(view.navigationButtons.first { $0.route == .album(id: nil, title: "Greatest Hits", artist: "Artist A", artistIsKnown: true) })
         albumButton.performClick(nil)
-        XCTAssertEqual(navigated.last, .album(title: "Greatest Hits", artist: "Artist A", artistIsKnown: true))
-        let songButton = try XCTUnwrap(view.navigationButtons.first { $0.route == .song(id: "s1", title: "Track 1", artist: "Artist A") })
+        XCTAssertEqual(navigated.last, .album(id: nil, title: "Greatest Hits", artist: "Artist A", artistIsKnown: true))
+        let songButton = try XCTUnwrap(view.navigationButtons.first { $0.route == .song(recordingID: nil, trackID: nil, id: "s1", title: "Track 1", artist: "Artist A") })
         songButton.performClick(nil)
-        XCTAssertEqual(navigated.last, .song(id: "s1", title: "Track 1", artist: "Artist A"))
+        XCTAssertEqual(navigated.last, .song(recordingID: nil, trackID: nil, id: "s1", title: "Track 1", artist: "Artist A"))
         XCTAssertEqual(view.actionButtons.count, 1)
         view.actionButtons[0].performClick(nil)
         XCTAssertEqual(songsActions.last, MusicSongsAction(songID: nil, query: "Artist A"))
 
         // Album page: credited artist link + resolved heard tracks only.
-        view.show(index: index, route: .album(title: "Greatest Hits", artist: "Artist A", artistIsKnown: true), canGoBack: true)
+        view.show(index: index, route: .album(id: nil, title: "Greatest Hits", artist: "Artist A", artistIsKnown: true), canGoBack: true)
         XCTAssertEqual(view.displayedTitle, "Greatest Hits")
         XCTAssertFalse(view.actionButtons.isEmpty)
-        XCTAssertNotNil(view.navigationButtons.first { $0.route == .artist(name: "Artist A") })
-        XCTAssertNotNil(view.navigationButtons.first { $0.route == .song(id: "s1", title: "Track 1", artist: "Artist A") })
-        XCTAssertNotNil(view.navigationButtons.first { $0.route == .song(id: "s2", title: "Track 2", artist: "Artist A") })
-        XCTAssertFalse(view.navigationButtons.contains { $0.route == .song(id: "s3", title: "Other Track", artist: "Artist B") })
-        let albumArtistButton = try XCTUnwrap(view.navigationButtons.first { $0.route == .artist(name: "Artist A") })
+        XCTAssertNotNil(view.navigationButtons.first { $0.route == .artist(id: nil, name: "Artist A") })
+        XCTAssertNotNil(view.navigationButtons.first { $0.route == .song(recordingID: nil, trackID: nil, id: "s1", title: "Track 1", artist: "Artist A") })
+        XCTAssertNotNil(view.navigationButtons.first { $0.route == .song(recordingID: nil, trackID: nil, id: "s2", title: "Track 2", artist: "Artist A") })
+        XCTAssertFalse(view.navigationButtons.contains { $0.route == .song(recordingID: nil, trackID: nil, id: "s3", title: "Other Track", artist: "Artist B") })
+        let albumArtistButton = try XCTUnwrap(view.navigationButtons.first { $0.route == .artist(id: nil, name: "Artist A") })
         albumArtistButton.performClick(nil)
-        XCTAssertEqual(navigated.last, .artist(name: "Artist A"))
-        let albumTrackButton = try XCTUnwrap(view.navigationButtons.first { $0.route == .song(id: "s1", title: "Track 1", artist: "Artist A") })
+        XCTAssertEqual(navigated.last, .artist(id: nil, name: "Artist A"))
+        let albumTrackButton = try XCTUnwrap(view.navigationButtons.first { $0.route == .song(recordingID: nil, trackID: nil, id: "s1", title: "Track 1", artist: "Artist A") })
         albumTrackButton.performClick(nil)
-        XCTAssertEqual(navigated.last, .song(id: "s1", title: "Track 1", artist: "Artist A"))
+        XCTAssertEqual(navigated.last, .song(recordingID: nil, trackID: nil, id: "s1", title: "Track 1", artist: "Artist A"))
 
-        view.show(index: index, route: .song(id: "s1", title: nil, artist: nil), canGoBack: true)
+        view.show(index: index, route: .song(recordingID: nil, trackID: nil, id: "s1", title: nil, artist: nil), canGoBack: true)
         XCTAssertTrue(view.isShowingSongPage)
         XCTAssertEqual(view.contentStack.arrangedSubviews.count, 1)
         XCTAssertTrue(view.contentStack.arrangedSubviews.first === view.songPageView)
@@ -306,15 +316,15 @@ final class MusicDetailNavigationTests: XCTestCase {
         XCTAssertNotNil(view.songPageView.calendarView)
         XCTAssertEqual(view.displayedTitle, "Track 1")
         XCTAssertNil(view.entityPageView.superview)
-        let songArtistButton = try XCTUnwrap(view.navigationButtons.first { $0.route == .artist(name: "Artist A") })
+        let songArtistButton = try XCTUnwrap(view.navigationButtons.first { $0.route == .artist(id: nil, name: "Artist A") })
         XCTAssertFalse(songArtistButton.isHidden)
         XCTAssertTrue(songArtistButton === view.songPageView.artistButton)
         songArtistButton.performClick(nil)
-        XCTAssertEqual(navigated.last, .artist(name: "Artist A"))
-        let observedAlbum = try XCTUnwrap(view.navigationButtons.first { $0.route == .album(title: "Greatest Hits", artist: "Artist A", artistIsKnown: true) })
+        XCTAssertEqual(navigated.last, .artist(id: nil, name: "Artist A"))
+        let observedAlbum = try XCTUnwrap(view.navigationButtons.first { $0.route == .album(id: nil, title: "Greatest Hits", artist: "Artist A", artistIsKnown: true) })
         XCTAssertFalse(observedAlbum.isHidden)
         observedAlbum.performClick(nil)
-        XCTAssertEqual(navigated.last, .album(title: "Greatest Hits", artist: "Artist A", artistIsKnown: true))
+        XCTAssertEqual(navigated.last, .album(id: nil, title: "Greatest Hits", artist: "Artist A", artistIsKnown: true))
         XCTAssertEqual(view.actionButtons.count, 1)
         XCTAssertFalse(view.actionButtons[0].isHidden)
         XCTAssertTrue(view.actionButtons[0] === view.songPageView.openSongsButton)
@@ -351,21 +361,21 @@ final class MusicDetailNavigationTests: XCTestCase {
         let harness = MusicDetailFlowHarness(index: index)
 
         // Song title collision -> picker replaces top; back closes to untouched origin.
-        harness.open(.song(id: nil, title: "Shared Title", artist: nil), from: origin)
+        harness.open(.song(recordingID: nil, trackID: nil, id: nil, title: "Shared Title", artist: nil), from: origin)
         guard case .songChoices(let choiceTitle, _, let songCandidates)? = harness.view.currentPage else {
             return XCTFail("Expected song choices")
         }
         XCTAssertEqual(choiceTitle, "Shared Title")
         XCTAssertEqual(songCandidates.map(\.id), ["shared-a", "shared-b"])
         XCTAssertEqual(harness.view.candidateButtons.count, 2)
-        let sharedB = try XCTUnwrap(harness.view.candidateButtons.first { $0.route == .song(id: "shared-b", title: "Shared Title", artist: "Artist B") })
+        let sharedB = try XCTUnwrap(harness.view.candidateButtons.first { $0.route == .song(recordingID: nil, trackID: nil, id: "shared-b", title: "Shared Title", artist: "Artist B") })
         sharedB.performClick(nil)
         guard case .song(let resolvedB)? = harness.view.currentPage else {
             return XCTFail("Expected resolved song page")
         }
         XCTAssertEqual(resolvedB.record?.id, "shared-b")
         XCTAssertEqual(harness.navigation.depth, 1)
-        XCTAssertEqual(harness.navigation.current, .song(id: "shared-b", title: "Shared Title", artist: "Artist B"))
+        XCTAssertEqual(harness.navigation.current, .song(recordingID: nil, trackID: nil, id: "shared-b", title: "Shared Title", artist: "Artist B"))
         XCTAssertTrue(harness.view.performBack())
         XCTAssertTrue(harness.closed)
         XCTAssertEqual(harness.restoredOrigin, origin)
@@ -374,13 +384,13 @@ final class MusicDetailNavigationTests: XCTestCase {
         // Album title collision across credited artists -> picker then exact album, no merge.
         harness.closed = false
         harness.restoredOrigin = nil
-        harness.open(.album(title: "Greatest Hits", artist: nil, artistIsKnown: false), from: origin)
+        harness.open(.album(id: nil, title: "Greatest Hits", artist: nil, artistIsKnown: false), from: origin)
         guard case .albumChoices(_, let albumCandidates)? = harness.view.currentPage else {
             return XCTFail("Expected album choices")
         }
         XCTAssertEqual(albumCandidates.map(\.artist), ["Artist B", "Artist A"])
         XCTAssertEqual(harness.view.candidateButtons.count, 2)
-        let artistBAlbum = try XCTUnwrap(harness.view.candidateButtons.first { $0.route == .album(title: "Greatest Hits", artist: "Artist B", artistIsKnown: true) })
+        let artistBAlbum = try XCTUnwrap(harness.view.candidateButtons.first { $0.route == .album(id: nil, title: "Greatest Hits", artist: "Artist B", artistIsKnown: true) })
         artistBAlbum.performClick(nil)
         guard case .album(let resolvedAlbum)? = harness.view.currentPage else {
             return XCTFail("Expected resolved album page")
@@ -388,7 +398,7 @@ final class MusicDetailNavigationTests: XCTestCase {
         XCTAssertEqual(resolvedAlbum.artist, "Artist B")
         XCTAssertEqual(resolvedAlbum.tracks.map(\.title), ["Shared Title"])
         XCTAssertEqual(resolvedAlbum.observedMilliseconds, 200)
-        XCTAssertEqual(resolvedAlbum.tracks.first?.songResolution, .resolved(id: "shared-b", title: "Shared Title", artist: "Artist B", route: .song(id: "shared-b", title: "Shared Title", artist: "Artist B")))
+        XCTAssertEqual(resolvedAlbum.tracks.first?.songResolution, .resolved(id: "shared-b", title: "Shared Title", artist: "Artist B", route: .song(recordingID: nil, trackID: nil, id: "shared-b", title: "Shared Title", artist: "Artist B")))
         XCTAssertEqual(harness.navigation.depth, 1)
         XCTAssertTrue(harness.view.performBack())
         XCTAssertEqual(harness.restoredOrigin, origin)
@@ -396,26 +406,26 @@ final class MusicDetailNavigationTests: XCTestCase {
         // Album -> ambiguous track -> picker -> exact song -> Back returns to album -> Back closes.
         harness.closed = false
         harness.restoredOrigin = nil
-        harness.open(.album(title: "Collide Album", artist: "Artist A", artistIsKnown: true), from: origin)
+        harness.open(.album(id: nil, title: "Collide Album", artist: "Artist A", artistIsKnown: true), from: origin)
         guard case .album(let collideAlbum)? = harness.view.currentPage else {
             return XCTFail("Expected Collide Album page")
         }
-        XCTAssertEqual(collideAlbum.tracks.first?.songResolution, .ambiguous(route: .song(id: nil, title: "Twin", artist: "Artist A"), candidateCount: 2))
-        let ambiguousTrack = try XCTUnwrap(harness.view.navigationButtons.first { $0.route == .song(id: nil, title: "Twin", artist: "Artist A") })
+        XCTAssertEqual(collideAlbum.tracks.first?.songResolution, .ambiguous(route: .song(recordingID: nil, trackID: nil, id: nil, title: "Twin", artist: "Artist A"), candidateCount: 2))
+        let ambiguousTrack = try XCTUnwrap(harness.view.navigationButtons.first { $0.route == .song(recordingID: nil, trackID: nil, id: nil, title: "Twin", artist: "Artist A") })
         ambiguousTrack.performClick(nil)
         XCTAssertEqual(harness.navigation.depth, 2)
         guard case .songChoices(_, _, let twinCandidates)? = harness.view.currentPage else {
             return XCTFail("Expected twin song choices")
         }
         XCTAssertEqual(Set(twinCandidates.map(\.id)), ["twin-1", "twin-2"])
-        let twin2 = try XCTUnwrap(harness.view.candidateButtons.first { $0.route == .song(id: "twin-2", title: "Twin", artist: "Artist A") })
+        let twin2 = try XCTUnwrap(harness.view.candidateButtons.first { $0.route == .song(recordingID: nil, trackID: nil, id: "twin-2", title: "Twin", artist: "Artist A") })
         twin2.performClick(nil)
         guard case .song(let rewrittenTwin)? = harness.view.currentPage else {
             return XCTFail("Expected resolved twin page")
         }
         XCTAssertEqual(rewrittenTwin.record?.id, "twin-2")
         XCTAssertEqual(harness.navigation.depth, 2)
-        XCTAssertEqual(harness.navigation.current, .song(id: "twin-2", title: "Twin", artist: "Artist A"))
+        XCTAssertEqual(harness.navigation.current, .song(recordingID: nil, trackID: nil, id: "twin-2", title: "Twin", artist: "Artist A"))
         XCTAssertTrue(harness.view.performBack())
         guard case .album(let backToAlbum)? = harness.view.currentPage else {
             return XCTFail("Expected back to album page")
@@ -463,7 +473,7 @@ final class MusicDetailNavigationTests: XCTestCase {
         XCTAssertTrue(explorer.listTable.accessibilityPerformPress())
 
         let (route, origin) = try XCTUnwrap(opened.first)
-        XCTAssertEqual(route, .song(id: "s2", title: "Track 2", artist: "Artist A"))
+        XCTAssertEqual(route, .song(recordingID: nil, trackID: nil, id: "s2", title: "Track 2", artist: "Artist A"))
         XCTAssertEqual(origin.section, .songs)
         XCTAssertEqual(origin.selectionID, "s2")
         XCTAssertEqual(origin.searchQuery, "track 2")
@@ -559,7 +569,7 @@ final class MusicDetailNavigationTests: XCTestCase {
         XCTAssertTrue(shell.onNavigateBack?() == true)
         XCTAssertEqual(controller.currentSection, .songs)
         XCTAssertTrue(controller.musicDetailCoordinator.isVisible)
-        XCTAssertEqual(controller.musicNavigation.current, .song(id: "s2", title: "Track 2", artist: "Artist A"))
+        XCTAssertEqual(controller.musicNavigation.current, .song(recordingID: nil, trackID: nil, id: "s2", title: "Track 2", artist: "Artist A"))
 
         let detailView = try XCTUnwrap(controller.musicDetailView)
         XCTAssertTrue(detailView.performBack())
@@ -578,7 +588,7 @@ final class MusicDetailNavigationTests: XCTestCase {
         _ = NSApplication.shared
         let index = makeIndex()
         let view = MusicDetailView()
-        view.show(index: index, route: .song(id: "s1", title: nil, artist: nil), canGoBack: true)
+        view.show(index: index, route: .song(recordingID: nil, trackID: nil, id: "s1", title: nil, artist: nil), canGoBack: true)
         XCTAssertEqual(view.actionButtons.count, 1)
         XCTAssertTrue(view.actionButtons.first === view.songPageView.openSongsButton)
         XCTAssertFalse(view.songPageView.openSongsButton.isHidden)
@@ -620,16 +630,16 @@ final class MusicDetailNavigationTests: XCTestCase {
         let view = MusicDetailView(sourcePath: snapshot.dashboardPath)
 
         // Cancel immediately after kicking off a load; re-showing must retry and succeed.
-        view.show(index: index, route: .song(id: "s1", title: nil, artist: nil), canGoBack: true)
+        view.show(index: index, route: .song(recordingID: nil, trackID: nil, id: "s1", title: nil, artist: nil), canGoBack: true)
         view.cancelPendingBehaviorLoad()
-        view.show(index: index, route: .song(id: "s1", title: nil, artist: nil), canGoBack: true)
+        view.show(index: index, route: .song(recordingID: nil, trackID: nil, id: "s1", title: nil, artist: nil), canGoBack: true)
         await waitUntil { view.songPageView.behaviorSectionView.behaviorArchive != nil }
         XCTAssertEqual(view.songPageView.behaviorSectionView.behaviorArchive?.songs.map(\.id), ["track:1"])
 
         // Atomic replacement changes inode/stamp and triggers reload on next song render.
         let v2 = #"{"schemaVersion":2,"through":"2024-03-15","hoursBasis":"utc_end","songs":[{"id":"track:2","recording_id":null,"standalone_track_id":2,"months":[{"month":"2024-03","plays":2,"skips":0,"milliseconds":1000}]}]}"#
         try Data(v2.utf8).write(to: behaviorURL, options: .atomic)
-        view.show(index: index, route: .song(id: "s1", title: nil, artist: nil), canGoBack: true)
+        view.show(index: index, route: .song(recordingID: nil, trackID: nil, id: "s1", title: nil, artist: nil), canGoBack: true)
         await waitUntil { view.songPageView.behaviorSectionView.behaviorArchive?.songs.map(\.id) == ["track:2"] }
         XCTAssertEqual(view.songPageView.behaviorSectionView.behaviorArchive?.songs.map(\.id), ["track:2"])
     }
@@ -671,7 +681,7 @@ final class MusicDetailNavigationTests: XCTestCase {
         let sourceButton = songsView.explorer.listTable
         XCTAssertTrue(window.makeFirstResponder(sourceButton))
 
-        controller.openMusicDetail(.song(id: "s1", title: "Track 1", artist: "Artist A"))
+        controller.openMusicDetail(.song(recordingID: nil, trackID: nil, id: "s1", title: "Track 1", artist: "Artist A"))
         XCTAssertEqual(controller.musicNavigation.depth, 0)
         controller.dismissMusicDetail()
         XCTAssertEqual(controller.musicNavigation.depth, 0)
@@ -739,7 +749,7 @@ final class MusicDetailNavigationTests: XCTestCase {
 
         // Stale load leaves overlay hidden and navigation stack empty.
         XCTAssertTrue(window.makeFirstResponder(sourceButton))
-        coordinator.open(.artist(name: "Artist A"))
+        coordinator.open(.artist(id: nil, name: "Artist A"))
         for _ in 0..<50 { await Task.yield() }
         XCTAssertEqual(originCalls, 1)
         XCTAssertFalse(coordinator.isVisible)
@@ -751,18 +761,18 @@ final class MusicDetailNavigationTests: XCTestCase {
         shouldReturnStale.value = false
         let loadedCommit = expectation(description: "loaded route committed")
         coordinator.onCommitRoute = { loadedCommit.fulfill() }
-        coordinator.open(.artist(name: "Artist A"))
+        coordinator.open(.artist(id: nil, name: "Artist A"))
         await fulfillment(of: [loadedCommit], timeout: 3)
         coordinator.onCommitRoute = nil
         XCTAssertTrue(coordinator.isVisible)
         XCTAssertEqual(coordinator.navigation.origin, expectedOrigin)
-        XCTAssertEqual(coordinator.navigation.current, .artist(name: "Artist A"))
+        XCTAssertEqual(coordinator.navigation.current, .artist(id: nil, name: "Artist A"))
 
         shouldReturnStale.value = true
-        coordinator.open(.song(id: "s1", title: "Track 1", artist: "Artist A"))
+        coordinator.open(.song(recordingID: nil, trackID: nil, id: "s1", title: "Track 1", artist: "Artist A"))
         for _ in 0..<50 { await Task.yield() }
         XCTAssertTrue(coordinator.isVisible)
-        XCTAssertEqual(coordinator.navigation.current, .artist(name: "Artist A"))
+        XCTAssertEqual(coordinator.navigation.current, .artist(id: nil, name: "Artist A"))
 
         let detailView = try XCTUnwrap(coordinator.detailView)
         detailView.actionButtons.first?.performClick(nil)
@@ -794,7 +804,7 @@ final class MusicDetailNavigationTests: XCTestCase {
                 return MusicOriginState(section: .overview)
             }
         )
-        unattached.open(.artist(name: "Artist A"))
+        unattached.open(.artist(id: nil, name: "Artist A"))
         for _ in 0..<20 { await Task.yield() }
         XCTAssertEqual(unattachedOriginCalls.value, 0)
         XCTAssertEqual(unattachedLoadCalls.value, 0)
@@ -835,47 +845,47 @@ final class MusicDetailNavigationTests: XCTestCase {
         let initialCommit = expectation(description: "initial coordinator load committed")
         coordinator.onCommitRoute = { initialCommit.fulfill() }
         XCTAssertTrue(window.makeFirstResponder(sourceButton))
-        coordinator.open(.artist(name: "Artist A"))
+        coordinator.open(.artist(id: nil, name: "Artist A"))
         await fulfillment(of: [initialCommit], timeout: 3)
         coordinator.onCommitRoute = nil
         XCTAssertTrue(coordinator.isVisible)
-        XCTAssertEqual(coordinator.navigation.current, .artist(name: "Artist A"))
+        XCTAssertEqual(coordinator.navigation.current, .artist(id: nil, name: "Artist A"))
 
         let detailView = try XCTUnwrap(coordinator.detailView)
-        detailView.onNavigate?(.album(title: "Greatest Hits", artist: "Artist A", artistIsKnown: true))
+        detailView.onNavigate?(.album(id: nil, title: "Greatest Hits", artist: "Artist A", artistIsKnown: true))
         XCTAssertEqual(coordinator.navigation.depth, 2)
         gate.arm()
         let firstWait = expectation(description: "replacement load waiting at gate")
         gate.setOnWait { firstWait.fulfill() }
-        coordinator.open(.song(id: "s1", title: "Track 1", artist: "Artist A"))
+        coordinator.open(.song(recordingID: nil, trackID: nil, id: "s1", title: "Track 1", artist: "Artist A"))
         await fulfillment(of: [firstWait], timeout: 3)
         gate.setOnWait(nil)
         XCTAssertTrue(gate.isWaiting)
         XCTAssertTrue(coordinator.handleBack())
         XCTAssertTrue(coordinator.isVisible)
         XCTAssertEqual(coordinator.navigation.depth, 1)
-        XCTAssertEqual(coordinator.navigation.current, .artist(name: "Artist A"))
+        XCTAssertEqual(coordinator.navigation.current, .artist(id: nil, name: "Artist A"))
         gate.release()
         for _ in 0..<50 { await Task.yield() }
         XCTAssertEqual(coordinator.navigation.depth, 1)
-        XCTAssertEqual(coordinator.navigation.current, .artist(name: "Artist A"))
+        XCTAssertEqual(coordinator.navigation.current, .artist(id: nil, name: "Artist A"))
 
         XCTAssertTrue(coordinator.handleForward())
-        XCTAssertEqual(coordinator.navigation.current, .album(title: "Greatest Hits", artist: "Artist A", artistIsKnown: true))
+        XCTAssertEqual(coordinator.navigation.current, .album(id: nil, title: "Greatest Hits", artist: "Artist A", artistIsKnown: true))
         XCTAssertTrue(coordinator.handleBack())
         XCTAssertTrue(coordinator.handleBack())
         XCTAssertFalse(coordinator.isVisible)
         XCTAssertTrue(coordinator.handleForward())
-        XCTAssertEqual(coordinator.navigation.current, .artist(name: "Artist A"))
+        XCTAssertEqual(coordinator.navigation.current, .artist(id: nil, name: "Artist A"))
         XCTAssertTrue(coordinator.isVisible)
-        detailView.onNavigate?(.song(id: "s1", title: "Track 1", artist: "Artist A"))
+        detailView.onNavigate?(.song(recordingID: nil, trackID: nil, id: "s1", title: "Track 1", artist: "Artist A"))
         XCTAssertFalse(coordinator.handleForward())
         XCTAssertTrue(coordinator.handleBack())
 
         gate.arm()
         let secondWait = expectation(description: "late load waiting at gate")
         gate.setOnWait { secondWait.fulfill() }
-        coordinator.open(.song(id: "s1", title: "Track 1", artist: "Artist A"))
+        coordinator.open(.song(recordingID: nil, trackID: nil, id: "s1", title: "Track 1", artist: "Artist A"))
         await fulfillment(of: [secondWait], timeout: 3)
         gate.setOnWait(nil)
         XCTAssertTrue(gate.isWaiting)
@@ -950,7 +960,7 @@ final class MusicDetailNavigationTests: XCTestCase {
         ))
 
         let view = MusicDetailView(covers: library)
-        view.show(index: index, route: .song(id: nil, title: "Chooser Title", artist: "Artist A"), canGoBack: true)
+        view.show(index: index, route: .song(recordingID: nil, trackID: nil, id: nil, title: "Chooser Title", artist: "Artist A"), canGoBack: true)
         guard case .songChoices(_, _, let candidates)? = view.currentPage else {
             return XCTFail("Expected song choices")
         }
@@ -1022,7 +1032,7 @@ final class MusicDetailNavigationTests: XCTestCase {
         let index = MusicDetailTestSupport.index(store: store, songs: songs, days: days)
 
         let feb = MusicDetailScope(kind: .month(2024, 2), label: "Feb 2024")
-        guard case .song(let scopedSong) = index.page(for: .song(id: "s1", title: "Track 1", artist: "Artist A"), scope: feb, store: store) else {
+        guard case .song(let scopedSong) = index.page(for: .song(recordingID: nil, trackID: nil, id: "s1", title: "Track 1", artist: "Artist A"), scope: feb, store: store) else {
             return XCTFail("Expected scoped song page")
         }
         XCTAssertEqual(scopedSong.record?.totalPlays, 4)
@@ -1033,20 +1043,20 @@ final class MusicDetailNavigationTests: XCTestCase {
 
         // Rolling day window never substitutes monthly all-time Song totals.
         let dayWindow = MusicDetailScope(kind: .dayRange(startISO: marDay, endISO: marDay), label: "Mar 10, 2024")
-        guard case .song(let daySong) = index.page(for: .song(id: "s1", title: "Track 1", artist: "Artist A"), scope: dayWindow, store: store) else {
+        guard case .song(let daySong) = index.page(for: .song(recordingID: nil, trackID: nil, id: "s1", title: "Track 1", artist: "Artist A"), scope: dayWindow, store: store) else {
             return XCTFail("Expected day-window song page")
         }
         XCTAssertNil(daySong.record)
         XCTAssertEqual(daySong.observed?.observationDates, [marDay])
         XCTAssertEqual(daySong.observed?.observedMilliseconds, 9_000)
 
-        guard case .artist(let scopedArtist) = index.page(for: .artist(name: "Artist A"), scope: feb, store: store) else {
+        guard case .artist(let scopedArtist) = index.page(for: .artist(id: nil, name: "Artist A"), scope: feb, store: store) else {
             return XCTFail("Expected scoped artist page")
         }
         XCTAssertEqual(scopedArtist.songs.first?.totalPlays, 4)
         XCTAssertEqual(scopedArtist.albums.map(\.title), ["Winter LP"])
 
-        guard case .album(let emptyAlbum) = index.page(for: .album(title: "Spring LP", artist: "Artist A", artistIsKnown: true), scope: feb, store: store) else {
+        guard case .album(let emptyAlbum) = index.page(for: .album(id: nil, title: "Spring LP", artist: "Artist A", artistIsKnown: true), scope: feb, store: store) else {
             return XCTFail("Expected scoped album page")
         }
         XCTAssertEqual(emptyAlbum.observedMilliseconds, 0)
@@ -1056,14 +1066,14 @@ final class MusicDetailNavigationTests: XCTestCase {
         // Scoped sidebar shows "Showing Feb 2024" once at top (no Explore more button) and View in Songs at bottom.
         let view = MusicDetailView()
         view.isSidebarMode = true
-        view.show(index: index, route: .song(id: "s1", title: "Track 1", artist: "Artist A"), scope: feb, originScope: feb, store: store, canGoBack: true)
+        view.show(index: index, route: .song(recordingID: nil, trackID: nil, id: "s1", title: "Track 1", artist: "Artist A"), scope: feb, originScope: feb, store: store, canGoBack: true)
         XCTAssertFalse(view.songPageView.scopeBar.isHidden)
         XCTAssertEqual(view.songPageView.scopeLabel.stringValue, "Showing Feb 2024")
         XCTAssertTrue(view.songPageView.exploreButton.isHidden)
         XCTAssertEqual(view.songPageView.openSongsButton.title, "View in Songs")
         XCTAssertTrue(view.songPageView.inspectorStack.arrangedSubviews.last === view.songPageView.openSongsButton)
 
-        view.show(index: index, route: .song(id: "s1", title: "Track 1", artist: "Artist A"), scope: .allTime, originScope: .allTime, store: store, canGoBack: true)
+        view.show(index: index, route: .song(recordingID: nil, trackID: nil, id: "s1", title: "Track 1", artist: "Artist A"), scope: .allTime, originScope: .allTime, store: store, canGoBack: true)
         XCTAssertTrue(view.songPageView.scopeBar.isHidden)
     }
 

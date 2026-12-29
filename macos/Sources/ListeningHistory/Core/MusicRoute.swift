@@ -3,42 +3,97 @@ import Foundation
 
 /// A destination in the shared all-history detail browser.
 ///
-/// Album and song rows in the sibling handoffs do not always carry a stable ID,
-/// so a route keeps the identity evidence that is actually available. An album
-/// route with `artistIsKnown == false` is a title-only reference (for example a
-/// Replay ranking) and must not be silently merged with a different credited
-/// artist's album of the same name. A song route always resolves its exact ID
-/// first, then a unique title+artist pair, then a unique title when the artist
-/// is absent.
+/// Under v2, routes carry typed snapshot-local IDs (`artistID`, `albumID`,
+/// `recordingID`, `trackID`). String fields remain for display labels and
+/// optional Replay links that lack snapshot-local integer IDs.
 enum MusicRoute: Hashable, Sendable {
-    case artist(name: String)
-    case album(title: String, artist: String?, artistIsKnown: Bool)
-    case song(id: String?, title: String?, artist: String?)
+    case artist(id: Int64?, name: String)
+    case album(id: Int64?, title: String, artist: String?, artistIsKnown: Bool)
+    case song(recordingID: Int64?, trackID: Int64?, id: String?, title: String?, artist: String?)
 
-    static func artistLink(_ name: String?) -> MusicRoute? {
+    static func artistLink(_ name: String?, id: Int64? = nil) -> MusicRoute? {
         guard let display = MusicIdentity.display(name) else { return nil }
-        return .artist(name: display)
+        return .artist(id: id, name: display)
     }
 
-    static func creditedAlbum(title: String?, artist: String?) -> MusicRoute? {
+    static func creditedAlbum(title: String?, artist: String?, id: Int64? = nil) -> MusicRoute? {
         guard let display = MusicIdentity.display(title) else { return nil }
-        return .album(title: display, artist: MusicIdentity.display(artist), artistIsKnown: true)
+        return .album(id: id, title: display, artist: MusicIdentity.display(artist), artistIsKnown: true)
     }
 
     static func titleOnlyAlbum(_ title: String?) -> MusicRoute? {
         guard let display = MusicIdentity.display(title) else { return nil }
-        return .album(title: display, artist: nil, artistIsKnown: false)
+        return .album(id: nil, title: display, artist: nil, artistIsKnown: false)
     }
 
-    static func songLink(id: String?, title: String?, artist: String?) -> MusicRoute? {
+    static func songLink(
+        id: String?,
+        title: String?,
+        artist: String?,
+        recordingID: Int64? = nil,
+        trackID: Int64? = nil
+    ) -> MusicRoute? {
         let trimmedID = MusicIdentity.display(id)
         let trimmedTitle = MusicIdentity.display(title)
-        guard trimmedID != nil || trimmedTitle != nil else { return nil }
-        return .song(id: trimmedID, title: trimmedTitle, artist: MusicIdentity.display(artist))
+        guard recordingID != nil || trackID != nil || trimmedID != nil || trimmedTitle != nil else { return nil }
+        return .song(
+            recordingID: recordingID,
+            trackID: trackID,
+            id: trimmedID,
+            title: trimmedTitle,
+            artist: MusicIdentity.display(artist)
+        )
     }
 
     static func songLink(_ record: SongRecord) -> MusicRoute {
-        .song(id: record.id, title: record.title, artist: record.displayArtist)
+        let parsed = Self.parseCanonicalSongKey(record.id)
+        return .song(
+            recordingID: parsed.recordingID,
+            trackID: parsed.trackID,
+            id: record.id,
+            title: record.title,
+            artist: record.displayArtist
+        )
+    }
+
+    static func parseCanonicalSongKey(_ raw: String?) -> (recordingID: Int64?, trackID: Int64?) {
+        guard let raw else { return (nil, nil) }
+        if raw.hasPrefix("recording:"), let value = Int64(raw.dropFirst("recording:".count)) {
+            return (value, nil)
+        }
+        if raw.hasPrefix("track:"), let value = Int64(raw.dropFirst("track:".count)) {
+            return (nil, value)
+        }
+        return (nil, nil)
+    }
+
+    var artistID: Int64? {
+        if case let .artist(id, _) = self { return id }
+        return nil
+    }
+
+    var albumID: Int64? {
+        if case let .album(id, _, _, _) = self { return id }
+        return nil
+    }
+
+    var recordingID: Int64? {
+        if case let .song(recordingID, _, _, _, _) = self { return recordingID }
+        return nil
+    }
+
+    var trackID: Int64? {
+        if case let .song(_, trackID, _, _, _) = self { return trackID }
+        return nil
+    }
+
+    var canonicalSongKey: String? {
+        guard case let .song(recordingID, trackID, id, _, _) = self else { return nil }
+        if let key = SongBehaviorArchive.songKey(recordingID: recordingID, standaloneTrackID: trackID) {
+            return key
+        }
+        let parsed = Self.parseCanonicalSongKey(id)
+        return SongBehaviorArchive.songKey(recordingID: parsed.recordingID, standaloneTrackID: parsed.trackID)
     }
 
     var kind: MusicDetailKind {

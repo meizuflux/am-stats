@@ -112,13 +112,14 @@ struct SongBehaviorHeatmap: Equatable, Sendable {
     let truncatedYears: Bool
     let maxValue: [SongBehaviorHeatmapMode: Int]
 
-    init?(song: SongBehavior, through: String, maxYears: Int = 6) {
+    init?(song: SongBehavior, through: String?, maxYears: Int = 6) {
         let months = song.months ?? []
         guard !months.isEmpty else { return nil }
         let sorted = months.sorted { $0.month < $1.month }
-        guard let earliest = sorted.first?.month, let earliestYear = Int(earliest.prefix(4)),
-              let throughYear = Int(through.prefix(4)) else { return nil }
-        let latestYear = max(throughYear, Int(sorted.last?.month.prefix(4) ?? "") ?? throughYear)
+        guard let earliest = sorted.first?.month, let earliestYear = Int(earliest.prefix(4)) else { return nil }
+        let latestMonthYear = Int(sorted.last?.month.prefix(4) ?? "")
+        guard let throughYear = through.flatMap({ Int($0.prefix(4)) }) ?? latestMonthYear else { return nil }
+        let latestYear = max(throughYear, latestMonthYear ?? throughYear)
         var startYear = min(earliestYear, latestYear)
         var truncated = false
         if latestYear - startYear + 1 > maxYears {

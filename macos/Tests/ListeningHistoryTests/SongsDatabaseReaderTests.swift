@@ -13,7 +13,10 @@ final class SongsDatabaseReaderTests: XCTestCase {
     private func write(_ url: URL, extra: String = "") throws {
         let database = try Database(store: .file(at: url))
         let con = try database.connect()
-        try con.execute("CREATE TABLE metadata AS SELECT 'schema_version' AS key, '1' AS value")
+        try con.execute("""
+            CREATE TABLE metadata(key VARCHAR PRIMARY KEY, value VARCHAR NOT NULL);
+            INSERT INTO metadata VALUES ('schema_version', '1'), ('activity_end_date', '2025-03-02');
+            """)
         try con.execute("""
             CREATE TABLE songs_metadata(id INTEGER PRIMARY KEY, schema_version INTEGER, through DATE);
             INSERT INTO songs_metadata VALUES (1,1,'2025-03-02');
@@ -32,7 +35,8 @@ final class SongsDatabaseReaderTests: XCTestCase {
         let database = try Database(store: .file(at: url))
         let con = try database.connect()
         try con.execute("""
-            CREATE TABLE metadata AS SELECT 'schema_version' AS key, '1' AS value;
+            CREATE TABLE metadata(key VARCHAR PRIMARY KEY, value VARCHAR NOT NULL);
+            INSERT INTO metadata VALUES ('schema_version', '1'), ('activity_end_date', '2025-03-02');
             CREATE TABLE songs_metadata(id INTEGER PRIMARY KEY, schema_version INTEGER, through DATE);
             INSERT INTO songs_metadata VALUES (1,1,'2025-03-02');
             CREATE TABLE songs_catalog(id VARCHAR PRIMARY KEY, position INTEGER, title VARCHAR, artist VARCHAR,
@@ -54,7 +58,8 @@ final class SongsDatabaseReaderTests: XCTestCase {
         let database = try Database(store: .file(at: url))
         let con = try database.connect()
         try con.execute("""
-            CREATE TABLE metadata AS SELECT 'schema_version' AS key, '1' AS value;
+            CREATE TABLE metadata(key VARCHAR PRIMARY KEY, value VARCHAR NOT NULL);
+            INSERT INTO metadata VALUES ('schema_version', '1'), ('activity_end_date', '2025-03-02');
             CREATE TABLE songs_metadata(id INTEGER PRIMARY KEY, schema_version INTEGER, through DATE);
             INSERT INTO songs_metadata VALUES (1,1,'2025-03-02');
             CREATE TABLE songs_catalog(id VARCHAR PRIMARY KEY, position INTEGER, title VARCHAR, artist VARCHAR,
@@ -75,7 +80,7 @@ final class SongsDatabaseReaderTests: XCTestCase {
 
     private func detail(_ store: DashboardStore, cache: MusicDetailIndexCache) async throws -> SongRecord {
         guard case let .loaded(index) = await cache.load(store: store),
-              case let .song(page) = index.page(for: .song(id: "001", title: nil, artist: nil)),
+              case let .song(page) = index.page(for: .song(recordingID: nil, trackID: nil, id: "001", title: nil, artist: nil)),
               let record = page.record else { throw ListeningDatabaseError.invalidDatabase }
         return record
     }

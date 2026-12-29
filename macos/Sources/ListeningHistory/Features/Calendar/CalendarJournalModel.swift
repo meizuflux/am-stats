@@ -70,6 +70,14 @@ struct CalendarIntensityScale: Sendable, Equatable {
 }
 
 
+enum CalendarDayCoverage: Equatable, Sendable {
+    case observed
+    case confirmedZero
+    case unverifiedGap
+    case outsideObservedRange
+    case unknown
+}
+
 struct CalendarJournalDay: Sendable, Equatable {
     let date: CivilDate
     let dayNumber: Int
@@ -83,7 +91,37 @@ struct CalendarJournalDay: Sendable, Equatable {
     let rawIntensity: Float
     let logPercentile: Float
     let seed: Float
+    let coverage: CalendarDayCoverage
 
+    init(
+        date: CivilDate,
+        dayNumber: Int,
+        iso: String,
+        tooltip: String,
+        milliseconds: Int64,
+        inRange: Bool,
+        isGapStretch: Bool,
+        isPeakDay: Bool,
+        isWeekend: Bool,
+        rawIntensity: Float,
+        logPercentile: Float,
+        seed: Float,
+        coverage: CalendarDayCoverage = .unknown
+    ) {
+        self.date = date
+        self.dayNumber = dayNumber
+        self.iso = iso
+        self.tooltip = tooltip
+        self.milliseconds = milliseconds
+        self.inRange = inRange
+        self.isGapStretch = isGapStretch
+        self.isPeakDay = isPeakDay
+        self.isWeekend = isWeekend
+        self.rawIntensity = rawIntensity
+        self.logPercentile = logPercentile
+        self.seed = seed
+        self.coverage = coverage
+    }
 }
 
 struct CalendarJournalMonth: Sendable, Equatable, Identifiable {
@@ -163,11 +201,14 @@ struct CalendarJournalDataset: Sendable, Equatable {
         }
     }
 
-    /// Identifies days belonging to contiguous zero-listening runs of at least `thresholdDays` inside `validRange`.
+    /// Identifies days belonging to contiguous confirmed zero-listening runs of at least `thresholdDays` inside `validRange`.
+    /// Absent days are treated as unknown/unverified unless explicitly marked `.confirmedZero` (or present as `0` when no
+    /// coverage map is supplied), never certifying silence from missing observations.
     static func computeGapDays(
         dailyTotals: [Int: Int64],
         validRange: ClosedRange<Int>,
-        thresholdDays: Int = 14
+        thresholdDays: Int = 14,
+        coverageByDay: [Int: CalendarDayCoverage]? = nil
     ) -> Set<Int> {
         guard validRange.lowerBound <= validRange.upperBound, thresholdDays > 0 else { return [] }
         var gapDays = Set<Int>()
@@ -182,8 +223,16 @@ struct CalendarJournalDataset: Sendable, Equatable {
         }
 
         for day in validRange {
-            let ms = dailyTotals[day] ?? 0
-            if ms <= 0 {
+            let isConfirmedZero: Bool
+            if let coverageByDay {
+                let state = coverageByDay[day] ?? .unknown
+                isConfirmedZero = (state == .confirmedZero) && ((dailyTotals[day] ?? 0) <= 0)
+            } else if let ms = dailyTotals[day] {
+                isConfirmedZero = ms <= 0
+            } else {
+                isConfirmedZero = false
+            }
+            if isConfirmedZero {
                 if runStart == nil { runStart = day }
                 runLength += 1
             } else {
@@ -205,7 +254,8 @@ struct CalendarJournalDataset: Sendable, Equatable {
         scaleOverride: CalendarIntensityScale? = nil,
         descendingMonths: Bool = false,
         includeOutsideSpanMonths: Bool = true,
-        trimEmptyGapMonths: Bool = false
+        trimEmptyGapMonths: Bool = false,
+        coverageByDay: [Int: CalendarDayCoverage]? = nil
     ) -> CalendarJournalDataset {
         guard !years.isEmpty, validRange.lowerBound <= validRange.upperBound else {
             return .empty
@@ -216,7 +266,8 @@ struct CalendarJournalDataset: Sendable, Equatable {
         let gapSet = computeGapDays(
             dailyTotals: dailyTotals,
             validRange: validRange,
-            thresholdDays: quietStretchThresholdDays
+            thresholdDays: quietStretchThresholdDays,
+            coverageByDay: coverageByDay
         )
 
         var months: [CalendarJournalMonth] = []
@@ -258,8 +309,18 @@ struct CalendarJournalDataset: Sendable, Equatable {
                     let num = civil.dayNumber
                     let inRange = validRange.contains(num)
                     let ms = inRange ? max(0, dailyTotals[num] ?? 0) : 0
+                    let dayCoverage: CalendarDayCoverage
+                    if !inRange {
+                        dayCoverage = .outsideObservedRange
+                    } else if let explicit = coverageByDay?[num] {
+                        dayCoverage = explicit
+                    } else if let recorded = dailyTotals[num] {
+                        dayCoverage = recorded > 0 ? .observed : .confirmedZero
+                    } else {
+                        dayCoverage = .unknown
+                    }
                     let metrics = scale.metrics(for: ms)
-                    let isGap = inRange && ms <= 0 && gapSet.contains(num)
+                    let isGap = inRange && dayCoverage == .confirmedZero && gapSet.contains(num)
                     let monIdx = (civil.weekdayIndex + 3) % 7
                     let isWeekend = monIdx >= 5
                     // Deterministic pseudo-random grain seed per day (zero runtime randomness).
@@ -301,7 +362,8 @@ struct CalendarJournalDataset: Sendable, Equatable {
                         isWeekend: isWeekend,
                         rawIntensity: metrics.rawIntensity,
                         logPercentile: metrics.logPercentile,
-                        seed: seed
+                        seed: seed,
+                        coverage: dayCoverage
                     ))
                 }
 

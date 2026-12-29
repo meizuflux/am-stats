@@ -75,7 +75,7 @@ extension FileStampedLoadCache where Value == SongExplorerPreparedData {
             stampChangePolicy: .retry(limit: 2)
         ) { data, fileURL -> HandoffLoadOutcome<SongExplorerPreparedData> in
             guard let raw = try? JSONDecoder().decode(SongsArchive.self, from: data) else { return .invalid }
-            guard HandoffContract.throughCompatibleWithDashboard(raw.through, inDirectoryOf: fileURL) else {
+            guard raw.through.map({ HandoffContract.throughCompatibleWithDashboard($0, inDirectoryOf: fileURL) }) ?? true else {
                 return .invalid
             }
             guard let prepared = SongExplorerPreparedData.build(from: raw, checkCancellation: true) else {

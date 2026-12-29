@@ -68,7 +68,7 @@ final class HomeMetricCoverageTests: XCTestCase {
             DashboardRow(date: stats.through, artist: "B", genre: nil, milliseconds: 30_000)
         ], endDate: try XCTUnwrap(CivilDate.parseISO(stats.through)))
         store.setRange(.allTime)
-        let songs = SongsArchive(schemaVersion: 1, through: stats.through, songs: [
+        let songs = SongsArchive(schemaVersion: 2, through: stats.through, songs: [
             SongTestSupport.song("a", "A", months: [SongTestSupport.month("2024-03", plays: 3, ms: 1000)])
         ])
         func metrics(_ statistics: StatisticsArchive?) -> HomeMetricsData {

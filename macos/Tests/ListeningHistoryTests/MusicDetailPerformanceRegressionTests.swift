@@ -162,7 +162,7 @@ final class MusicDetailPerformanceRegressionTests: XCTestCase {
             $0.representativeSongID == nil && $0.representativeSongTitle == nil
         })
 
-        guard case .artist(let page) = index.page(for: .artist(name: "Artist A")) else {
+        guard case .artist(let page) = index.page(for: .artist(id: nil, name: "Artist A")) else {
             return XCTFail("Expected an artist page from day detail")
         }
         XCTAssertEqual(page.albums.map(\.title), [
@@ -182,7 +182,7 @@ final class MusicDetailPerformanceRegressionTests: XCTestCase {
         )
         let browse = index.albumBrowseEntries
 
-        guard case .artist(let page) = index.page(for: .artist(name: "artist a")) else {
+        guard case .artist(let page) = index.page(for: .artist(id: nil, name: "artist a")) else {
             return XCTFail("Expected an artist page")
         }
         XCTAssertEqual(page.name, "Artist A")
@@ -199,7 +199,7 @@ final class MusicDetailPerformanceRegressionTests: XCTestCase {
             XCTAssertEqual(link.observedMilliseconds, entry.observedMilliseconds, link.title)
             XCTAssertEqual(link.observedDayCount, entry.observedDayCount ?? -1, link.title)
             XCTAssertEqual(link.trackCount, entry.trackCount, link.title)
-            XCTAssertEqual(link.route, .album(title: link.title, artist: link.artist, artistIsKnown: true))
+            XCTAssertEqual(link.route, .album(id: nil, title: link.title, artist: link.artist, artistIsKnown: true))
         }
 
         XCTAssertEqual(page.albums.first { $0.title == "Alpha Album" }?.representativeSongID, "known-track")
@@ -253,11 +253,11 @@ final class MusicDetailPerformanceRegressionTests: XCTestCase {
         ])
         let index = MusicDetailTestSupport.index(store: store, songs: songs, days: days)
 
-        guard case .artist(let artistPage) = index.page(for: .artist(name: "the  band")) else {
+        guard case .artist(let artistPage) = index.page(for: .artist(id: nil, name: "the  band")) else {
             return XCTFail("Expected an artist page")
         }
         XCTAssertEqual(artistPage.name, "The Band")
-        XCTAssertEqual(artistPage.route, .artist(name: "The Band"))
+        XCTAssertEqual(artistPage.route, .artist(id: nil, name: "The Band"))
         XCTAssertTrue(artistPage.notes.contains(
             "Matched multiple Play Activity spellings: The Band, the band, THE  BAND."
         ))
@@ -275,7 +275,7 @@ final class MusicDetailPerformanceRegressionTests: XCTestCase {
         XCTAssertEqual(artistPage.albums.first?.representativeSongID, "track-one")
 
         guard case .album(let albumPage) = index.page(for: .album(
-            title: "great album", artist: "the band", artistIsKnown: true
+            id: nil, title: "great album", artist: "the band", artistIsKnown: true
         )) else {
             return XCTFail("Expected an album page")
         }
@@ -299,12 +299,12 @@ final class MusicDetailPerformanceRegressionTests: XCTestCase {
             id: "track-one",
             title: "Track One",
             artist: "The Band",
-            route: .song(id: "track-one", title: "Track One", artist: "The Band")
+            route: .song(recordingID: nil, trackID: nil, id: "track-one", title: "Track One", artist: "The Band")
         ))
         XCTAssertEqual(albumPage.tracks.last?.songResolution, .notInSongs)
         XCTAssertEqual(index.missingAlbumMilliseconds, 50)
 
-        guard case .song(let songPage) = index.page(for: .song(id: "track-one", title: nil, artist: nil)),
+        guard case .song(let songPage) = index.page(for: .song(recordingID: nil, trackID: nil, id: "track-one", title: nil, artist: nil)),
               let observed = songPage.observed else {
             return XCTFail("Expected an observed song page")
         }

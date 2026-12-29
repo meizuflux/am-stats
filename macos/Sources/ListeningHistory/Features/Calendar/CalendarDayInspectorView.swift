@@ -1162,7 +1162,7 @@ final class CalendarDayInspectorView: NSView {
                 playBadge: playBadge
             ) { [weak self] in
                 guard let title = song.title, !title.isEmpty else { return }
-                self?.onOpenDetail?(.song(id: nil, title: title, artist: song.artist))
+                self?.onOpenDetail?(.song(recordingID: nil, trackID: nil, id: nil, title: title, artist: song.artist))
             }
             songsStack.addArrangedSubview(row)
             row.widthAnchor.constraint(equalTo: songsStack.widthAnchor).isActive = true
@@ -1213,7 +1213,7 @@ final class CalendarDayInspectorView: NSView {
                 playBadge: playBadge
             ) { [weak self] in
                 guard let title = track.title, !title.isEmpty else { return }
-                self?.onOpenDetail?(.song(id: nil, title: title, artist: track.artist))
+                self?.onOpenDetail?(.song(recordingID: nil, trackID: nil, id: nil, title: title, artist: track.artist))
             }
             songsStack.addArrangedSubview(row)
             row.widthAnchor.constraint(equalTo: songsStack.widthAnchor).isActive = true

@@ -29,7 +29,7 @@ final class SongsPerformanceRegressionTests: XCTestCase {
             }
             songs.append(SongRecord(id: id, title: title, artist: artist, months: months))
         }
-        return SongsArchive(schemaVersion: 1, through: "2024-12-31", songs: songs)
+        return SongsArchive(schemaVersion: 2, through: "2024-12-31", songs: songs)
     }
 
     private func referenceResults(_ songs: [SongRecord], query: String, sort: SongSort) -> [SongRecord] {
@@ -49,7 +49,7 @@ final class SongsPerformanceRegressionTests: XCTestCase {
 
     private func normalized(
         songs: [SongRecord],
-        schemaVersion: Int = 1,
+        schemaVersion: Int = 2,
         through: String = "2024-03-15"
     ) -> SongsArchive? {
         SongsArchive.normalized(SongsArchive(schemaVersion: schemaVersion, through: through, songs: songs))
@@ -92,7 +92,7 @@ final class SongsPerformanceRegressionTests: XCTestCase {
             SongMonth(month: "2023-12", plays: 5, skips: 0, milliseconds: 500),
             SongMonth(month: "2024-01", plays: 2, skips: 4, milliseconds: 200)
         ]
-        let archive = SongsArchive(schemaVersion: 1, through: "2024-03-15", songs: [
+        let archive = SongsArchive(schemaVersion: 2, through: "2024-03-15", songs: [
             SongRecord(id: "a", title: "Unsorted", artist: "Band", months: unsortedMonths)
         ])
         let normalized = try XCTUnwrap(SongsArchive.normalized(archive))

@@ -235,8 +235,8 @@ final class HomeRankings: NSStackView, NSSearchFieldDelegate {
                 value = "—"
             }
             let route: MusicRoute = record.map {
-                .song(id: $0.id, title: $0.title, artist: $0.displayArtist)
-            } ?? .song(id: nil, title: item.title, artist: item.artist)
+                MusicRoute.songLink($0)
+            } ?? .song(recordingID: nil, trackID: nil, id: nil, title: item.title, artist: item.artist)
             return HomeRankItem(
                 rank: index + 1,
                 title: item.title,
@@ -267,7 +267,7 @@ final class HomeRankings: NSStackView, NSSearchFieldDelegate {
                 title: item.title,
                 subtitle: nil,
                 value: value,
-                route: .artist(name: item.title),
+                route: .artist(id: nil, name: item.title),
                 song: nil,
                 shareRatio: artistMetric(item) / topArtistMetric
             )
@@ -308,7 +308,7 @@ final class HomeRankings: NSStackView, NSSearchFieldDelegate {
             let result = await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
             guard !Task.isCancelled, let self, self.scope == scope, self.databaseState == nil else { return }
             songItems = result
-            let date = CivilDate.parseISO(archive.through)?.monthDayYear ?? archive.through
+            let date = archive.through.map { CivilDate.parseISO($0)?.monthDayYear ?? $0 } ?? "Activity only"
             songs.setSubtitle(nil)
             if result.isEmpty {
                 caption.stringValue = "No songs in this period."
@@ -353,7 +353,7 @@ final class HomeRankings: NSStackView, NSSearchFieldDelegate {
                     title: artist.name,
                     subtitle: nil,
                     value: FormatSupport.formatDuration(milliseconds: artist.milliseconds),
-                    route: .artist(name: artist.name),
+                    route: .artist(id: nil, name: artist.name),
                     song: catalog?.resolve(title: nil, artist: artist.name),
                     shareRatio: Double(artist.milliseconds) / Double(topArtistMs)
                 )

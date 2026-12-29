@@ -824,8 +824,13 @@ final class SongExplorerView: AppSurfaceView, NSSearchFieldDelegate, NSTableView
             return
         }
         guard let archive else { return }
-        let throughText = CivilDate.parseISO(archive.through)?.monthDayYear ?? archive.through
-        let display = "Through \(throughText)"
+        let display: String
+        if let through = archive.through {
+            let throughText = CivilDate.parseISO(through)?.monthDayYear ?? through
+            display = "Through \(throughText)"
+        } else {
+            display = "Activity only"
+        }
         let provenance = SongsPresentation.sourceSummary(
             sourcePath: sourcePath,
             through: archive.through,

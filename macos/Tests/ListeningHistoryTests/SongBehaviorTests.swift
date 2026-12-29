@@ -146,7 +146,7 @@ final class SongBehaviorViewTests: XCTestCase {
             }
             songs.append(SongRecord(id: id, title: "Synthetic Track \(String(format: "%03d", i))", artist: "Synthetic Artist", months: months))
         }
-        return SongsArchive(schemaVersion: 1, through: "2024-06-30", songs: songs)
+        return SongsArchive(schemaVersion: 2, through: "2024-06-30", songs: songs)
     }
 
     private func tempDir(withBehavior behavior: SongBehaviorArchive? = nil, rawBehavior: String? = nil) throws -> URL {

@@ -32,6 +32,9 @@ enum FeatureDatabaseTestSupport {
         let con = try database.connect()
         try con.execute("CREATE TABLE metadata (key VARCHAR PRIMARY KEY, value VARCHAR NOT NULL)")
         try con.execute("INSERT INTO metadata VALUES ('schema_version', '1')")
+        if let endDate = dashboard?.endDate ?? songs?.through ?? days?.days.keys.max() {
+            try con.execute("INSERT INTO metadata VALUES ('activity_end_date', \(sql(endDate)))")
+        }
         try con.execute("""
             CREATE TABLE activity_duration (
                 local_date VARCHAR NOT NULL, local_hour TINYINT NOT NULL,

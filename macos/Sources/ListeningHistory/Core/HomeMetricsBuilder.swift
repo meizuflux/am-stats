@@ -203,8 +203,9 @@ enum HomeMetricsBuilder {
         let endISO = CivilDate.fromDayNumber(s.endDayNumber).isoString
         if let scope, database == nil, s.selectedArtistIndex == nil, !s.selectedArtistIsUnknown,
            scope != .all || (s.windowStartDayNumber == store.allTimeStartDayNumber && s.endDayNumber == store.endDayNumber) {
-            let songsArchive = songsArchive.flatMap { archive in
-                archive.through >= startISO && archive.through <= store.endDate.isoString ? archive : nil
+            let songsArchive = songsArchive.flatMap { archive -> SongsArchive? in
+                guard let through = archive.through else { return nil }
+                return through >= startISO && through <= store.endDate.isoString ? archive : nil
             }
             let statsKey: String
             switch scope {
@@ -252,9 +253,9 @@ enum HomeMetricsBuilder {
                 resolvedPlaysFromSongsArchive = true
                 playsValue = FormatSupport.groupedInteger(totalPlays)
                 playsAvailable = true
-                let throughNote = archive.through < endISO
-                    ? " (through \(CivilDate.parseISO(archive.through)?.monthDayYear ?? archive.through))"
-                    : ""
+                let throughNote = archive.through.flatMap { through in
+                    through < endISO ? " (through \(CivilDate.parseISO(through)?.monthDayYear ?? through))" : nil
+                } ?? ""
                 playsHelp = "Sum of song plays from Daily Tracks\(throughNote). Click to open Songs."
             } else {
                 playsValue = "—"
@@ -320,9 +321,9 @@ enum HomeMetricsBuilder {
                 }
                 songsValue = FormatSupport.groupedInteger(uniqueCount)
                 songsAvailable = true
-                let throughNote = archive.through < endISO
-                    ? " (through \(CivilDate.parseISO(archive.through)?.monthDayYear ?? archive.through))"
-                    : ""
+                let throughNote = archive.through.flatMap { through in
+                    through < endISO ? " (through \(CivilDate.parseISO(through)?.monthDayYear ?? through))" : nil
+                } ?? ""
                 let scopeNote = scope == .all ? "" : " (opens All-Time catalog)"
                 songsHelp = "Unique songs played in this period from Daily Tracks\(throughNote). Click to browse Songs\(scopeNote)."
                 if let ratio = HomeCoveragePolicy.playsPerSong(
@@ -336,7 +337,7 @@ enum HomeMetricsBuilder {
                 }
 
                 let songsArchiveComplete: Bool = {
-                    guard let through = CivilDate.parseISO(archive.through) else { return false }
+                    guard let through = archive.through.flatMap(CivilDate.parseISO) else { return false }
                     return through.dayNumber >= s.endDayNumber
                 }()
                 if songsArchiveComplete, let priorKey {

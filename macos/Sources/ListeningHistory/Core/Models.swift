@@ -338,14 +338,32 @@ enum SafeMath {
 /// is a supported ISO date on or before the dashboard `endDate`; future,
 /// malformed, or wrong-schema dates are rejected.
 enum HandoffContract {
-    static func dashboardEndDate(inDirectoryOf fileURL: URL) -> String? {
+    private enum DashboardEndLookup {
+        case absent
+        case unreadable
+        case endDate(String)
+    }
+
+    private static func dashboardEndLookup(inDirectoryOf fileURL: URL) -> DashboardEndLookup {
         let directory = fileURL.deletingLastPathComponent()
         let databaseURL = directory.appendingPathComponent(ListeningDatabaseLocation.fileName)
-        guard let coverage = try? ListeningDatabase.coverage(at: databaseURL) else { return nil }
+        guard FileManager.default.fileExists(atPath: databaseURL.path) else {
+            return .absent
+        }
+        guard let coverage = try? ListeningDatabase.coverage(at: databaseURL) else {
+            return .unreadable
+        }
         for candidate in [coverage.activityEndDate, coverage.dailyTracksThroughDate] {
             guard let raw = candidate, !raw.isEmpty,
                   let date = CivilDate.parseISO(raw), CivilDate.isSupported(date) else { continue }
-            return raw
+            return .endDate(raw)
+        }
+        return .unreadable
+    }
+
+    static func dashboardEndDate(inDirectoryOf fileURL: URL) -> String? {
+        if case let .endDate(value) = dashboardEndLookup(inDirectoryOf: fileURL) {
+            return value
         }
         return nil
     }
@@ -357,13 +375,19 @@ enum HandoffContract {
     }
 
     static func throughCompatibleWithDashboard(_ through: String, inDirectoryOf fileURL: URL) -> Bool {
-        guard let expected = dashboardEndDate(inDirectoryOf: fileURL) else { return true }
-        return throughIsOnOrBeforeDashboardEnd(through, expected: expected)
+        switch dashboardEndLookup(inDirectoryOf: fileURL) {
+        case .absent:
+            return true
+        case .unreadable:
+            return false
+        case .endDate(let expected):
+            return throughIsOnOrBeforeDashboardEnd(through, expected: expected)
+        }
     }
 
     static func throughCompatibleWithDashboard(_ through: String, besideDashboardPath path: String?) -> Bool {
-        guard let expected = dashboardEndDate(besideDashboardPath: path) else { return true }
-        return throughIsOnOrBeforeDashboardEnd(through, expected: expected)
+        guard ListeningDatabaseLocation.acceptsSourcePath(path), let path else { return false }
+        return throughCompatibleWithDashboard(through, inDirectoryOf: URL(fileURLWithPath: path))
     }
 
     /// Compatibility aliases for callers that ask whether a sibling through

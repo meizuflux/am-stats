@@ -110,7 +110,7 @@ enum SongsDatabaseReader {
                 metadataSource: metadataSource
             ))
         }
-        let archive = SongsArchive(schemaVersion: 1, through: through, songs: songs)
+        let archive = SongsArchive(schemaVersion: 2, through: through, songs: songs)
         guard let normalized = SongsArchive.normalized(archive, checkCancellation: true) else {
             throw ListeningDatabaseError.invalidDatabase
         }

@@ -56,7 +56,7 @@ enum SongTestSupport {
             "song-145", "Café Beyond", artist: "Hidden Ensemble",
             months: [month("2024-01", plays: 7, skips: 2, ms: 1_234_000)]
         )
-        return SongsArchive(schemaVersion: 1, through: "2024-03-15", songs: songs)
+        return SongsArchive(schemaVersion: 2, through: "2024-03-15", songs: songs)
     }
 
     static func write(_ archive: SongsArchive, to dir: URL) throws {
@@ -115,10 +115,10 @@ final class SongsModelTests: XCTestCase {
 
     func testRejectsInvalidSongContracts() {
         let valid = SongTestSupport.song("a", "Valid", months: [SongTestSupport.month("2024-03", plays: 1, ms: 1)])
-        func norm(_ songs: [SongRecord], schema: Int = 1, through: String = "2024-03-15") -> SongsArchive? {
+        func norm(_ songs: [SongRecord], schema: Int = 2, through: String = "2024-03-15") -> SongsArchive? {
             SongsArchive.normalized(SongsArchive(schemaVersion: schema, through: through, songs: songs))
         }
-        XCTAssertNil(norm([valid], schema: 2))
+        XCTAssertNil(norm([valid], schema: 1))
         XCTAssertNil(norm([valid], through: "2024-02-30"))
         XCTAssertNil(norm([SongTestSupport.song("a", "Valid", months: [SongTestSupport.month("2024-13", plays: 1, ms: 1)])]))
         XCTAssertNil(norm([SongTestSupport.song("a", "Valid", months: [SongTestSupport.month("2024-04", plays: 1, ms: 1)])]))
@@ -144,6 +144,38 @@ final class SongsModelTests: XCTestCase {
         ])]))
         // Empty song lists are valid and carry no rows.
         XCTAssertEqual(norm([])?.songs.count, 0)
+        // Nullable through is allowed for activity-only v2 archives.
+        let activityOnly = SongsArchive(
+            schemaVersion: 2,
+            through: nil,
+            songs: [SongTestSupport.song("track:1", "Activity Only", months: [SongTestSupport.month("2024-03", plays: 0, ms: 1200)])]
+        )
+        XCTAssertNotNil(SongsArchive.normalized(activityOnly))
+        let encoded = try? JSONEncoder().encode(activityOnly)
+        XCTAssertNotNil(encoded.flatMap { SongsArchive.decode($0) })
+    }
+
+    func testHandoffContractFailsClosedWhenDatabaseUnreadableOrInvalid() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("handoff-closed-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer {
+            ListeningDatabase.invalidateReadOnlyCache()
+            try? FileManager.default.removeItem(at: dir)
+        }
+        let sibling = dir.appendingPathComponent("statistics.json")
+        // Absent database beside standalone file does not contradict it.
+        XCTAssertTrue(HandoffContract.throughCompatibleWithDashboard("2024-03-15", inDirectoryOf: sibling))
+        // Corrupt/unreadable listening.duckdb must fail closed.
+        let dbURL = dir.appendingPathComponent(ListeningDatabaseLocation.fileName)
+        try Data("not a duckdb file".utf8).write(to: dbURL)
+        ListeningDatabase.invalidateReadOnlyCache()
+        XCTAssertFalse(HandoffContract.throughCompatibleWithDashboard("2024-03-15", inDirectoryOf: sibling))
+        // Valid v1 database enforces end-date bound.
+        try DuckDBTestFixture.writeDashboardDatabase(to: dbURL, endDate: "2024-03-10", rows: [])
+        ListeningDatabase.invalidateReadOnlyCache()
+        XCTAssertTrue(HandoffContract.throughCompatibleWithDashboard("2024-03-10", inDirectoryOf: sibling))
+        XCTAssertFalse(HandoffContract.throughCompatibleWithDashboard("2024-03-15", inDirectoryOf: sibling))
     }
 
     func testSearchIndexReachesBeyondTop100AndMatchesArtistAndDiacritics() {
@@ -276,7 +308,7 @@ final class SongsModelTests: XCTestCase {
             recordingKey: "isrc:us-s1z-24-00001", identityStatus: "confirmed"
         )
         let raw = [first, rawISRCOnly, titleArtistOnly, second, unconfirmed, conflict, differentTitle]
-        let archive = SongsArchive(schemaVersion: 1, through: "2024-03-15", songs: raw)
+        let archive = SongsArchive(schemaVersion: 2, through: "2024-03-15", songs: raw)
         let grouped = SongRecord.groupedByRecording(archive.songs)
 
         XCTAssertEqual(archive.songs.map(\.id), ["track-b", "raw-isrc", "title-only", "track-a", "unconfirmed", "conflict", "different-title"])
@@ -390,7 +422,7 @@ final class SongsModelTests: XCTestCase {
             memberIDs: ["s2", "s1"]
         )
         let archive = try XCTUnwrap(SongsArchive.normalized(
-            SongsArchive(schemaVersion: 1, through: "2024-03-15", songs: [unsorted])
+            SongsArchive(schemaVersion: 2, through: "2024-03-15", songs: [unsorted])
         ))
         let normalized = archive.songs[0]
         XCTAssertEqual(normalized.months.map(\.month), ["2024-02", "2024-03"])
@@ -410,7 +442,7 @@ final class SongsModelTests: XCTestCase {
             durationMS: -1
         )
         XCTAssertNil(SongsArchive.normalized(
-            SongsArchive(schemaVersion: 1, through: "2024-03-15", songs: [negativeDuration])
+            SongsArchive(schemaVersion: 2, through: "2024-03-15", songs: [negativeDuration])
         ))
     }
 
@@ -454,7 +486,7 @@ final class SongExplorerViewTests: XCTestCase {
 
     @MainActor
     func testGroupedRecordingExplorerUsesGroupedCountSearchAndMemberSelection() throws {
-        let archive = SongsArchive(schemaVersion: 1, through: "2024-03-15", songs: [
+        let archive = SongsArchive(schemaVersion: 2, through: "2024-03-15", songs: [
             SongTestSupport.song(
                 "track-b", "Grouped Song", artist: "Artist A",
                 months: [SongTestSupport.month("2024-03", plays: 3, ms: 300)],
@@ -491,7 +523,7 @@ final class SongExplorerViewTests: XCTestCase {
         var opened: MusicRoute?
         view.onOpenSongDetail = { route, _ in opened = route }
         view.openSelectedSongHistory(view.explorer.displayedSongs.first)
-        XCTAssertEqual(opened, .song(id: "track-a", title: "Grouped Song", artist: "Artist A"))
+        XCTAssertEqual(opened, .song(recordingID: nil, trackID: nil, id: "track-a", title: "Grouped Song", artist: "Artist A"))
     }
 
     @MainActor
@@ -563,7 +595,7 @@ final class SongExplorerViewTests: XCTestCase {
         try DuckDBTestFixture.writeDatabaseFromSnapshotJSON(InsightTestSupport.dashboardJSONFixtureURL, to: dbURL)
         let db = try Database(store: .file(at: dbURL))
         let con = try db.connect()
-        try DuckDBTestFixture.writeSongsTables(on: con, through: archive.through, records: archive.songs)
+        try DuckDBTestFixture.writeSongsTables(on: con, through: try XCTUnwrap(archive.through), records: archive.songs)
         try con.execute("CHECKPOINT")
         let store = DashboardStore.load(path: dbURL.path)
         XCTAssertNil(store.loadError)
@@ -657,8 +689,9 @@ final class SongExplorerViewTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: dir) }
 
         let large = SongTestSupport.archive(count: 2_500)
+        let largeThrough = try XCTUnwrap(large.through)
         let dbURL = dir.appendingPathComponent(ListeningDatabaseLocation.fileName)
-        try DuckDBTestFixture.writeDashboardDatabase(to: dbURL, endDate: large.through, rows: [], songs: (through: large.through, records: large.songs))
+        try DuckDBTestFixture.writeDashboardDatabase(to: dbURL, endDate: largeThrough, rows: [], songs: (through: largeThrough, records: large.songs))
         let dashboard = dbURL.path
 
         await SongExplorerLoadCache.shared.clear()
@@ -707,8 +740,9 @@ final class SongExplorerViewTests: XCTestCase {
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let archive = SongTestSupport.archive(count: 150)
+        let archiveThrough = try XCTUnwrap(archive.through)
         let dbURL = dir.appendingPathComponent(ListeningDatabaseLocation.fileName)
-        try DuckDBTestFixture.writeDashboardDatabase(to: dbURL, endDate: archive.through, rows: [], songs: (through: archive.through, records: archive.songs))
+        try DuckDBTestFixture.writeDashboardDatabase(to: dbURL, endDate: archiveThrough, rows: [], songs: (through: archiveThrough, records: archive.songs))
         let dashboard = dbURL.path
 
         let view = SongExplorerView(prepared: nil, sourcePath: dashboard, loadAsync: true)

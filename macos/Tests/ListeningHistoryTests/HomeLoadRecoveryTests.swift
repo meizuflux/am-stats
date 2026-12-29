@@ -72,7 +72,7 @@ private func writeRecoveryReports(in directory: URL) throws {
         ("replay", ["schemaVersion": 1, "through": "2024-03-15", "periods": [Any]()]),
         ("insights", ["schemaVersion": 1, "through": "2024-03-15", "insights": [Any]()]),
         ("statistics", ["schemaVersion": 1, "through": "2024-03-15", "periods": [Any]()]),
-        ("song_behavior", ["schemaVersion": 1, "through": "2024-03-15", "songs": [Any]()]),
+        ("song_behavior", ["schemaVersion": 2, "through": "2024-03-15", "hoursBasis": "utc_end", "songs": [Any]()]),
         ("eras", ["schema_version": 1, "through": "2024-03-15", "primary": [String: Any]()])
     ]
     for (name, object) in reports { try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]).write(to: directory.appendingPathComponent("\(name).json")) }

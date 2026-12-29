@@ -56,20 +56,41 @@ final class CalendarJournalTests: XCTestCase {
         // Short 6-day gap Feb 6–11 must NOT be flagged as a 14-day quiet stretch.
         totals[CivilDate(year: 2024, month: 2, day: 12).dayNumber] = 3_600_000
 
-        let dataset = CalendarJournalDataset.build(
+        // Absent days must NOT be conflated with confirmed zero listening days.
+        let unverified = CalendarJournalDataset.build(
             years: [2024],
             dailyTotals: totals,
             validRange: start...end,
             quietStretchThresholdDays: 14
         )
+        XCTAssertEqual(unverified.months.count, 12)
+        XCTAssertEqual(unverified.months[1].days.count, 29, "2024 is a leap year")
+        XCTAssertEqual(unverified.months[0].firstMondayWeekday, 0, "Jan 1, 2024 was a Monday")
+        XCTAssertEqual(unverified.day(forISO: "2024-01-06")?.coverage, .unknown)
+        XCTAssertEqual(unverified.day(forISO: "2024-01-06")?.isGapStretch, false)
+        XCTAssertTrue(unverified.months[0].quietWeekRows.isEmpty)
 
-        XCTAssertEqual(dataset.months.count, 12)
-        XCTAssertEqual(dataset.months[1].days.count, 29, "2024 is a leap year")
-        XCTAssertEqual(dataset.months[0].firstMondayWeekday, 0, "Jan 1, 2024 was a Monday")
+        // Explicitly confirmed zero-listening runs DO trigger quiet stretches.
+        var confirmedCoverage: [Int: CalendarDayCoverage] = [:]
+        for day in start...end {
+            if let ms = totals[day], ms > 0 {
+                confirmedCoverage[day] = .observed
+            } else {
+                confirmedCoverage[day] = .confirmedZero
+            }
+        }
+        let dataset = CalendarJournalDataset.build(
+            years: [2024],
+            dailyTotals: totals,
+            validRange: start...end,
+            quietStretchThresholdDays: 14,
+            coverageByDay: confirmedCoverage
+        )
 
         let jan6 = dataset.day(forISO: "2024-01-06")
         let jan20 = dataset.day(forISO: "2024-01-20")
         let feb6 = dataset.day(forISO: "2024-02-06")
+        XCTAssertEqual(jan6?.coverage, .confirmedZero)
         XCTAssertEqual(jan6?.isGapStretch, true)
         XCTAssertEqual(jan20?.isGapStretch, true)
         XCTAssertEqual(feb6?.isGapStretch, false, "Short gaps under threshold must not trigger gap hatch")
@@ -180,7 +201,8 @@ final class CalendarJournalTests: XCTestCase {
         artistDurationMs: Int64,
         unknownDurationMs: Int64,
         artistPlays: Int64 = 2,
-        unknownPlays: Int64 = 1
+        unknownPlays: Int64 = 1,
+        artistSkipsSQL: String = "0"
     ) throws {
         let dir = url.deletingLastPathComponent()
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -189,43 +211,59 @@ final class CalendarJournalTests: XCTestCase {
         do {
             let db = try Database(store: .file(at: staging))
             let con = try db.connect()
+            try DuckDBTestFixture.executeV2Schema(on: con)
             try con.execute("""
-                CREATE TABLE metadata (key VARCHAR PRIMARY KEY, value VARCHAR NOT NULL);
                 INSERT INTO metadata VALUES
-                    ('schema_version', '1'),
-                    ('activity_start_date', '\(isoDay)'),
-                    ('activity_end_date', '\(isoDay)'),
-                    ('daily_tracks_available', '1'),
-                    ('daily_tracks_start_date', '\(isoDay)'),
-                    ('daily_tracks_through_date', '\(isoDay)');
-                CREATE TABLE activity_duration (
-                    local_date VARCHAR NOT NULL,
-                    local_hour TINYINT NOT NULL,
-                    artist_key VARCHAR,
-                    artist_name VARCHAR,
-                    song_key VARCHAR,
-                    song_title VARCHAR,
-                    duration_ms BIGINT NOT NULL,
-                    genre VARCHAR
-                );
-                CREATE TABLE daily_song_plays (
-                    local_date VARCHAR NOT NULL,
-                    artist_key VARCHAR,
-                    artist_name VARCHAR,
-                    song_key VARCHAR,
-                    song_title VARCHAR,
-                    plays BIGINT NOT NULL,
-                    skips BIGINT NOT NULL,
-                    source VARCHAR NOT NULL
-                );
-                INSERT INTO activity_duration VALUES
-                    ('\(isoDay)', 10, 'artist a', 'Artist A', 'track one', 'Track One', \(artistDurationMs), 'Indie'),
-                    ('\(isoDay)', 11, NULL, NULL, 'mystery track', 'Mystery Track', \(unknownDurationMs), NULL);
-                INSERT INTO daily_song_plays VALUES
-                    ('\(isoDay)', 'artist a', 'Artist A', 'track one', 'Track One', \(artistPlays), 0, 'daily'),
-                    ('\(isoDay)', NULL, NULL, 'mystery track', 'Mystery Track', \(unknownPlays), 1, 'daily');
-                CHECKPOINT;
+                    ('schema_version', '2'),
+                    ('snapshot_id', '00000000-0000-0000-0000-000000000001'),
+                    ('resolver_version', '1'),
+                    ('normalization_version', '1');
+                INSERT INTO sources VALUES
+                    (1, 'activity', 0, 'available', 'local_start', DATE '\(isoDay)', DATE '\(isoDay)', 2),
+                    (2, 'daily', 0, 'available', 'utc_end_to_local_start', DATE '\(isoDay)', DATE '\(isoDay)', 2),
+                    (3, 'tracks', 0, 'available', 'utc', NULL, NULL, 1),
+                    (4, 'artists', 0, 'available', 'utc', NULL, NULL, 1);
+                INSERT INTO source_rows VALUES
+                    (1, 3, 1, 0, 'included', NULL),
+                    (2, 4, 1, 0, 'included', NULL),
+                    (10, 1, 1, 0, 'included', NULL),
+                    (11, 1, 2, 0, 'included', NULL),
+                    (20, 2, 1, 0, 'included', NULL),
+                    (21, 2, 2, 0, 'included', NULL);
+                INSERT INTO observations VALUES
+                    (1, NULL, 'Track One', 'Artist A', 'Album A', NULL, 'Indie', NULL, NULL, 180000, NULL, NULL, NULL, NULL, 'track one', 'artist a', 'album a'),
+                    (2, NULL, NULL, 'Artist A', NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, 'artist a', NULL),
+                    (10, NULL, 'Track One', 'Artist A', 'Album A', NULL, 'Indie', NULL, NULL, 180000, NULL, NULL, NULL, NULL, 'track one', 'artist a', 'album a'),
+                    (11, NULL, 'Mystery Track', NULL, NULL, NULL, NULL, NULL, NULL, 120000, NULL, NULL, NULL, NULL, 'mystery track', NULL, NULL),
+                    (20, 'Artist A - Track One', 'Track One', 'Artist A', NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, 'track one', 'artist a', NULL),
+                    (21, 'Mystery Track', 'Mystery Track', NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, 'mystery track', NULL, NULL);
+                INSERT INTO artists VALUES
+                    (2, 2, 'art-1', 'Artist A', 'artist a');
+                INSERT INTO tracks VALUES
+                    (1, 1, NULL, NULL, 'Track One', 'track one', NULL, 'Indie', NULL, NULL, 180000, NULL, 'unresolved', 'insufficient_evidence');
+                INSERT INTO track_artists VALUES
+                    (1, 1, 2, 'Artist A', 'primary');
+                INSERT INTO activity_events VALUES
+                    (10, TIMESTAMPTZ '\(isoDay) 10:00:00+00', TIMESTAMPTZ '\(isoDay) 10:01:00+00', 0,
+                     TIMESTAMP '\(isoDay) 10:00:00', TIMESTAMP '\(isoDay) 10:01:00', \(artistDurationMs),
+                     'PLAY_END', 'AUDIO', 'ITUNES_STORE_CONTENT', 'NATURAL_END_OF_TRACK',
+                     NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
+                     2, 'Artist A', 'Indie', 1, NULL, NULL, NULL, 'unmatched', 'no_release_match'),
+                    (11, TIMESTAMPTZ '\(isoDay) 11:00:00+00', TIMESTAMPTZ '\(isoDay) 11:00:30+00', 0,
+                     TIMESTAMP '\(isoDay) 11:00:00', TIMESTAMP '\(isoDay) 11:00:30', \(unknownDurationMs),
+                     'PLAY_END', 'AUDIO', 'ITUNES_STORE_CONTENT', 'NATURAL_END_OF_TRACK',
+                     NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
+                     NULL, NULL, NULL, NULL, NULL, NULL, NULL, 'unmatched', 'no_release_match');
+                INSERT INTO daily_track_counts VALUES
+                    (20, DATE '\(isoDay)', 'raw-1', NULL, [10]::UTINYINT[], 'NATURAL_END_OF_TRACK', NULL,
+                     \(artistPlays), \(artistSkipsSQL), \(artistDurationMs), 2, 1, NULL, 'typed_id_and_credit',
+                     DATE '\(isoDay)', 'unique', 'all_utc_end_hours'),
+                    (21, DATE '\(isoDay)', NULL, NULL, [11]::UTINYINT[], 'NATURAL_END_OF_TRACK', NULL,
+                     \(unknownPlays), 1, \(unknownDurationMs), NULL, NULL, NULL, 'missing_identifier',
+                     DATE '\(isoDay)', 'unique', 'all_utc_end_hours');
                 """)
+            try DuckDBTestFixture.executeV2Views(on: con)
+            try con.execute("CHECKPOINT;")
             withExtendedLifetime(con) {}
             withExtendedLifetime(db) {}
         }
@@ -280,7 +318,7 @@ final class CalendarJournalTests: XCTestCase {
         try writeTimelineDatabase(
             to: url, isoDay: "2024-05-10",
             artistDurationMs: 60_000, unknownDurationMs: 30_000,
-            artistPlays: 2, unknownPlays: 1
+            artistPlays: 2, unknownPlays: 1, artistSkipsSQL: "NULL"
         )
 
         let allResult = await CalendarDayTimelineCache.shared.load(
@@ -306,15 +344,21 @@ final class CalendarJournalTests: XCTestCase {
         let named = try XCTUnwrap(namedResult)
         XCTAssertEqual(named.totalMilliseconds, 60_000)
         XCTAssertEqual(named.plays, 2)
+        XCTAssertNil(named.skips)
         XCTAssertEqual(named.hours[10].milliseconds, 60_000)
         XCTAssertEqual(named.hours[11].milliseconds, 0)
+        let namedTrack = try XCTUnwrap(named.hours[10].tracks.first)
+        XCTAssertEqual(namedTrack.artistKey, "2")
+        XCTAssertEqual(namedTrack.songKey, "track:1")
+        XCTAssertEqual(named.playStats(for: namedTrack), CalendarTrackPlayStats(plays: 2, skips: nil))
 
         let emptyNamedResult = CalendarDayTimelineCache.querySync(
             at: url, isoDay: "2024-05-10", artistFilter: .named("")
         )
         let emptyNamed = try XCTUnwrap(emptyNamedResult)
         XCTAssertEqual(emptyNamed.totalMilliseconds, 0)
-        XCTAssertEqual(emptyNamed.plays, 0)
+        XCTAssertNil(emptyNamed.plays)
+        XCTAssertNil(emptyNamed.skips)
 
         await CalendarDayTimelineCache.shared.clear()
     }

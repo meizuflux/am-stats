@@ -24,7 +24,7 @@ struct MusicArtistBrowseEntry: Equatable, Sendable {
         self.songCount = songCount
         self.albumCount = albumCount
     }
-    var route: MusicRoute { .artist(name: name) }
+    var route: MusicRoute { .artist(id: nil, name: name) }
 }
 
 struct MusicAlbumBrowseEntry: Equatable, Sendable {
@@ -54,7 +54,7 @@ struct MusicAlbumBrowseEntry: Equatable, Sendable {
     }
     var route: MusicRoute {
         MusicRoute.creditedAlbum(title: title, artist: artist)
-            ?? .album(title: title, artist: artist, artistIsKnown: true)
+            ?? .album(id: nil, title: title, artist: artist, artistIsKnown: true)
     }
     var creditedArtistText: String {
         artist ?? "Artist not credited"

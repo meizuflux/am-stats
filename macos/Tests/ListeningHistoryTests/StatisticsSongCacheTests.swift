@@ -34,7 +34,7 @@ final class StatisticsSongCacheTests: XCTestCase {
             }
             songs.append(SongRecord(id: id, title: title, artist: artist, months: months))
         }
-        return SongsArchive(schemaVersion: 1, through: "2024-12-31", songs: songs)
+        return SongsArchive(schemaVersion: 2, through: "2024-12-31", songs: songs)
     }
 
     private func naiveSongResults(_ songs: [SongRecord], query: String, sort: SongSort) -> [SongRecord] {
@@ -90,7 +90,8 @@ final class StatisticsSongCacheTests: XCTestCase {
         let dbURL = dir.appendingPathComponent(ListeningDatabaseLocation.fileName)
         let dashboard = dbURL.path
         let firstArchive = syntheticSongs(count: 120)
-        try DuckDBTestFixture.writeDashboardDatabase(to: dbURL, endDate: firstArchive.through, rows: [], songs: (through: firstArchive.through, records: firstArchive.songs))
+        let firstThrough = try XCTUnwrap(firstArchive.through)
+        try DuckDBTestFixture.writeDashboardDatabase(to: dbURL, endDate: firstThrough, rows: [], songs: (through: firstThrough, records: firstArchive.songs))
 
         await SongExplorerLoadCache.shared.clear()
         let coldStart = CFAbsoluteTimeGetCurrent()
@@ -111,7 +112,7 @@ final class StatisticsSongCacheTests: XCTestCase {
         print(String(format: "SongExplorer synthetic 120 songs: cold=%.2fms warm=%.4fms", coldMs, warmMs))
 
         var changed = firstArchive
-        changed = SongsArchive(schemaVersion: 1, through: changed.through, songs: changed.songs.enumerated().map { index, song in
+        changed = SongsArchive(schemaVersion: 2, through: changed.through, songs: changed.songs.enumerated().map { index, song in
             if index == 0 {
                 let months = song.months.map { month in
                     SongMonth(month: month.month, plays: month.plays + 1, skips: month.skips, milliseconds: month.milliseconds)
@@ -120,7 +121,8 @@ final class StatisticsSongCacheTests: XCTestCase {
             }
             return song
         })
-        try DuckDBTestFixture.writeDashboardDatabase(to: dbURL, endDate: changed.through, rows: [], songs: (through: changed.through, records: changed.songs))
+        let changedThrough = try XCTUnwrap(changed.through)
+        try DuckDBTestFixture.writeDashboardDatabase(to: dbURL, endDate: changedThrough, rows: [], songs: (through: changedThrough, records: changed.songs))
 
         let replaced = await SongsArchive.loadPrepared(beside: dashboard)
         guard case let .loaded(replacedData) = replaced else { return XCTFail("replacement load failed") }
@@ -135,7 +137,7 @@ final class StatisticsSongCacheTests: XCTestCase {
         XCTAssertEqual(afterMissing, 0)
 
         // Recovery loads fresh data after missing state.
-        try DuckDBTestFixture.writeDashboardDatabase(to: dbURL, endDate: changed.through, rows: [], songs: (through: changed.through, records: changed.songs))
+        try DuckDBTestFixture.writeDashboardDatabase(to: dbURL, endDate: changedThrough, rows: [], songs: (through: changedThrough, records: changed.songs))
         let recovered = await SongsArchive.loadPrepared(beside: dashboard)
         guard case let .loaded(recoveredData) = recovered else { return XCTFail("recovery load failed") }
         XCTAssertEqual(recoveredData.archive.songs.count, 120)
@@ -145,7 +147,8 @@ final class StatisticsSongCacheTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: otherDir) }
         let otherDB = otherDir.appendingPathComponent(ListeningDatabaseLocation.fileName)
         let otherSongs = syntheticSongs(count: 30)
-        try DuckDBTestFixture.writeDashboardDatabase(to: otherDB, endDate: otherSongs.through, rows: [], songs: (through: otherSongs.through, records: otherSongs.songs))
+        let otherThrough = try XCTUnwrap(otherSongs.through)
+        try DuckDBTestFixture.writeDashboardDatabase(to: otherDB, endDate: otherThrough, rows: [], songs: (through: otherThrough, records: otherSongs.songs))
         _ = await SongsArchive.loadPrepared(beside: otherDB.path)
         let bounded = await SongExplorerLoadCache.shared.cachedEntryCount
         XCTAssertEqual(bounded, 1)
@@ -160,7 +163,8 @@ final class StatisticsSongCacheTests: XCTestCase {
         let dbURL = dir.appendingPathComponent(ListeningDatabaseLocation.fileName)
         let dashboard = dbURL.path
         let initial = syntheticSongs(count: 1_500)
-        try DuckDBTestFixture.writeDashboardDatabase(to: dbURL, endDate: initial.through, rows: [], songs: (through: initial.through, records: initial.songs))
+        let initialThrough = try XCTUnwrap(initial.through)
+        try DuckDBTestFixture.writeDashboardDatabase(to: dbURL, endDate: initialThrough, rows: [], songs: (through: initialThrough, records: initial.songs))
 
         await SongExplorerLoadCache.shared.clear()
         let gate = AsyncTestGate()
@@ -183,10 +187,11 @@ final class StatisticsSongCacheTests: XCTestCase {
 
         // Replace while cache is warm, then verify the new value is served (no stale hit).
         let base = syntheticSongs(count: 20)
-        let changed = SongsArchive(schemaVersion: 1, through: base.through, songs: base.songs.enumerated().map { index, song in
+        let changed = SongsArchive(schemaVersion: 2, through: base.through, songs: base.songs.enumerated().map { index, song in
             index == 0 ? SongRecord(id: song.id, title: "Changed Title", artist: song.artist, months: song.months) : song
         })
-        try DuckDBTestFixture.writeDashboardDatabase(to: dbURL, endDate: changed.through, rows: [], songs: (through: changed.through, records: changed.songs))
+        let changedThrough = try XCTUnwrap(changed.through)
+        try DuckDBTestFixture.writeDashboardDatabase(to: dbURL, endDate: changedThrough, rows: [], songs: (through: changedThrough, records: changed.songs))
         let second = await SongsArchive.loadPrepared(beside: dashboard)
         guard case let .loaded(secondData) = second else { return XCTFail("second load failed") }
         XCTAssertEqual(secondData.archive.songs.count, 20)
@@ -359,7 +364,7 @@ final class StatisticsSongCacheTests: XCTestCase {
 
     private func makeSongsArchive(title: String, plays: Int) -> SongsArchive {
         SongsArchive(
-            schemaVersion: 1,
+            schemaVersion: 2,
             through: "2024-03-15",
             songs: [
                 SongRecord(
@@ -400,8 +405,9 @@ final class StatisticsSongCacheTests: XCTestCase {
         // Write valid archives and confirm cold/warm exact parity.
         let stats = makeStatsArchive(artistName: "Artist Alpha", plays: 10)
         let songs = makeSongsArchive(title: "Title Alpha", plays: 10)
+        let songsThrough = try XCTUnwrap(songs.through)
         try encodeSorted(stats).write(to: statsURL)
-        try DuckDBTestFixture.writeDashboardDatabase(to: dbURL, endDate: songs.through, rows: [], songs: (through: songs.through, records: songs.songs))
+        try DuckDBTestFixture.writeDashboardDatabase(to: dbURL, endDate: songsThrough, rows: [], songs: (through: songsThrough, records: songs.songs))
 
         let statsCold = await StatisticsArchive.loadPrepared(beside: dashboard)
         let statsWarm = await StatisticsArchive.loadPrepared(beside: dashboard)

@@ -483,7 +483,8 @@ struct HomeDatabaseState: Equatable, Sendable {
             }
             return HomeMatchedDelta(delta: delta, priorValue: pri, priorLabel: label)
         }
-        guard case let .matched(indices) = comparison else { return nil }
+        guard case let .matched(indices) = comparison,
+              let first = indices.first, let last = indices.last else { return nil }
         var curSum: Int64 = 0
         var priSum: Int64 = 0
         for i in indices {
@@ -493,9 +494,9 @@ struct HomeDatabaseState: Equatable, Sendable {
         }
         guard priSum > 0 else { return nil }
         let (suffix, label) = Self.matchedLabels(
-            startISO: prior.dailyActivity[indices.lowerBound].date,
-            endISO: prior.dailyActivity[indices.upperBound].date,
-            isContiguous: true,
+            startISO: prior.dailyActivity[first].date,
+            endISO: prior.dailyActivity[last].date,
+            isContiguous: indices.rangeView.count == 1,
             fallbackSuffix: request.priorSuffix,
             fallbackLabel: request.priorLabel
         )
@@ -762,11 +763,13 @@ enum HomeDatabaseLoader {
         prior: ListeningSummary
     ) -> HomeMatchedDelta? {
         let policy = HomeDatabaseState(request: request, current: current, prior: prior).coveragePolicy
-        guard case let .matched(indices) = policy.activity.comparison else { return nil }
-        let curStart = current.dailyActivity[indices.lowerBound].date
-        let curEnd = current.dailyActivity[indices.upperBound].date
-        let priStart = prior.dailyActivity[indices.lowerBound].date
-        let priEnd = prior.dailyActivity[indices.upperBound].date
+        guard case let .matched(indices) = policy.activity.comparison,
+              indices.rangeView.count == 1,
+              let first = indices.first, let last = indices.last else { return nil }
+        let curStart = current.dailyActivity[first].date
+        let curEnd = current.dailyActivity[last].date
+        let priStart = prior.dailyActivity[first].date
+        let priEnd = prior.dailyActivity[last].date
         guard let priorCount = try? matchedDistinctSongs(
             session: session, request: request, summary: prior,
             startDate: priStart, endDate: priEnd

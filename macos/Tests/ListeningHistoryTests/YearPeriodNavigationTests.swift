@@ -368,7 +368,7 @@ final class YearPeriodNavigationTests: XCTestCase {
                 SongMonth(month: "2024-03", plays: 5, skips: 0, milliseconds: 60_000)
             ])
         ]
-        controller.homeRankings.load(SongsArchive(schemaVersion: 1, through: "2024-03-15", songs: songs))
+        controller.homeRankings.load(SongsArchive(schemaVersion: 2, through: "2024-03-15", songs: songs))
         controller.setRange(.allTime)
         controller.homeRankings.expand(.songs, query: "alpha")
         XCTAssertEqual(controller.homeRankings.expanded, .songs)
@@ -390,7 +390,7 @@ final class YearPeriodNavigationTests: XCTestCase {
         try DuckDBTestFixture.writeDatabaseFromSnapshotJSON(InsightTestSupport.dashboardJSONFixtureURL, to: dbURL)
         let db = try Database(store: .file(at: dbURL))
         let con = try db.connect()
-        try DuckDBTestFixture.writeSongsTables(on: con, through: archive.through, records: archive.songs)
+        try DuckDBTestFixture.writeSongsTables(on: con, through: try XCTUnwrap(archive.through), records: archive.songs)
         try con.execute("CHECKPOINT")
         let store = DashboardStore.load(path: dbURL.path)
         let controller = DashboardWindowController(store: store)

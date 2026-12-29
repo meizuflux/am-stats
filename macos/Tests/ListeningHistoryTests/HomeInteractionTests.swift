@@ -436,8 +436,8 @@ final class HomeInteractionTests: XCTestCase {
         XCTAssertNotNil(item.target)
         XCTAssertNotNil(item.action)
         controller.openGenreArtistFromMenu(item)
-        await waitUntil { controller.musicNavigation.current == .artist(name: "Artist A") }
-        XCTAssertEqual(controller.musicNavigation.current, .artist(name: "Artist A"))
+        await waitUntil { controller.musicNavigation.current == .artist(id: nil, name: "Artist A") }
+        XCTAssertEqual(controller.musicNavigation.current, .artist(id: nil, name: "Artist A"))
     }
 
     @MainActor

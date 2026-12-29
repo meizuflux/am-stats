@@ -11,14 +11,14 @@ final class HomeRankingTests: XCTestCase {
     }
 
     func testRankedSongsPreserveIdentityAndCalendarBoundaries() {
-        let archive = SongsArchive(schemaVersion: 1, through: "2025-01-15", songs: [
+        let archive = SongsArchive(schemaVersion: 2, through: "2025-01-15", songs: [
             recording("a", artist: "A", previous: 18, current: 1),
             recording("b", artist: "B", previous: 1, current: 8)
         ])
         let year = HomeSongScope.year(2025).ranked(archive)
         XCTAssertEqual(year.map(\.route), [
-            .song(id: "b", title: "Same title", artist: "B"),
-            .song(id: "a", title: "Same title", artist: "A")
+            .song(recordingID: nil, trackID: nil, id: "b", title: "Same title", artist: "B"),
+            .song(recordingID: nil, trackID: nil, id: "a", title: "Same title", artist: "A")
         ])
         XCTAssertEqual(year.map(\.value), ["8 plays", "1 play"])
         XCTAssertEqual(HomeSongScope.all.ranked(archive).first?.value, "19 plays")
@@ -30,7 +30,7 @@ final class HomeRankingTests: XCTestCase {
     func testSongButtonRoutesToExactRecordingAndSeeAllPreservesOrder() throws {
         _ = NSApplication.shared
         let songs = (1...6).map { recording(String($0), artist: "Artist", previous: 0, current: $0) }
-        let archive = SongsArchive(schemaVersion: 1, through: "2025-01-15", songs: songs)
+        let archive = SongsArchive(schemaVersion: 2, through: "2025-01-15", songs: songs)
         let items = HomeSongScope.all.ranked(archive)
         let column = HomeRankingColumn(title: "Top songs")
         var route: MusicRoute?
@@ -38,17 +38,17 @@ final class HomeRankingTests: XCTestCase {
         column.update(items: items, limit: 3, covers: nil)
         XCTAssertEqual(column.accessibilityLabelsForTesting.count, 3)
         column.selectRow(at: 0)
-        XCTAssertEqual(route, .song(id: "6", title: "Same title", artist: "Artist"))
+        XCTAssertEqual(route, .song(recordingID: nil, trackID: nil, id: "6", title: "Same title", artist: "Artist"))
         column.update(items: items, limit: 100, covers: nil)
         column.selectRow(at: 5)
-        XCTAssertEqual(route, .song(id: "1", title: "Same title", artist: "Artist"))
+        XCTAssertEqual(route, .song(recordingID: nil, trackID: nil, id: "1", title: "Same title", artist: "Artist"))
     }
 
     @MainActor
     func testUnwiredColumnHidesSeeAllAndMakesRowsNonInteractive() throws {
         _ = NSApplication.shared
         let songs = (1...6).map { recording(String($0), artist: "Artist", previous: 0, current: $0) }
-        let archive = SongsArchive(schemaVersion: 1, through: "2025-01-15", songs: songs)
+        let archive = SongsArchive(schemaVersion: 2, through: "2025-01-15", songs: songs)
         let items = HomeSongScope.all.ranked(archive)
         let column = HomeRankingColumn(title: "Top songs")
         column.update(items: items, limit: 5, covers: nil)
@@ -61,7 +61,7 @@ final class HomeRankingTests: XCTestCase {
         column.onSelect = { selected = $0 }
         XCTAssertTrue(column.isInteractiveForTesting)
         column.selectRow(at: 0)
-        XCTAssertEqual(selected, .song(id: "6", title: "Same title", artist: "Artist"))
+        XCTAssertEqual(selected, .song(recordingID: nil, trackID: nil, id: "6", title: "Same title", artist: "Artist"))
     }
     @MainActor
     private func waitUntilRankings(timeout: TimeInterval = 5, _ condition: @MainActor () -> Bool) async {

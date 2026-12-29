@@ -13,6 +13,16 @@ final class PlaylistArtworkTests: XCTestCase {
     func testPlaylistKeyMatchesPythonArtworkKeyV1Vector() {
         let key = ArtworkKeyHasher.playlist(title: "  \"MUSIC\"  ")
         XCTAssertEqual(key, "a5e8cd0f8cc3ee9547ea9db939c16e6251712b184f01a6bf9bc5d0631453b5b1")
+        XCTAssertEqual(
+            ArtworkKeyHasher.playlist(title: "Café   Mix"),
+            "2362597ad1d8a2d9d2e9e149bb852f626995c02002c5d95a5b3a0070057e5724"
+        )
+        XCTAssertEqual(
+            ArtworkKeyHasher.playlist(title: "e\u{0301}tude\t#1"),
+            "9ab312cd256468e7bdd6b4dca895d61c43a77de9e16f758ca6127026d201c326"
+        )
+        XCTAssertNil(ArtworkKeyHasher.playlist(title: ""))
+        XCTAssertNil(ArtworkKeyHasher.playlist(title: "   "))
         let artistKey = ArtworkKeyHasher.artist(name: "  Artist   ONE ")
         XCTAssertEqual(artistKey, "38cb49f146af0fe7e1681af112045b92551658b0f99ec74f103c751d1253175b")
     }

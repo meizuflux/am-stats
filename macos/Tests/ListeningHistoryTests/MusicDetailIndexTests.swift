@@ -55,7 +55,7 @@ enum MusicDetailTestSupport {
     }
 
     static func songs(_ list: [SongRecord]) -> SongsArchive {
-        SongsArchive(schemaVersion: 1, through: endISO, songs: list)
+        SongsArchive(schemaVersion: 2, through: endISO, songs: list)
     }
 
     static func dayRow(
@@ -201,7 +201,7 @@ final class MusicDetailIndexTests: XCTestCase {
 
         // Any original member ID resolves to the same confirmed group.
         for memberID in ["track-a", "track-b"] {
-            guard case .song(let page) = index.page(for: .song(id: memberID, title: nil, artist: nil)) else {
+            guard case .song(let page) = index.page(for: .song(recordingID: nil, trackID: nil, id: memberID, title: nil, artist: nil)) else {
                 return XCTFail("Expected grouped song page for original ID \(memberID)")
             }
             let record = try XCTUnwrap(page.record)
@@ -217,7 +217,7 @@ final class MusicDetailIndexTests: XCTestCase {
         }
 
         // Overview title-only navigation resolves the unique confirmed group.
-        guard case .song(let titlePage) = index.page(for: .song(id: nil, title: "grouped song", artist: "Artist A")) else {
+        guard case .song(let titlePage) = index.page(for: .song(recordingID: nil, trackID: nil, id: nil, title: "grouped song", artist: "Artist A")) else {
             return XCTFail("Expected title-only navigation to resolve the confirmed group")
         }
         XCTAssertEqual(titlePage.record?.id, representative.id)
@@ -226,7 +226,7 @@ final class MusicDetailIndexTests: XCTestCase {
         XCTAssertEqual(titlePage.route, .songLink(representative))
 
         // Artist lists and browse counters include the group once, with summed months.
-        guard case .artist(let artistPage) = index.page(for: .artist(name: "Artist A")) else {
+        guard case .artist(let artistPage) = index.page(for: .artist(id: nil, name: "Artist A")) else {
             return XCTFail("Expected artist page")
         }
         XCTAssertEqual(artistPage.songs.map(\.id), [representative.id])
@@ -238,7 +238,7 @@ final class MusicDetailIndexTests: XCTestCase {
         // Scoped records filter grouped months without losing metadata or member identities.
         let feb = MusicDetailScope(kind: .month(2024, 2), label: "Feb 2024")
         guard case .song(let scopedPage) = index.page(
-            for: .song(id: "track-a", title: nil, artist: nil),
+            for: .song(recordingID: nil, trackID: nil, id: "track-a", title: nil, artist: nil),
             scope: feb,
             store: store
         ) else {
@@ -259,7 +259,7 @@ final class MusicDetailIndexTests: XCTestCase {
         XCTAssertEqual(scoped.identityStatus, "confirmed")
         XCTAssertEqual(scoped.metadataSource, "metadata")
 
-        guard case .artist(let scopedArtist) = index.page(for: .artist(name: "Artist A"), scope: feb, store: store) else {
+        guard case .artist(let scopedArtist) = index.page(for: .artist(id: nil, name: "Artist A"), scope: feb, store: store) else {
             return XCTFail("Expected scoped artist page")
         }
         XCTAssertEqual(scopedArtist.songs.map(\.id), [representative.id])
@@ -295,7 +295,7 @@ final class MusicDetailIndexTests: XCTestCase {
         let index = MusicDetailTestSupport.index(store: MusicDetailTestSupport.store([]), songs: songs, days: days)
 
         guard case .songChoices(let title, let artist, let candidates) = index.page(
-            for: .song(id: nil, title: "Shared Conflict", artist: "Artist A")
+            for: .song(recordingID: nil, trackID: nil, id: nil, title: "Shared Conflict", artist: "Artist A")
         ) else {
             return XCTFail("Expected independent choices for conflicting recordings")
         }
@@ -316,7 +316,7 @@ final class MusicDetailIndexTests: XCTestCase {
         // Exact member routes resolve their own independent group, but ambiguous day
         // totals are never attributed to one arbitrary candidate.
         for id in ["conflict-a", "conflict-b"] {
-            guard case .song(let page) = index.page(for: .song(id: id, title: nil, artist: nil)) else {
+            guard case .song(let page) = index.page(for: .song(recordingID: nil, trackID: nil, id: id, title: nil, artist: nil)) else {
                 return XCTFail("Expected independent song page for \(id)")
             }
             XCTAssertEqual(page.record?.id, id)
@@ -325,13 +325,13 @@ final class MusicDetailIndexTests: XCTestCase {
         }
 
         guard case .album(let album) = index.page(
-            for: .album(title: "Day Album", artist: "Artist A", artistIsKnown: true)
+            for: .album(id: nil, title: "Day Album", artist: "Artist A", artistIsKnown: true)
         ) else {
             return XCTFail("Expected album page")
         }
         let track = try XCTUnwrap(album.tracks.first)
         XCTAssertEqual(track.songResolution, .ambiguous(
-            route: .song(id: nil, title: "Shared Conflict", artist: "Artist A"),
+            route: .song(recordingID: nil, trackID: nil, id: nil, title: "Shared Conflict", artist: "Artist A"),
             candidateCount: 2
         ))
         XCTAssertEqual(track.observedMilliseconds, 900)
@@ -371,11 +371,11 @@ final class MusicDetailIndexTests: XCTestCase {
         ])
         let index = MusicDetailTestSupport.index(store: store, songs: archive, days: days)
 
-        guard case .artist(let page) = index.page(for: .artist(name: "the band")) else {
+        guard case .artist(let page) = index.page(for: .artist(id: nil, name: "the band")) else {
             return XCTFail("Expected an artist page")
         }
         XCTAssertEqual(page.name, "The Band")
-        XCTAssertEqual(page.route, .artist(name: "The Band"))
+        XCTAssertEqual(page.route, .artist(id: nil, name: "The Band"))
         XCTAssertEqual(page.songs.map(\.id), ["s1"])
         XCTAssertEqual(page.songs.first?.title, "First Song")
         XCTAssertEqual(Set(page.albums.map(\.title)), ["First Album", "Second Album"])
@@ -416,9 +416,9 @@ final class MusicDetailIndexTests: XCTestCase {
         ])
         let index = MusicDetailTestSupport.index(store: store, songs: songs, days: days)
 
-        guard case .artist(let artist) = index.page(for: .artist(name: "Artist A")),
-              case .song(let song) = index.page(for: .song(id: "s1", title: nil, artist: nil)),
-              case .album(let album) = index.page(for: .album(title: "Observed Album", artist: "Artist A", artistIsKnown: true)) else {
+        guard case .artist(let artist) = index.page(for: .artist(id: nil, name: "Artist A")),
+              case .song(let song) = index.page(for: .song(recordingID: nil, trackID: nil, id: "s1", title: nil, artist: nil)),
+              case .album(let album) = index.page(for: .album(id: nil, title: "Observed Album", artist: "Artist A", artistIsKnown: true)) else {
             return XCTFail("Expected artist, song and album pages")
         }
 
@@ -458,13 +458,13 @@ final class MusicDetailIndexTests: XCTestCase {
         }
 
         // Exact ID wins even when title/artist disagree.
-        XCTAssertEqual(resolvedID(.song(id: "opaque-a", title: "Wrong", artist: "Wrong")), "opaque-a")
-        XCTAssertEqual(resolvedID(.song(id: nil, title: "same title", artist: "artist a")), "opaque-a")
-        XCTAssertEqual(resolvedID(.song(id: nil, title: "Same Title", artist: "Artist B")), "opaque-b")
+        XCTAssertEqual(resolvedID(.song(recordingID: nil, trackID: nil, id: "opaque-a", title: "Wrong", artist: "Wrong")), "opaque-a")
+        XCTAssertEqual(resolvedID(.song(recordingID: nil, trackID: nil, id: nil, title: "same title", artist: "artist a")), "opaque-a")
+        XCTAssertEqual(resolvedID(.song(recordingID: nil, trackID: nil, id: nil, title: "Same Title", artist: "Artist B")), "opaque-b")
         // Unique title when artist is absent.
-        XCTAssertEqual(resolvedID(.song(id: nil, title: "One of One", artist: nil)), "opaque-c")
+        XCTAssertEqual(resolvedID(.song(recordingID: nil, trackID: nil, id: nil, title: "One of One", artist: nil)), "opaque-c")
         // Missing ID falls back to unique title + artist, with an honest note.
-        if case .song(let page) = index.page(for: .song(id: "missing-id", title: "Same Title", artist: "Artist A")) {
+        if case .song(let page) = index.page(for: .song(recordingID: nil, trackID: nil, id: "missing-id", title: "Same Title", artist: "Artist A")) {
             XCTAssertEqual(page.record?.id, "opaque-a")
             XCTAssertTrue(page.notes.joined(separator: " ").contains("missing-id"))
         } else {
@@ -472,7 +472,7 @@ final class MusicDetailIndexTests: XCTestCase {
         }
 
         // Same title without an artist is ambiguous, never merged.
-        guard case .songChoices(let title, let artist, let candidates) = index.page(for: .song(id: nil, title: "Same Title", artist: nil)) else {
+        guard case .songChoices(let title, let artist, let candidates) = index.page(for: .song(recordingID: nil, trackID: nil, id: nil, title: "Same Title", artist: nil)) else {
             return XCTFail("Expected song choices for ambiguous title-only route")
         }
         XCTAssertEqual(title, "Same Title")
@@ -480,19 +480,19 @@ final class MusicDetailIndexTests: XCTestCase {
         XCTAssertEqual(candidates.map(\.id), ["opaque-a", "opaque-b"])
 
         // Duplicate title + artist IDs are also ambiguous.
-        guard case .songChoices(_, _, let duplicates) = index.page(for: .song(id: nil, title: "Duplicate Pair", artist: "Artist A")) else {
+        guard case .songChoices(_, _, let duplicates) = index.page(for: .song(recordingID: nil, trackID: nil, id: nil, title: "Duplicate Pair", artist: "Artist A")) else {
             return XCTFail("Expected song choices for duplicate title+artist")
         }
         XCTAssertEqual(Set(duplicates.map(\.id)), ["dup-1", "dup-2"])
 
         // Unknown song and invalid references are distinct unavailable states.
-        guard case .unavailable(let missing) = index.page(for: .song(id: "missing-id", title: "Nowhere", artist: nil)) else {
+        guard case .unavailable(let missing) = index.page(for: .song(recordingID: nil, trackID: nil, id: "missing-id", title: "Nowhere", artist: nil)) else {
             return XCTFail("Expected unavailable page")
         }
         XCTAssertEqual(missing.reason, .notFound)
         XCTAssertTrue(missing.message.contains("missing-id"))
 
-        guard case .unavailable(let invalid) = index.page(for: .song(id: nil, title: nil, artist: nil)) else {
+        guard case .unavailable(let invalid) = index.page(for: .song(recordingID: nil, trackID: nil, id: nil, title: nil, artist: nil)) else {
             return XCTFail("Expected invalid reference page")
         }
         XCTAssertEqual(invalid.reason, .invalidReference)
@@ -527,11 +527,11 @@ final class MusicDetailIndexTests: XCTestCase {
         let index = MusicDetailTestSupport.index(store: store, songs: songs, days: days)
 
         // Same title + credited artist across dates/editions merges into one observed album.
-        guard case .album(let albumA) = index.page(for: .album(title: "Greatest Hits", artist: "artist a", artistIsKnown: true)) else {
+        guard case .album(let albumA) = index.page(for: .album(id: nil, title: "Greatest Hits", artist: "artist a", artistIsKnown: true)) else {
             return XCTFail("Expected album A")
         }
         XCTAssertEqual(albumA.artist, "Artist A")
-        XCTAssertEqual(albumA.artistRoute, .artist(name: "Artist A"))
+        XCTAssertEqual(albumA.artistRoute, .artist(id: nil, name: "Artist A"))
         XCTAssertEqual(albumA.observedMilliseconds, 5_300)
         XCTAssertEqual(albumA.observedDayCount, 2)
         XCTAssertEqual(albumA.rowCount, 6)
@@ -556,7 +556,7 @@ final class MusicDetailIndexTests: XCTestCase {
         XCTAssertEqual(track1.plays.state, .complete)
         XCTAssertEqual(track1.skips.value, 1)
         XCTAssertEqual(track1.skips.state, .complete)
-        XCTAssertEqual(track1.songResolution, .resolved(id: "t1", title: "Track 1", artist: "Artist A", route: .song(id: "t1", title: "Track 1", artist: "Artist A")))
+        XCTAssertEqual(track1.songResolution, .resolved(id: "t1", title: "Track 1", artist: "Artist A", route: .song(recordingID: nil, trackID: nil, id: "t1", title: "Track 1", artist: "Artist A")))
 
         let track2 = try XCTUnwrap(albumA.tracks.first { $0.title == "Track 2" })
         XCTAssertEqual(track2.plays.state, .unavailable)
@@ -565,12 +565,12 @@ final class MusicDetailIndexTests: XCTestCase {
         XCTAssertEqual(track2.skips.state, .unavailable)
 
         let ambiguous = try XCTUnwrap(albumA.tracks.first { $0.title == "Ambiguous" })
-        XCTAssertEqual(ambiguous.songResolution, .ambiguous(route: .song(id: nil, title: "Ambiguous", artist: "Artist A"), candidateCount: 2))
+        XCTAssertEqual(ambiguous.songResolution, .ambiguous(route: .song(recordingID: nil, trackID: nil, id: nil, title: "Ambiguous", artist: "Artist A"), candidateCount: 2))
         let missing = try XCTUnwrap(albumA.tracks.first { $0.title == "Missing Song" })
         XCTAssertEqual(missing.songResolution, .notInSongs)
 
         // Same album title with another credited artist stays separate.
-        guard case .album(let albumB) = index.page(for: .album(title: "Greatest Hits", artist: "Artist B", artistIsKnown: true)) else {
+        guard case .album(let albumB) = index.page(for: .album(id: nil, title: "Greatest Hits", artist: "Artist B", artistIsKnown: true)) else {
             return XCTFail("Expected album B")
         }
         XCTAssertEqual(albumB.artist, "Artist B")
@@ -580,7 +580,7 @@ final class MusicDetailIndexTests: XCTestCase {
         XCTAssertEqual(albumB.plays.value, 1)
 
         // Unknown credited artist is its own album entity.
-        guard case .album(let albumUnknown) = index.page(for: .album(title: "Greatest Hits", artist: nil, artistIsKnown: true)) else {
+        guard case .album(let albumUnknown) = index.page(for: .album(id: nil, title: "Greatest Hits", artist: nil, artistIsKnown: true)) else {
             return XCTFail("Expected uncredited album")
         }
         XCTAssertNil(albumUnknown.artist)
@@ -589,21 +589,21 @@ final class MusicDetailIndexTests: XCTestCase {
         XCTAssertEqual(albumUnknown.tracks.map(\.title), ["Uncredited Track"])
 
         // Title-only route with colliding credits offers a picker, never merges.
-        guard case .albumChoices(let choiceTitle, let candidates) = index.page(for: .album(title: "Greatest Hits", artist: nil, artistIsKnown: false)) else {
+        guard case .albumChoices(let choiceTitle, let candidates) = index.page(for: .album(id: nil, title: "Greatest Hits", artist: nil, artistIsKnown: false)) else {
             return XCTFail("Expected album choices")
         }
         XCTAssertEqual(choiceTitle, "Greatest Hits")
         XCTAssertEqual(candidates.map(\.artist), ["Artist A", "Artist B", nil])
         XCTAssertEqual(candidates.map(\.observedMilliseconds), [5_300, 4_000, 800])
-        XCTAssertEqual(candidates[0].route, .album(title: "Greatest Hits", artist: "Artist A", artistIsKnown: true))
+        XCTAssertEqual(candidates[0].route, .album(id: nil, title: "Greatest Hits", artist: "Artist A", artistIsKnown: true))
 
         // Title-only route resolves uniquely when there is only one observed album.
-        guard case .album(let unique) = index.page(for: .album(title: "greatest hits", artist: nil, artistIsKnown: true)) else {
+        guard case .album(let unique) = index.page(for: .album(id: nil, title: "greatest hits", artist: nil, artistIsKnown: true)) else {
             return XCTFail("Expected unique uncredited album")
         }
         XCTAssertNil(unique.artist)
 
-        guard case .unavailable(let missingAlbum) = index.page(for: .album(title: "Not Recorded", artist: nil, artistIsKnown: false)) else {
+        guard case .unavailable(let missingAlbum) = index.page(for: .album(id: nil, title: "Not Recorded", artist: nil, artistIsKnown: false)) else {
             return XCTFail("Expected missing album")
         }
         XCTAssertEqual(missingAlbum.reason, .notFound)
@@ -635,12 +635,12 @@ final class MusicDetailIndexTests: XCTestCase {
         ])
         let fullIndex = MusicDetailTestSupport.index(store: store, songs: songs, days: days)
 
-        guard case .song(let fullSong) = fullIndex.page(for: .song(id: "t1", title: nil, artist: nil)) else {
+        guard case .song(let fullSong) = fullIndex.page(for: .song(recordingID: nil, trackID: nil, id: "t1", title: nil, artist: nil)) else {
             return XCTFail("Expected resolved song page")
         }
         XCTAssertFalse(fullSong.isPartial)
-        XCTAssertEqual(fullSong.route, .song(id: "t1", title: "Track 1", artist: "Artist A"))
-        XCTAssertEqual(fullSong.artistRoute, .artist(name: "Artist A"))
+        XCTAssertEqual(fullSong.route, .song(recordingID: nil, trackID: nil, id: "t1", title: "Track 1", artist: "Artist A"))
+        XCTAssertEqual(fullSong.artistRoute, .artist(id: nil, name: "Artist A"))
         let observed = try XCTUnwrap(fullSong.observed)
         XCTAssertEqual(observed.observedMilliseconds, 2_500)
         XCTAssertEqual(observed.observedDayCount, 2)
@@ -649,10 +649,10 @@ final class MusicDetailIndexTests: XCTestCase {
         XCTAssertEqual(observed.plays.value, 5)
         XCTAssertEqual(observed.plays.state, .complete)
         XCTAssertEqual(observed.albums.map(\.title), ["Greatest Hits"])
-        XCTAssertEqual(observed.albums.first?.route, .album(title: "Greatest Hits", artist: "Artist A", artistIsKnown: true))
+        XCTAssertEqual(observed.albums.first?.route, .album(id: nil, title: "Greatest Hits", artist: "Artist A", artistIsKnown: true))
 
         // Observed-only song (not in listening.duckdb songs) remains usable with honest notes.
-        guard case .song(let partialSong) = fullIndex.page(for: .song(id: nil, title: "Only In Days", artist: "Artist A")) else {
+        guard case .song(let partialSong) = fullIndex.page(for: .song(recordingID: nil, trackID: nil, id: nil, title: "Only In Days", artist: "Artist A")) else {
             return XCTFail("Expected partial observed song page")
         }
         XCTAssertTrue(partialSong.isPartial)
@@ -668,25 +668,25 @@ final class MusicDetailIndexTests: XCTestCase {
         // Missing songs data still offers partial day-detail pages and an explicit missing state.
         let missingSongsIndex = MusicDetailTestSupport.index(store: store, songs: nil, days: days)
         XCTAssertEqual(missingSongsIndex.songsStatus, .missing)
-        guard case .song(let partialMissing) = missingSongsIndex.page(for: .song(id: nil, title: "Only In Days", artist: "Artist A")) else {
+        guard case .song(let partialMissing) = missingSongsIndex.page(for: .song(recordingID: nil, trackID: nil, id: nil, title: "Only In Days", artist: "Artist A")) else {
             return XCTFail("Expected partial page when songs data is missing")
         }
         XCTAssertTrue(partialMissing.isPartial)
         XCTAssertTrue(partialMissing.notes.joined(separator: " ").contains("Songs data is missing from listening.duckdb"))
-        guard case .unavailable(let unavailableSong) = missingSongsIndex.page(for: .song(id: nil, title: "Not Anywhere", artist: "Artist A")) else {
+        guard case .unavailable(let unavailableSong) = missingSongsIndex.page(for: .song(recordingID: nil, trackID: nil, id: nil, title: "Not Anywhere", artist: "Artist A")) else {
             return XCTFail("Expected unavailable page")
         }
         XCTAssertEqual(unavailableSong.reason, .sourcesUnavailable)
         XCTAssertTrue(unavailableSong.message.contains("Songs data is missing from listening.duckdb"))
 
         // Invalid songs archive is rejected as a whole and reported as invalid, not empty.
-        let invalidSongs = SongsArchive(schemaVersion: 1, through: MusicDetailTestSupport.endISO, songs: [
+        let invalidSongs = SongsArchive(schemaVersion: 2, through: MusicDetailTestSupport.endISO, songs: [
             MusicDetailTestSupport.song("dup", "One"),
             MusicDetailTestSupport.song("dup", "Two")
         ])
         let invalidIndex = MusicDetailTestSupport.index(store: store, songs: invalidSongs, days: nil)
         XCTAssertEqual(invalidIndex.songsStatus, .invalid)
-        guard case .artist(let artistPage) = invalidIndex.page(for: .artist(name: "Artist A")) else {
+        guard case .artist(let artistPage) = invalidIndex.page(for: .artist(id: nil, name: "Artist A")) else {
             return XCTFail("Expected artist page from dashboard")
         }
         XCTAssertEqual(artistPage.songsStatus, .invalid)
@@ -704,7 +704,7 @@ final class MusicDetailIndexTests: XCTestCase {
             songs: MusicDetailTestSupport.songs([]),
             days: DayDetailArchive(days: [:])
         )
-        guard case .artist(let page) = emptySourcesIndex.page(for: .artist(name: "Dashboard Only")) else {
+        guard case .artist(let page) = emptySourcesIndex.page(for: .artist(id: nil, name: "Dashboard Only")) else {
             return XCTFail("Expected artist page")
         }
         XCTAssertNotNil(page.playActivity)
@@ -714,14 +714,14 @@ final class MusicDetailIndexTests: XCTestCase {
         XCTAssertTrue(page.albums.isEmpty)
         XCTAssertFalse(page.notes.joined(separator: " ").contains("Unavailable"))
 
-        guard case .unavailable(let missingAlbum) = emptySourcesIndex.page(for: .album(title: "No Album", artist: "Dashboard Only", artistIsKnown: true)) else {
+        guard case .unavailable(let missingAlbum) = emptySourcesIndex.page(for: .album(id: nil, title: "No Album", artist: "Dashboard Only", artistIsKnown: true)) else {
             return XCTFail("Expected missing album")
         }
         XCTAssertEqual(missingAlbum.reason, .notFound)
 
         // Day detail missing: album detail reports the source gap, not "empty album".
         let noDaysIndex = MusicDetailTestSupport.index(store: store, songs: MusicDetailTestSupport.songs([]), days: nil)
-        guard case .unavailable(let unavailableAlbum) = noDaysIndex.page(for: .album(title: "No Album", artist: "Dashboard Only", artistIsKnown: true)) else {
+        guard case .unavailable(let unavailableAlbum) = noDaysIndex.page(for: .album(id: nil, title: "No Album", artist: "Dashboard Only", artistIsKnown: true)) else {
             return XCTFail("Expected unavailable album")
         }
         XCTAssertEqual(unavailableAlbum.reason, .sourcesUnavailable)
@@ -729,14 +729,14 @@ final class MusicDetailIndexTests: XCTestCase {
         XCTAssertEqual(noDaysIndex.daysStatus, .missing)
 
         // Artist missing from every readable source is not found; all-unreadable is unavailable.
-        guard case .unavailable(let ghost) = emptySourcesIndex.page(for: .artist(name: "Ghost")) else {
+        guard case .unavailable(let ghost) = emptySourcesIndex.page(for: .artist(id: nil, name: "Ghost")) else {
             return XCTFail("Expected missing artist")
         }
         XCTAssertEqual(ghost.reason, .notFound)
 
         let failedStore = DashboardStore.failed(loadError: "synthetic failure", sourcePath: nil)
         let failedIndex = MusicDetailIndex(store: failedStore, songs: nil, days: nil, songsStatus: .missing, daysStatus: .missing)
-        guard case .unavailable(let allUnavailable) = failedIndex.page(for: .artist(name: "Ghost")) else {
+        guard case .unavailable(let allUnavailable) = failedIndex.page(for: .artist(id: nil, name: "Ghost")) else {
             return XCTFail("Expected unavailable artist")
         }
         XCTAssertEqual(allUnavailable.reason, .sourcesUnavailable)
@@ -749,7 +749,7 @@ final class MusicDetailIndexTests: XCTestCase {
             ])
         ])
         let dayOnlyIndex = MusicDetailTestSupport.index(store: MusicDetailTestSupport.store([]), songs: MusicDetailTestSupport.songs([]), days: dayOnly)
-        guard case .artist(let dayOnlyPage) = dayOnlyIndex.page(for: .artist(name: "Day Only")) else {
+        guard case .artist(let dayOnlyPage) = dayOnlyIndex.page(for: .artist(id: nil, name: "Day Only")) else {
             return XCTFail("Expected artist credited only in day detail")
         }
         XCTAssertTrue(dayOnlyPage.songs.isEmpty)
@@ -791,7 +791,7 @@ final class MusicDetailIndexTests: XCTestCase {
         }
         XCTAssertEqual(firstIndex.songsStatus, .available)
         XCTAssertEqual(firstIndex.daysStatus, .available)
-        guard case .artist(let artistPage) = firstIndex.page(for: .artist(name: "Artist A")) else {
+        guard case .artist(let artistPage) = firstIndex.page(for: .artist(id: nil, name: "Artist A")) else {
             return XCTFail("Expected artist page")
         }
         XCTAssertEqual(artistPage.songs.map(\.title), ["First Version"])
@@ -833,7 +833,7 @@ final class MusicDetailIndexTests: XCTestCase {
         guard case .loaded(let thirdIndex) = third else {
             return XCTFail("Expected refreshed index")
         }
-        guard case .artist(let refreshedArtist) = thirdIndex.page(for: .artist(name: "Artist A")) else {
+        guard case .artist(let refreshedArtist) = thirdIndex.page(for: .artist(id: nil, name: "Artist A")) else {
             return XCTFail("Expected refreshed artist page")
         }
         XCTAssertEqual(refreshedArtist.songs.map(\.title), ["Second Version"])
@@ -855,7 +855,7 @@ final class MusicDetailIndexTests: XCTestCase {
         _ = try FileManager.default.replaceItemAt(dbURL, withItemAt: tmpDB2)
         let fourth = await cache.load(store: store, beside: snapshot.dashboardPath)
         guard case .loaded(let fourthIndex) = fourth,
-              case .artist(let albumArtist) = fourthIndex.page(for: .artist(name: "Artist A")) else {
+              case .artist(let albumArtist) = fourthIndex.page(for: .artist(id: nil, name: "Artist A")) else {
             return XCTFail("Expected refreshed days index")
         }
         XCTAssertEqual(albumArtist.albums.map(\.title), ["Replacement Album"])
@@ -914,7 +914,7 @@ final class MusicDetailIndexTests: XCTestCase {
         ])
         let index = MusicDetailTestSupport.index(store: MusicDetailTestSupport.store([]), days: days)
 
-        guard case .song(let song) = index.page(for: .song(id: nil, title: "Shared Track", artist: "Artist A")),
+        guard case .song(let song) = index.page(for: .song(recordingID: nil, trackID: nil, id: nil, title: "Shared Track", artist: "Artist A")),
               let observed = song.observed else {
             return XCTFail("Expected observed song page")
         }
@@ -955,9 +955,9 @@ final class MusicDetailIndexTests: XCTestCase {
         ])
         let index = MusicDetailTestSupport.index(store: store, songs: songs, days: days)
 
-        guard case .album(let albumA) = index.page(for: .album(title: "Album A", artist: "Artist A", artistIsKnown: true)),
-              case .album(let albumB) = index.page(for: .album(title: "Album B", artist: "Artist A", artistIsKnown: true)),
-              case .song(let song) = index.page(for: .song(id: "s1", title: nil, artist: nil)),
+        guard case .album(let albumA) = index.page(for: .album(id: nil, title: "Album A", artist: "Artist A", artistIsKnown: true)),
+              case .album(let albumB) = index.page(for: .album(id: nil, title: "Album B", artist: "Artist A", artistIsKnown: true)),
+              case .song(let song) = index.page(for: .song(recordingID: nil, trackID: nil, id: "s1", title: nil, artist: nil)),
               let observed = song.observed else {
             return XCTFail("Expected album and observed song pages")
         }
@@ -1013,7 +1013,7 @@ final class MusicDetailIndexTests: XCTestCase {
         ])
         let index = MusicDetailTestSupport.index(store: MusicDetailTestSupport.store([]), songs: songs, days: days)
 
-        guard case .album(let orphan) = index.page(for: .album(title: "Orphan Album", artist: nil, artistIsKnown: true)) else {
+        guard case .album(let orphan) = index.page(for: .album(id: nil, title: "Orphan Album", artist: nil, artistIsKnown: true)) else {
             return XCTFail("Expected uncredited album")
         }
         let shared = try XCTUnwrap(orphan.tracks.first { $0.title == "Shared Track" })
@@ -1021,17 +1021,17 @@ final class MusicDetailIndexTests: XCTestCase {
             id: "uncredited-shared",
             title: "Shared Track",
             artist: nil,
-            route: .song(id: "uncredited-shared", title: "Shared Track", artist: nil)
+            route: .song(recordingID: nil, trackID: nil, id: "uncredited-shared", title: "Shared Track", artist: nil)
         ))
         let creditedOnly = try XCTUnwrap(orphan.tracks.first { $0.title == "Credited Only" })
         XCTAssertEqual(creditedOnly.songResolution, .notInSongs)
         let twin = try XCTUnwrap(orphan.tracks.first { $0.title == "Uncredited Twin" })
         XCTAssertEqual(twin.songResolution, .ambiguous(
-            route: .song(id: nil, title: "Uncredited Twin", artist: nil),
+            route: .song(recordingID: nil, trackID: nil, id: nil, title: "Uncredited Twin", artist: nil),
             candidateCount: 2
         ))
 
-        guard case .album(let credited) = index.page(for: .album(title: "Credited Album", artist: "Artist A", artistIsKnown: true)) else {
+        guard case .album(let credited) = index.page(for: .album(id: nil, title: "Credited Album", artist: "Artist A", artistIsKnown: true)) else {
             return XCTFail("Expected credited album")
         }
         let creditedShared = try XCTUnwrap(credited.tracks.first { $0.title == "Shared Track" })
@@ -1039,7 +1039,7 @@ final class MusicDetailIndexTests: XCTestCase {
             id: "credited-shared",
             title: "Shared Track",
             artist: "Artist A",
-            route: .song(id: "credited-shared", title: "Shared Track", artist: "Artist A")
+            route: .song(recordingID: nil, trackID: nil, id: "credited-shared", title: "Shared Track", artist: "Artist A")
         ))
     }
 
@@ -1051,7 +1051,7 @@ final class MusicDetailIndexTests: XCTestCase {
         let validDay = MusicDetailTestSupport.endISO
         let earlierCutoff = "2024-03-01"
         let laterCutoff = "2024-04-01"
-        let albumRoute = MusicRoute.album(title: "Album", artist: "Artist A", artistIsKnown: true)
+        let albumRoute = MusicRoute.album(id: nil, title: "Album", artist: "Artist A", artistIsKnown: true)
 
         func coverage(_ through: String?) -> DayPlayCoverage {
             DayPlayCoverage(

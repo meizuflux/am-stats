@@ -6,11 +6,11 @@ import Foundation
 /// the top 100.
 struct SongsArchive: Codable, Sendable, Equatable {
     let schemaVersion: Int
-    let through: String
+    let through: String?
     let songs: [SongRecord]
     private let isNormalized: Bool
 
-    init(schemaVersion: Int, through: String, songs: [SongRecord], isNormalized: Bool = false) {
+    init(schemaVersion: Int, through: String?, songs: [SongRecord], isNormalized: Bool = false) {
         self.schemaVersion = schemaVersion
         self.through = through
         self.songs = songs
@@ -24,7 +24,7 @@ struct SongsArchive: Codable, Sendable, Equatable {
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         schemaVersion = try container.decode(Int.self, forKey: .schemaVersion)
-        through = try container.decode(String.self, forKey: .through)
+        through = try container.decodeIfPresent(String.self, forKey: .through)
         songs = try container.decode([SongRecord].self, forKey: .songs)
         isNormalized = false
     }
@@ -32,7 +32,7 @@ struct SongsArchive: Codable, Sendable, Equatable {
     func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(schemaVersion, forKey: .schemaVersion)
-        try container.encode(through, forKey: .through)
+        try container.encodeIfPresent(through, forKey: .through)
         try container.encode(songs, forKey: .songs)
     }
 
@@ -65,10 +65,15 @@ struct SongsArchive: Codable, Sendable, Equatable {
 
     static func normalized(_ archive: Self, checkCancellation: Bool = false) -> Self? {
         if archive.isNormalized { return archive }
-        guard archive.schemaVersion == 1,
-              let throughDay = CivilDate.parseISO(archive.through),
-              CivilDate.isSupported(throughDay) else { return nil }
-        let throughMonth = String(archive.through.prefix(7))
+        guard archive.schemaVersion == 2 else { return nil }
+        let throughMonth: String?
+        if let through = archive.through {
+            guard let throughDay = CivilDate.parseISO(through),
+                  CivilDate.isSupported(throughDay) else { return nil }
+            throughMonth = String(through.prefix(7))
+        } else {
+            throughMonth = nil
+        }
         var ids = Set<String>()
         ids.reserveCapacity(archive.songs.count)
         var songs: [SongRecord] = []
@@ -92,7 +97,7 @@ struct SongsArchive: Codable, Sendable, Equatable {
             for index in monthList.indices {
                 let entry = monthList[index]
                 guard validMonth(entry.month),
-                      entry.month <= throughMonth,
+                      (throughMonth.map { entry.month <= $0 } ?? true),
                       entry.plays >= 0, entry.skips >= 0, entry.milliseconds >= 0 else { return nil }
                 if let previousMonth {
                     if entry.month == previousMonth { return nil }
@@ -142,7 +147,7 @@ struct SongsArchive: Codable, Sendable, Equatable {
                 songs.append(song.replacingMonths(entries))
             }
         }
-        return Self(schemaVersion: 1, through: archive.through, songs: songs, isNormalized: true)
+        return Self(schemaVersion: 2, through: archive.through, songs: songs, isNormalized: true)
     }
 
     private static func isNonBlankCleanText(_ value: String) -> Bool {

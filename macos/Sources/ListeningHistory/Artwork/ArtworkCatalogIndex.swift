@@ -1,8 +1,9 @@
+import DuckDB
 import Foundation
 
-/// Resolves ranking display names to song records from `listening.duckdb` so
-/// rows can pick a representative song cover without doing file I/O on the
-/// main actor. Missing, invalid, or unrelated sources resolve to `nil`.
+/// Resolves ranking display names to accepted Apple Music / purchased /
+/// service-matched catalog IDs from v2 `v_artwork_catalog_ids` without doing
+/// file I/O on the main actor. Missing, invalid, or unrelated sources resolve to `nil`.
 struct ArtworkCatalogIndex: Sendable {
     struct PairKey: Hashable, Sendable {
         let title: String
@@ -14,6 +15,9 @@ struct ArtworkCatalogIndex: Sendable {
     private let songsByArtist: [String: [SongRecord]]
     private let songsByPair: [PairKey: [SongRecord]]
     private let uniqueByTitle: [String: SongRecord]
+    private let catalogIDsByPair: [PairKey: [String]]
+    private let catalogIDsByArtist: [String: [String]]
+    private let uniqueCatalogIDsByTitle: [String: [String]]
     private let fallbackIDsByPair: [PairKey: String]
     private let fallbackIDsByArtist: [String: [String]]
 
@@ -57,7 +61,87 @@ struct ArtworkCatalogIndex: Sendable {
             songsByArtist: artists,
             songsByPair: pairs,
             uniqueByTitle: unique,
+            catalogIDsByPair: [:],
+            catalogIDsByArtist: [:],
+            uniqueCatalogIDsByTitle: [:],
             fallbackIDsByPair: parsedFallback
+        )
+    }
+
+    init(
+        v2Entries: [(title: String?, artist: String?, albumTitle: String?, externalID: String, songKey: String)],
+        fallbackIDsByPair: [PairKey: String] = [:]
+    ) {
+        var artistLists: [String: [SongRecord]] = [:]
+        var pairLists: [PairKey: [SongRecord]] = [:]
+        var titleSongs: [String: [SongRecord]] = [:]
+        var titleSongKeys: [String: Set<String>] = [:]
+        var pairIDs: [PairKey: [String]] = [:]
+        var pairIDSeen: [PairKey: Set<String>] = [:]
+        var artistIDs: [String: [String]] = [:]
+        var artistIDSeen: [String: Set<String>] = [:]
+        var titleIDs: [String: [String]] = [:]
+        var titleIDSeen: [String: Set<String>] = [:]
+        var seenRecordKeysByArtist: [String: Set<String>] = [:]
+        var seenRecordKeysByPair: [PairKey: Set<String>] = [:]
+
+        for entry in v2Entries {
+            let titleKey = Self.normalized(entry.title)
+            let artistKey = Self.normalized(entry.artist)
+            let extID = entry.externalID.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !extID.isEmpty else { continue }
+
+            let record = SongRecord(
+                id: entry.songKey,
+                title: entry.title ?? extID,
+                artist: entry.artist,
+                months: [],
+                albumTitle: entry.albumTitle,
+                catalogID: extID
+            )
+            if let artistKey {
+                if artistIDSeen[artistKey, default: []].insert(extID).inserted {
+                    artistIDs[artistKey, default: []].append(extID)
+                }
+                if seenRecordKeysByArtist[artistKey, default: []].insert(entry.songKey).inserted {
+                    artistLists[artistKey, default: []].append(record)
+                }
+            }
+            if let titleKey, let artistKey {
+                let pair = PairKey(title: titleKey, artist: artistKey)
+                if pairIDSeen[pair, default: []].insert(extID).inserted {
+                    pairIDs[pair, default: []].append(extID)
+                }
+                if seenRecordKeysByPair[pair, default: []].insert(entry.songKey).inserted {
+                    pairLists[pair, default: []].append(record)
+                }
+            }
+            if let titleKey {
+                titleSongKeys[titleKey, default: []].insert(entry.songKey)
+                titleSongs[titleKey, default: []].append(record)
+                if titleIDSeen[titleKey, default: []].insert(extID).inserted {
+                    titleIDs[titleKey, default: []].append(extID)
+                }
+            }
+        }
+        var unique: [String: SongRecord] = [:]
+        var uniqueIDs: [String: [String]] = [:]
+        for (key, keys) in titleSongKeys where keys.count == 1 {
+            if let first = titleSongs[key]?.first {
+                unique[key] = first
+            }
+            if let ids = titleIDs[key] {
+                uniqueIDs[key] = ids
+            }
+        }
+        self.init(
+            songsByArtist: artistLists,
+            songsByPair: pairLists,
+            uniqueByTitle: unique,
+            catalogIDsByPair: pairIDs,
+            catalogIDsByArtist: artistIDs,
+            uniqueCatalogIDsByTitle: uniqueIDs,
+            fallbackIDsByPair: fallbackIDsByPair
         )
     }
 
@@ -65,6 +149,9 @@ struct ArtworkCatalogIndex: Sendable {
         songsByArtist: [String: [SongRecord]],
         songsByPair: [PairKey: [SongRecord]],
         uniqueByTitle: [String: SongRecord],
+        catalogIDsByPair: [PairKey: [String]],
+        catalogIDsByArtist: [String: [String]],
+        uniqueCatalogIDsByTitle: [String: [String]],
         fallbackIDsByPair: [PairKey: String]
     ) {
         self.songsByArtist = songsByArtist
@@ -72,6 +159,9 @@ struct ArtworkCatalogIndex: Sendable {
         self.byArtist = songsByArtist.compactMapValues(\.first)
         self.byPair = songsByPair.compactMapValues(\.first)
         self.uniqueByTitle = uniqueByTitle
+        self.catalogIDsByPair = catalogIDsByPair
+        self.catalogIDsByArtist = catalogIDsByArtist
+        self.uniqueCatalogIDsByTitle = uniqueCatalogIDsByTitle
         self.fallbackIDsByPair = fallbackIDsByPair
         var fallbackByArtist: [String: [String]] = [:]
         for pair in fallbackIDsByPair.keys.sorted(by: {
@@ -103,12 +193,15 @@ struct ArtworkCatalogIndex: Sendable {
             ids.append(raw)
         }
         func appendRecord(_ record: SongRecord) {
-            append(record.id)
+            if !record.id.hasPrefix("recording:") && !record.id.hasPrefix("track:") {
+                append(record.id)
+            }
             append(record.catalogID)
         }
         switch (titleKey, artistKey) {
         case let (title?, artist?):
             let pair = PairKey(title: title, artist: artist)
+            for id in catalogIDsByPair[pair] ?? [] { append(id) }
             for record in songsByPair[pair] ?? [] {
                 appendRecord(record)
             }
@@ -116,6 +209,7 @@ struct ArtworkCatalogIndex: Sendable {
                 append(fallback)
             }
         case let (nil, artist?):
+            for id in catalogIDsByArtist[artist] ?? [] { append(id) }
             for record in songsByArtist[artist] ?? [] {
                 appendRecord(record)
             }
@@ -123,6 +217,7 @@ struct ArtworkCatalogIndex: Sendable {
                 append(fallback)
             }
         case let (title?, nil):
+            for id in uniqueCatalogIDsByTitle[title] ?? [] { append(id) }
             if let record = uniqueByTitle[title] {
                 appendRecord(record)
             }
@@ -140,6 +235,9 @@ struct ArtworkCatalogIndex: Sendable {
             songsByArtist: songsByArtist,
             songsByPair: songsByPair,
             uniqueByTitle: uniqueByTitle,
+            catalogIDsByPair: catalogIDsByPair,
+            catalogIDsByArtist: catalogIDsByArtist,
+            uniqueCatalogIDsByTitle: uniqueCatalogIDsByTitle,
             fallbackIDsByPair: merged
         )
     }
@@ -226,6 +324,60 @@ private actor ArtworkCatalogDatabaseCache {
         return CacheKey(database: databaseStamp, itunesCache: cacheStamp)
     }
 
+    static func loadFromDatabase(_ databaseURL: URL) -> ArtworkCatalogIndex? {
+        guard let db = try? ListeningDatabase.readOnlyDatabase(at: databaseURL),
+              let connection = try? db.connect() else { return nil }
+        guard let versionRes = try? connection.query("SELECT schema_version FROM v_coverage_bounds LIMIT 1"),
+              versionRes.rowCount == 1,
+              versionRes[0].cast(to: String.self)[0] == "2" else {
+            return nil
+        }
+        let sql = """
+            SELECT
+                coalesce(r.title, t.title, o.title) AS title,
+                a.artist,
+                a.album_title,
+                a.external_id,
+                CASE WHEN a.recording_id IS NOT NULL THEN 'recording:' || CAST(a.recording_id AS VARCHAR)
+                     ELSE 'track:' || CAST(a.track_id AS VARCHAR) END AS song_key
+            FROM v_artwork_catalog_ids a
+            JOIN tracks t ON t.track_id = a.track_id
+            JOIN observations o ON o.row_id = t.source_row
+            LEFT JOIN recordings r ON r.recording_id = a.recording_id
+            LEFT JOIN v_release_totals rt ON rt.track_id = a.track_id
+            ORDER BY coalesce(rt.plays, 0) DESC,
+                     coalesce(rt.activity_ms, 0) DESC,
+                     CASE a.namespace
+                         WHEN 'apple_music' THEN 0
+                         WHEN 'purchased' THEN 1
+                         WHEN 'service_matched' THEN 2
+                         ELSE 3 END ASC,
+                     a.track_id ASC,
+                     a.external_id ASC
+            """
+        guard let result = try? connection.query(sql) else { return nil }
+        let titles = result[0].cast(to: String.self)
+        let artists = result[1].cast(to: String.self)
+        let albums = result[2].cast(to: String.self)
+        let externalIDs = result[3].cast(to: String.self)
+        let songKeys = result[4].cast(to: String.self)
+        var entries: [(title: String?, artist: String?, albumTitle: String?, externalID: String, songKey: String)] = []
+        entries.reserveCapacity(Int(result.rowCount))
+        for index in 0..<result.rowCount {
+            let i = DBInt(index)
+            guard let extID = externalIDs[i], let songKey = songKeys[i] else { continue }
+            entries.append((
+                title: titles[i],
+                artist: artists[i],
+                albumTitle: albums[i],
+                externalID: extID,
+                songKey: songKey
+            ))
+        }
+        let fallback = ArtworkCatalogIndex.loadITunesCacheFallbackIDs(beside: databaseURL)
+        return ArtworkCatalogIndex(v2Entries: entries, fallbackIDsByPair: fallback)
+    }
+
     func load(_ database: URL) async -> ArtworkCatalogIndex? {
         guard let current = makeKey(database: database) else {
             stamp = nil
@@ -238,9 +390,7 @@ private actor ArtworkCatalogDatabaseCache {
             value = nil
         }
         let loaded = await Task.detached(priority: .utility) { () -> ArtworkCatalogIndex? in
-            guard let archive = try? SongsDatabaseReader.read(database) else { return nil }
-            let fallback = ArtworkCatalogIndex.loadITunesCacheFallbackIDs(beside: database)
-            return ArtworkCatalogIndex(songs: archive.songs).withFallbackIDs(fallback)
+            Self.loadFromDatabase(database)
         }.value
         guard let loaded, let after = makeKey(database: database), after == current else {
             return loaded

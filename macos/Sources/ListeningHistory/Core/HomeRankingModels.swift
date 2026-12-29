@@ -67,7 +67,7 @@ enum HomeSongScope: Hashable, Sendable {
                 title: song.title,
                 subtitle: song.artist,
                 value: "\(FormatSupport.groupedInteger(count)) \(count == 1 ? "play" : "plays")",
-                route: .song(id: song.id, title: song.title, artist: song.artist),
+                route: .songLink(song),
                 song: song,
                 shareRatio: Double(count) / Double(topCount)
             )

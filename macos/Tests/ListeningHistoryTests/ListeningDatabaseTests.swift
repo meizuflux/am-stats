@@ -1032,12 +1032,6 @@ final class ListeningDatabaseTests: XCTestCase {
         XCTAssertNotNil(cached)
         XCTAssertEqual(ListeningDatabase.readOnlyCacheOpenCount(), baselineOpens + 1)
 
-        let timeline = try XCTUnwrap(CalendarDayTimelineCache.querySync(
-            at: url, isoDay: "2024-01-31", artistKey: "artist a"))
-        XCTAssertEqual(timeline.totalMilliseconds, 60_000)
-        XCTAssertTrue(ListeningDatabase.readOnlyCachedDatabase(at: url) === cached)
-        XCTAssertEqual(ListeningDatabase.readOnlyCacheOpenCount(), baselineOpens + 1)
-
         let archive = try XCTUnwrap(SongsDatabaseReader.read(url))
         XCTAssertEqual(archive.songs.map(\.id), ["s1"])
         XCTAssertTrue(ListeningDatabase.readOnlyCachedDatabase(at: url) === cached)

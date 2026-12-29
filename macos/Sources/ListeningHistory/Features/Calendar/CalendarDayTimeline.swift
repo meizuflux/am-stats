@@ -78,8 +78,8 @@ struct CalendarListeningCluster: Sendable, Equatable, Identifiable {
 }
 
 struct CalendarTrackPlayStats: Sendable, Equatable {
-    let plays: Int64
-    let skips: Int64
+    let plays: Int64?
+    let skips: Int64?
 }
 
 struct CalendarDayTimeline: Sendable, Equatable {
@@ -92,6 +92,10 @@ struct CalendarDayTimeline: Sendable, Equatable {
     let plays: Int64?
     let skips: Int64?
     let trackPlayStats: [String: CalendarTrackPlayStats]
+    let playsState: String?
+    let skipsState: String?
+    let hasUnallocatedImpact: Bool
+    let unallocatedRows: Int64
 
     static func trackLookupKey(artist: String?, title: String?) -> String {
         let a = ListeningDatabase.canonicalArtistKey(artist)
@@ -99,9 +103,13 @@ struct CalendarDayTimeline: Sendable, Equatable {
         return "\(a)\u{1F}\(t)"
     }
 
+    static func isCanonicalSongKey(_ key: String) -> Bool {
+        key.hasPrefix("recording:") || key.hasPrefix("track:")
+    }
+
     static func trackLookupKey(for track: CalendarHourTrack) -> String {
         if let s = track.songKey, !s.isEmpty {
-            return "\(track.artistKey ?? "")\u{1F}\(s)"
+            return isCanonicalSongKey(s) ? s : "\(track.artistKey ?? "")\u{1F}\(s)"
         }
         return trackLookupKey(artist: track.artist, title: track.title)
     }
@@ -112,9 +120,11 @@ struct CalendarDayTimeline: Sendable, Equatable {
     }
 
     func playStats(for track: CalendarHourTrack) -> CalendarTrackPlayStats? {
-        if let s = track.songKey, !s.isEmpty,
-           let exact = trackPlayStats["\(track.artistKey ?? "")\u{1F}\(s)"] {
-            return exact
+        if let s = track.songKey, !s.isEmpty {
+            let key = Self.isCanonicalSongKey(s) ? s : "\(track.artistKey ?? "")\u{1F}\(s)"
+            if let exact = trackPlayStats[key] {
+                return exact
+            }
         }
         return playStats(artist: track.artist, title: track.title)
     }
@@ -144,7 +154,11 @@ struct CalendarDayTimeline: Sendable, Equatable {
         hourlyTracks: [CalendarHourTrack],
         plays: Int64? = nil,
         skips: Int64? = nil,
-        trackPlayStats: [String: CalendarTrackPlayStats] = [:]
+        trackPlayStats: [String: CalendarTrackPlayStats] = [:],
+        playsState: String? = nil,
+        skipsState: String? = nil,
+        hasUnallocatedImpact: Bool = false,
+        unallocatedRows: Int64 = 0
     ) -> CalendarDayTimeline {
         var byHour: [Int: [CalendarHourTrack]] = [:]
         for item in hourlyTracks where (0...23).contains(item.hour) && item.milliseconds > 0 {
@@ -287,7 +301,11 @@ struct CalendarDayTimeline: Sendable, Equatable {
             peakHour: peakHour,
             plays: plays,
             skips: skips,
-            trackPlayStats: trackPlayStats
+            trackPlayStats: trackPlayStats,
+            playsState: playsState,
+            skipsState: skipsState,
+            hasUnallocatedImpact: hasUnallocatedImpact,
+            unallocatedRows: unallocatedRows
         )
     }
 }
@@ -298,6 +316,7 @@ actor CalendarDayTimelineCache {
 
     enum ArtistFilter: Hashable, Sendable {
         case all
+        case id(Int64)
         case named(String)
         case unknown
     }
@@ -385,14 +404,42 @@ actor CalendarDayTimelineCache {
         }
     }
 
-    private static func artistPredicate(for filter: ArtistFilter) -> (sql: String, bind: String?) {
+    private static func artistPredicate(for filter: ArtistFilter, rowIDColumn: String, artistColumn: String) -> (sql: String, binds: [Any?]) {
         switch filter {
         case .all:
-            return ("", nil)
+            return ("", [])
+        case .id(let artistID):
+            return (" AND EXISTS (SELECT 1 FROM v_fact_artists fa WHERE fa.row_id = \(rowIDColumn) AND fa.artist_id = ?)", [artistID])
         case .unknown:
-            return (" AND (artist_key IS NULL OR trim(artist_key) = '')", nil)
+            return ("""
+                 AND NOT EXISTS (SELECT 1 FROM v_fact_artists fa WHERE fa.row_id = \(rowIDColumn))
+                 AND coalesce(trim(\(artistColumn)), '') = ''
+                """, [])
         case .named(let key):
-            return (" AND artist_key = ?", ListeningDatabase.canonicalArtistKey(key))
+            let canonical = ListeningDatabase.canonicalArtistKey(key)
+            return ("""
+                 AND (
+                   EXISTS (
+                     SELECT 1 FROM v_fact_artists fa
+                     JOIN artists ar ON ar.artist_id = fa.artist_id
+                     WHERE fa.row_id = \(rowIDColumn) AND ar.name_key = ?
+                   )
+                   OR (
+                     NOT EXISTS (SELECT 1 FROM v_fact_artists fa WHERE fa.row_id = \(rowIDColumn))
+                     AND EXISTS (SELECT 1 FROM observations o WHERE o.row_id = \(rowIDColumn) AND o.artist_key = ?)
+                   )
+                 )
+                """, [canonical, canonical])
+        }
+    }
+
+    private static func bind(_ value: Any?, at index: Int, on prepared: PreparedStatement) throws {
+        if let v = value as? Int64 {
+            try prepared.bind(v, at: index)
+        } else if let v = value as? String {
+            try prepared.bind(v, at: index)
+        } else {
+            try prepared.bind(nil as String?, at: index)
         }
     }
 
@@ -412,38 +459,43 @@ actor CalendarDayTimelineCache {
             let database = try ListeningDatabase.readOnlyDatabase(at: url)
             let connection = try database.connect()
 
-            let metaRes = try connection.query("SELECT key, value FROM metadata")
-            let metaKeys = metaRes[0].cast(to: String.self)
-            let metaVals = metaRes[1].cast(to: String.self)
-            var metadata: [String: String] = [:]
-            for i in 0..<metaRes.rowCount {
-                if let k = metaKeys[i], let v = metaVals[i] {
-                    metadata[k] = v
-                }
-            }
-            guard let versionStr = metadata["schema_version"],
-                  Int(versionStr) == ListeningDatabase.schemaVersion else {
+            let boundsRes = try connection.query("""
+                SELECT schema_version, daily_available
+                FROM v_coverage_bounds
+                LIMIT 1
+                """)
+            guard boundsRes.rowCount == 1,
+                  boundsRes[0].cast(to: String.self)[0] == "2" else {
                 return nil
             }
+            let dailyAvailable = boundsRes[1].cast(to: Bool.self)[0] == true
 
-            let predicate = artistPredicate(for: artistFilter)
+            let eventPredicate = artistPredicate(for: artistFilter, rowIDColumn: "e.event_id", artistColumn: "e.artist")
             let sql = """
                 SELECT
-                    CAST(local_hour AS INTEGER),
-                    ANY_VALUE(song_title),
-                    ANY_VALUE(artist_name),
-                    CAST(SUM(duration_ms) AS BIGINT),
-                    ANY_VALUE(artist_key),
-                    ANY_VALUE(song_key)
-                FROM activity_duration
-                WHERE local_date = ?\(predicate.sql)
-                GROUP BY local_hour, artist_key, song_key
-                ORDER BY local_hour ASC, SUM(duration_ms) DESC
+                    CAST(hour(e.local_start) AS INTEGER),
+                    ANY_VALUE(e.title),
+                    ANY_VALUE(e.artist),
+                    CAST(SUM(e.duration_ms) AS BIGINT),
+                    ANY_VALUE(CASE WHEN e.artist_id IS NOT NULL THEN CAST(e.artist_id AS VARCHAR) ELSE NULL END),
+                    ANY_VALUE(CASE
+                        WHEN e.recording_id IS NOT NULL THEN 'recording:' || CAST(e.recording_id AS VARCHAR)
+                        WHEN e.standalone_track_id IS NOT NULL THEN 'track:' || CAST(e.standalone_track_id AS VARCHAR)
+                        ELSE NULL END)
+                FROM v_day_detail_events e
+                WHERE e.local_day = CAST(? AS DATE)\(eventPredicate.sql)
+                GROUP BY CAST(hour(e.local_start) AS INTEGER),
+                         e.recording_id,
+                         e.standalone_track_id,
+                         e.artist_id,
+                         coalesce(e.title, ''),
+                         coalesce(e.artist, '')
+                ORDER BY 1 ASC, 4 DESC
                 """
             let prepared = try PreparedStatement(connection: connection, query: sql)
             try prepared.bind(normalized, at: 1)
-            if let bind = predicate.bind {
-                try prepared.bind(bind, at: 2)
+            for (offset, value) in eventPredicate.binds.enumerated() {
+                try bind(value, at: offset + 2, on: prepared)
             }
 
             let result = try prepared.execute()
@@ -458,58 +510,113 @@ actor CalendarDayTimelineCache {
             items.reserveCapacity(Int(result.rowCount))
             for i in 0..<result.rowCount {
                 guard let h = hoursCol[i], let ms = durCol[i], ms > 0 else { continue }
+                let sKey = songKeysCol[i]
                 items.append(CalendarHourTrack(
                     hour: Int(h),
                     title: titlesCol[i],
                     artist: artistsCol[i],
                     milliseconds: ms,
                     artistKey: artistKeysCol[i],
-                    songKey: songKeysCol[i]
+                    songKey: sKey
                 ))
             }
 
-            // Query exact Daily Tracks plays/skips ONLY when metadata confirms coverage for this date.
+            // Read local-basis Daily Tracks coverage & unallocated impact from v2 views.
             var dayPlays: Int64?
             var daySkips: Int64?
+            var playsState: String?
+            var skipsState: String?
+            var hasUnallocatedImpact = false
+            var unallocatedRows: Int64 = 0
             var trackStats: [String: CalendarTrackPlayStats] = [:]
-            if metadata["daily_tracks_available"] == "1",
-               let startISO = metadata["daily_tracks_start_date"],
-               let throughISO = metadata["daily_tracks_through_date"],
-               normalized >= startISO && normalized <= throughISO {
+            if dailyAvailable {
+                let covSQL = """
+                    SELECT CAST(plays AS BIGINT),
+                           CAST(skips AS BIGINT),
+                           plays_state,
+                           skips_state,
+                           has_unallocated_impact,
+                           CAST(unallocated_rows AS BIGINT)
+                    FROM v_day_play_coverage
+                    WHERE day = CAST(? AS DATE) AND basis = 'local'
+                    LIMIT 1
+                    """
+                let covPrepared = try PreparedStatement(connection: connection, query: covSQL)
+                try covPrepared.bind(normalized, at: 1)
+                let covRes = try covPrepared.execute()
+                if covRes.rowCount == 1 {
+                    playsState = covRes[2].cast(to: String.self)[0]
+                    skipsState = covRes[3].cast(to: String.self)[0]
+                    hasUnallocatedImpact = covRes[4].cast(to: Bool.self)[0] == true
+                    unallocatedRows = covRes[5].cast(to: Int64.self)[0] ?? 0
+                    if case .all = artistFilter {
+                        dayPlays = covRes[0].cast(to: Int64.self)[0]
+                        daySkips = covRes[1].cast(to: Int64.self)[0]
+                    }
+                }
+
+                let countPredicate = artistPredicate(for: artistFilter, rowIDColumn: "c.count_id", artistColumn: "coalesce(ar.name, o.artist)")
                 let playsSQL = """
                     SELECT
-                        artist_key,
-                        song_key,
-                        CAST(SUM(plays) AS BIGINT),
-                        CAST(SUM(skips) AS BIGINT)
-                    FROM daily_song_plays
-                    WHERE local_date = ?\(predicate.sql)
-                    GROUP BY artist_key, song_key
+                        CASE
+                            WHEN c.recording_id IS NOT NULL THEN 'recording:' || CAST(c.recording_id AS VARCHAR)
+                            WHEN c.track_id IS NOT NULL THEN 'track:' || CAST(c.track_id AS VARCHAR)
+                            ELSE NULL END AS song_key,
+                        ANY_VALUE(coalesce(r.title, t.title, o.title)) AS title,
+                        ANY_VALUE(coalesce(ar.name, o.artist)) AS artist,
+                        CAST(SUM(c.plays) AS BIGINT) AS plays,
+                        CAST(SUM(c.skips) AS BIGINT) AS skips
+                    FROM v_counts c
+                    LEFT JOIN observations o ON o.row_id = c.count_id
+                    LEFT JOIN tracks t ON t.track_id = c.track_id
+                    LEFT JOIN recordings r ON r.recording_id = c.recording_id
+                    LEFT JOIN artists ar ON ar.artist_id = c.artist_id
+                    WHERE c.local_day = CAST(? AS DATE)\(countPredicate.sql)
+                    GROUP BY 1,
+                             CASE WHEN c.recording_id IS NULL AND c.track_id IS NULL THEN coalesce(o.artist_key, '') ELSE '' END,
+                             CASE WHEN c.recording_id IS NULL AND c.track_id IS NULL THEN coalesce(o.title_key, '') ELSE '' END
                     """
                 let playsPrepared = try PreparedStatement(connection: connection, query: playsSQL)
                 try playsPrepared.bind(normalized, at: 1)
-                if let bind = predicate.bind {
-                    try playsPrepared.bind(bind, at: 2)
+                for (offset, value) in countPredicate.binds.enumerated() {
+                    try bind(value, at: offset + 2, on: playsPrepared)
                 }
                 let playsResult = try playsPrepared.execute()
-                let pArtistCol = playsResult[0].cast(to: String.self)
-                let pSongCol = playsResult[1].cast(to: String.self)
-                let pPlaysCol = playsResult[2].cast(to: Int64.self)
-                let pSkipsCol = playsResult[3].cast(to: Int64.self)
-                var totalPlays: Int64 = 0
-                var totalSkips: Int64 = 0
+                let pSongCol = playsResult[0].cast(to: String.self)
+                let pTitleCol = playsResult[1].cast(to: String.self)
+                let pArtistCol = playsResult[2].cast(to: String.self)
+                let pPlaysCol = playsResult[3].cast(to: Int64.self)
+                let pSkipsCol = playsResult[4].cast(to: Int64.self)
+                var filteredPlays: Int64?
+                var filteredSkips: Int64?
                 for i in 0..<playsResult.rowCount {
-                    let p = max(0, pPlaysCol[i] ?? 0)
-                    let s = max(0, pSkipsCol[i] ?? 0)
-                    totalPlays = SafeMath.saturatingAdd(totalPlays, p)
-                    totalSkips = SafeMath.saturatingAdd(totalSkips, s)
+                    let pOpt = pPlaysCol[i].map { max(0, $0) }
+                    let sOpt = pSkipsCol[i].map { max(0, $0) }
+                    if let p = pOpt {
+                        filteredPlays = SafeMath.saturatingAdd(filteredPlays ?? 0, p)
+                    }
+                    if let s = sOpt {
+                        filteredSkips = SafeMath.saturatingAdd(filteredSkips ?? 0, s)
+                    }
+                    guard pOpt != nil || sOpt != nil else { continue }
+                    let stats = CalendarTrackPlayStats(plays: pOpt, skips: sOpt)
                     if let sKey = pSongCol[i], !sKey.isEmpty {
-                        let aKey = pArtistCol[i] ?? ""
-                        trackStats["\(aKey)\u{1F}\(sKey)"] = CalendarTrackPlayStats(plays: p, skips: s)
+                        trackStats[sKey] = stats
+                    }
+                    if let title = pTitleCol[i], !title.isEmpty {
+                        let pairKey = CalendarDayTimeline.trackLookupKey(artist: pArtistCol[i], title: title)
+                        if trackStats[pairKey] == nil {
+                            trackStats[pairKey] = stats
+                        }
                     }
                 }
-                dayPlays = totalPlays
-                daySkips = totalSkips
+                if case .all = artistFilter {
+                    if dayPlays == nil { dayPlays = filteredPlays }
+                    if daySkips == nil { daySkips = filteredSkips }
+                } else {
+                    dayPlays = filteredPlays
+                    daySkips = filteredSkips
+                }
             }
 
             withExtendedLifetime(database) {}
@@ -518,7 +625,11 @@ actor CalendarDayTimelineCache {
                 hourlyTracks: items,
                 plays: dayPlays,
                 skips: daySkips,
-                trackPlayStats: trackStats
+                trackPlayStats: trackStats,
+                playsState: playsState,
+                skipsState: skipsState,
+                hasUnallocatedImpact: hasUnallocatedImpact,
+                unallocatedRows: unallocatedRows
             )
         } catch {
             return nil

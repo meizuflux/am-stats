@@ -123,6 +123,26 @@ enum DuckDBTestFixture {
         try writeDashboardDatabase(to: databaseURL, endDate: doc.endDate, rows: doc.rows)
     }
 
+    static func repoRoot() -> URL {
+        URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent() // ListeningHistoryTests
+            .deletingLastPathComponent() // Tests
+            .deletingLastPathComponent() // macos
+            .deletingLastPathComponent() // repo root
+    }
+
+    static func executeV2Schema(on con: Connection) throws {
+        let schemaURL = repoRoot().appendingPathComponent("analysis/amstats/storage/schema.sql")
+        let sql = try String(contentsOf: schemaURL, encoding: .utf8)
+        try con.execute(sql)
+    }
+
+    static func executeV2Views(on con: Connection) throws {
+        let viewsURL = repoRoot().appendingPathComponent("analysis/amstats/storage/views.sql")
+        let sql = try String(contentsOf: viewsURL, encoding: .utf8)
+        try con.execute(sql)
+    }
+
     static func temporaryDatabaseURL(prefix: String = "listening-test") -> URL {
         FileManager.default.temporaryDirectory
             .appendingPathComponent("\(prefix)-\(UUID().uuidString)", isDirectory: true)

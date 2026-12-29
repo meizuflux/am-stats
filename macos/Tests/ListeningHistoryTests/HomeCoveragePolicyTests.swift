@@ -40,7 +40,7 @@ final class HomeCoveragePolicyTests: XCTestCase {
         let result = state(activity: 1...6, tracks: 2...5)
         let policy = result.coveragePolicy
         XCTAssertEqual(policy.activity.comparison, .full)
-        XCTAssertEqual(policy.dailyTracks.comparison, .matched(1...1))
+        XCTAssertEqual(policy.dailyTracks.comparison, .matched(IndexSet(integersIn: 1...1)))
         XCTAssertEqual(policy.dailyTracks.current, .partial)
         XCTAssertEqual(policy.dailyTracks.prior, .partial)
         XCTAssertEqual(policy.dailyTracks.dailyAverage(result.current.plays), 4.5)
@@ -63,13 +63,52 @@ final class HomeCoveragePolicyTests: XCTestCase {
 
     func testPriorGapAndIncompatibleWindows() {
         let gap = state(activity: 1...6, tracks: 1...6, gap: 2)
-        XCTAssertNil(gap.playsDelta())
+        XCTAssertEqual(gap.coveragePolicy.dailyTracks.prior, .partial)
+        XCTAssertEqual(gap.coveragePolicy.dailyTracks.comparison, .matched(IndexSet([0, 2])))
+        XCTAssertFalse(gap.coveragePolicy.dailyTracks.isContiguousComparison)
+        XCTAssertEqual(gap.playsDelta()?.priorValue, 4) // days 1 and 3
         XCTAssertNotNil(gap.songsDelta())
         for result in [state(activity: 1...6, tracks: 1...6, priorArtist: "B"),
                        state(activity: 1...6, tracks: 1...6, priorStart: 2)] {
             XCTAssertNil(result.songsDelta())
             XCTAssertNil(result.playsDelta())
         }
+    }
+
+    func testNonContiguousInternalGapPreservesCoveredDaysAndDistinguishesOutsideRange() {
+        let request = HomeDatabaseRequest(
+            sourcePath: "synthetic", startDate: date(3), endDate: date(7),
+            priorStartDate: nil, priorEndDate: nil, priorLabel: nil, priorSuffix: nil, artist: nil
+        )
+        let metadata = ListeningDatabaseCoverage(
+            activityStartDate: date(4), activityEndDate: date(6),
+            dailyTracksAvailable: false, dailyTracksStartDate: nil, dailyTracksThroughDate: nil
+        )
+        let query = request.currentQuery
+        let days = [
+            ListeningDayActivity(date: date(3), milliseconds: nil, plays: nil),
+            ListeningDayActivity(date: date(4), milliseconds: 100, plays: nil),
+            ListeningDayActivity(date: date(5), milliseconds: nil, plays: nil),
+            ListeningDayActivity(date: date(6), milliseconds: 200, plays: nil),
+            ListeningDayActivity(date: date(7), milliseconds: nil, plays: nil)
+        ]
+        let summary = ListeningSummary(
+            query: query, coverage: metadata, activityCoverage: .partial, dailyTracksCoverage: .none,
+            durationMilliseconds: 300, plays: nil, distinctArtists: 1, distinctSongs: 1,
+            topSongs: [], topArtists: [], dailyActivity: days, heatmap: .empty(coverage: .partial)
+        )
+        let home = HomeDatabaseState(request: request, current: summary, prior: nil)
+        let activity = home.coveragePolicy.activity
+        XCTAssertEqual(activity.current, .partial)
+        XCTAssertEqual(activity.coveredDays, 2)
+        XCTAssertEqual(activity.dailyAverage(300), 150)
+        XCTAssertEqual(activity.observedOffsets, IndexSet([1, 3]))
+        XCTAssertEqual(activity.unverifiedGapOffsets, IndexSet([2]))
+        XCTAssertEqual(activity.outsideRangeOffsets, IndexSet([0, 4]))
+        XCTAssertTrue(activity.hasUnverifiedGaps)
+        XCTAssertEqual(activity.dayStates, [
+            .outsideObservedRange, .observedSubtotal, .unverifiedGap, .observedSubtotal, .outsideObservedRange
+        ])
     }
 
     func testCoveredEmptySelectionAndRatioPopulations() {

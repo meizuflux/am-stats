@@ -822,9 +822,22 @@ final class CalendarJournalMetalView: NSView, MTKViewDelegate {
             onRequestRevealDocRect?(docRect.insetBy(dx: 0, dy: -24))
         }
         if let day = dataset.day(forDayNumber: dayNumber) {
+            let fallbackStatus: String
+            switch day.coverage {
+            case .confirmedZero:
+                fallbackStatus = day.isGapStretch ? "Quiet stretch" : "No listening"
+            case .unverifiedGap:
+                fallbackStatus = "Unverified gap"
+            case .outsideObservedRange:
+                fallbackStatus = "Outside reported range"
+            case .unknown:
+                fallbackStatus = "No reported data"
+            case .observed:
+                fallbackStatus = "No listening"
+            }
             var label = day.milliseconds > 0
                 ? FormatSupport.formatDuration(milliseconds: day.milliseconds)
-                : (day.isGapStretch ? "Quiet stretch" : "No listening")
+                : fallbackStatus
             if day.isPeakDay { label += " · Peak" }
             let text = "\(day.tooltip) · \(label)"
             announceFocus(text)
@@ -887,9 +900,22 @@ final class CalendarJournalMetalView: NSView, MTKViewDelegate {
                 }
             case .day(let dayNumber):
                 if let d = dataset.day(forDayNumber: dayNumber) {
+                    let fallbackStatus: String
+                    switch d.coverage {
+                    case .confirmedZero:
+                        fallbackStatus = d.isGapStretch ? "Quiet stretch" : "No listening"
+                    case .unverifiedGap:
+                        fallbackStatus = "Unverified gap"
+                    case .outsideObservedRange:
+                        fallbackStatus = "Outside reported range"
+                    case .unknown:
+                        fallbackStatus = "No reported data"
+                    case .observed:
+                        fallbackStatus = "No listening"
+                    }
                     var status = d.milliseconds > 0
                         ? FormatSupport.formatDuration(milliseconds: d.milliseconds)
-                        : (d.isGapStretch ? "Quiet stretch" : "No listening")
+                        : fallbackStatus
                     if d.isPeakDay { status += ", peak day" }
                     element.setAccessibilityValue("\(d.tooltip) · \(status)")
                     element.setAccessibilityEnabled(d.inRange)

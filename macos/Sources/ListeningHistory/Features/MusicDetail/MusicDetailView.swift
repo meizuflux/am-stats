@@ -258,7 +258,7 @@ final class MusicDetailView: NSView {
         self.activeScope = scope
         self.originScope = scope
         switch route {
-        case .song(let id, let title, let artist):
+        case .song(_, _, let id, let title, let artist):
             setActivePage(isSong: true)
             songPageView.canPop = canPop
             songPageView.renderOptimisticPreview(
@@ -270,11 +270,11 @@ final class MusicDetailView: NSView {
                 covers: covers
             )
             setAccessibilityLabel(songPageView.accessibilityLabel() ?? "Song detail")
-        case .artist(let name):
+        case .artist(_, let name):
             setActivePage(isSong: false)
             entityPageView.renderArtistPreview(name: name, scope: scope, covers: covers)
             setAccessibilityLabel("Artist detail for \(name)")
-        case .album(let title, let artist, _):
+        case .album(_, let title, let artist, _):
             setActivePage(isSong: false)
             entityPageView.renderAlbumPreview(title: title, artist: artist, scope: scope, covers: covers)
             setAccessibilityLabel("Album detail for \(title)")
