@@ -106,6 +106,11 @@ def audit(db, report):
     result["coverage"] = dict(db.execute("SELECT reason,count(*) FROM coverage GROUP BY reason").fetchall())
     result["saved_items_played"] = db.execute("""SELECT count(*) FROM v_library_membership
         WHERE membership='saved' AND activity_ms IS NOT NULL""").fetchone()[0]
+    result["saved_tracks_with_shared_activity"] = db.execute("""SELECT count(*)
+        FROM v_library_track_activity
+        WHERE saved_item_count > 0 AND shared_activity_ms IS NOT NULL""").fetchone()[0]
+    result["shared_library_activity_ms"] = db.execute("""SELECT CAST(sum(shared_activity_ms) AS BIGINT)
+        FROM v_library_track_activity""").fetchone()[0]
     return result
 
 

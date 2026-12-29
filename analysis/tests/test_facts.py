@@ -148,7 +148,7 @@ class FactImportTests(FactFixture):
     def test_constraints(self):
         self.build()
         for sql in [
-            "INSERT INTO coverage VALUES ('2025-01-01','source','activity_ms','complete','test')",
+            "INSERT INTO coverage(day,basis,measure,state,reason) VALUES ('2025-01-01','source','activity_ms','complete','test')",
             "INSERT INTO track_identifiers VALUES (1,'library','x',NULL,'confirmed','test')",
             "INSERT INTO track_identifiers VALUES (1,'library','x',NULL,'unexpected','test')"]:
             with self.assertRaises(duckdb.ConstraintException):
@@ -373,3 +373,13 @@ class FactImportTests(FactFixture):
             i.match_state, i.purchased FROM library_items i
             JOIN observations o USING(row_id) WHERE i.item_kind='track'"""),
             [(None, 0, None, None)])
+
+    def test_coverage_complete_without_evidence_rejected(self):
+        self.build()
+        for sql in [
+            "INSERT INTO coverage(day,basis,measure,state,reason) VALUES ('2025-01-01','source','plays','complete','unproven')",
+            "INSERT INTO coverage(day,basis,measure,state,reason,evidence_id) VALUES ('2025-01-01','source','plays','complete','missing_fk',999)",
+            "INSERT INTO coverage_evidence(evidence_id,origin,rule_code,basis,measure,first_day,last_day,independent) VALUES (1,'self','same','source','plays','2025-01-01','2025-01-01',false)",
+        ]:
+            with self.assertRaises(duckdb.ConstraintException):
+                self.db.execute(sql)

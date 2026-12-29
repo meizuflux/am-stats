@@ -183,10 +183,27 @@ CREATE TABLE duplicate_candidates (
   PRIMARY KEY (left_track, right_track), CHECK (left_track < right_track)
 );
 
+CREATE TABLE coverage_evidence (
+  evidence_id BIGINT PRIMARY KEY,
+  source_id BIGINT REFERENCES sources(source_id),
+  origin VARCHAR NOT NULL CHECK (length(trim(origin)) > 0),
+  rule_code VARCHAR NOT NULL CHECK (length(trim(rule_code)) > 0),
+  basis VARCHAR NOT NULL CHECK (basis IN ('source','local')),
+  measure VARCHAR NOT NULL CHECK (measure IN ('plays','skips','reported_ms','activity_ms')),
+  first_day DATE NOT NULL,
+  last_day DATE NOT NULL,
+  independent BOOLEAN NOT NULL CHECK (independent),
+  CHECK (basis = 'local' OR measure <> 'activity_ms'),
+  CHECK (first_day <= last_day)
+);
+
 CREATE TABLE coverage (
   day DATE, basis VARCHAR CHECK (basis IN ('source','local')),
   measure VARCHAR CHECK (measure IN ('plays','skips','reported_ms','activity_ms')),
   CHECK (basis IS NOT NULL AND measure IS NOT NULL AND (basis='local' OR measure<>'activity_ms')),
   state VARCHAR NOT NULL CHECK (state IN ('complete','partial','unknown')),
-  reason VARCHAR NOT NULL, PRIMARY KEY (day, basis, measure)
+  reason VARCHAR NOT NULL,
+  evidence_id BIGINT REFERENCES coverage_evidence(evidence_id),
+  CHECK (state <> 'complete' OR evidence_id IS NOT NULL),
+  PRIMARY KEY (day, basis, measure)
 );

@@ -1,13 +1,14 @@
-CREATE VIEW v_activity AS
+CREATE OR REPLACE VIEW v_activity AS
 SELECT a.*, a.local_start::DATE AS local_day, t.album_id,
        coalesce(t.recording_id, a.direct_recording_id) AS recording_id
 FROM activity_events a LEFT JOIN tracks t ON t.track_id = a.track_id;
-CREATE VIEW v_counts AS
+
+CREATE OR REPLACE VIEW v_counts AS
 SELECT d.*, t.album_id, coalesce(t.recording_id, d.direct_recording_id) AS recording_id
 FROM daily_track_counts d LEFT JOIN tracks t ON t.track_id = d.track_id;
 
 -- Exactly one row per contributing observation. The two day bases stay separate.
-CREATE VIEW v_song_facts AS
+CREATE OR REPLACE VIEW v_song_facts AS
 SELECT event_id AS row_id, track_id, recording_id,
        CASE WHEN recording_id IS NULL THEN track_id END AS standalone_track_id,
        artist_id, local_day AS day, 'local' AS basis, duration_ms AS activity_ms,
@@ -20,28 +21,80 @@ SELECT count_id, track_id, recording_id,
        artist_id, source_day, 'source', NULL, plays, skips, reported_ms, day_status, match_reason
 FROM v_counts;
 
-CREATE VIEW v_song_totals AS
-SELECT recording_id, standalone_track_id, sum(plays) AS plays, sum(skips) AS skips,
-       sum(reported_ms) AS reported_ms, sum(activity_ms) AS activity_ms
+CREATE OR REPLACE VIEW v_song_totals AS
+SELECT recording_id, standalone_track_id,
+       CAST(sum(plays) AS BIGINT) AS plays,
+       CAST(sum(skips) AS BIGINT) AS skips,
+       CAST(sum(reported_ms) AS BIGINT) AS reported_ms,
+       CAST(sum(activity_ms) AS BIGINT) AS activity_ms
 FROM v_song_facts WHERE recording_id IS NOT NULL OR standalone_track_id IS NOT NULL
 GROUP BY recording_id, standalone_track_id;
 
-CREATE VIEW v_release_totals AS
-SELECT track_id, sum(plays) AS plays, sum(skips) AS skips, sum(reported_ms) AS reported_ms,
-       sum(activity_ms) AS activity_ms
+CREATE OR REPLACE VIEW v_release_totals AS
+SELECT track_id,
+       CAST(sum(plays) AS BIGINT) AS plays,
+       CAST(sum(skips) AS BIGINT) AS skips,
+       CAST(sum(reported_ms) AS BIGINT) AS reported_ms,
+       CAST(sum(activity_ms) AS BIGINT) AS activity_ms
 FROM v_song_facts WHERE track_id IS NOT NULL GROUP BY track_id;
 
-CREATE VIEW v_library_membership AS
+-- Track-grain rollup keeps unique and shared library matches separate without multiplying items.
+CREATE OR REPLACE VIEW v_library_track_activity AS
+WITH items AS (
+  SELECT track_id,
+         count(*) AS item_count,
+         count(*) FILTER (WHERE NOT playlist_only) AS saved_item_count,
+         count(*) FILTER (WHERE playlist_only) AS playlist_only_item_count,
+         count(*) FILTER (WHERE playlist_only IS NULL) AS unknown_item_count
+  FROM library_items
+  WHERE item_kind = 'track' AND track_id IS NOT NULL
+  GROUP BY track_id
+),
+unique_ms AS (
+  SELECT track_id, CAST(sum(duration_ms) AS BIGINT) AS unique_activity_ms
+  FROM activity_events
+  WHERE library_match = 'unique' AND track_id IS NOT NULL
+  GROUP BY track_id
+),
+shared_ms AS (
+  SELECT track_id, CAST(sum(duration_ms) AS BIGINT) AS shared_activity_ms
+  FROM activity_events
+  WHERE library_match = 'shared' AND track_id IS NOT NULL
+  GROUP BY track_id
+)
+SELECT i.track_id,
+       i.item_count,
+       i.saved_item_count,
+       i.playlist_only_item_count,
+       i.unknown_item_count,
+       u.unique_activity_ms,
+       s.shared_activity_ms,
+       CASE WHEN u.unique_activity_ms IS NULL AND s.shared_activity_ms IS NULL THEN NULL::BIGINT
+            ELSE CAST(coalesce(u.unique_activity_ms, 0) + coalesce(s.shared_activity_ms, 0) AS BIGINT)
+       END AS matched_activity_ms
+FROM items i
+LEFT JOIN unique_ms u USING (track_id)
+LEFT JOIN shared_ms s USING (track_id);
+
+-- Item-grain membership carries only unique item-matched activity_ms; shared matches are flagged.
+CREATE OR REPLACE VIEW v_library_membership AS
 SELECT i.item_id, i.track_id, i.added_day,
        CASE WHEN i.playlist_only THEN 'playlist_only'
             WHEN NOT i.playlist_only THEN 'saved' ELSE 'unknown' END AS membership,
-       a.activity_ms
-FROM library_items i LEFT JOIN (
-  SELECT item_id, sum(duration_ms) AS activity_ms FROM activity_events
-  WHERE library_match='unique' GROUP BY item_id
-) a USING(item_id) WHERE i.item_kind='track';
+       a.activity_ms,
+       coalesce(s.shared_activity_ms IS NOT NULL, false) AS has_shared_activity
+FROM library_items i
+LEFT JOIN (
+  SELECT item_id, CAST(sum(duration_ms) AS BIGINT) AS activity_ms FROM activity_events
+  WHERE library_match = 'unique' GROUP BY item_id
+) a USING (item_id)
+LEFT JOIN (
+  SELECT track_id, shared_activity_ms FROM v_library_track_activity
+  WHERE shared_activity_ms IS NOT NULL
+) s USING (track_id)
+WHERE i.item_kind = 'track';
 
-CREATE VIEW v_observed AS
+CREATE OR REPLACE VIEW v_observed AS
 WITH observations_by_day AS (
   SELECT local_start::DATE AS day, 'local' AS basis, 'activity_ms' AS measure,
          duration_ms AS amount FROM activity_events
@@ -60,65 +113,312 @@ WITH observations_by_day AS (
 )
 SELECT * FROM observations_by_day;
 
+-- Required input-part availability per (basis, measure). Every part for each required kind must be available.
+CREATE OR REPLACE VIEW v_measure_sources AS
+WITH pairs(basis, measure, source_kind) AS (VALUES
+  ('source', 'plays', 'daily'),
+  ('source', 'skips', 'daily'),
+  ('source', 'reported_ms', 'daily'),
+  ('local', 'plays', 'daily'),
+  ('local', 'plays', 'activity'),
+  ('local', 'skips', 'daily'),
+  ('local', 'skips', 'activity'),
+  ('local', 'reported_ms', 'daily'),
+  ('local', 'reported_ms', 'activity'),
+  ('local', 'activity_ms', 'activity')
+),
+kind_status AS (
+  SELECT p.basis, p.measure, p.source_kind,
+         count(s.source_id) AS part_count,
+         count(s.source_id) FILTER (WHERE s.availability = 'available') AS available_parts,
+         bool_and(s.availability = 'available') AS kind_ok
+  FROM pairs p LEFT JOIN sources s USING (source_kind)
+  GROUP BY p.basis, p.measure, p.source_kind
+)
+SELECT basis, measure,
+       CAST(sum(part_count) AS BIGINT) AS required_part_count,
+       CAST(sum(available_parts) AS BIGINT) AS available_part_count,
+       coalesce(bool_and(coalesce(part_count > 0 AND kind_ok, false)), false) AS required_sources_available
+FROM kind_status
+GROUP BY basis, measure;
+
+-- Unallocated rows whose clock convention is unverified cannot be bounded to local dates.
+CREATE OR REPLACE VIEW v_unallocated_local_measures AS
+WITH unalloc AS (
+  SELECT 'local' AS basis, 'plays' AS measure FROM daily_track_counts
+  WHERE local_day IS NULL AND day_status = 'unsupported' AND plays IS NOT NULL
+  UNION ALL
+  SELECT 'local', 'skips' FROM daily_track_counts
+  WHERE local_day IS NULL AND day_status = 'unsupported' AND skips IS NOT NULL
+  UNION ALL
+  SELECT 'local', 'reported_ms' FROM daily_track_counts
+  WHERE local_day IS NULL AND day_status = 'unsupported' AND reported_ms IS NOT NULL
+)
+SELECT basis, measure, count(*) AS unallocated_row_count
+FROM unalloc
+GROUP BY basis, measure;
+
+-- Unallocated rows under a verified UTC-end convention mark their offset/duration envelope
+-- (plus any candidate event local_start dates for ambiguous rows) as potentially affected.
+CREATE OR REPLACE VIEW v_unallocated_local_days AS
+WITH back_span AS (
+  SELECT CAST(greatest(1, coalesce((
+    SELECT max(coalesce(
+      datediff('day', local_start::DATE, local_end::DATE),
+      CAST(duration_ms / 86400000 AS BIGINT) + 1
+    ))
+    FROM activity_events
+    WHERE local_end IS NULL OR local_end >= local_start
+  ), 0)) + 1 AS INTEGER) AS back_days
+),
+unalloc_days AS (
+  SELECT DISTINCT source_day, 'plays' AS measure FROM daily_track_counts
+  WHERE local_day IS NULL AND day_status IN ('ambiguous', 'unmatched') AND plays IS NOT NULL
+  UNION
+  SELECT DISTINCT source_day, 'skips' FROM daily_track_counts
+  WHERE local_day IS NULL AND day_status IN ('ambiguous', 'unmatched') AND skips IS NOT NULL
+  UNION
+  SELECT DISTINCT source_day, 'reported_ms' FROM daily_track_counts
+  WHERE local_day IS NULL AND day_status IN ('ambiguous', 'unmatched') AND reported_ms IS NOT NULL
+),
+envelope AS (
+  SELECT unnest(generate_series(
+           u.source_day - b.back_days,
+           u.source_day + 1,
+           INTERVAL 1 DAY
+         ))::DATE AS day,
+         'local' AS basis,
+         u.measure
+  FROM unalloc_days u CROSS JOIN back_span b
+),
+candidates AS (
+  SELECT DISTINCT a.local_start::DATE AS day, 'local' AS basis, m.measure
+  FROM daily_track_counts d
+  JOIN field_evidence e ON e.row_id = d.count_id AND e.field_name = 'local_day'
+  JOIN activity_events a ON a.event_id = e.evidence_row
+  CROSS JOIN (VALUES ('plays'), ('skips'), ('reported_ms')) m(measure)
+  WHERE d.local_day IS NULL AND d.day_status = 'ambiguous'
+    AND ((m.measure = 'plays' AND d.plays IS NOT NULL)
+      OR (m.measure = 'skips' AND d.skips IS NOT NULL)
+      OR (m.measure = 'reported_ms' AND d.reported_ms IS NOT NULL))
+)
+SELECT day, basis, measure FROM envelope
+UNION
+SELECT day, basis, measure FROM candidates;
+
 -- An observation proves a subtotal only. No export source currently certifies silence.
-INSERT INTO coverage
+-- Preserve any explicitly certified rows (with evidence_id) across reinstalls.
+DELETE FROM coverage WHERE evidence_id IS NULL;
+INSERT INTO coverage (day, basis, measure, state, reason, evidence_id)
 WITH bounds AS (
   SELECT basis, measure, min(day) AS lo, max(day) AS hi FROM v_observed
   WHERE amount IS NOT NULL GROUP BY ALL
-), span AS (
-  SELECT unnest(generate_series(min(day),max(day),INTERVAL 1 DAY))::DATE AS day FROM v_observed
-), pairs(basis,measure) AS (VALUES ('source','plays'),('source','skips'),('source','reported_ms'),
-  ('local','plays'),('local','skips'),('local','reported_ms'),('local','activity_ms')),
-seen AS (SELECT DISTINCT day,basis,measure FROM v_observed WHERE amount IS NOT NULL)
-SELECT day,basis,measure,CASE WHEN seen.day IS NOT NULL THEN 'partial' ELSE 'unknown' END,
-  CASE WHEN seen.day IS NOT NULL THEN 'observed_subtotal'
-       WHEN lo IS NULL THEN 'no_observations'
-       WHEN day BETWEEN lo AND hi THEN 'unverified_gap' ELSE 'outside_observed_range' END
-FROM span CROSS JOIN pairs LEFT JOIN bounds USING(basis,measure)
-LEFT JOIN seen USING(day,basis,measure);
+),
+span_bounds AS (
+  SELECT min(day) AS min_day, max(day) AS max_day FROM v_observed
+),
+span AS (
+  SELECT unnest(generate_series(min_day, max_day, INTERVAL 1 DAY))::DATE AS day
+  FROM span_bounds WHERE min_day IS NOT NULL
+),
+pairs(basis, measure) AS (VALUES
+  ('source','plays'),('source','skips'),('source','reported_ms'),
+  ('local','plays'),('local','skips'),('local','reported_ms'),('local','activity_ms')
+),
+seen AS (SELECT DISTINCT day, basis, measure FROM v_observed WHERE amount IS NOT NULL)
+SELECT s.day, p.basis, p.measure,
+       CASE WHEN seen.day IS NOT NULL OR um.measure IS NOT NULL OR ud.day IS NOT NULL
+            THEN 'partial' ELSE 'unknown' END,
+       CASE WHEN seen.day IS NOT NULL AND (um.measure IS NOT NULL OR ud.day IS NOT NULL)
+            THEN 'observed_subtotal_with_unallocated'
+            WHEN seen.day IS NOT NULL THEN 'observed_subtotal'
+            WHEN um.measure IS NOT NULL THEN 'unallocated_unbounded'
+            WHEN ud.day IS NOT NULL THEN 'unallocated_local_day'
+            WHEN b.lo IS NULL AND NOT coalesce(ms.required_sources_available, false)
+            THEN 'incomplete_required_sources'
+            WHEN b.lo IS NULL THEN 'no_observations'
+            WHEN s.day BETWEEN b.lo AND b.hi THEN 'unverified_gap'
+            ELSE 'outside_observed_range' END,
+       NULL::BIGINT
+FROM span s
+CROSS JOIN pairs p
+LEFT JOIN bounds b USING (basis, measure)
+LEFT JOIN seen USING (day, basis, measure)
+LEFT JOIN v_measure_sources ms USING (basis, measure)
+LEFT JOIN v_unallocated_local_measures um USING (basis, measure)
+LEFT JOIN v_unallocated_local_days ud ON ud.day = s.day AND ud.basis = p.basis AND ud.measure = p.measure
+ON CONFLICT (day, basis, measure) DO NOTHING;
 
-CREATE VIEW v_day_measures AS
-WITH totals AS (
-  SELECT day, basis, measure, sum(amount) AS subtotal,
+-- Parameterized range contract: callers request any calendar span and distinguish
+-- observed subtotals, unallocated local impacts, internal gaps, outside-range days,
+-- missing required source parts, invalid completeness evidence, and absent measures.
+CREATE OR REPLACE MACRO day_measures(p_first_day, p_last_day) AS TABLE
+WITH days AS (
+  SELECT unnest(generate_series(p_first_day, p_last_day, INTERVAL 1 DAY))::DATE AS day
+  WHERE p_first_day IS NOT NULL AND p_last_day IS NOT NULL AND p_first_day <= p_last_day
+),
+pairs(basis, measure) AS (VALUES
+  ('source','plays'),('source','skips'),('source','reported_ms'),
+  ('local','plays'),('local','skips'),('local','reported_ms'),('local','activity_ms')
+),
+bounds AS (
+  SELECT basis, measure, min(day) AS lo, max(day) AS hi FROM v_observed
+  WHERE amount IS NOT NULL GROUP BY ALL
+),
+totals AS (
+  SELECT day, basis, measure, CAST(sum(amount) AS BIGINT) AS subtotal,
          count(*) - count(amount) AS missing
   FROM v_observed GROUP BY day, basis, measure HAVING count(amount) > 0
+),
+joined AS (
+  SELECT d.day, p.basis, p.measure,
+         t.subtotal, t.missing,
+         c.state AS cov_state, c.reason AS cov_reason, c.evidence_id,
+         coalesce(
+           c.evidence_id IS NOT NULL
+           AND ce.evidence_id IS NOT NULL
+           AND ce.independent
+           AND ce.basis = p.basis
+           AND ce.measure = p.measure
+           AND d.day BETWEEN ce.first_day AND ce.last_day,
+           false
+         ) AS ev_valid,
+         coalesce(ms.required_sources_available, false) AS src_ok,
+         (um.measure IS NOT NULL) AS unalloc_unbounded,
+         (ud.day IS NOT NULL) AS unalloc_bounded,
+         b.lo, b.hi
+  FROM days d
+  CROSS JOIN pairs p
+  LEFT JOIN bounds b USING (basis, measure)
+  LEFT JOIN totals t ON t.day = d.day AND t.basis = p.basis AND t.measure = p.measure
+  LEFT JOIN coverage c ON c.day = d.day AND c.basis = p.basis AND c.measure = p.measure
+  LEFT JOIN coverage_evidence ce ON ce.evidence_id = c.evidence_id
+  LEFT JOIN v_measure_sources ms USING (basis, measure)
+  LEFT JOIN v_unallocated_local_measures um USING (basis, measure)
+  LEFT JOIN v_unallocated_local_days ud ON ud.day = d.day AND ud.basis = p.basis AND ud.measure = p.measure
 )
 SELECT day, basis, measure,
-       CASE WHEN c.state = 'complete' AND t.missing IS NULL THEN 0
-            ELSE t.subtotal END AS amount,
-       CASE WHEN t.missing > 0 THEN 'partial'
-            WHEN t.subtotal IS NOT NULL AND coalesce(c.state,'unknown') = 'unknown'
-              THEN 'partial'
-            ELSE coalesce(c.state,'unknown') END AS state,
-       c.reason
-FROM coverage c FULL JOIN totals t USING (day, basis, measure);
-CREATE VIEW v_unallocated AS
+       CASE WHEN subtotal IS NOT NULL THEN CAST(subtotal AS BIGINT)
+            WHEN cov_state = 'complete' AND ev_valid AND src_ok
+                 AND NOT unalloc_unbounded AND NOT unalloc_bounded THEN CAST(0 AS BIGINT)
+            ELSE NULL::BIGINT END AS amount,
+       CASE WHEN missing > 0 THEN 'partial'
+            WHEN subtotal IS NOT NULL THEN
+              CASE WHEN cov_state = 'complete' AND ev_valid AND src_ok
+                        AND NOT unalloc_unbounded AND NOT unalloc_bounded
+                   THEN 'complete' ELSE 'partial' END
+            WHEN unalloc_unbounded OR unalloc_bounded THEN 'partial'
+            WHEN cov_state = 'complete' THEN
+              CASE WHEN ev_valid AND src_ok THEN 'complete'
+                   WHEN ev_valid AND NOT src_ok THEN 'partial'
+                   ELSE 'unknown' END
+            ELSE coalesce(cov_state, 'unknown') END AS state,
+       CASE WHEN subtotal IS NOT NULL AND (unalloc_unbounded OR unalloc_bounded)
+            THEN 'observed_subtotal_with_unallocated'
+            WHEN subtotal IS NOT NULL AND cov_state = 'complete' AND NOT ev_valid
+            THEN 'invalid_coverage_evidence'
+            WHEN subtotal IS NOT NULL AND cov_state = 'complete' AND NOT src_ok
+            THEN 'incomplete_required_sources'
+            WHEN subtotal IS NOT NULL THEN coalesce(cov_reason, 'observed_subtotal')
+            WHEN unalloc_unbounded THEN 'unallocated_unbounded'
+            WHEN unalloc_bounded THEN 'unallocated_local_day'
+            WHEN cov_state = 'complete' AND NOT ev_valid THEN 'invalid_coverage_evidence'
+            WHEN cov_state = 'complete' AND NOT src_ok THEN 'incomplete_required_sources'
+            WHEN cov_reason IS NOT NULL THEN
+              CASE WHEN NOT src_ok AND cov_reason = 'no_observations'
+                   THEN 'incomplete_required_sources' ELSE cov_reason END
+            WHEN NOT src_ok AND lo IS NULL THEN 'incomplete_required_sources'
+            WHEN lo IS NULL THEN 'no_observations'
+            WHEN day BETWEEN lo AND hi THEN 'unverified_gap'
+            ELSE 'outside_observed_range' END AS reason
+FROM joined;
+
+CREATE OR REPLACE VIEW v_day_measures AS
+WITH span AS (
+  SELECT min(day) AS lo, max(day) AS hi FROM (
+    SELECT day FROM coverage
+    UNION ALL
+    SELECT day FROM v_observed WHERE amount IS NOT NULL
+    UNION ALL
+    SELECT day FROM v_unallocated_local_days
+  )
+)
+SELECT dm.*
+FROM span, day_measures(span.lo, span.hi) dm
+WHERE span.lo IS NOT NULL;
+
+CREATE OR REPLACE MACRO month_coverage(p_first_month, p_last_month) AS TABLE
+WITH months AS (
+  SELECT unnest(generate_series(
+    date_trunc('month', p_first_month)::DATE,
+    date_trunc('month', p_last_month)::DATE,
+    INTERVAL 1 MONTH
+  ))::DATE AS month_start
+  WHERE p_first_month IS NOT NULL AND p_last_month IS NOT NULL
+    AND date_trunc('month', p_first_month)::DATE <= date_trunc('month', p_last_month)::DATE
+),
+days AS (
+  SELECT m.month_start,
+         unnest(generate_series(m.month_start, last_day(m.month_start), INTERVAL 1 DAY))::DATE AS day
+  FROM months m
+),
+dm AS (
+  SELECT * FROM day_measures(
+    date_trunc('month', p_first_month)::DATE,
+    last_day(p_last_month)::DATE
+  )
+)
+SELECT d.month_start,
+       dm.basis,
+       dm.measure,
+       count(dm.amount) AS observed_days,
+       count(*) FILTER (WHERE dm.state = 'unknown') AS unknown_days,
+       count(*) FILTER (WHERE dm.reason = 'unverified_gap') AS gap_days,
+       count(*) FILTER (WHERE dm.state = 'complete') = day(last_day(d.month_start)) AS complete,
+       count(*) FILTER (WHERE dm.reason = 'outside_observed_range') AS outside_range_days,
+       count(*) FILTER (WHERE dm.reason = 'no_observations') AS no_observation_days,
+       count(*) FILTER (WHERE dm.state = 'partial') AS partial_days,
+       count(*) FILTER (WHERE dm.reason IN (
+         'unallocated_local_day', 'unallocated_unbounded', 'observed_subtotal_with_unallocated'
+       )) AS unallocated_days,
+       coalesce(bool_and(coalesce(ms.required_sources_available, false)), false) AS required_sources_available
+FROM days d
+JOIN dm USING (day)
+LEFT JOIN v_measure_sources ms USING (basis, measure)
+GROUP BY d.month_start, dm.basis, dm.measure;
+
+CREATE OR REPLACE VIEW v_unallocated AS
 SELECT count_id, source_day, day_status, day_reason, plays, skips, reported_ms
 FROM v_counts WHERE local_day IS NULL;
-CREATE VIEW v_month_coverage AS
-SELECT date_trunc('month',day)::DATE AS month_start, basis, measure,
-       count(amount) AS observed_days,
-       day(last_day(min(day))) - count(*) FILTER (WHERE state <> 'unknown') AS unknown_days,
-       count(*) FILTER (WHERE reason='unverified_gap') AS gap_days,
-       count(*) FILTER (WHERE state='complete') = day(last_day(min(day))) AS complete
-FROM v_day_measures GROUP BY 1,2,3;
 
-CREATE VIEW v_song_months AS
+CREATE OR REPLACE VIEW v_month_coverage AS
+WITH span AS (
+  SELECT date_trunc('month', min(day))::DATE AS lo,
+         date_trunc('month', max(day))::DATE AS hi
+  FROM v_day_measures
+)
+SELECT mc.*
+FROM span, month_coverage(span.lo, span.hi) mc
+WHERE span.lo IS NOT NULL;
+
+CREATE OR REPLACE VIEW v_song_months AS
 WITH scope AS (
-  SELECT * FROM v_month_coverage WHERE basis='source'
+  SELECT * FROM v_month_coverage WHERE basis = 'source'
 ), monthly AS (
-  SELECT date_trunc('month',source_day)::DATE AS month_start, recording_id,
+  SELECT date_trunc('month', source_day)::DATE AS month_start, recording_id,
          CASE WHEN recording_id IS NULL THEN track_id END AS standalone_track_id,
-         sum(plays) AS plays, sum(skips) AS skips, sum(reported_ms) AS reported_ms
+         CAST(sum(plays) AS BIGINT) AS plays,
+         CAST(sum(skips) AS BIGINT) AS skips,
+         CAST(sum(reported_ms) AS BIGINT) AS reported_ms
   FROM v_counts WHERE recording_id IS NOT NULL OR track_id IS NOT NULL
   GROUP BY 1, 2, 3
 ), unresolved AS (
-  SELECT DISTINCT date_trunc('month',source_day)::DATE AS month_start
+  SELECT DISTINCT date_trunc('month', source_day)::DATE AS month_start
   FROM v_counts WHERE recording_id IS NULL AND track_id IS NULL
 )
-SELECT m.*, coalesce(p.complete,false) AS plays_complete,
-       coalesce(s.complete,false) AS skips_complete,
-       coalesce(r.complete,false) AS reported_ms_complete,
+SELECT m.*, coalesce(p.complete, false) AS plays_complete,
+       coalesce(s.complete, false) AS skips_complete,
+       coalesce(r.complete, false) AS reported_ms_complete,
        u.month_start IS NULL AS attribution_complete
 FROM monthly m
 LEFT JOIN scope p ON m.month_start = p.month_start AND p.measure = 'plays'
@@ -126,30 +426,46 @@ LEFT JOIN scope s ON m.month_start = s.month_start AND s.measure = 'skips'
 LEFT JOIN scope r ON m.month_start = r.month_start AND r.measure = 'reported_ms'
 LEFT JOIN unresolved u ON m.month_start = u.month_start;
 
-CREATE VIEW v_song_activity_months AS
-SELECT date_trunc('month',day)::DATE AS month_start, recording_id, standalone_track_id,
-       sum(activity_ms) AS activity_ms
-FROM v_song_facts WHERE basis='local' AND (recording_id IS NOT NULL OR standalone_track_id IS NOT NULL)
+CREATE OR REPLACE VIEW v_song_activity_months AS
+SELECT date_trunc('month', day)::DATE AS month_start, recording_id, standalone_track_id,
+       CAST(sum(activity_ms) AS BIGINT) AS activity_ms
+FROM v_song_facts WHERE basis = 'local' AND (recording_id IS NOT NULL OR standalone_track_id IS NOT NULL)
 GROUP BY ALL;
 
 -- Only credits independently present on every placement apply without a release.
-CREATE VIEW v_recording_artists AS
-SELECT t.recording_id,c.artist_id,c.credit_role
-FROM tracks t JOIN track_artists c USING(track_id)
+CREATE OR REPLACE VIEW v_recording_artists AS
+SELECT t.recording_id, c.artist_id, c.credit_role
+FROM tracks t JOIN track_artists c USING (track_id)
 WHERE t.recording_id IS NOT NULL AND c.artist_id IS NOT NULL
-GROUP BY t.recording_id,c.artist_id,c.credit_role
-HAVING count(DISTINCT t.track_id)=(SELECT count(*) FROM tracks x WHERE x.recording_id=t.recording_id);
+GROUP BY t.recording_id, c.artist_id, c.credit_role
+HAVING count(DISTINCT t.track_id) = (SELECT count(*) FROM tracks x WHERE x.recording_id = t.recording_id);
 
-CREATE VIEW v_fact_artists AS
-SELECT row_id,artist_id FROM v_song_facts WHERE artist_id IS NOT NULL
+CREATE OR REPLACE VIEW v_fact_artists AS
+SELECT row_id, artist_id FROM v_song_facts WHERE artist_id IS NOT NULL
 UNION
-SELECT f.row_id,c.artist_id FROM v_song_facts f JOIN track_artists c USING(track_id)
+SELECT f.row_id, c.artist_id FROM v_song_facts f JOIN track_artists c USING (track_id)
 WHERE c.artist_id IS NOT NULL
 UNION
-SELECT f.row_id,c.artist_id FROM v_song_facts f JOIN v_recording_artists c USING(recording_id)
+SELECT f.row_id, c.artist_id FROM v_song_facts f JOIN v_recording_artists c USING (recording_id)
 WHERE f.track_id IS NULL;
 
-CREATE VIEW v_unattributed AS
-SELECT basis,day,match_reason,sum(plays) AS plays,sum(skips) AS skips,
-       sum(reported_ms) AS reported_ms,sum(activity_ms) AS activity_ms
+-- Multi-credit facts overlap across artists; totals sliced by artist are non-additive.
+CREATE OR REPLACE VIEW v_artist_credit_multiplicity AS
+SELECT f.row_id,
+       f.track_id,
+       f.recording_id,
+       f.standalone_track_id,
+       count(DISTINCT fa.artist_id) AS artist_count,
+       count(DISTINCT fa.artist_id) > 1 AS is_multi_credit,
+       count(DISTINCT fa.artist_id) > 1 AS non_additive_across_artists
+FROM v_song_facts f
+LEFT JOIN v_fact_artists fa USING (row_id)
+GROUP BY f.row_id, f.track_id, f.recording_id, f.standalone_track_id;
+
+CREATE OR REPLACE VIEW v_unattributed AS
+SELECT basis, day, match_reason,
+       CAST(sum(plays) AS BIGINT) AS plays,
+       CAST(sum(skips) AS BIGINT) AS skips,
+       CAST(sum(reported_ms) AS BIGINT) AS reported_ms,
+       CAST(sum(activity_ms) AS BIGINT) AS activity_ms
 FROM v_song_facts WHERE track_id IS NULL AND recording_id IS NULL GROUP BY ALL;

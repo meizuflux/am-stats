@@ -1,7 +1,12 @@
 """Read-only v2 song queries. Detail stays local and is never serialized by the audit."""
 from pathlib import Path
 
-SUMS = "sum(plays) AS plays, sum(skips) AS skips, sum(reported_ms) AS reported_ms, sum(activity_ms) AS activity_ms"
+SUMS = (
+    "CAST(sum(plays) AS BIGINT) AS plays, "
+    "CAST(sum(skips) AS BIGINT) AS skips, "
+    "CAST(sum(reported_ms) AS BIGINT) AS reported_ms, "
+    "CAST(sum(activity_ms) AS BIGINT) AS activity_ms"
+)
 
 
 def install(db):
@@ -39,8 +44,10 @@ def detail(db, track_id):
         "releases": releases,
         "local": [d for d in days if d["basis"] == "local"],
         "source": [d for d in days if d["basis"] == "source"],
-        "unallocated": query(db, f"""SELECT source_day,day_status,day_reason,sum(plays) AS plays,
-            sum(skips) AS skips,sum(reported_ms) AS reported_ms FROM v_counts
+        "unallocated": query(db, f"""SELECT source_day,day_status,day_reason,
+            CAST(sum(plays) AS BIGINT) AS plays,
+            CAST(sum(skips) AS BIGINT) AS skips,
+            CAST(sum(reported_ms) AS BIGINT) AS reported_ms FROM v_counts
             WHERE {key}=? AND local_day IS NULL GROUP BY ALL ORDER BY source_day,day_reason""", args),
         "items": query(db, f"""SELECT * FROM v_library_membership
             WHERE track_id IN ({members}) ORDER BY item_id""", args),
