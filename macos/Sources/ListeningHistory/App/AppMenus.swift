@@ -34,7 +34,7 @@ enum MenuContent {
 
     No analytics, no tracking, no accounts, and no network calls are made during imports, tests, headless checks, or captures. The import pipeline runs offline with UV_OFFLINE=1.
 
-    If "Fetch missing artwork from Apple" is on (adjustable in Welcome, Import, and Settings → Privacy), only displayed items missing local art send their numeric Apple Music catalog ID to Apple (itunes.apple.com) and download covers from Apple’s CDN (mzstatic.com). No titles, artists, albums, or bulk lists are sent.
+    If "Fetch missing artwork from Apple" is on, the app calls Apple’s servers to download missing artwork using catalog IDs from your import.
 
     Discovery runs locally; it only needs the optional ML extra. Separate repository analysis recipes such as itunes-fetch may use the network only when you explicitly run them yourself.
 
