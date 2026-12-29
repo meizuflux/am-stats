@@ -1,11 +1,10 @@
-"""Similar-track discovery (optional ``ml`` extra isolated here) and artwork fallback."""
+"""Similar-track discovery (optional ``ml`` extra isolated here) and local artwork extraction."""
 
 from __future__ import annotations
 
 from .._lazy import lazy_dir, lazy_getattr
 
 __all__ = (
-    "artwork_fallback",
     "discovery",
     "ml_contract",
     "ml_data",

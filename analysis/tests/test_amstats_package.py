@@ -59,7 +59,6 @@ EXPECTED_AMSTATS = {
         "replay",
     ),
     "discovery": (
-        "artwork_fallback",
         "discovery",
         "ml_contract",
         "ml_data",

@@ -1,4 +1,4 @@
-# Analysis stays offline except for the explicit artwork-fetch and itunes-fetch recipes.
+# Analysis stays offline except for the explicit itunes-fetch recipe.
 
 set shell := ["fish", "-c"]
 
@@ -68,18 +68,6 @@ dmg *args:
 [group('app')]
 duckdb-build:
     bash scripts/build_local_duckdb.sh
-
-# Writes under analysis/local/artwork/ (ignored, private), merging into any existing manifest.
-# Extract local album artwork thumbnails and a private hashed manifest (offline only).
-[group('metadata')]
-artwork:
-    {{swift}} build -c release --package-path macos/MusicLibraryBridge
-    macos/MusicLibraryBridge/.build/release/music-library-bridge --export-artwork
-
-# Opt-in network fallback for missing artwork (numeric catalog IDs only).
-[group('metadata')]
-artwork-fetch:
-    {{py}} -m amstats.discovery.artwork_fallback --enable-network
 
 # Send eligible numeric song IDs to the US iTunes Lookup service (opt-in network).
 [group('metadata')]

@@ -4,8 +4,7 @@ import Foundation
 /// Hashed lookup keys for the private artwork manifest.
 ///
 /// Raw album/artist/title/catalog strings are never stored in the manifest.
-/// Normalization is intentionally conservative and mirrored by the Python
-/// fallback (`analysis/artwork_fallback.py`) and the Swift `ArtworkStore`:
+/// Normalization is intentionally conservative and mirrored by the Swift `ArtworkStore`:
 /// NFC normalization, lowercasing, whitespace collapse, and trimming.
 public enum ArtworkKey {
     public static let versionPrefix = "artwork-key-v1"

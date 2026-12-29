@@ -63,8 +63,6 @@ Built with Swift/AppKit and Metal under `macos/`, and Python (`polars` + `duckdb
 | `just verify` | Verify the active snapshot and Metal/shader path headlessly |
 | `just demo` | Generate synthetic demo data under `analysis/local/demo/` |
 | `just screenshot` | Capture the synthetic Overview screenshot into `docs/assets/` |
-| `just artwork` | Extract local album artwork from Music.app / AMPArtworkAgent cache into `analysis/local/artwork/` |
-| `just artwork-fetch` | Opt-in network fallback for missing artwork (numeric catalog IDs only) |
 | `just itunes-fetch` | Opt-in iTunes Lookup metadata fetch (numeric song IDs only) |
 | `just test-swift-core` | Fast parallel core Swift tests for tight iteration |
 | `just test-swift` | Full parallel Swift test suite |
