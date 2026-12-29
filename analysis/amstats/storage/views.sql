@@ -63,12 +63,13 @@ SELECT * FROM observations_by_day;
 -- An observation proves a subtotal only. No export source currently certifies silence.
 INSERT INTO coverage
 WITH bounds AS (
-  SELECT basis, measure, min(day) AS lo, max(day) AS hi FROM v_observed GROUP BY ALL
+  SELECT basis, measure, min(day) AS lo, max(day) AS hi FROM v_observed
+  WHERE amount IS NOT NULL GROUP BY ALL
 ), span AS (
   SELECT unnest(generate_series(min(day),max(day),INTERVAL 1 DAY))::DATE AS day FROM v_observed
 ), pairs(basis,measure) AS (VALUES ('source','plays'),('source','skips'),('source','reported_ms'),
   ('local','plays'),('local','skips'),('local','reported_ms'),('local','activity_ms')),
-seen AS (SELECT DISTINCT day,basis,measure FROM v_observed)
+seen AS (SELECT DISTINCT day,basis,measure FROM v_observed WHERE amount IS NOT NULL)
 SELECT day,basis,measure,CASE WHEN seen.day IS NOT NULL THEN 'partial' ELSE 'unknown' END,
   CASE WHEN seen.day IS NOT NULL THEN 'observed_subtotal'
        WHEN lo IS NULL THEN 'no_observations'
@@ -80,7 +81,7 @@ CREATE VIEW v_day_measures AS
 WITH totals AS (
   SELECT day, basis, measure, sum(amount) AS subtotal,
          count(*) - count(amount) AS missing
-  FROM v_observed GROUP BY day, basis, measure
+  FROM v_observed GROUP BY day, basis, measure HAVING count(amount) > 0
 )
 SELECT day, basis, measure,
        CASE WHEN c.state = 'complete' AND t.missing IS NULL THEN 0

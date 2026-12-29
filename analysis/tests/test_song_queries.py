@@ -82,6 +82,59 @@ class SongTests(fixtures.MusicFixture):
         self.assertEqual(self.query("""SELECT amount,state FROM v_day_measures
             WHERE day='2025-01-01' AND basis='source' AND measure='plays'"""),[(0,"complete")])
 
+    def test_null_measure_does_not_claim_observed_subtotal(self):
+        self.music(["Record"], [20000])
+        self.csv(library.DAILY_TRACKS_CSV, [{
+            "Media type": "AUDIO", "Date Played": "20250102", "Hours": "0",
+            "Track Description": "Credit - Test", "Track Identifier": "100",
+            "Play Duration Milliseconds": "567"}])
+        self.resolve()
+        songs.install(self.db)
+        self.assertEqual(self.query("""SELECT day,state,reason FROM coverage
+            WHERE basis='source' AND measure='plays' ORDER BY day"""), [
+                (dt.date(2025,1,1), "unknown", "no_observations"),
+                (dt.date(2025,1,2), "unknown", "no_observations")])
+        self.assertEqual(self.query("""SELECT day,amount,state,reason FROM v_day_measures
+            WHERE basis='source' AND measure='plays' ORDER BY day"""), [
+                (dt.date(2025,1,1), None, "unknown", "no_observations"),
+                (dt.date(2025,1,2), None, "unknown", "no_observations")])
+        self.assertEqual(self.query("""SELECT observed_days,unknown_days,gap_days,complete
+            FROM v_month_coverage WHERE basis='source' AND measure='plays'"""),
+            [(0,31,0,False)])
+        self.assertEqual(self.query("""SELECT day,state,reason FROM coverage
+            WHERE basis='source' AND measure='reported_ms' ORDER BY day"""), [
+                (dt.date(2025,1,1), "unknown", "outside_observed_range"),
+                (dt.date(2025,1,2), "partial", "observed_subtotal")])
+        self.assertEqual(self.query("""SELECT day,amount,state,reason FROM v_day_measures
+            WHERE basis='source' AND measure='reported_ms' ORDER BY day"""), [
+                (dt.date(2025,1,1), None, "unknown", "outside_observed_range"),
+                (dt.date(2025,1,2), 567, "partial", "observed_subtotal")])
+        self.assertEqual(self.query("""SELECT observed_days,unknown_days,gap_days,complete
+            FROM v_month_coverage WHERE basis='source' AND measure='reported_ms'"""),
+            [(1,30,0,False)])
+
+    def test_mixed_null_rows_keep_observed_day_partial(self):
+        self.music(["Record"], [20000])
+        row = {"Media type": "AUDIO", "Date Played": "20250102", "Hours": "0",
+               "Track Description": "Credit - Test", "Track Identifier": "100",
+               "Play Count": "", "Play Duration Milliseconds": ""}
+        self.csv(library.DAILY_TRACKS_CSV, [
+            dict(row, **{"Play Duration Milliseconds": "567"}),
+            dict(row, **{"Play Count": "3"})])
+        self.resolve()
+        songs.install(self.db)
+        self.assertEqual(self.query("""SELECT day,state,reason FROM coverage
+            WHERE basis='source' AND measure='plays' ORDER BY day"""), [
+                (dt.date(2025,1,1), "unknown", "outside_observed_range"),
+                (dt.date(2025,1,2), "partial", "observed_subtotal")])
+        self.assertEqual(self.query("""SELECT day,amount,state,reason FROM v_day_measures
+            WHERE basis='source' AND measure='plays' ORDER BY day"""), [
+                (dt.date(2025,1,1), None, "unknown", "outside_observed_range"),
+                (dt.date(2025,1,2), 3, "partial", "observed_subtotal")])
+        self.assertEqual(self.query("""SELECT observed_days,unknown_days,gap_days,complete
+            FROM v_month_coverage WHERE basis='source' AND measure='plays'"""),
+            [(1,30,0,False)])
+
     def test_typed_target_constraints(self):
         import duckdb
         self.prepare()
