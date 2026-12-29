@@ -1,0 +1,77 @@
+"""Build-time v2 checks only. Never invoked on the production read path."""
+
+
+def compare_copy(db, table):
+    # Final PKs are unique. Equal cardinality plus full-row set equality also
+    # catches duplicate staged keys and substitutions at equal aggregate totals.
+    mismatch = db.execute(f"""
+        SELECT (SELECT count(*) FROM {table}) <> (SELECT count(*) FROM st_{table})
+          OR EXISTS (SELECT * FROM {table} EXCEPT SELECT * FROM st_{table})
+    """).fetchone()[0]
+    if mismatch:
+        raise ValueError(f"Staged copy differs in {table}")
+
+
+def validate(db):
+    required = {
+        "tracks": ("source_row", "album_id recording_id"),
+        "library_items": ("row_id", "track_id artist_id album_id"),
+        "playlist_items": ("row_id", "track_id item_id"),
+        "favorites": ("row_id", "track_id artist_id album_id playlist_id"),
+        "library_transactions": ("row_id", "playlist_id"),
+        "transaction_items": ("row_id", "item_id"),
+        "activity_events": ("event_id", "track_id direct_recording_id artist_id resolved_artist resolved_genre item_id playlist_id"),
+        "daily_track_counts": ("count_id", "track_id artist_id local_day"),
+    }
+    for table, (key, fields) in required.items():
+        checks = " UNION ALL ".join(
+            f"SELECT {key} AS row_id,'{field}' AS field_name FROM {table} WHERE {field} IS NOT NULL"
+            for field in fields.split())
+        if db.execute(f"""WITH required AS ({checks})
+            SELECT 1 FROM required ANTI JOIN (SELECT row_id,field_name FROM field_evidence WHERE selected)
+            USING(row_id,field_name) LIMIT 1""").fetchone():
+            raise ValueError(f"Missing evidence in {table}")
+    if db.execute("""SELECT 1 FROM tracks WHERE recording_id IS NOT NULL GROUP BY recording_id
+        HAVING max(duration_ms)-min(duration_ms)>1000 OR count(DISTINCT title_key)>1
+        OR count(duration_ms)<>count(*)""").fetchone():
+        raise ValueError("Incompatible recording members")
+    if db.execute("""SELECT 1 FROM tracks a JOIN tracks b ON a.recording_id=b.recording_id
+        AND a.track_id<b.track_id LEFT JOIN duplicate_candidates c
+        ON c.left_track=a.track_id AND c.right_track=b.track_id
+        WHERE c.status IS DISTINCT FROM 'confirmed'""").fetchone():
+        raise ValueError("Unverified recording group pair")
+    if db.execute("""SELECT 1 FROM track_identifiers WHERE track_id IS NOT NULL
+        GROUP BY namespace,external_id HAVING count(DISTINCT track_id)>1""").fetchone():
+        raise ValueError("Conflicting identifier targets")
+    if db.execute("""SELECT 1 FROM playlist_items p JOIN library_items i USING(item_id)
+        WHERE p.track_id IS DISTINCT FROM i.track_id""").fetchone():
+        raise ValueError("Inconsistent playlist membership")
+    if db.execute("""SELECT 1 FROM field_evidence e LEFT JOIN sources s ON s.source_kind=e.origin
+        JOIN source_rows r ON r.row_id=e.evidence_row
+        WHERE r.source_id IS DISTINCT FROM s.source_id OR (e.selected AND e.field_name='recording_id'
+          AND (e.origin<>'imports' OR e.row_id=e.evidence_row))""").fetchone():
+        raise ValueError("Incorrect evidence origin")
+
+
+def summary(db):
+    def counts(sql):
+        return dict(db.execute(sql).fetchall())
+
+    return {
+        "entities": {table: db.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
+                     for table in ("artists","albums","tracks","recordings","field_evidence")},
+        "recording_groups": db.execute("""SELECT count(*) FROM (SELECT recording_id FROM tracks
+            WHERE recording_id IS NOT NULL GROUP BY recording_id HAVING count(*)>1)""").fetchone()[0],
+        "pairs": counts("SELECT status,count(*) FROM duplicate_candidates GROUP BY status"),
+        "pair_reasons": counts("SELECT reason,count(*) FROM duplicate_candidates GROUP BY reason"),
+        "activity_ms": counts("SELECT match_reason,sum(duration_ms) FROM activity_events GROUP BY match_reason"),
+        "daily_plays": counts("SELECT match_reason,sum(plays) FROM daily_track_counts GROUP BY match_reason"),
+        "local_plays": counts("SELECT day_status,sum(plays) FROM daily_track_counts GROUP BY day_status"),
+        "playlist_items": counts("SELECT match_reason,count(*) FROM playlist_items GROUP BY match_reason"),
+        "favorites_linked": db.execute("""SELECT count(coalesce(track_id,album_id,artist_id,playlist_id))
+                                          FROM favorites""").fetchone()[0],
+        "library_match_ms": counts("SELECT library_match,sum(duration_ms) FROM activity_events GROUP BY library_match"),
+        "local_reasons": counts("SELECT day_reason,sum(plays) FROM daily_track_counts GROUP BY day_reason"),
+        "credits": counts("""SELECT 'release',count(album_id) FROM tracks UNION ALL
+                           SELECT 'artist',count(artist_id) FROM track_artists"""),
+    }
