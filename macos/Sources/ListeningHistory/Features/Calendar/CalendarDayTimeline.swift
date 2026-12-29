@@ -296,38 +296,112 @@ struct CalendarDayTimeline: Sendable, Equatable {
 actor CalendarDayTimelineCache {
     static let shared = CalendarDayTimelineCache()
 
+    enum ArtistFilter: Hashable, Sendable {
+        case all
+        case named(String)
+        case unknown
+    }
+
     private struct CacheKey: Hashable {
-        let dbPath: String
+        let snapshot: DayDetailSnapshotIdentity
         let isoDay: String
-        let artistKey: String
+        let artistFilter: ArtistFilter
     }
 
     private var storage: [CacheKey: CalendarDayTimeline] = [:]
     private var order: [CacheKey] = []
     private let limit = 48
 
-    func load(isoDay: String, beside sourcePath: String?, artistName: String?) async -> CalendarDayTimeline? {
+    func clear() {
+        storage.removeAll(keepingCapacity: false)
+        order.removeAll(keepingCapacity: false)
+    }
+
+    func cachedEntryCount() -> Int { storage.count }
+
+    func load(
+        isoDay: String,
+        beside sourcePath: String?,
+        artistName: String?,
+        artistIsUnknown: Bool = false
+    ) async -> CalendarDayTimeline? {
+        let filter: ArtistFilter
+        if artistIsUnknown {
+            filter = .unknown
+        } else if let artistName {
+            let key = ListeningDatabase.canonicalArtistKey(artistName)
+            filter = key.isEmpty ? .all : .named(key)
+        } else {
+            filter = .all
+        }
+        return await load(isoDay: isoDay, beside: sourcePath, artistFilter: filter)
+    }
+
+    func load(
+        isoDay: String,
+        beside sourcePath: String?,
+        artistFilter: ArtistFilter
+    ) async -> CalendarDayTimeline? {
         guard let url = ListeningDatabaseLocation.url(beside: sourcePath) else { return nil }
-        let artistKey = ListeningDatabase.canonicalArtistKey(artistName)
-        let key = CacheKey(dbPath: url.path, isoDay: isoDay, artistKey: artistKey)
+        guard let snapshot = DayDetailSnapshotIdentity(fileURL: url) else {
+            evict(path: url.path, keeping: nil)
+            return nil
+        }
+        evict(path: snapshot.path, keeping: snapshot)
+
+        let normalizedFilter: ArtistFilter
+        if case .named(let raw) = artistFilter {
+            normalizedFilter = .named(ListeningDatabase.canonicalArtistKey(raw))
+        } else {
+            normalizedFilter = artistFilter
+        }
+        let key = CacheKey(snapshot: snapshot, isoDay: isoDay, artistFilter: normalizedFilter)
         if let cached = storage[key] {
             return cached
         }
         let timeline = await Task.detached(priority: .userInitiated) {
-            Self.querySync(at: url, isoDay: isoDay, artistKey: artistKey)
+            Self.querySync(at: url, isoDay: isoDay, artistFilter: normalizedFilter)
         }.value
-        if let timeline {
-            storage[key] = timeline
-            order.append(key)
-            if order.count > limit {
-                let evicted = order.removeFirst()
-                storage.removeValue(forKey: evicted)
-            }
+        guard let timeline, DayDetailSnapshotIdentity(fileURL: url) == snapshot else {
+            return timeline
+        }
+        evict(path: snapshot.path, keeping: snapshot)
+        storage[key] = timeline
+        order.removeAll { $0 == key }
+        order.append(key)
+        if order.count > limit {
+            let evicted = order.removeFirst()
+            storage.removeValue(forKey: evicted)
         }
         return timeline
     }
 
+    private func evict(path: String, keeping snapshot: DayDetailSnapshotIdentity?) {
+        storage = storage.filter { key, _ in
+            key.snapshot.path != path || (snapshot != nil && key.snapshot == snapshot)
+        }
+        order.removeAll { key in
+            key.snapshot.path == path && (snapshot == nil || key.snapshot != snapshot)
+        }
+    }
+
+    private static func artistPredicate(for filter: ArtistFilter) -> (sql: String, bind: String?) {
+        switch filter {
+        case .all:
+            return ("", nil)
+        case .unknown:
+            return (" AND (artist_key IS NULL OR trim(artist_key) = '')", nil)
+        case .named(let key):
+            return (" AND artist_key = ?", ListeningDatabase.canonicalArtistKey(key))
+        }
+    }
+
     static func querySync(at url: URL, isoDay: String, artistKey: String) -> CalendarDayTimeline? {
+        let filter: ArtistFilter = artistKey.isEmpty ? .all : .named(artistKey)
+        return querySync(at: url, isoDay: isoDay, artistFilter: filter)
+    }
+
+    static func querySync(at url: URL, isoDay: String, artistFilter: ArtistFilter) -> CalendarDayTimeline? {
         guard let civil = CivilDate.parseISO(isoDay), CivilDate.isSupported(civil) else { return nil }
         let normalized = civil.isoString
         var isDir: ObjCBool = false
@@ -352,41 +426,24 @@ actor CalendarDayTimelineCache {
                 return nil
             }
 
-            let sql: String
-            let prepared: PreparedStatement
-            if artistKey.isEmpty {
-                sql = """
-                    SELECT
-                        CAST(local_hour AS INTEGER),
-                        ANY_VALUE(song_title),
-                        ANY_VALUE(artist_name),
-                        CAST(SUM(duration_ms) AS BIGINT),
-                        ANY_VALUE(artist_key),
-                        ANY_VALUE(song_key)
-                    FROM activity_duration
-                    WHERE local_date = ?
-                    GROUP BY local_hour, artist_key, song_key
-                    ORDER BY local_hour ASC, SUM(duration_ms) DESC
-                    """
-                prepared = try PreparedStatement(connection: connection, query: sql)
-                try prepared.bind(normalized, at: 1)
-            } else {
-                sql = """
-                    SELECT
-                        CAST(local_hour AS INTEGER),
-                        ANY_VALUE(song_title),
-                        ANY_VALUE(artist_name),
-                        CAST(SUM(duration_ms) AS BIGINT),
-                        ANY_VALUE(artist_key),
-                        ANY_VALUE(song_key)
-                    FROM activity_duration
-                    WHERE local_date = ? AND artist_key = ?
-                    GROUP BY local_hour, artist_key, song_key
-                    ORDER BY local_hour ASC, SUM(duration_ms) DESC
-                    """
-                prepared = try PreparedStatement(connection: connection, query: sql)
-                try prepared.bind(normalized, at: 1)
-                try prepared.bind(artistKey, at: 2)
+            let predicate = artistPredicate(for: artistFilter)
+            let sql = """
+                SELECT
+                    CAST(local_hour AS INTEGER),
+                    ANY_VALUE(song_title),
+                    ANY_VALUE(artist_name),
+                    CAST(SUM(duration_ms) AS BIGINT),
+                    ANY_VALUE(artist_key),
+                    ANY_VALUE(song_key)
+                FROM activity_duration
+                WHERE local_date = ?\(predicate.sql)
+                GROUP BY local_hour, artist_key, song_key
+                ORDER BY local_hour ASC, SUM(duration_ms) DESC
+                """
+            let prepared = try PreparedStatement(connection: connection, query: sql)
+            try prepared.bind(normalized, at: 1)
+            if let bind = predicate.bind {
+                try prepared.bind(bind, at: 2)
             }
 
             let result = try prepared.execute()
@@ -419,34 +476,20 @@ actor CalendarDayTimelineCache {
                let startISO = metadata["daily_tracks_start_date"],
                let throughISO = metadata["daily_tracks_through_date"],
                normalized >= startISO && normalized <= throughISO {
-                let playsPrepared: PreparedStatement
-                if artistKey.isEmpty {
-                    let playsSQL = """
-                        SELECT
-                            artist_key,
-                            song_key,
-                            CAST(SUM(plays) AS BIGINT),
-                            CAST(SUM(skips) AS BIGINT)
-                        FROM daily_song_plays
-                        WHERE local_date = ?
-                        GROUP BY artist_key, song_key
-                        """
-                    playsPrepared = try PreparedStatement(connection: connection, query: playsSQL)
-                    try playsPrepared.bind(normalized, at: 1)
-                } else {
-                    let playsSQL = """
-                        SELECT
-                            artist_key,
-                            song_key,
-                            CAST(SUM(plays) AS BIGINT),
-                            CAST(SUM(skips) AS BIGINT)
-                        FROM daily_song_plays
-                        WHERE local_date = ? AND artist_key = ?
-                        GROUP BY artist_key, song_key
-                        """
-                    playsPrepared = try PreparedStatement(connection: connection, query: playsSQL)
-                    try playsPrepared.bind(normalized, at: 1)
-                    try playsPrepared.bind(artistKey, at: 2)
+                let playsSQL = """
+                    SELECT
+                        artist_key,
+                        song_key,
+                        CAST(SUM(plays) AS BIGINT),
+                        CAST(SUM(skips) AS BIGINT)
+                    FROM daily_song_plays
+                    WHERE local_date = ?\(predicate.sql)
+                    GROUP BY artist_key, song_key
+                    """
+                let playsPrepared = try PreparedStatement(connection: connection, query: playsSQL)
+                try playsPrepared.bind(normalized, at: 1)
+                if let bind = predicate.bind {
+                    try playsPrepared.bind(bind, at: 2)
                 }
                 let playsResult = try playsPrepared.execute()
                 let pArtistCol = playsResult[0].cast(to: String.self)

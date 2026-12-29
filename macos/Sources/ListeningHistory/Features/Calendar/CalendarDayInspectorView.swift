@@ -698,6 +698,9 @@ final class CalendarDayInspectorView: NSView {
         nextButton.isEnabled = canStepNext
 
         artistLookup = ArtistLookup(store.artistNames)
+        let selectedArtistIsUnknown = selectedArtistIndex.flatMap {
+            store.artistIsUnknown.indices.contains($0) ? store.artistIsUnknown[$0] : false
+        } ?? false
         let selectedArtistName = selectedArtistIndex.flatMap {
             store.artistNames.indices.contains($0) ? store.artistNames[$0] : nil
         }
@@ -742,7 +745,8 @@ final class CalendarDayInspectorView: NSView {
                 let loadedTimeline = await CalendarDayTimelineCache.shared.load(
                     isoDay: isoDay,
                     beside: sourcePath,
-                    artistName: selectedArtistName
+                    artistName: selectedArtistIsUnknown ? nil : selectedArtistName,
+                    artistIsUnknown: selectedArtistIsUnknown
                 )
                 guard !Task.isCancelled else { return }
                 await MainActor.run {

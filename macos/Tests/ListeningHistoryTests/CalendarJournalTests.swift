@@ -1,4 +1,5 @@
 import AppKit
+import DuckDB
 import Metal
 import XCTest
 @testable import ListeningHistory
@@ -171,5 +172,150 @@ final class CalendarJournalTests: XCTestCase {
         XCTAssertEqual(timeline.clusters[1].timeOfDayName, "Afternoon")
         XCTAssertEqual(timeline.clusters[1].totalMilliseconds, 3_900_000)
         XCTAssertEqual(timeline.peakHour, 14)
+    }
+
+    private func writeTimelineDatabase(
+        to url: URL,
+        isoDay: String,
+        artistDurationMs: Int64,
+        unknownDurationMs: Int64,
+        artistPlays: Int64 = 2,
+        unknownPlays: Int64 = 1
+    ) throws {
+        let dir = url.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let staging = dir.appendingPathComponent(".tmp-\(UUID().uuidString).duckdb")
+        defer { try? FileManager.default.removeItem(at: staging) }
+        do {
+            let db = try Database(store: .file(at: staging))
+            let con = try db.connect()
+            try con.execute("""
+                CREATE TABLE metadata (key VARCHAR PRIMARY KEY, value VARCHAR NOT NULL);
+                INSERT INTO metadata VALUES
+                    ('schema_version', '1'),
+                    ('activity_start_date', '\(isoDay)'),
+                    ('activity_end_date', '\(isoDay)'),
+                    ('daily_tracks_available', '1'),
+                    ('daily_tracks_start_date', '\(isoDay)'),
+                    ('daily_tracks_through_date', '\(isoDay)');
+                CREATE TABLE activity_duration (
+                    local_date VARCHAR NOT NULL,
+                    local_hour TINYINT NOT NULL,
+                    artist_key VARCHAR,
+                    artist_name VARCHAR,
+                    song_key VARCHAR,
+                    song_title VARCHAR,
+                    duration_ms BIGINT NOT NULL,
+                    genre VARCHAR
+                );
+                CREATE TABLE daily_song_plays (
+                    local_date VARCHAR NOT NULL,
+                    artist_key VARCHAR,
+                    artist_name VARCHAR,
+                    song_key VARCHAR,
+                    song_title VARCHAR,
+                    plays BIGINT NOT NULL,
+                    skips BIGINT NOT NULL,
+                    source VARCHAR NOT NULL
+                );
+                INSERT INTO activity_duration VALUES
+                    ('\(isoDay)', 10, 'artist a', 'Artist A', 'track one', 'Track One', \(artistDurationMs), 'Indie'),
+                    ('\(isoDay)', 11, NULL, NULL, 'mystery track', 'Mystery Track', \(unknownDurationMs), NULL);
+                INSERT INTO daily_song_plays VALUES
+                    ('\(isoDay)', 'artist a', 'Artist A', 'track one', 'Track One', \(artistPlays), 0, 'daily'),
+                    ('\(isoDay)', NULL, NULL, 'mystery track', 'Mystery Track', \(unknownPlays), 1, 'daily');
+                CHECKPOINT;
+                """)
+            withExtendedLifetime(con) {}
+            withExtendedLifetime(db) {}
+        }
+        ListeningDatabase.invalidateReadOnlyCache()
+        try? FileManager.default.removeItem(at: url)
+        try FileManager.default.moveItem(at: staging, to: url)
+    }
+
+    func testDayTimelineCacheInvalidatesOnInPlaceReplacement() async throws {
+        await CalendarDayTimelineCache.shared.clear()
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("timeline-cache-replace-\(UUID().uuidString)")
+        defer {
+            ListeningDatabase.invalidateReadOnlyCache()
+            try? FileManager.default.removeItem(at: dir)
+        }
+        let url = dir.appendingPathComponent("listening.duckdb")
+        try writeTimelineDatabase(to: url, isoDay: "2024-05-10", artistDurationMs: 60_000, unknownDurationMs: 30_000)
+
+        let firstResult = await CalendarDayTimelineCache.shared.load(
+            isoDay: "2024-05-10", beside: url.path, artistName: nil
+        )
+        let first = try XCTUnwrap(firstResult)
+        XCTAssertEqual(first.totalMilliseconds, 90_000)
+        let countBeforeClear = await CalendarDayTimelineCache.shared.cachedEntryCount()
+        XCTAssertEqual(countBeforeClear, 1)
+
+        try writeTimelineDatabase(to: url, isoDay: "2024-05-10", artistDurationMs: 180_000, unknownDurationMs: 45_000)
+
+        let secondResult = await CalendarDayTimelineCache.shared.load(
+            isoDay: "2024-05-10", beside: url.path, artistName: nil
+        )
+        let second = try XCTUnwrap(secondResult)
+        XCTAssertEqual(second.totalMilliseconds, 225_000)
+        let countAfterReplace = await CalendarDayTimelineCache.shared.cachedEntryCount()
+        XCTAssertEqual(countAfterReplace, 1)
+
+        await CalendarDayTimelineCache.shared.clear()
+        let countAfterClear = await CalendarDayTimelineCache.shared.cachedEntryCount()
+        XCTAssertEqual(countAfterClear, 0)
+    }
+
+    func testDayTimelineDistinguishesUnknownArtistFromUnfiltered() async throws {
+        await CalendarDayTimelineCache.shared.clear()
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("timeline-cache-unknown-\(UUID().uuidString)")
+        defer {
+            ListeningDatabase.invalidateReadOnlyCache()
+            try? FileManager.default.removeItem(at: dir)
+        }
+        let url = dir.appendingPathComponent("listening.duckdb")
+        try writeTimelineDatabase(
+            to: url, isoDay: "2024-05-10",
+            artistDurationMs: 60_000, unknownDurationMs: 30_000,
+            artistPlays: 2, unknownPlays: 1
+        )
+
+        let allResult = await CalendarDayTimelineCache.shared.load(
+            isoDay: "2024-05-10", beside: url.path, artistName: nil, artistIsUnknown: false
+        )
+        let all = try XCTUnwrap(allResult)
+        XCTAssertEqual(all.totalMilliseconds, 90_000)
+        XCTAssertEqual(all.plays, 3)
+
+        let unknownResult = await CalendarDayTimelineCache.shared.load(
+            isoDay: "2024-05-10", beside: url.path, artistName: UnassignedArtistStat.displayName, artistIsUnknown: true
+        )
+        let unknown = try XCTUnwrap(unknownResult)
+        XCTAssertEqual(unknown.totalMilliseconds, 30_000)
+        XCTAssertEqual(unknown.plays, 1)
+        XCTAssertEqual(unknown.skips, 1)
+        XCTAssertEqual(unknown.hours[11].milliseconds, 30_000)
+        XCTAssertEqual(unknown.hours[10].milliseconds, 0)
+
+        let namedResult = await CalendarDayTimelineCache.shared.load(
+            isoDay: "2024-05-10", beside: url.path, artistName: "Artist A", artistIsUnknown: false
+        )
+        let named = try XCTUnwrap(namedResult)
+        XCTAssertEqual(named.totalMilliseconds, 60_000)
+        XCTAssertEqual(named.plays, 2)
+        XCTAssertEqual(named.hours[10].milliseconds, 60_000)
+        XCTAssertEqual(named.hours[11].milliseconds, 0)
+
+        let emptyNamedResult = CalendarDayTimelineCache.querySync(
+            at: url, isoDay: "2024-05-10", artistFilter: .named("")
+        )
+        let emptyNamed = try XCTUnwrap(emptyNamedResult)
+        XCTAssertEqual(emptyNamed.totalMilliseconds, 0)
+        XCTAssertEqual(emptyNamed.plays, 0)
+
+        await CalendarDayTimelineCache.shared.clear()
     }
 }

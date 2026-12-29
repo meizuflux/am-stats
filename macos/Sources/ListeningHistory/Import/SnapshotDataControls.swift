@@ -97,6 +97,7 @@ struct SnapshotDataControls: Sendable {
 
     func removed(_ item: Item, opened: OpenDashboard?, defaults: UserDefaults = .standard) -> Bool {
         ListeningDatabase.invalidateReadOnlyCache()
+        Task { await CalendarDayTimelineCache.shared.clear() }
         if item.active { defaults.set(true, forKey: welcomeKey) }
         return opened?.belongs(to: item) == true
     }
