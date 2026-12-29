@@ -1,6 +1,20 @@
 # Import, song identity and duplicate review
 
-**Next step — validate report parity before the Swift cutover.** The isolated v2 song query and coverage checks passed. Keep the published generation unchanged. Independent duplicate accuracy review and the extended Library migration remain open.
+**Next step — morning decision checkpoint on `#17` / `#13` item 5 and unlocked-display re-check of `ImportRevealTests`.** Core v2 import, entity resolution, 37 SQL views (including 16 report-parity views), `song_behavior` v2, and the coordinated Swift v2 cutover are all on `master` (`7a88dfbb`). Keep the published generation unchanged until final approval. Independent duplicate-accuracy review (human precision/recall sampling) and Phase 6 manual correction implementation remain open.
+
+## Integration review · 2026-12-29
+
+- **Implemented on `master` (`7a88dfbb`):**
+  - Core v2 hardening & ingestion: `#1` (`38e03125`), `#2` (`1a54b252`), `#10` (`b35c6d0d`, `7be27caa` — shared `ingestion/timestamps.py` and `demo.py` v2 alignment), `#11` (`c84c20d4` — naive UTC `TIMESTAMP`), `#13` items 1–4 & 6–9 (`2fd263d6`, `c3c130b1`), `#15` (`269445b6`), and `#16` (`a35c4bb2`, `ff268883`).
+  - Coverage, song queries, report views & `song_behavior` v2: `#4` (`ff268883`), `#5` (`396a819c`), `#6` (`b6dd0dde` — 16 report-parity views, 3.55–66.94 ms live latency on the private export), `#7` (`4adda413` — Library Extended writer ownership, safe UA categories, `catalog_refs` favorites), and `#12` (`ff32f218` — `song_behavior` v2 `--database`, `hoursBasis: "utc_end"`).
+  - Phase 6 contract: `#3` (`22f709bb` — [docs/phase6-decision-contract.md](docs/phase6-decision-contract.md) with `library-identity.json` sidecar; `track_play_history_reference` updated in line 229).
+  - Pipeline & Swift v2 cutover: Python (`b93ec79f`, `42559ca1` — `--snapshot-id`, 23 tables / 37 views / 12 forbidden v1 objects, 878/878 Python tests passing), `#18` (`d30f4220`, `f4ebf3a7` — `CalendarDayTimeline` v2 canonical keys + `nil` vs `0`), and Swift Batch A + B (`#8`, `#14` — `f4ebf3a7`, `7a88dfbb`, zero live v1 SQL readers remaining).
+- **Private read-only smoke checks (aggregate only):** Full `import_pipeline` (`profile="core"`, `enable_stages=("song_behavior",)`) passed against `temp/` in `16.0 s` (`listening.duckdb` ~451 MiB, mode `0o600`, dominated by `field_evidence=2.06M`, `source_rows=949k`, `transaction_items=433k`, `observations=363k`; all 37 views zero errors; all conservation checks `true`; `song_behavior.json` `0o600`, `schemaVersion=2`, `through` matching `v_songs_through.daily_through_day`). Synthetic `demo` (`scale="small"`) passed in `0.79 s` with `activity_end_day` cleanly separated from Daily Tracks `daily_through_day`. Recording sanity check on `temp/`: `376` recordings (`375` singletons, `1` two-track group with `0 ms` delta and identical normalized labels, `0` suspicious groups); `credit_conflict` unattributed plays = `188`.
+- **Explicitly ON HOLD (user decision):**
+  - **#17** (`23360772` matching heuristics): preserved as-is (`unattributed` Daily Tracks plays `710 -> 188`; `typed_id_and_masked_title=321`, `purchased_id_and_credit=195`, `typed_id_and_full_description=6`, `credit_conflict=188`, `local_plays.unique=49,734`). Defer masked-title/purchased-shadow hardening pending user review.
+  - **#13 item 5** (`explicit_flag` / `version_label` ingestion): deferred pending user decision (`explicit_flag_present_groups=0` on the private export).
+- **Environment blocker (not hidden or edited):** In full `swift test`, 400/401 tests pass. The sole failing test is unmodified `ImportRevealTests.testReadyWindowGrowsToDashboardWithoutResizingCharts` (4 assertions: 3 s `NSAnimationContext.runAnimationGroup` timeout, frame unchanged, `alphaValue=0.0`) while `ioreg -n Root -d1 -a` reports `IOConsoleLocked: true`. Re-verify on an unlocked display before final release/publication.
+- **Open follow-ups:** Phase 1 independent duplicate-accuracy review (human precision/recall sampling), legacy v1 module retirement (listed below), `MusicDetailLoader`/`MusicDetailIndex` lazy SQL rewrite, `activity_events` `Repeat Play` ingestion (so `song_behavior.repeatPlaySegments` can be non-zero), and Phase 6 manual correction implementation.
 
 The first end-to-end question is “For one song, how much did I listen, how many plays did Apple report, which releases did I hear and which playlists contain it?” Every screen should use the same facts and accepted relationships. Grouping recordings must preserve original tracks, releases, playlist occurrences and totals.
 
@@ -47,7 +61,7 @@ Use `--input` and `--database` to select another matching extracted export and v
 | Playlist and imported playlist rows | Preserve ordered item references including repeats. Imported playlist IDs and track counts alone do not establish membership. |
 | Library transaction and favorite rows | Dates describe curation history only. Keep transaction type, child references and favorite type independent of play counts. |
 
-**Baseline decisions.** Songs conserved the eligible source counters. Home excluded ambiguous and unsplit keys. Day Detail lost unmatched counters and repeated others. Home and Day Detail both conserved activity time. The isolated import retained the main totals but changed some attribution and detail counters. The cause remains unresolved without identical optional inputs.
+**Baseline decisions.** Songs conserved the eligible source counters. Home excluded ambiguous and unsplit keys. Day Detail lost unmatched counters and repeated others. Home and Day Detail both conserved activity time. The isolated import retained the main totals but changed some attribution and detail counters. The cause remains unresolved without identical optional inputs. Note that [replay_reconciliation.py](analysis/amstats/validation/replay_reconciliation.py) intentionally keys Play Activity by **UTC start** date (with local-date sensitivity), which is separate from the audited UTC-end Daily Tracks clock check.
 
 An explicit zero is an observed value. An absent day requires independent evidence of complete reporting for the measure and date basis before filling zero. This export alone does not establish that guarantee. Preserve unsupported gaps as unknown and totals with incomplete attribution as partial. Retain all valid source counts even when no local day can be established.
 
@@ -74,11 +88,11 @@ All top-level input counts, eligible listening row counts, activity milliseconds
 
 Transaction history includes both a singular `Playlist` object and a `Playlists` array. Both can carry ordered items. Use `parent_subrow` zero for direct transaction children and the historical playlist subrow for its items. Restart positions for each historical playlist. These snapshots must never inflate current playlist membership or growth. Keep imported match state and the original ID count before deduplicating identifiers. A repeated ID cannot turn a multi-ID observation into a single match.
 
-The phase 2 control leaves resolved entities, links, local count allocation and coverage empty or pending. Phase 3 runs between flushing the batches and copying the constrained tables in `Stage.finish`. Phase 2 establishes conservation only. It cannot establish match accuracy.
+The phase 2 control checks fact conservation. With resolution enabled, `Stage.finish` resolves staged rows before copying and validating them. Coverage is populated later when `songs.install` executes `views.sql`. Empty strings and the literal `N/A` become `NULL` in `facts.text`; missing measures provide no coverage evidence. Timestamp parsing is shared via `ingestion/timestamps.py` (naive UTC `TIMESTAMP` for instants, civil `TIMESTAMP` for local wall times). Inverted Play Activity timestamps (`end_utc < start_utc`) record `source_rows.reason = 'end_before_start'` (preserving `'end_' + reason` when `end_utc` is missing) and are excluded from `allocate_days`.
 
-**Input contracts checked against the export.** Album rows use `Album ID` and transaction children use `Album Identifier`. Album observations use `album` and `album_key`. Preserve scalar or array artist and album catalog identifiers in `catalog_refs`, projecting a scalar only for one distinct value. Keep internal agents as the fixed Internal category. Retain approved container references and titles separately from playlist context. Container Details here lacks a joinable ID. Never convert a container name match into a playlist link. Rows with no valid daily measures are invalid in both audits.
+**Input contracts checked against the export.** Album rows use `Album ID` and transaction children use `Album Identifier`. Album observations use `album` and `album_key`. Preserve scalar or array artist and album catalog identifiers in `catalog_refs`, projecting a scalar only for one distinct value. `library_transactions` maps user agents exclusively to privacy-safe derived categories (`Unknown` for empty UA, `Internal` for `Internal*`, structured regex model/OS family+version when present, `Other` for unmatched non-empty UA — never raw tokens); `library_extended.py` shares the same `"Other"` fallback. Non-imported `playlists.modified_at` falls back to `Name or Description Modified Date` when `Playlist Items Modified Date` is absent or invalid. Retain approved container references and titles separately from playlist context. Container Details here lacks a joinable ID. Never convert a container name match into a playlist link. Rows with no valid daily measures are invalid in both audits.
 
-**Evidence-only sources.** The phase 4 build registers Track Play History, Recently Played Tracks, album Container Details, an optional local MusicLibraryBridge snapshot and the offline US iTunes cache. Each gets a source with availability and `date_rule='evidence_only'`. CSV ordinals are input positions. JSON ordinals identify validated adapter outputs before deduplication. Reconcile one observation per included evidence position and zero listening or membership facts. Preserve available identifiers in separate namespaces. Evidence is inspectable through its source row. These adapters do not promote links automatically. Require a tested independent rule before selecting their fields for attribution. Never feed a Daily Tracks recovery back into activity matching. Phase 1 label-based date shares are optimistic diagnostics because v1 can contain such recoveries.
+**Evidence-only sources.** The build registers Track Play History, Recently Played Tracks, album Container Details, an optional local MusicLibraryBridge snapshot and the offline US iTunes cache. Explicit paths in `supplements` resolve relative to CWD (default `EVIDENCE_FILES` still resolve under the export `root`), and non-existent paths remain `availability='missing'`. `SUPPLEMENT_HEADERS` validates CSV headers for `track_play_history`, `recently_played_tracks`, and `container_details_album`, marking schema mismatches `availability='unsupported'` with `rows_seen=None`. Each source gets `date_rule='evidence_only'`. Track Play History uses the `track_play_history_reference` namespace (replacing `recent_track_reference`), while `recently_played_tracks` and `itunes_lookup_us` emit no `track_identifiers`. Reconcile one observation per included evidence position and zero listening or membership facts. Never feed a Daily Tracks recovery back into activity matching.
 
 ### 3. Resolve each relationship once
 
@@ -98,17 +112,18 @@ Use the UTC end option only for the export convention verified in phase 1. Omitt
 
 | Decision | Implemented rule and remaining uncertainty |
 | --- | --- |
-| Placement | Connect library aliases within typed namespaces. Check the entire component for consistent release metadata before collapsing aliases. Preserve original observations. Quarantine disputed identifiers. Assign the unique library artist matching an intact credit. A library album requires a unique exact title and consistent credit across its tracks. These local assignments still need independent review for namesakes. |
-| Recording | Each placement requires a single service match in added state, consistent IDs, exact artist, title and release corroboration and a valid ISRC. Check all contributing lengths, including secondary aliases, against the full one-second range. Block conflicting versions and ISRC collisions. Different editions retain their release tracks. |
+| Placement | Connect library aliases within typed namespaces. Check the entire component for consistent release metadata before collapsing aliases. Preserve original observations. Quarantine disputed identifiers. Assign the unique library artist matching an intact credit. A library album requires a unique exact title and consistent credit across its tracks, except compilation albums (`compilation=True` across all member tracks) retain `album_id` even when `album_artist` is blank. `albums.(release_year, release_date, compilation)` populate from the album item row, else unique non-null consensus across linked member tracks, leaving conflicts `NULL`. These local assignments still need independent review for namesakes. |
+| Recording | A valid ISRC (plus single `ADDED`/`MATCHED_BY_SERVICE` match, `matched_id_count == 1`, exact artist/title/release corroboration) is required for **recording grouping** (`recordings()` setting `tracks.recording_id`), **not** for release-track placement (`release_groups()` never reads `isrc`). Unmatched or blank-duration imports do not enter ISRC buckets; Spotify formatting-equivalent `ADDED`/`MATCHED_BY_SERVICE` rows emit non-corroborating `field_evidence` (`import_formatting_equivalent`, `direction='missing'`, `selected=false`, `origin='imports'`) instead of `import_conflict` while intentionally remaining in `observations[code]` to block cross-track ISRC collisions (matching `song_catalog.py`). Check all contributing lengths, including secondary aliases, against the full one-second range. Block conflicting versions and ISRC collisions. Different editions retain their release tracks. |
 | Duplicate review | Show same-credit title candidates even when only Daily Tracks identifies one side. Edition words explain possible deluxe, single, reissue and anniversary pairs. They never authorize a merge. Label-only pairs stay ambiguous. Report pair counts separately from recording groups and listening quantities. |
 | Activity | Match title and album to library rows with compatible observed artist and media duration. Multiple possible tracks may support a shared recording or credit. A library item match alone does not prove saved status. Preserve playlist-only and missing flags. Keep historical playlist positions separate from current membership. |
-| Daily Tracks | A raw ID must agree across matching catalog or purchase namespaces and have independent matching artist and title to link to a library track. Retain unknown IDs as source-only tracks. Keep disputed IDs unlinked. Never use a daily-derived artist to corroborate activity. |
-| Local day | Require a resolved placement on every reported UTC end hour. Alternative compatible events can veto a unique day. Allocate the entire source row once or retain it in the unallocated balance. This stricter rule yields less coverage than the exploratory label-based estimate. |
-| Integrity | Compare each constrained copy with staging. Validate selected evidence, pair consistency, namespace conflicts and playlist paths. Regression tests vary ISRC support while holding release placements and listening quantities constant. |
+| Daily Tracks | Require a typed ID with independent artist and title agreement. Normalized descriptions (`normalize_text`) govern conflict detection, and `daily_only` picks a non-blank description anchor first. An intact full description can corroborate a split failure. Existing `typed_id_and_masked_title`, `purchased_id_and_*`, and activity `release_match_masked` paths (`23360772`) remain **ON HOLD** under **#17** pending user decision. Keep disputed IDs unresolved and unknown IDs source-only. |
+| Local day | Require a resolved placement on every reported UTC end hour, excluding inverted activity ends (`end_utc < start_utc`). Alternative compatible events can veto a unique day. Allocate the entire source row once or retain it in the unallocated balance. This stricter rule yields less coverage than the exploratory label-based estimate. |
+| Curation links | `favorites` matches song targets across `apple_music`/`purchased`, filters playlists to `NOT imported` with `normalize_text` titles, and unnests `library_items.catalog_refs` (array) for unique album/artist hits. `playlist_items` and `transaction_items` resolve across `library_ref`, `catalog_ref`, and `purchased_ref` (requiring agreement across all matching paths; `playlist_items` allows direct `track_id` with `item_id=NULL` on shared aliases, and `field_evidence.rule_code` records the matched ref reason). |
+| Integrity | Compare each constrained copy with staging. Validate selected evidence (including `daily_track_counts.direct_recording_id`), multi-part evidence origins, unselected `direction <> 'supports'`, `recording_id` member compatibility (`duration_ms`, `title_key`, `explicit_flag`, non-empty primary artist), pair consistency, namespace conflicts and playlist paths. Regression tests vary ISRC support while holding release placements and listening quantities constant. |
 
-The isolated comparison conserved the phase 1 quantities. All current playlist positions linked on this export. Most plausible edition pairs lacked independent evidence for automatic grouping. The private report measures linkage coverage. Precision and recall still require independent review. Keep the thresholds unchanged while building the first song query.
+The isolated comparison conserved the phase 1 quantities. All current playlist positions linked on this export. Most plausible edition pairs lacked independent evidence for automatic grouping. The private report measures linkage coverage. Precision and recall still require independent review. Keep the thresholds unchanged pending human review.
 
-**Conflict policy.** Evaluate the full ISRC bucket with every placement alias and import observation before assigning any group. A placement with multiple corroborated ISRCs invalidates every touching bucket. Incompatible titles, credits, versions or a duration range above 1,000 ms leave the bucket standalone and ambiguous. Compare all within-bucket pairs for review. Never accept a greedy prefix. The result is independent of input order apart from generation-local keys.
+**Conflict policy.** Evaluate the full ISRC bucket with every placement alias and eligible import observation before assigning any group. A placement with multiple corroborated ISRCs invalidates every touching bucket. Incompatible titles, credits, versions or a duration range above 1,000 ms leave the bucket standalone and ambiguous. Compare all within-bucket pairs for review. Never accept a greedy prefix. `edition_reason` and `recordings.(title, title_key, duration_ms)` are order-independent; remaining generation-key exceptions are `recordings.recording_id = first.row_id`, `tracks.track_id`/`source_row = min(row_id)`, `daily_keys.anchor = min(count_id)`, and `album_credits` `setdefault` casing/`evidence_row` tie-breaks on `row_id`-ordered tracks.
 
 **Day allocation.** One event can support a listed hour even when three plays are reported. Require hour coverage and a single possible local start day. Event-count equality is unnecessary. All three plays stay together. No distribution to individual events or playlists follows.
 
@@ -129,27 +144,27 @@ Run with the same audited export as phase 1. Omit `--utc-end` when the clock con
 
 The real run covered seven pair categories, including deluxe, single and anniversary candidates. Compare per-day and per-release sums with original facts, adding recording-only contributions once. Verify playlist occurrence counts independently. Reconcile rankings and monthly results plus unattributed quantities with source totals. Reconcile local allocations plus unallocated counters separately. Legacy Home omitted ambiguous and unsplit rows. Day Detail lost unmatched rows and multiplied some matched ones. Keep counts by source day, listening time by local start and an explicit unallocated balance in the UI.
 
-- [ ] Finish report parity before cutover. Use SQL views for Home, Calendar, song detail, rankings and simple membership. Keep Library Extended as Python-computed staged tables sourced from v2. Preserve the existing chart definitions for historical playlist reconstruction, edit deltas, overlap matrices, age distributions, purge months, genre ratios and device timelines. Benchmark and compare each family before retiring its old writer. Do not move reconstruction to live Swift queries.
+- [x] Report-parity SQL views landed (`#6`, `b6dd0dde`). All 16 report-parity views (37 total views + 2 table macros in [views.sql](analysis/amstats/storage/views.sql)) run live in `3.55–66.94 ms` per family on the private export (`song_audit.py`), so no extra materialized rollups are needed. Python detail helpers (`storage/songs.py`) enforce explicit date basis (`rankings()` rejects date filters without `basis='source'|'local'`, propagates coverage state and `non_additive_across_artists`; `detail()` keeps `source` days separate from `local` `allocated_*`). Library Extended remains Python-computed staged tables owned exclusively by `duckdb_library.write_library` / `write_library_extended` (delegating to `duckdb_library_details`) covering all 7 chart families — never live Swift reconstruction. `song_behavior.py` v2 (`#12`, `ff32f218`) reads resolved v2 DuckDB snapshots (`--database`, `schemaVersion: 2`, `hoursBasis: "utc_end"`, canonical `recording:<id>`/`track:<id>` keys, partial counters matching `v_songs_through.daily_through_day`, non-circular `v_activity` segment linking; `repeatPlaySegments=0` until `Repeat Play` is stored on `activity_events`).
 
 ### 5. Switch Swift and publication together
 
-- [ ] Switch `ArtworkCatalogIndex.swift` to typed accepted Apple Music, purchased and service-matched IDs from tracks and track identifiers. Preserve offline cache fallback. Derive playlist artwork keys from the title with `ArtworkKeyHasher` and test parity against `playlist_artwork.py`. Cast flags in STRUCT results to INTEGER for duckdb-swift 1.1.3.
-- [ ] Change `ImportService.swift` checks for songs_metadata, songs_catalog, songs_monthly, library_summary, library_playlist_summary and library_listening_summary alongside `SnapshotGeneration.swift`, `staged_reports.py` and all readers. Use the same last eligible Daily Tracks source day for song_behavior.through and Songs, including null when missing. Update the database schema stamp together.
-- [ ] Update Songs and Music Detail first in development, then Home, scoped browsing, Calendar, Day Detail and Library. Switch schema acceptance only when all required readers, demo data, validators and progress stages are ready.
-- [ ] Replace Swift recording regrouping, label joins and contiguous coverage assumptions. Preserve navigation, optional profiles, cancellation and atomic publication. Retire old writers only after their callers migrate.
+- [x] Switched `ArtworkCatalogIndex.swift` to `v_artwork_catalog_ids` (`apple_music`, `purchased`, `service_matched`, `match_status='confirmed'`), preserving offline cache fallback and testing `ArtworkKeyHasher` parity against `playlist_artwork.py`. Flags inside `STRUCT` queries are cast to `INTEGER` and all `SUM(BIGINT)`/`COUNT` columns are cast to `BIGINT` (`Int64`).
+- [x] Replaced legacy table checks in `ImportService.swift`, `SnapshotGeneration.swift`, `SnapshotValidator.swift`, `SnapshotResolver.swift`, `MockImportDriver.swift`, `SettingsDiagnostics.swift`, and `App/main.swift` (`--snapshot-id <UUID>`, `metadata.schema_version='2'`, manifest version `3`, 23 `REQUIRED_V2_TABLES`, 37 `REQUIRED_V2_VIEWS`, 12 forbidden v1 objects, and `v_songs_through.daily_through_day` shared with `song_behavior.through`).
+- [x] Migrated Songs, Music Detail, Home, Scoped Browse, Calendar (`CalendarDayTimeline.swift` canonical keys, `nil` vs `0`, `d30f4220` cache invalidation + `ArtistFilter`; `CalendarJournalModel` gap honesty), Day Detail (`v_day_detail_events` + `v_day_play_coverage`, no lossy play replication), and Library (`LibraryDatabaseReader` consuming staged Library Extended tables). Zero live v1 SQL readers remain in `macos/Sources/ListeningHistory/`.
+- [x] Replaced Swift contiguous coverage assumptions (`HomeCoveragePolicy` `DayState` + `Comparison.matched(IndexSet)`), killed Swift `"scoped:..."` IDs (`MusicRoute` typed IDs), skipped redundant `groupedByRecording` for `metadataSource == "v2"` rows, and bumped `SongsArchive` to `schemaVersion == 2` with fail-closed `HandoffContract`.
 
-**Gate** — open a new generation with database-only core data. A cancelled or failed import leaves the previous pointer untouched. Run the integration checks below.
+**Gate** — Python v2 pipeline (`878/878`), bridge tests, and `400/401` Swift tests pass with zero v1 fallbacks. Reversible UX defaults for morning review: Home/Calendar rank songs by `source_day` plays when Daily Tracks covers the range (falling back to `local_day` duration), artists rank by `local_day` duration, `HomeMetricsBuilder` appends `" · gaps"` and uses `observed_days`, `SongsArchive` allows activity-only months past `daily_through_day` when `plays == 0 && skips == 0`, and `DashboardSectionLoader.unattributedSummary()` maps v2 buckets into existing labels. `ImportRevealTests.testReadyWindowGrowsToDashboardWithoutResizingCharts` remains environment-blocked under `IOConsoleLocked: true` (re-verify on an unlocked display). Lazy SQL rewrite for `MusicDetailLoader`/`MusicDetailIndex` and legacy v1 module retirement remain follow-ups.
 
 ### 6. Add manual corrections after measuring residual errors
 
 - [ ] Prioritize remaining confirmed mistakes and high-impact ambiguous groups. Offer a comparison of source fields, conflicts, versions, releases, affected members and projected totals. Support group, separate, split, skip and undo. Preserve original releases.
-- [ ] Design durable storage in this phase. Scope edits to an explicit library, never an export path or snapshot ID alone. Anchor every member to stable namespaced references and expected evidence. Disable persistent changes without a durable anchor. Activity-only rows without stable external IDs remain review-only. Never persist edits against a composite title, time or duration.
+- [x] Designed the [decision storage and replay contract](docs/phase6-decision-contract.md) (`#3`, `22f709bb`): edits scoped to an explicit `library-identity.json` sidecar (never export path or snapshot ID alone), namespaced durable anchors, structured `expected_evidence` (no SHA-256 layer), and non-durable activity-only rows marked review-only. Implementation remains open.
 - [ ] Keep revisions outside immutable snapshots. Apply decisions separately from machine confidence. Replay all members together, defer missing or contradictory anchors, and enforce separation across transitive groups. Make retries idempotent. Undo recomputes remaining constraints. Include correction removal in local data controls.
 - [ ] Preview against the current generation and decision revision. Rebuild through the same staging and Swift publication path. Show pending or failed edits without mixing generations. Never write to Apple Music.
 
 **Gate** — a reviewed merge and split survive reordered reimports. Stale anchors cannot silently apply to another item. Undo and interrupted publication preserve original facts. No second database or review UI is required for phases 1–5.
 
-## Where identity lives today
+## Legacy identity paths to check during migration
 
 - Python links Daily Tracks identifiers to candidate metadata in [song_catalog.py](analysis/amstats/identity/song_catalog.py). [recording_identity.py](analysis/amstats/identity/recording_identity.py) checks independent corroboration, ISRC, title, artist, release and duration. Only confirmed rows get a recording key. Preserve the in-progress resolver work and measure it on a fresh import before changing thresholds.
 - [SongExplorerIndex.swift](macos/Sources/ListeningHistory/Core/SongExplorerIndex.swift) calls [SongRecord.groupedByRecording](macos/Sources/ListeningHistory/Core/SongRecord.swift). Swift groups confirmed keys with matching normalized artist and title, compatible ISRC, album and duration, and safeguards for overlapping members. It folds monthly counters and retains member IDs in memory. This decision does not become a shared database relationship.
@@ -172,6 +187,8 @@ The real run covered seven pair categories, including deluxe, single and anniver
 [schema.sql](analysis/amstats/storage/schema.sql) defines the phase 2 tables. [views.sql](analysis/amstats/storage/views.sql) installs the phase 4 projections and coverage after fact loading. Build a fresh snapshot. Keep the current manifest format and require a reimport at cutover. Replay and Eras remain optional extensions. Do not add JSON fallbacks.
 
 Accepted relationships use typed foreign keys. A song groups tracks by `tracks.recording_id` when verified. Otherwise it stays a specific track. A fact can identify a recording without identifying a release. Keep recording and track keys in different columns so equal numeric IDs cannot collide.
+
+UTC instants use naive UTC `TIMESTAMP` values. Local timestamps retain the recorded wall time. The SQL files are authoritative over the design examples below.
 
 **Build order matters.** A synthetic check on DuckDB 1.1.3 raised a duplicate primary key error when updating a recording foreign key on an existing daily row. Resolve in unconstrained staging, then bulk-insert sources and observations, artists and releases, recordings, tracks and credits, library and playlist rows, facts, evidence and coverage. Build a fresh generation for later changes. Include the staging-to-final copy in regression tests.
 
@@ -277,7 +294,7 @@ CREATE TABLE library_items (
   matched_id_count INTEGER CHECK (matched_id_count >= 0),
   track_id BIGINT REFERENCES tracks(track_id),
   artist_id BIGINT REFERENCES artists(artist_id), album_id BIGINT REFERENCES albums(album_id),
-  added_at TIMESTAMPTZ, added_day DATE, last_played_at TIMESTAMPTZ,
+  added_at TIMESTAMP, added_day DATE, last_played_at TIMESTAMP,
   release_year INTEGER, file_format VARCHAR, purchased BOOLEAN,
   playlist_only BOOLEAN, compilation BOOLEAN, checked_flag BOOLEAN, favorite BOOLEAN,
   metadata_plays BIGINT CHECK (metadata_plays >= 0),
@@ -290,7 +307,7 @@ CREATE TABLE playlists (
   playlist_id BIGINT PRIMARY KEY,
   row_id BIGINT NOT NULL UNIQUE REFERENCES source_rows(row_id),
   playlist_ref VARCHAR, exported_ref VARCHAR, parent_ref VARCHAR, title VARCHAR, container_type VARCHAR, imported BOOLEAN NOT NULL,
-  added_at TIMESTAMPTZ, modified_at TIMESTAMPTZ, last_played_at TIMESTAMPTZ,
+  added_at TIMESTAMP, modified_at TIMESTAMP, last_played_at TIMESTAMP,
   favorite BOOLEAN, shared BOOLEAN, collaboration_type VARCHAR, items_available BOOLEAN
 );
 CREATE TABLE playlist_items (
@@ -306,14 +323,14 @@ CREATE TABLE favorites (
   target_ref VARCHAR, track_id BIGINT REFERENCES tracks(track_id),
   artist_id BIGINT REFERENCES artists(artist_id), album_id BIGINT REFERENCES albums(album_id),
   playlist_id BIGINT REFERENCES playlists(playlist_id),
-  favorite_type VARCHAR NOT NULL, preference VARCHAR, modified_at TIMESTAMPTZ, modified_day DATE,
+  favorite_type VARCHAR NOT NULL, preference VARCHAR, modified_at TIMESTAMP, modified_day DATE,
   CHECK ((track_id IS NOT NULL)::INT + (artist_id IS NOT NULL)::INT +
          (album_id IS NOT NULL)::INT + (playlist_id IS NOT NULL)::INT <= 1)
 );
 CREATE TABLE library_transactions (
   row_id BIGINT PRIMARY KEY REFERENCES source_rows(row_id),
   playlist_id BIGINT REFERENCES playlists(playlist_id),
-  playlist_ref VARCHAR, transaction_type VARCHAR NOT NULL, occurred_at TIMESTAMPTZ, transaction_day DATE,
+  playlist_ref VARCHAR, transaction_type VARCHAR NOT NULL, occurred_at TIMESTAMP, transaction_day DATE,
   device_model VARCHAR, os_family VARCHAR, os_version VARCHAR
 );
 CREATE TABLE transaction_items (
@@ -333,7 +350,7 @@ Validate the typed target against each item kind. Unresolved references are allo
 ```sql
 CREATE TABLE activity_events (
   event_id BIGINT PRIMARY KEY REFERENCES source_rows(row_id),
-  start_utc TIMESTAMPTZ NOT NULL, end_utc TIMESTAMPTZ,
+  start_utc TIMESTAMP NOT NULL, end_utc TIMESTAMP,
   offset_s INTEGER NOT NULL CHECK (offset_s BETWEEN -50400 AND 50400),
   local_start TIMESTAMP NOT NULL, local_end TIMESTAMP,
   duration_ms BIGINT NOT NULL CHECK (duration_ms > 0),
@@ -385,7 +402,8 @@ CREATE TABLE field_evidence (
   evidence_row BIGINT REFERENCES source_rows(row_id), rule_code VARCHAR,
   direction VARCHAR CHECK (direction IN ('supports','conflicts','missing')),
   selected BOOLEAN NOT NULL, origin VARCHAR NOT NULL,
-  PRIMARY KEY (row_id, field_name, evidence_row, rule_code, direction),
+  external_id VARCHAR NOT NULL DEFAULT '',
+  PRIMARY KEY (row_id, field_name, evidence_row, rule_code, direction, external_id),
   CHECK (NOT selected OR direction = 'supports')
 );
 CREATE TABLE duplicate_candidates (
@@ -411,173 +429,50 @@ Only confirmed recording links group automatically in the initial implementation
 
 ### Coverage and reader queries
 
-Materialize one coverage decision per day, measure and date basis across the required input parts. Use `source` for the original Daily Tracks day and `local` for activity and allocated counts. Emit the entire requested calendar range including holes. Unknown coverage remains unknown even between two observed dates. This export supplies no independent day-completeness guarantee. Observations yield partial subtotals. An explicit zero remains zero. Distinguish unverified internal gaps, dates outside observed bounds and entirely unavailable measures. Only independent evidence of complete reporting for the day and measure may authorize a silent zero. Monthly completeness therefore remains false on this export. Show observed, unknown and gap days from `v_month_coverage` alongside totals. Unknown days include calendar days beyond the loaded span.
+Materialize one coverage decision per day, measure and date basis across the required input parts (`v_measure_sources`: `daily` for `source/*`, `activity` for `local/activity_ms`, both for `local/{plays,skips,reported_ms}`). Use `source` for the original Daily Tracks day and `local` for activity and allocated counts. Callers query `day_measures(p_first_day, p_last_day)` and `month_coverage(p_first_month, p_last_month)` for arbitrary calendar spans including months with zero rows; `v_day_measures` / `v_month_coverage` cover the loaded span (including adjacent months touched by bounded `v_unallocated_local_days`). Observations yield partial subtotals. An explicit zero remains zero. Distinguish `observed_subtotal`, `unverified_gap`, `outside_observed_range`, `no_observations`, `incomplete_required_sources`, `invalid_coverage_evidence`, `unallocated_local_day`, `unallocated_unbounded`, and `observed_subtotal_with_unallocated`. `coverage.state='complete'` requires a `coverage_evidence` FK with `independent=true`, matching `(basis, measure, first_day..last_day)`, all required `sources.part` shards `'available'`, and no unallocated local impact before emitting `complete` or `0`. (DuckDB 1.1.3 rejects `UPDATE` on PK+FK `coverage` rows; replace rows via `DELETE` + `INSERT`.) Monthly completeness remains false on this export.
 
-Recording-only facts retain explicitly supported artist IDs and inherit only artist and role pairs present on every member track. Keep edition-specific credits on the track. Use `v_fact_artists` as a semi-join to avoid multiplying measures.
+Recording-only facts retain explicitly supported artist IDs and inherit only artist and role pairs present on every member track. Keep edition-specific credits on the track. Use `v_fact_artists` as a semi-join to avoid multiplying measures, and `v_artist_credit_multiplicity` to flag `count(DISTINCT artist_id) > 1` as non-additive across artists. All `SUM(BIGINT)` / `COUNT(...)` columns in views and `songs.py` are cast to `BIGINT` (`Int64` in Swift), and `views.sql` is idempotently reinstallable (`CREATE OR REPLACE` + `DELETE FROM coverage WHERE evidence_id IS NULL` + `ON CONFLICT DO NOTHING`).
 
 ```sql
+CREATE TABLE coverage_evidence (
+  evidence_id BIGINT PRIMARY KEY,
+  source_id BIGINT REFERENCES sources(source_id),
+  origin VARCHAR NOT NULL CHECK (length(trim(origin)) > 0),
+  rule_code VARCHAR NOT NULL CHECK (length(trim(rule_code)) > 0),
+  basis VARCHAR NOT NULL CHECK (basis IN ('source','local')),
+  measure VARCHAR NOT NULL CHECK (measure IN ('plays','skips','reported_ms','activity_ms')),
+  first_day DATE NOT NULL,
+  last_day DATE NOT NULL,
+  independent BOOLEAN NOT NULL CHECK (independent),
+  CHECK (basis = 'local' OR measure <> 'activity_ms'),
+  CHECK (first_day <= last_day)
+);
 CREATE TABLE coverage (
   day DATE, basis VARCHAR CHECK (basis IN ('source','local')),
   measure VARCHAR CHECK (measure IN ('plays','skips','reported_ms','activity_ms')),
   CHECK (basis IS NOT NULL AND measure IS NOT NULL AND (basis='local' OR measure<>'activity_ms')),
   state VARCHAR NOT NULL CHECK (state IN ('complete','partial','unknown')),
-  reason VARCHAR NOT NULL, PRIMARY KEY (day, basis, measure)
+  reason VARCHAR NOT NULL,
+  evidence_id BIGINT REFERENCES coverage_evidence(evidence_id),
+  CHECK (state <> 'complete' OR evidence_id IS NOT NULL),
+  PRIMARY KEY (day, basis, measure)
 );
-CREATE VIEW v_activity AS
-SELECT a.*, a.local_start::DATE AS local_day, t.album_id,
-       coalesce(t.recording_id, a.direct_recording_id) AS recording_id
-FROM activity_events a LEFT JOIN tracks t ON t.track_id = a.track_id;
-CREATE VIEW v_counts AS
-SELECT d.*, t.album_id, coalesce(t.recording_id, d.direct_recording_id) AS recording_id
-FROM daily_track_counts d LEFT JOIN tracks t ON t.track_id = d.track_id;
-
--- Exactly one row per contributing observation. The two day bases stay separate.
-CREATE VIEW v_song_facts AS
-SELECT event_id AS row_id, track_id, recording_id,
-       CASE WHEN recording_id IS NULL THEN track_id END AS standalone_track_id,
-       artist_id, local_day AS day, 'local' AS basis, duration_ms AS activity_ms,
-       NULL::BIGINT AS plays, NULL::BIGINT AS skips, NULL::BIGINT AS reported_ms,
-       NULL::VARCHAR AS day_status, match_reason
-FROM v_activity
-UNION ALL
-SELECT count_id, track_id, recording_id,
-       CASE WHEN recording_id IS NULL THEN track_id END,
-       artist_id, source_day, 'source', NULL, plays, skips, reported_ms, day_status, match_reason
-FROM v_counts;
-
-CREATE VIEW v_song_totals AS
-SELECT recording_id, standalone_track_id, sum(plays) AS plays, sum(skips) AS skips,
-       sum(reported_ms) AS reported_ms, sum(activity_ms) AS activity_ms
-FROM v_song_facts WHERE recording_id IS NOT NULL OR standalone_track_id IS NOT NULL
-GROUP BY recording_id, standalone_track_id;
-
-CREATE VIEW v_release_totals AS
-SELECT track_id, sum(plays) AS plays, sum(skips) AS skips, sum(reported_ms) AS reported_ms,
-       sum(activity_ms) AS activity_ms
-FROM v_song_facts WHERE track_id IS NOT NULL GROUP BY track_id;
-
-CREATE VIEW v_library_membership AS
-SELECT i.item_id, i.track_id, i.added_day,
-       CASE WHEN i.playlist_only THEN 'playlist_only'
-            WHEN NOT i.playlist_only THEN 'saved' ELSE 'unknown' END AS membership,
-       a.activity_ms
-FROM library_items i LEFT JOIN (
-  SELECT item_id, sum(duration_ms) AS activity_ms FROM activity_events
-  WHERE library_match='unique' GROUP BY item_id
-) a USING(item_id) WHERE i.item_kind='track';
-
-CREATE VIEW v_observed AS
-WITH observations_by_day AS (
-  SELECT local_start::DATE AS day, 'local' AS basis, 'activity_ms' AS measure,
-         duration_ms AS amount FROM activity_events
-  UNION ALL
-  SELECT source_day, 'source', 'plays', plays FROM daily_track_counts
-  UNION ALL
-  SELECT source_day, 'source', 'skips', skips FROM daily_track_counts
-  UNION ALL
-  SELECT source_day, 'source', 'reported_ms', reported_ms FROM daily_track_counts
-  UNION ALL
-  SELECT local_day, 'local', 'plays', plays FROM daily_track_counts WHERE local_day IS NOT NULL
-  UNION ALL
-  SELECT local_day, 'local', 'skips', skips FROM daily_track_counts WHERE local_day IS NOT NULL
-  UNION ALL
-  SELECT local_day, 'local', 'reported_ms', reported_ms FROM daily_track_counts WHERE local_day IS NOT NULL
-)
-SELECT * FROM observations_by_day;
-
--- An observation proves a subtotal only. No export source currently certifies silence.
-INSERT INTO coverage
-WITH bounds AS (
-  SELECT basis, measure, min(day) AS lo, max(day) AS hi FROM v_observed GROUP BY ALL
-), span AS (
-  SELECT unnest(generate_series(min(day),max(day),INTERVAL 1 DAY))::DATE AS day FROM v_observed
-), pairs(basis,measure) AS (VALUES ('source','plays'),('source','skips'),('source','reported_ms'),
-  ('local','plays'),('local','skips'),('local','reported_ms'),('local','activity_ms')),
-seen AS (SELECT DISTINCT day,basis,measure FROM v_observed)
-SELECT day,basis,measure,CASE WHEN seen.day IS NOT NULL THEN 'partial' ELSE 'unknown' END,
-  CASE WHEN seen.day IS NOT NULL THEN 'observed_subtotal'
-       WHEN lo IS NULL THEN 'no_observations'
-       WHEN day BETWEEN lo AND hi THEN 'unverified_gap' ELSE 'outside_observed_range' END
-FROM span CROSS JOIN pairs LEFT JOIN bounds USING(basis,measure)
-LEFT JOIN seen USING(day,basis,measure);
-
-CREATE VIEW v_day_measures AS
-WITH totals AS (
-  SELECT day, basis, measure, sum(amount) AS subtotal,
-         count(*) - count(amount) AS missing
-  FROM v_observed GROUP BY day, basis, measure
-)
-SELECT day, basis, measure,
-       CASE WHEN c.state = 'complete' AND t.missing IS NULL THEN 0
-            ELSE t.subtotal END AS amount,
-       CASE WHEN t.missing > 0 THEN 'partial'
-            WHEN t.subtotal IS NOT NULL AND coalesce(c.state,'unknown') = 'unknown'
-              THEN 'partial'
-            ELSE coalesce(c.state,'unknown') END AS state,
-       c.reason
-FROM coverage c FULL JOIN totals t USING (day, basis, measure);
-CREATE VIEW v_unallocated AS
-SELECT count_id, source_day, day_status, day_reason, plays, skips, reported_ms
-FROM v_counts WHERE local_day IS NULL;
-CREATE VIEW v_month_coverage AS
-SELECT date_trunc('month',day)::DATE AS month_start, basis, measure,
-       count(amount) AS observed_days,
-       day(last_day(min(day))) - count(*) FILTER (WHERE state <> 'unknown') AS unknown_days,
-       count(*) FILTER (WHERE reason='unverified_gap') AS gap_days,
-       count(*) FILTER (WHERE state='complete') = day(last_day(min(day))) AS complete
-FROM v_day_measures GROUP BY 1,2,3;
-
-CREATE VIEW v_song_months AS
-WITH scope AS (
-  SELECT * FROM v_month_coverage WHERE basis='source'
-), monthly AS (
-  SELECT date_trunc('month',source_day)::DATE AS month_start, recording_id,
-         CASE WHEN recording_id IS NULL THEN track_id END AS standalone_track_id,
-         sum(plays) AS plays, sum(skips) AS skips, sum(reported_ms) AS reported_ms
-  FROM v_counts WHERE recording_id IS NOT NULL OR track_id IS NOT NULL
-  GROUP BY 1, 2, 3
-), unresolved AS (
-  SELECT DISTINCT date_trunc('month',source_day)::DATE AS month_start
-  FROM v_counts WHERE recording_id IS NULL AND track_id IS NULL
-)
-SELECT m.*, coalesce(p.complete,false) AS plays_complete,
-       coalesce(s.complete,false) AS skips_complete,
-       coalesce(r.complete,false) AS reported_ms_complete,
-       u.month_start IS NULL AS attribution_complete
-FROM monthly m
-LEFT JOIN scope p ON m.month_start = p.month_start AND p.measure = 'plays'
-LEFT JOIN scope s ON m.month_start = s.month_start AND s.measure = 'skips'
-LEFT JOIN scope r ON m.month_start = r.month_start AND r.measure = 'reported_ms'
-LEFT JOIN unresolved u ON m.month_start = u.month_start;
-
-CREATE VIEW v_song_activity_months AS
-SELECT date_trunc('month',day)::DATE AS month_start, recording_id, standalone_track_id,
-       sum(activity_ms) AS activity_ms
-FROM v_song_facts WHERE basis='local' AND (recording_id IS NOT NULL OR standalone_track_id IS NOT NULL)
-GROUP BY ALL;
-
--- Only credits independently present on every placement apply without a release.
-CREATE VIEW v_recording_artists AS
-SELECT t.recording_id,c.artist_id,c.credit_role
-FROM tracks t JOIN track_artists c USING(track_id)
-WHERE t.recording_id IS NOT NULL AND c.artist_id IS NOT NULL
-GROUP BY t.recording_id,c.artist_id,c.credit_role
-HAVING count(DISTINCT t.track_id)=(SELECT count(*) FROM tracks x WHERE x.recording_id=t.recording_id);
-
-CREATE VIEW v_fact_artists AS
-SELECT row_id,artist_id FROM v_song_facts WHERE artist_id IS NOT NULL
-UNION
-SELECT f.row_id,c.artist_id FROM v_song_facts f JOIN track_artists c USING(track_id)
-WHERE c.artist_id IS NOT NULL
-UNION
-SELECT f.row_id,c.artist_id FROM v_song_facts f JOIN v_recording_artists c USING(recording_id)
-WHERE f.track_id IS NULL;
-
-CREATE VIEW v_unattributed AS
-SELECT basis,day,match_reason,sum(plays) AS plays,sum(skips) AS skips,
-       sum(reported_ms) AS reported_ms,sum(activity_ms) AS activity_ms
-FROM v_song_facts WHERE track_id IS NULL AND recording_id IS NULL GROUP BY ALL;
 ```
+
+[views.sql](analysis/amstats/storage/views.sql) is the authoritative definition of all **37 v2 views** and **2 table macros** validated by both `import_pipeline.py` (`REQUIRED_V2_TABLES` = 23, `REQUIRED_V2_VIEWS` = 37, `FORBIDDEN_V1_TABLES` = 12) and `SnapshotValidator.swift`:
+
+| Family | Views / macros | Notes |
+| --- | --- | --- |
+| Core facts & totals | `v_activity`, `v_counts`, `v_song_facts`, `v_local_song_facts`, `v_song_totals`, `v_release_totals`, `v_unallocated`, `v_unattributed` | `v_local_song_facts` includes only activity + uniquely allocated daily counts; `local_day IS NULL` stays in `v_unallocated`. |
+| Artists & multiplicity | `v_recording_artists`, `v_fact_artists`, `v_artist_credit_multiplicity`, `v_song_artist_facts`, `v_fact_genres` | `v_fact_genres` is additive global grain (`NULL` genre kept); `v_song_artist_facts` and `v_home_artist_hourly` are non-additive across artists. |
+| Library membership | `v_library_membership`, `v_library_track_activity`, `v_library_summary` | `v_library_membership.activity_ms` is strictly `library_match='unique'` (+ `has_shared_activity`); track-grain `v_library_track_activity` exposes `unique_activity_ms`, `shared_activity_ms`, and `matched_activity_ms` without double-counting. |
+| Coverage & months | `v_observed`, `v_measure_sources`, `v_unallocated_local_measures`, `v_unallocated_local_days`, `day_measures(first, last)`, `month_coverage(first, last)`, `v_day_measures`, `v_month_coverage`, `v_song_months`, `v_song_activity_months` | Bounds exclude `NULL` measures; bounded unallocated rows (`ambiguous`/`unmatched`) mark `[source_day - (max_span + 1), source_day + 1]` (+ candidate `local_start::DATE`s) partial; `unsupported` rows mark all local days partial (`unallocated_unbounded`). |
+| Bounds & through | `v_coverage_bounds`, `v_songs_through` | Replaces v1 date metadata keys and capability flags; `daily_through_day` = `max(source_day)` over partial-counter-eligible `daily_track_counts` (`NULL` when missing), shared with `song_behavior.through`. |
+| Home | `v_home_daily_activity`, `v_home_daily_counts`, `v_home_daily_allocated`, `v_home_hourly`, `v_home_artist_hourly`, `v_home_top_playlists`, `v_home_unattributed_summary` | `playlist_key` uses `'id:'` / `'ref:'` so deleted/historical playlists never collapse; `v_home_unattributed_summary` replaces dead `dashboard-report.json`. |
+| Calendar & Day Detail | `v_day_detail_events`, `v_day_play_coverage` | `v_day_detail_events` is 1:1 per `activity_events` row (no lossy play join); `v_day_play_coverage` carries `unallocated_*` sums on `'source'` only (`NULL` on `'local'`). |
+| Songs & Artwork | `v_songs_catalog`, `v_artwork_catalog_ids` | 1 row per `(recording_id, standalone_track_id)` with coverage states and review flags; `v_artwork_catalog_ids` filters confirmed `apple_music` / `purchased` / `service_matched` IDs. |
+
+`songs.rankings(db, *, first=None, last=None, artist_id=None, measure="activity_ms", basis=None)` returns `{"basis", "measure", "first", "last", "coverage", "unallocated", "rows"}`, rejects date filters without an explicit `basis` (`"source"` or `"local"`), rejects `activity_ms` on `basis="source"`, and propagates per-measure `*_state` and `non_additive_across_artists`. `songs.detail()` adds `totals[*_state]`, `coverage`, `non_additive_across_artists`, and keeps `source` day counts separate from `local` `allocated_*` counts.
 
 The monthly flags describe the entire calendar month in the source. A missing day prevents a full-month claim. Keep attribution completeness separate from counter completeness. Unattributed rows stay in overall totals and an explicit residual, never a synthetic song. A missing song-month row has no implied value. For a selected partial month query the exact requested days.
 
@@ -595,7 +490,7 @@ Paths are relative to `analysis/amstats/`. Each current module appears once. Kee
 | Modules | Boundary |
 | --- | --- |
 | `__init__.py`, `_lazy.py`, `common.py`, `eligibility.py` | Package helpers and eligibility rules. Update exports once retired modules disappear. |
-| `ingestion/__init__.py`, `ingestion/catalog_metadata.py`, `ingestion/itunes_metadata.py`, `ingestion/music_metadata.py`, `ingestion/segments.py` | Keep local metadata parsing and segment algorithms. |
+| `ingestion/__init__.py`, `ingestion/catalog_metadata.py`, `ingestion/itunes_metadata.py`, `ingestion/music_metadata.py`, `ingestion/segments.py`, `ingestion/timestamps.py` | Keep local metadata parsing, segment algorithms, and shared timestamp parsing (`timestamps.py`). |
 | `identity/__init__.py`, `identity/enrichment.py`, `identity/itunes_lookup.py` | Retain optional enrichment tools. No external requests in the import path. |
 | `storage/__init__.py`, `storage/duckdb_bulk.py`, `storage/private_io.py`, `storage/event_cache.py` | Reuse bulk loading, private writes and source caches. Invalidate changed formats. Never cache effective links independently of decision revision. |
 | `storage/duckdb_eras.py`, `storage/duckdb_replay.py` | Preserve optional extension writers. |
@@ -609,40 +504,43 @@ Paths are relative to `analysis/amstats/`. Each current module appears once. Kee
 
 | Module | Change |
 | --- | --- |
-| `pipeline_stages.py` | Keep the registry and optional profiles. Coordinate dependencies, stage IDs and progress with Swift. |
-| `ingestion/events.py` | Preserve eligibility and parsing. Emit source references, both instants, offset, context and approved labels before reducing observations to analytics keys. |
+| `pipeline_stages.py` | Updated to `SCHEMA_VERSION = 2`; `reconcile` emits `listening.duckdb` only, `songs` installs `views.sql` with `duckdb_writer=None`, and `library_insights` remains the core staged writer. |
+| `ingestion/events.py` | Preserve eligibility and parsing; shares timestamp parsing with `ingestion/timestamps.py` (no `events.dashboard` dependency). |
 | `ingestion/recording_sources.py` | Retain loaders. Capture original namespaces, row references and independent origin before deduplicating candidate values. |
 | `identity/recording_identity.py` | Preserve conservative checks. Expose evidence, conflict reasons and group compatibility without conflating release and recording confidence. |
-| `metrics/song_behavior.py` | Read the shared daily fields. Revisit the local-hour assumption and keep multi-hour observations distinct from counts. |
-| `reports/library_extended.py` | Preserve device parsing and chart definitions. Consume shared transaction and membership queries. Remove the second activity matcher. |
-| `storage/export_cache.py` | Invalidate changed stage formats. Scope derived results to the active rules and optional sources, or bypass caching. |
-| `storage/staged_reports.py` | Update the schema guard. Retain staging for optional extensions only. |
-| `validation/privacy_check.py` | Cover new writers and private audit destinations. |
+| `metrics/song_behavior.py` | Migrated to v2 (`#12`): reads resolved DuckDB via `--database`, emits `schemaVersion: 2`, `hoursBasis: "utc_end"`, canonical `recording:<id>`/`track:<id>` keys, paired `attempts`/`mostSkipped`, partial counters matching `v_songs_through.daily_through_day`, and non-circular `v_activity` links (`repeatPlaySegments=0` caveat until `Repeat Play` is stored). |
+| `reports/library_extended.py` | Aligns unmatched UA fallback to `"Other"` matching `facts.py`; retains all 7 chart definitions (currently still fed raw export dicts behind `write_library` / `write_library_extended`). |
+| `storage/export_cache.py` | Invalidate changed stage formats; `library_insights` still reuses cache entries while `reconcile`/`songs` build fresh v2 DBs. |
+| `storage/staged_reports.py` | Updated schema guard to require `metadata.schema_version == '2'` (rejects `'1'`). |
+| `validation/privacy_check.py` | Covers new writers and private audit destinations. |
 
-### Rewrite
+### Rewrite (core pipeline done; legacy standalone callers pending retirement)
 
-| Module | Retain and change |
+| Module | Current status |
 | --- | --- |
-| `import_pipeline.py` | Keep preflight, extraction, cancellation and progress. Return a validated staged database to Swift. Replace report dispatch for core stages with one ordered database build. |
-| `ingestion/library.py` | Keep readers, canonical ID parsing and normalization. Emit saved items, credits, playlist occurrences, transactions and favorites once. |
-| `metrics/song_explorer.py` | Extract the Daily Tracks parser into ingestion. Retain a thin query/export entry point. Remove description-based row loss and independent monthly aggregation. |
-| `identity/song_catalog.py` | Keep namespace-aware matching and corroboration. Emit candidates and field evidence instead of mutating a Songs report. |
-| `identity/reconcile.py` | Coordinate matching, group constraints and field evidence. Remove dashboard ownership and report-specific cache dependencies. |
-| `storage/duckdb_snapshot.py` | Own connection lifetime and staged database finalization. Delegate DDL, fact loads, views and build checks. Remove feature-specific CSV parsing. |
-| `reports/dashboard.py` | Retain source parsing helpers until moved. Query shared facts and coverage. Remove daily counter replication and duplicate normalization. |
-| `reports/library_insights.py` | Keep eligibility and source-specific interpretation. Query saved membership and shared activity attribution once. |
-| `storage/demo.py` | Generate synthetic source facts and pass them through the same schema, resolution and views as a normal import. |
+| `import_pipeline.py` | Cut over to v2: accepts `--snapshot-id <UUID>`, builds atomically into `.listening-<hex>.duckdb` (`facts.build` -> `songs.install` -> `library_insights` -> optional `song_behavior --database`), validates 23 tables / 37 views / 12 forbidden v1 objects, chmods `0600`, and replaces `listening.duckdb`. |
+| `ingestion/library.py` | Keep readers, canonical ID parsing and normalization. |
+| `storage/demo.py` | Cut over to v2: invokes `song_behavior --database listening.duckdb` and reads v2 tables only in `summarize_outputs()`. |
+| `identity/song_catalog.py` | Retained for standalone/legacy tests; keeps `metadataSource` as all ID-linked candidate sources (`test_song_catalog_identity`). |
+| `metrics/song_explorer.py`, `identity/reconcile.py`, `reports/dashboard.py`, `storage/duckdb_snapshot.py` | **Legacy standalone callers — no longer called by `import_pipeline.py`.** Retire once remaining standalone CLIs and legacy unit tests are removed. |
+| `reports/library_insights.py` | Still feeds `duckdb_library.write_library` for staged Library Extended tables; core membership and matched activity live in SQL views. |
+| `validation/identity_audit.py` | Line `506` (`compare()`) still compares v1 table names after calling v2 `import_pipeline.run_pipeline`; update or retire alongside legacy modules. |
 
-### Delete after replacement
+### Library Extended ownership
 
-| Module | Replacement and removal gate |
+Retain `storage/duckdb_library.py` and `storage/duckdb_library_details.py` as the sole Library Extended Python-computed staged-table writer pair (no deletion). Core membership and activity live in `v_library_membership` and `v_library_track_activity`; all 7 extended chart families (historical playlist reconstruction, edit deltas, overlap matrices, age distributions, purge months, genre ratios, device timelines) are written by `duckdb_library.write_library` / `write_library_extended` (delegating to `duckdb_library_details`) — never live Swift reconstruction.
+
+### Legacy v1 retirement list
+
+| Module | Remaining callers / removal gate |
 | --- | --- |
-| `identity/reconcile_dashboard.py` | Move observed-field precedence and provenance to shared projections. Migrate the optional dashboard export CLI and package exports first. |
-| `storage/duckdb_songs.py` | Replace report insertion with track, link and daily fact loads. Switch SongsDatabaseReader and remove staged song writer calls. |
-| `storage/duckdb_library_details.py` | Replace ranked report table writes with library queries. Migrate detail readers and remove the parent writer dependency first. |
-| `storage/duckdb_library.py` | Remove after LibraryDatabaseReader and demo data consume shared relations. Drop the staged library callback. |
+| `identity/reconcile_dashboard.py` | `reconcile.py`, `identity/__init__.py`, `test_reconcile_dashboard.py`, `test_amstats_package.py`. |
+| `storage/duckdb_songs.py` | `song_explorer.py`, `test_duckdb_songs.py`, `test_staged_songs.py`, `test_duckdb_snapshot.py`. |
+| `storage/duckdb_snapshot.py` | `reconcile.py`, `dashboard.py`, `test_duckdb_snapshot.py`, `test_duckdb_day_detail.py`. |
+| `identity/reconcile.py`, `metrics/song_explorer.py`, `reports/dashboard.py` | Standalone CLIs / legacy tests only (`import_pipeline.py` uses `facts.py` + `songs.py` + `views.sql`). |
+| `validation/identity_audit.py` (`compare()` `:506`) | Still queries v1 table names on fresh v2 builds (`snapshot`/`identity` helpers assume v1). |
 
-Before deleting any module, remove its imports, lazy exports, cache dependencies and script references. Move its behavior tests to the successor before retiring obsolete serialization fixtures. Verify the optional profile too. Keep the current pipeline usable until the coordinated schema switch.
+Before deleting any module, remove its imports, lazy exports, cache dependencies and script references, and migrate or retire its legacy tests.
 
 ### New files by phase
 
@@ -658,7 +556,7 @@ Before deleting any module, remove its imports, lazy exports, cache dependencies
 
 Python owns the unpublished database file. Swift owns generation identity, manifest creation and the atomic pointer swap. [ImportService.swift](macos/Sources/ListeningHistory/Import/ImportService.swift) passes the generation UUID and available supplements to Python. Python validates, checkpoints and closes before returning. [SnapshotGeneration.swift](macos/Sources/ListeningHistory/Import/SnapshotGeneration.swift) retains sole ownership of publishing immutable `snapshots/<UUID>/` and atomically replacing `current.json`.
 
-- [ ] Update database schema checks and dependencies in SnapshotValidator, ImportService, SnapshotGeneration, the read-only handle cache and all required readers together. Keep manifest version 3. Replace the Songs coverage lookup and database schema stamp. Do not introduce compatibility readers or new read-time validation loops.
-- [ ] Begin each behavior change with a failing synthetic regression. Cover repeated input positions, valid repeated plays, missing source fields, bridge availability, conflicting IDs, independent evidence, distinct releases, transitive conflicts and duplicate credits.
-- [ ] Cover UTC midnight, hour boundaries, travel, missing ends, daylight saving changes, multi-hour rows, ambiguous date allocations, partial counters, internal coverage gaps, covered zero and exact conservation. Test unknown identities, repeated playlist positions, direct recording attribution without a release and release-specific totals.
-- [ ] Run focused offline Python and Swift tests. Keep UI checks to review, navigation and smoke behavior. Verify demo and optional profiles, cancellation and failed publication. Run `just privacy` and one `just check` at the integration gate. Keep external lookups disabled and personal audit results outside Git.
+- [x] Updated database schema checks and dependencies in `SnapshotValidator`, `ImportService`, `SnapshotGeneration`, `SnapshotResolver`, the read-only handle cache, and all required readers together (`7a88dfbb`). Manifest version remains `3`; `v_songs_through.daily_through_day` replaces the legacy Songs coverage lookup; `schema_version` is `'2'`. No compatibility readers or read-time validation loops were added.
+- [x] Added failing-before-fix synthetic regressions for repeated input positions, valid repeated plays, missing source fields, bridge availability, conflicting IDs, independent evidence, distinct releases, transitive conflicts, duplicate credits, `coverage_evidence`, required `sources.part` shards, and shared library-match activity.
+- [x] Covered UTC midnight, hour boundaries, travel, missing/inverted ends, daylight saving changes, multi-hour rows, ambiguous date allocations, partial counters, internal coverage gaps, covered zero, outside-range months, explicit basis separation, and exact conservation.
+- [ ] Re-verify `ImportRevealTests.testReadyWindowGrowsToDashboardWithoutResizingCharts` on an unlocked display (currently blocked by `IOConsoleLocked: true`; 400/401 full `swift test` pass). Keep external lookups disabled and personal audit results outside Git.
