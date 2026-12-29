@@ -1,6 +1,7 @@
 """Isolated v2 import. Run with -m amstats.storage.facts from the repo root."""
 import argparse
 import csv
+import datetime as dt
 import json
 import re
 import tempfile
@@ -122,6 +123,13 @@ def date_of(instant):
     return instant.date() if instant else None
 
 
+def utc_naive(instant):
+    """Normalize a parsed instant to naive UTC for TIMESTAMP columns."""
+    if instant is None or instant.tzinfo is None:
+        return instant
+    return instant.astimezone(dt.timezone.utc).replace(tzinfo=None)
+
+
 def observe(stage, rid, title=None, artist=None, album=None, **extra):
     labels = dict(title=text(title), artist=text(artist), album=text(album))
     keys = {k + "_key": library.normalize_text(v) or None for k, v in labels.items()}
@@ -153,6 +161,7 @@ def activity(stage, row):
         stage.source_row(disposition="invalid", reason=reason)
         return
     finish, end, reason = dashboard._parse_event_start(get("Event End Timestamp"), offset)
+    start, end = utc_naive(start), utc_naive(end)
     rid = stage.source_row(reason=None if end else "end_" + reason)
     stage.expected["activity_ms"] += ms
     stage.expected["activity_ms_rows"] += 1
@@ -235,7 +244,7 @@ def library_item(stage, rid, kind, row):
         observe(stage, rid, artist=get("Artist Name"), album=get("Title"))
     else:
         track(stage, rid, row, kind == "imports")
-    added = lib.parse_datetime(get("Date Added To Library") or get("Date Created In Library"))
+    added = utc_naive(lib.parse_datetime(get("Date Added To Library") or get("Date Created In Library")))
     stage.day(date_of(added))
     raw = get("Catalog Identifiers - " + item.title())
     refs = list(dict.fromkeys(filter(None, map(text, raw if isinstance(raw, list) else [raw]))))
@@ -243,7 +252,8 @@ def library_item(stage, rid, kind, row):
               catalog_ref=refs[0] if len(refs)==1 else None, catalog_refs=refs or None,
               matched_id_count=len(get("Matched IDs")) if isinstance(get("Matched IDs"), list) else None,
               match_state=text(get("Match State")), library_state=text(get("Library State")),
-              added_at=added, added_day=date_of(added), last_played_at=lib.parse_datetime(get("Last Played Date")),
+              added_at=added, added_day=date_of(added),
+              last_played_at=utc_naive(lib.parse_datetime(get("Last Played Date"))),
               release_year=number(get("Track Year"), 32), file_format=text(get("Audio File Extension")),
               purchased=flag(get("Is Purchased")), playlist_only=flag(get("Playlist Only Track")),
               compilation=flag(get("Is Part of Compilation")), checked_flag=flag(get("Is Checked")),
@@ -254,14 +264,15 @@ def library_item(stage, rid, kind, row):
 def playlist(stage, rid, row, imported):
     get = row.get
     refs = get("Playlist Item Identifiers")
-    added = lib.parse_datetime(get("Created Date" if imported else "Added Date"))
+    added = utc_naive(lib.parse_datetime(get("Created Date" if imported else "Added Date")))
     stage.day(date_of(added))
     stage.add("playlists", playlist_id=rid, row_id=rid, imported=imported,
               playlist_ref=text(get("Imported Playlist ID" if imported else "Container Identifier")),
               exported_ref=text(get("Exported Playlist ID")), parent_ref=text(get("Parent Folder Identifier")),
               title=text(get("Playlist Name" if imported else "Title")), container_type=text(get("Container Type")),
-              added_at=added, modified_at=lib.parse_datetime(get("Last Modified Date" if imported else "Playlist Items Modified Date")),
-              last_played_at=lib.parse_datetime(get("Last Played Date")), favorite=flag(get("Favorite Status - Playlist")),
+              added_at=added,
+              modified_at=utc_naive(lib.parse_datetime(get("Last Modified Date" if imported else "Playlist Items Modified Date"))),
+              last_played_at=utc_naive(lib.parse_datetime(get("Last Played Date"))), favorite=flag(get("Favorite Status - Playlist")),
               shared=flag(get("Playlist Is Shared")), collaboration_type=text(get("Collaboration Type")),
               items_available=isinstance(refs, list))
     if isinstance(refs, list):
@@ -279,7 +290,7 @@ OPERATIONS = {
 
 
 def transaction(stage, rid, row):
-    instant = lib.parse_datetime(row.get("Transaction Date"))
+    instant = utc_naive(lib.parse_datetime(row.get("Transaction Date")))
     stage.day(date_of(instant))
     # Never fall back to a raw user-agent token for unknown devices.
     agent = text(row.get("UserAgent")) or ""
@@ -359,7 +370,7 @@ def consume(stage, kind, row):
         elif kind == "transactions":
             transaction(stage, rid, row)
         elif kind == "favorites":
-            instant = lib.parse_datetime(row.get("Last Modified"))
+            instant = utc_naive(lib.parse_datetime(row.get("Last Modified")))
             stage.day(date_of(instant))
             observe(stage, rid, description=text(row.get("Item Description")))
             stage.add("favorites", row_id=rid, target_ref=text(row.get("Item Reference")),

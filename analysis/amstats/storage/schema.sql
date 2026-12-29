@@ -1,4 +1,5 @@
-SET TimeZone = 'UTC';
+-- UTC TIMESTAMP columns store naive UTC instants; local_start/local_end store naive local times.
+-- Reads do not depend on session TimeZone.
 CREATE TABLE metadata (key VARCHAR PRIMARY KEY, value VARCHAR NOT NULL);
 CREATE TABLE sources (
   source_id BIGINT PRIMARY KEY, source_kind VARCHAR NOT NULL,
@@ -79,7 +80,7 @@ CREATE TABLE library_items (
   matched_id_count INTEGER CHECK (matched_id_count >= 0),
   track_id BIGINT REFERENCES tracks(track_id),
   artist_id BIGINT REFERENCES artists(artist_id), album_id BIGINT REFERENCES albums(album_id),
-  added_at TIMESTAMPTZ, added_day DATE, last_played_at TIMESTAMPTZ,
+  added_at TIMESTAMP, added_day DATE, last_played_at TIMESTAMP,
   release_year INTEGER, file_format VARCHAR, purchased BOOLEAN,
   playlist_only BOOLEAN, compilation BOOLEAN, checked_flag BOOLEAN, favorite BOOLEAN,
   metadata_plays BIGINT CHECK (metadata_plays >= 0),
@@ -92,7 +93,7 @@ CREATE TABLE playlists (
   playlist_id BIGINT PRIMARY KEY,
   row_id BIGINT NOT NULL UNIQUE REFERENCES source_rows(row_id),
   playlist_ref VARCHAR, exported_ref VARCHAR, parent_ref VARCHAR, title VARCHAR, container_type VARCHAR, imported BOOLEAN NOT NULL,
-  added_at TIMESTAMPTZ, modified_at TIMESTAMPTZ, last_played_at TIMESTAMPTZ,
+  added_at TIMESTAMP, modified_at TIMESTAMP, last_played_at TIMESTAMP,
   favorite BOOLEAN, shared BOOLEAN, collaboration_type VARCHAR, items_available BOOLEAN
 );
 CREATE TABLE playlist_items (
@@ -108,14 +109,14 @@ CREATE TABLE favorites (
   target_ref VARCHAR, track_id BIGINT REFERENCES tracks(track_id),
   artist_id BIGINT REFERENCES artists(artist_id), album_id BIGINT REFERENCES albums(album_id),
   playlist_id BIGINT REFERENCES playlists(playlist_id),
-  favorite_type VARCHAR NOT NULL, preference VARCHAR, modified_at TIMESTAMPTZ, modified_day DATE,
+  favorite_type VARCHAR NOT NULL, preference VARCHAR, modified_at TIMESTAMP, modified_day DATE,
   CHECK ((track_id IS NOT NULL)::INT + (artist_id IS NOT NULL)::INT +
          (album_id IS NOT NULL)::INT + (playlist_id IS NOT NULL)::INT <= 1)
 );
 CREATE TABLE library_transactions (
   row_id BIGINT PRIMARY KEY REFERENCES source_rows(row_id),
   playlist_id BIGINT REFERENCES playlists(playlist_id),
-  playlist_ref VARCHAR, transaction_type VARCHAR NOT NULL, occurred_at TIMESTAMPTZ, transaction_day DATE,
+  playlist_ref VARCHAR, transaction_type VARCHAR NOT NULL, occurred_at TIMESTAMP, transaction_day DATE,
   device_model VARCHAR, os_family VARCHAR, os_version VARCHAR
 );
 CREATE TABLE transaction_items (
@@ -129,7 +130,7 @@ CREATE TABLE transaction_items (
 
 CREATE TABLE activity_events (
   event_id BIGINT PRIMARY KEY REFERENCES source_rows(row_id),
-  start_utc TIMESTAMPTZ NOT NULL, end_utc TIMESTAMPTZ,
+  start_utc TIMESTAMP NOT NULL, end_utc TIMESTAMP,
   offset_s INTEGER NOT NULL CHECK (offset_s BETWEEN -50400 AND 50400),
   local_start TIMESTAMP NOT NULL, local_end TIMESTAMP,
   duration_ms BIGINT NOT NULL CHECK (duration_ms > 0),
