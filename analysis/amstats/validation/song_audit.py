@@ -214,9 +214,12 @@ def main():
         if args.compare:
             baseline = json.loads((root/"identity-audit.json").read_text())
             facts.compare(report,baseline)
-            old = baseline["published"]
-            report["legacy_plays"] = {k:old[k]["plays"] for k in ("home","detail","songs")}
-            report["legacy_detail_causes"] = old["detail_contributions"]
+            published = baseline["published"]
+            report["published_plays"] = {
+                k: published[k]["plays"]
+                for k in ("home", "detail", "unallocated", "songs", "unattributed")
+            }
+            report["published_detail_contributions"] = published["detail_contributions"]
         private_io.write_json_atomic(DEFAULT_REPORT,report)
     print("Song audit passed.")
 

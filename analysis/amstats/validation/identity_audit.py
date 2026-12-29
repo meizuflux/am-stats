@@ -1,4 +1,4 @@
-"""Aggregate-only audit of an extracted export and a published v1 snapshot.
+"""Aggregate-only audit of an extracted export and a published v2 snapshot.
 
 Run from the repository root with PYTHONPATH=analysis. No bridge or live lookup.
 Only --compare builds a temporary, unpublished generation. Source labels, IDs
@@ -19,9 +19,10 @@ from uuid import UUID
 
 import duckdb
 
+from amstats import common
 from amstats.ingestion import library, timestamps
 from amstats.metrics import statistics_export as stats
-from amstats.reports import dashboard, library_insights
+from amstats.reports import library_insights
 from amstats.storage import private_io
 
 norm = library.normalize_text
@@ -153,6 +154,8 @@ def contributions(daily, copies):
         n = copies.get(key, 0)
         result["no_detail" if not n else "unique" if n == 1 else "repeated"] += 1
         for name, value in (("plays", plays), ("skips", skips)):
+            if value is None:
+                continue
             result["extra_" + name] += max(0, n - 1) * value
             result["unlinked_" + name] += value if not n else 0
     return result
@@ -270,9 +273,11 @@ def catalog_inputs(root, inventory):
 def activity_rows(path, db, inventory):
     labels = defaultdict(set)
     for day, hour, title, album, ms, artist in db.execute(
-        "SELECT local_date,local_hour,song_key,album_title,duration_ms,artist_key FROM activity_duration"
+        """SELECT CAST(a.local_day AS VARCHAR), hour(a.local_start), o.title_key,
+                  o.album, a.duration_ms, a.resolved_artist
+           FROM v_activity a JOIN observations o ON o.row_id=a.event_id"""
     ).fetchall():
-        labels[day, hour, title or "", norm(album), ms].add(artist)
+        labels[day, hour, title or "", norm(album), ms].add(norm(artist))
     anchors = defaultdict(list)
     matches = defaultdict(set)
     counts = Counter()
@@ -295,10 +300,13 @@ def activity_rows(path, db, inventory):
             counts["excluded_ms"] += ms
             continue
         finish, end, _ = timestamps.parse_event_start(row.get("Event End Timestamp"), offset)
+        counts["missing_end"] += end is None
+        if end is not None and end < start:
+            counts["inverted_end"] += 1
+            finish = end = None
         offsets.append((start, local - start))
         counts["included"] += 1
         counts["ms"] += ms
-        counts["missing_end"] += end is None
         title = norm(row.get("Song Name"))
         if not title:
             counts["missing_title"] += 1
@@ -333,7 +341,8 @@ def daily_rows(path, inventory, matches, copies):
     keys = defaultdict(set)
     eligible = []
     counts = Counter()
-    for row in csv_rows(path, DAILY, inventory):
+    repeated = []
+    for ordinal, row in enumerate(csv_rows(path, DAILY, inventory), 1):
         if library.clean_display(row.get("Media type")).upper() != "AUDIO":
             counts["non_audio"] += 1
             continue
@@ -355,7 +364,7 @@ def daily_rows(path, inventory, matches, copies):
         identifier = library.clean_display(row.get("Track Identifier"))
         if identifier:
             labels[identifier].add(desc)
-        pair = dashboard.split_artist_title(desc)
+        pair = stats.split_description(desc)
         key = None
         if pair:
             artist, title = map(norm, pair)
@@ -364,18 +373,17 @@ def daily_rows(path, inventory, matches, copies):
             if identifier:
                 key = day.isoformat(), artist, title
                 keys[key].add(identifier)
+        if copies[ordinal] > 1:
+            repeated.append(values)
         eligible.append((day.isoformat(), key, values, hs))
     counts["conflicting_ids"] = sum(len(v) > 1 for v in labels.values())
     counts["multiple_ids_per_key"] = sum(len(v) > 1 for v in keys.values())
     groups = defaultdict(list)
-    repeated = []
     by_rule = defaultdict(lambda: defaultdict(list))
     for day, key, values, hs in eligible:
         reason = ("invalid_counter" if None in values else "missing_id_or_unsplit" if key is None
                   else "ambiguous" if len(keys[key]) > 1 else "accepted")
         groups[reason].append(values)
-        if reason == "accepted" and copies[key] > 1:
-            repeated.append(values)
         rule_counts = {
             "utc_end_all_hours": len(hour_candidates(matches, key, hs)),
             "local_start": len(matches.get(("local_start", *key), ())) if key else 0,
@@ -404,37 +412,46 @@ def daily_rows(path, inventory, matches, copies):
 
 
 def detail_copies(db):
-    return Counter((day, norm(a), norm(t)) for day, a, t in db.execute(
-        "SELECT local_date,artist,title FROM day_detail WHERE plays IS NOT NULL").fetchall())
+    # The raw Daily CSV is a single input part. Count occurrences by source
+    # position so different songs sharing the same labels cannot collide.
+    return Counter(row[0] for row in db.execute("""
+        SELECT r.ordinal FROM v_local_song_facts f
+        JOIN source_rows r ON r.row_id=f.row_id
+        JOIN sources s USING(source_id) WHERE s.source_kind='daily'
+    """).fetchall())
 
 
 def snapshot(db, days):
-    def query(sql):
-        return db.execute(sql).fetchall()
-
     result = {}
-    for name, table, cols in (
-        ("home", "home_daily", "plays,NULL,duration_ms"),
-        ("daily", "daily_song_plays", "plays,skips,NULL"),
-        ("songs", "songs_monthly", "plays,skips,milliseconds"),
-        ("detail", "day_detail", "plays,skips,milliseconds"),
+    for name, relation in (
+        ("daily", "daily_track_counts"),
+        ("home", "v_home_daily_counts"),
+        ("songs", "v_song_months"),
+        ("unattributed", "v_counts WHERE recording_id IS NULL AND track_id IS NULL"),
+        ("detail", "v_local_song_facts WHERE day_status IS NOT NULL"),
+        ("unallocated", "v_counts WHERE local_day IS NULL"),
     ):
-        result[name] = totals(query(f"SELECT {cols} FROM {table}"))
-    daily = {(day, a, t): (p, s) for day, a, t, p, s in query(
-        "SELECT local_date,artist_key,song_key,plays,skips FROM daily_song_plays")}
-    result["detail_contributions"] = contributions(daily, detail_copies(db))
-    zeros = query("SELECT local_date,duration_ms FROM home_daily WHERE plays=0")
+        result[name] = totals(db.execute(
+            f"SELECT plays, skips, reported_ms FROM {relation}").fetchall())
+    daily = {rid: (p, s) for rid, p, s in db.execute(
+        "SELECT count_id, plays, skips FROM daily_track_counts").fetchall()}
+    copies = Counter(row[0] for row in db.execute(
+        "SELECT row_id FROM v_local_song_facts WHERE day_status IS NOT NULL").fetchall())
+    result["detail_contributions"] = contributions(daily, copies)
+    zeros = db.execute("""
+        SELECT CAST(c.day AS VARCHAR), a.activity_ms FROM v_home_daily_counts c
+        LEFT JOIN v_home_daily_activity a USING(day) WHERE c.plays=0
+    """).fetchall()
     result["gaps"] = {"zero_days": len(zeros),
                       "without_source_rows": sum(day not in days for day, _ in zeros),
                       "with_local_activity_without_source_rows":
                           sum(day not in days and bool(ms) for day, ms in zeros)}
-    result["activity"] = dict(zip(("events", "ms", "artist_rows", "genre_rows"), query(
-        "SELECT count(*),sum(duration_ms),count(artist_key),count(genre) FROM activity_duration")[0]))
-    result["library"] = None
-    if query("SELECT 1 FROM information_schema.tables WHERE table_name='library_listening_summary'"):
-        summary = query("SELECT in_library_ms,ambiguous_ms,unmatched_ms FROM library_listening_summary")
-        if summary:
-            result["library"] = dict(zip(("matched_ms", "ambiguous_ms", "unmatched_ms"), summary[0]))
+    result["activity"] = dict(zip(("events", "ms", "artist_rows", "genre_rows"), db.execute(
+        """SELECT count(*),sum(duration_ms),count(resolved_artist),count(resolved_genre)
+           FROM activity_events""").fetchone()))
+    result["library"] = dict(zip(("unique_ms", "shared_ms", "matched_ms"), db.execute(
+        "SELECT unique_activity_ms, shared_activity_ms, matched_activity_ms FROM v_library_summary"
+    ).fetchone()))
     return result
 
 
@@ -444,22 +461,30 @@ def identity(db, aliases):
     by_status = defaultdict(list)
     accepted = []
     rows = db.execute("""
-        SELECT id,artist,title,isrc,identity_status,recording_key,duration_ms,
-               p,s,m FROM songs_catalog JOIN
-        (SELECT song_id,sum(plays) p,sum(skips) s,sum(milliseconds) m
-         FROM songs_monthly GROUP BY song_id) ON song_id=id ORDER BY id
+        WITH heard AS (
+            SELECT track_id, list(DISTINCT raw_track_id ORDER BY raw_track_id) AS ids,
+                   sum(plays) AS p, sum(skips) AS s, sum(reported_ms) AS ms
+            FROM daily_track_counts WHERE track_id IS NOT NULL GROUP BY track_id
+        )
+        SELECT h.ids, o.artist, t.title, coalesce(r.isrc,o.isrc), t.recording_status,
+               t.recording_id, t.duration_ms, h.p, h.s, h.ms
+        FROM heard h JOIN tracks t USING(track_id)
+        JOIN observations o ON o.row_id=t.source_row
+        LEFT JOIN recordings r ON r.recording_id=t.recording_id ORDER BY t.track_id
     """).fetchall()
-    for identifier, artist, title, isrc, status, key, length, plays, skips, ms in rows:
+    for identifiers, artist, title, isrc, status, key, length, plays, skips, ms in rows:
         if status not in ("confirmed", "probable", "ambiguous", "unresolved"):
             status = "unknown"
         by_status[status].append((plays, skips, ms))
         if status == "confirmed" and key:
             confirmed[key] += 1
         if status in ("confirmed", "probable"):
-            accepted.append((identifier, norm(artist), norm(title)))
+            accepted.extend((identifier, norm(artist), norm(title))
+                            for identifier in identifiers if identifier)
         if artist and title:
-            groups[norm(artist), norm(title)].append((isrc, key, length, plays, ms))
+            groups[norm(artist), norm(title)].append((isrc, key, length, plays, skips, ms))
     candidates = [g for g in groups.values() if len(g) > 1]
+    candidate_totals = totals(v[3:] for g in candidates for v in g)
     # Sample independently of metadata agreement. These checks are proxies only.
     rng = random.Random(42)
     accepted_sample = rng.sample(accepted, min(100, len(accepted)))
@@ -487,8 +512,8 @@ def identity(db, aliases):
         "same_label_groups": len(candidates),
         "no_isrc": sum(not any(v[0] for v in g) for g in candidates),
         "candidate_tracks": sum(map(len, candidates)),
-        "candidate_plays": sum(v[3] for g in candidates for v in g),
-        "candidate_reported_ms": sum(v[4] for g in candidates for v in g),
+        "candidate_plays": candidate_totals["plays"],
+        "candidate_reported_ms": candidate_totals["ms"],
         "accepted_track_link_sample": checks, "unlinked_pair_sample": pairs,
         "independent_review": {
             "reviewed": 0, "correct": 0, "incorrect": 0, "undecided": 0,
@@ -502,10 +527,55 @@ def connect(path):
                           config={"threads": 3, "enable_external_access": False})
 
 
+# Ignore generation-local surrogate IDs. Keep duplicate rows and compare
+# attribution separately from quantities. No row values leave this process.
+COMPARISONS = {
+    "activity_events": ("start_utc, end_utc, offset_s, duration_ms, resolved_artist, "
+                        "resolved_genre, library_match, match_reason"),
+    "daily_track_counts": ("source_day, raw_track_id, plays, skips, reported_ms, "
+                           "local_day, day_status, day_reason, match_reason"),
+    "tracks": "title_key, duration_ms, explicit_flag, recording_status, recording_reason",
+    "recordings": "title_key, isrc, duration_ms",
+    "v_day_detail_events": "local_start, duration_ms, artist, title, album, resolved_genre",
+    "v_song_months": "month_start, plays, skips, reported_ms, attribution_complete",
+    "v_home_daily_counts": "*",
+    "v_home_daily_activity": "*",
+    "v_library_summary": "*",
+    "coverage": "day, basis, measure, state, reason",
+    "sources": "source_kind, part, availability, rows_seen",
+    "v_song_facts": "basis, day, activity_ms, plays, skips, reported_ms, match_reason",
+}
+
+# Compare the same export across builds. A reassignment can preserve every
+# aggregate, so also compare the input coordinates of each fact and placement.
+LINKS = """
+    SELECT src.source_kind, src.part, fact.ordinal, fact.subrow,
+           dest.source_kind, dest.part, placement.ordinal, placement.subrow,
+           r.isrc, ar.name
+    FROM v_song_facts f
+    JOIN source_rows fact ON fact.row_id=f.row_id
+    JOIN sources src ON src.source_id=fact.source_id
+    LEFT JOIN tracks t ON t.track_id=f.track_id
+    LEFT JOIN source_rows placement ON placement.row_id=t.source_row
+    LEFT JOIN sources dest ON dest.source_id=placement.source_id
+    LEFT JOIN recordings r ON r.recording_id=f.recording_id
+    LEFT JOIN artists ar ON ar.artist_id=f.artist_id
+"""
+
+
+def row_bag(db, sql):
+    cursor = db.execute(sql)
+    rows = Counter()
+    while batch := cursor.fetchmany(4096):
+        rows.update(batch)
+    return rows
+
+
 def compare(root, db, days, aliases):
     from amstats.import_pipeline import run_pipeline
     cache = LOCAL / "itunes-lookup/cache.json"
     env = {"AM_STATS_EXPORT_CACHE": "off", "AM_STATS_EVENT_CACHE": "off", "UV_OFFLINE": "1"}
+    private_io.ensure_private_parent(LOCAL / DEFAULT_REPORT.name)
     with tempfile.TemporaryDirectory(dir=LOCAL) as temp, patch.dict(os.environ, env):
         with open(os.devnull, "w") as sink, redirect_stdout(sink), redirect_stderr(sink):
             rc = run_pipeline(input_path=root, output_dir=temp, profile="core",
@@ -514,36 +584,37 @@ def compare(root, db, days, aliases):
             raise RuntimeError("isolated import failed")
         with closing(connect(Path(temp) / "listening.duckdb")) as fresh:
             delta = {}
-            for table in ("activity_duration", "daily_song_plays", "day_detail", "songs_catalog",
-                          "songs_monthly", "home_daily", "home_summary", "home_top_artists",
-                          "library_listening_summary", "day_play_coverage"):
-                def bag(con):
-                    if not con.execute("SELECT 1 FROM information_schema.tables WHERE table_name=?",
-                                       [table]).fetchone():
-                        return None
-                    return Counter(con.execute(f"SELECT * FROM {table}").fetchall())
-                old, new = bag(db), bag(fresh)
-                if old is None or new is None:
-                    delta[table] = {"published": old is not None, "fresh": new is not None}
-                else:
-                    delta[table] = {"published_only": (old - new).total(),
-                                    "fresh_only": (new - old).total()}
+            queries = {name: f"SELECT {columns} FROM {name}"
+                       for name, columns in COMPARISONS.items()}
+            queries["fact_links"] = LINKS
+            for table, sql in queries.items():
+                old = row_bag(db, sql)
+                new = row_bag(fresh, sql)
+                delta[table] = {"published_only": (old - new).total(),
+                                "fresh_only": (new - old).total()}
+                del old, new
             return {"itunes_cache": cache.is_file(), "bridge": False, "stage_cache": False,
                     "delta": delta, "metrics": snapshot(fresh, days),
                     "identity": identity(fresh, aliases)}
 
 
 def audit(root, database, rebuild):
-    root = Path(library.locate_activity_dir(root))
+    root = common.locate_activity_dir(root, (library.PLAY_ACTIVITY_CSV, library.TRACKS_ZIP))
     inventory = {"field_contract": field_contract()}
     aliases = catalog_inputs(root, inventory)
     inventory["activity"] = {}
-    inventory["daily"] = {}
+    daily_path = root / library.DAILY_TRACKS_CSV
+    inventory["daily"] = {"available": daily_path.is_file()}
     with closing(connect(database)) as db:
+        if db.execute("SELECT value FROM metadata WHERE key='schema_version'").fetchone() != ("2",):
+            raise ValueError("Expected a v2 snapshot")
         events, matches = activity_rows(root / library.PLAY_ACTIVITY_CSV, db, inventory["activity"])
-        daily, days = daily_rows(root / library.DAILY_TRACKS_CSV, inventory["daily"],
-                                 matches, detail_copies(db))
-        report = {"inventory": inventory, "timing": timing(events, daily),
+        if inventory["daily"]["available"]:
+            daily, days = daily_rows(daily_path, inventory["daily"], matches, detail_copies(db))
+        else:
+            daily, days = {}, set()
+            inventory["daily"]["eligible"] = totals([])
+        report = {"schema_version": 2, "inventory": inventory, "timing": timing(events, daily),
                   "published": snapshot(db, days), "identity": identity(db, aliases)}
         del events, matches, daily
         if rebuild:

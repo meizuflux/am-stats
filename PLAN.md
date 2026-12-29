@@ -1,22 +1,22 @@
 # Import, song identity and duplicate review
 
-**Next Python task — migrate the identity audit to v2.** The core import writes v2, but the audit still reads v1 tables. Verify the published and isolated paths on synthetic databases before making new parity or accuracy claims. Keep the published generation unchanged.
+**Next Python task — verify identity quality independently.** The v2 audit now compares an existing snapshot with an isolated rebuild. Review accepted and unlinked pairs separately before changing the resolver. Keep the published generation unchanged.
 
 ## Python roadmap · 2026-12-29
 
 | Area | Progress | Next evidence |
 | --- | --- | --- |
-| 1. Source audit | Historical baseline complete. Current comparison blocked. | Replace the v1 queries in activity matching, detail, snapshot, identity and comparison. Test a deliberate discrepancy and an identical rebuild. |
+| 1. Source audit | Migrated to v2. Synthetic parity and drift tests pass. | Compare equivalent private inputs when available. Record supplement differences before interpreting attribution changes. |
 | 2. Fact ingestion | Implemented locally | Maintain exact milliseconds, UTC instants, recorded local times and missing counters through reimports. |
 | 3. Identity | Rules tightened in local commit `296d630e` (#17, #13). Independent accuracy unknown. | Review accepted and unlinked pairs separately. Record denominators and undecided cases before changing thresholds. |
 | 4. Reports | Song queries, coverage, report views and behavior implemented locally | Ingest Repeat Play before treating repeat segment counts as measured. Verify the seven extended Library chart families. |
 | 5. Python cutover | Core pipeline and demo use v2. Legacy standalone callers remain. | Migrate callers and tests before deleting writers. Keep the Library Extended pair. |
-| 6. Corrections | [Contract](docs/phase6-decision-contract.md) documented. An untracked Python prototype and tests were recovered during worktree cleanup. | Review the prototype against the contract, then test replay after reorder, conflicts, undo and isolation from publication. |
+| 6. Corrections | Prototype reviewed. Integration blocked by contract mismatches. | Implement library binding and revision checks first, then adapt the tested replay logic. See the [review](#phase-6-prototype-review). |
 
 ### Integration review
 
-- GitHub has no open PRs or issues. #21 merged at `734bd9dc`. #19, #20, #22 and #23 closed as superseded after review of the integrated patches. Local master contains additional unpublished work.
-- Before and after Python cleanup, `just test-python` ran 882 tests with 881 passing and one skipped. These results cover the active checkout only. The archived corrections prototype was outside test discovery.
+- Cleanup commit `5d0dc166` and the preceding local changes were synchronized with GitHub at `5ad76667`. #21 merged at `734bd9dc`. #19, #20, #22 and #23 closed as superseded.
+- After the v2 audit migration, `just test-python` ran 885 tests with 884 passing and one skipped. An isolated synthetic run of `identity_audit --compare` followed by `song_audit --compare --utc-end` passed. The prototype tests ran separately.
 - The pipeline now uses shared ingestion columns and Library Insights uses the shared timestamp parser. Removed unused staging wrappers, candidate state and unused command arguments. The active transaction and connection validation remain in the import path.
 - Previous private smoke checks predate the latest identity changes. They established conservation for the tested build. Independent precision and recall remain unknown.
 
@@ -54,7 +54,7 @@ Run from the repository root against the extracted export in `temp/` and the gen
 env UV_OFFLINE=1 PYTHONPATH=analysis uv run --project analysis --frozen python -m amstats.validation.identity_audit --compare
 ```
 
-Use `--input` and `--database` to select another matching extracted export and v1 snapshot. Omit `--compare` to skip the isolated import. The owner-only aggregate report at `analysis/local/identity-audit.json` is replaced on each run. The comparison uses the existing offline iTunes cache if present, disables stage caches and omits the temporary Music bridge. The published database does not establish which supplements were present originally.
+Use `--input` and `--database` to select another matching extracted export and v2 snapshot. Omit `--compare` to skip the isolated import. The owner-only aggregate report at `analysis/local/identity-audit.json` is replaced on each run. The comparison uses the existing offline iTunes cache if present, disables stage caches and omits the temporary Music bridge. The published database does not establish which supplements were present originally.
 
 | Input and grain | Contract supported by this audit |
 | --- | --- |
@@ -65,7 +65,9 @@ Use `--input` and `--database` to select another matching extracted export and v
 | Playlist and imported playlist rows | Preserve ordered item references including repeats. Imported playlist IDs and track counts alone do not establish membership. |
 | Library transaction and favorite rows | Dates describe curation history only. Keep transaction type, child references and favorite type independent of play counts. |
 
-**Baseline decisions.** Songs conserved the eligible source counters. Home excluded ambiguous and unsplit keys. Day Detail lost unmatched counters and repeated others. Home and Day Detail both conserved activity time. The isolated import retained the main totals but changed some attribution and detail counters. The cause remains unresolved without identical optional inputs. Note that [replay_reconciliation.py](analysis/amstats/validation/replay_reconciliation.py) intentionally keys Play Activity by **UTC start** date (with local-date sensitivity), which is separate from the audited UTC-end Daily Tracks clock check.
+**Interpreting v2 results.** Compare source counters against Home and against Songs plus unattributed counts. Compare allocated detail plus unallocated counts separately. The input label partition (`home_partition`) is a historical diagnostic only. Counters use source-row identity. Missing measures stay unknown. The multiset comparison preserves repeated rows and compares fact links by source position, so use the same export order on both sides. No personal rows are written to the report. Proxy samples cannot establish precision or recall.
+
+**Historical v1 baseline.** Songs conserved the eligible source counters. Home excluded ambiguous and unsplit keys. Day Detail lost unmatched counters and repeated others. Home and Day Detail both conserved activity time. The isolated import retained the main totals but changed some attribution and detail counters. The cause remains unresolved without identical optional inputs. Note that [replay_reconciliation.py](analysis/amstats/validation/replay_reconciliation.py) intentionally keys Play Activity by **UTC start** date (with local-date sensitivity), which is separate from the audited UTC-end Daily Tracks clock check.
 
 An explicit zero is an observed value. An absent day requires independent evidence of complete reporting for the measure and date basis before filling zero. This export alone does not establish that guarantee. Preserve unsupported gaps as unknown and totals with incomplete attribution as partial. Retain all valid source counts even when no local day can be established.
 
@@ -167,6 +169,18 @@ The real run covered seven pair categories, including deluxe, single and anniver
 - [ ] Preview against the current generation and decision revision. Rebuild through the same staging and Swift publication path. Show pending or failed edits without mixing generations. Never write to Apple Music.
 
 **Gate** — a reviewed merge and split survive reordered reimports. Stale anchors cannot silently apply to another item. Undo and interrupted publication preserve original facts. No second database or review UI is required for phases 1–5.
+
+#### Phase 6 prototype review
+
+All 15 isolated synthetic tests passed. Preserve the tests for reordered imports, whole-decision deferral, transitive conflicts, splits and undo. Keep the archived prototype out of the pipeline until these [contract](docs/phase6-decision-contract.md) gaps are covered.
+
+| Priority | Finding in archived `decisions.py` | Acceptance test |
+| --- | --- | --- |
+| P0 | `replay` (743) applied a decision when the caller omitted the library ID. | Reject unbound and mismatched libraries before resolving any member. |
+| P0 | `create_decision` (617) accepted the same decision ID with a second operation ID. `parse_store` rejected the resulting document on reload. | Reject duplicate identities before mutation. Retrying the original operation must still return the same revision. Round-trip every successful mutation. |
+| P0 | `CorrectionStore` (501) stores decisions and operations without the contract’s store UUID or event history. | Reject stale previews after removal and recreation at the same revision. Read and write the documented event format. |
+| P1 | `select_anchor` (247) prefers library IDs over catalog IDs and accepts import-only references. Playlist anchors omit position. | Require confirmed placements, respect namespace priority, and defer moved playlist occurrences. |
+| P1 | `resolve_member` (322) deferred a 1 ms duration change. Evidence omits normalization version and explicitness. | Accept compatible enrichment and differences through 1,000 ms. Defer at 1,001 ms, changed normalization or a conflicting version. |
 
 ## Legacy identity paths to check during migration
 
@@ -528,7 +542,7 @@ Paths are relative to `analysis/amstats/`. Each current module appears once. Kee
 | `identity/song_catalog.py` | Retained for standalone/legacy tests; keeps `metadataSource` as all ID-linked candidate sources (`test_song_catalog_identity`). |
 | `metrics/song_explorer.py`, `identity/reconcile.py`, `reports/dashboard.py`, `storage/duckdb_snapshot.py` | **Legacy standalone callers — no longer called by `import_pipeline.py`.** Retire once remaining standalone CLIs and legacy unit tests are removed. |
 | `reports/library_insights.py` | Still feeds `duckdb_library.write_library` for staged Library Extended tables; core membership and matched activity live in SQL views. |
-| `validation/identity_audit.py` | Line `506` (`compare()`) still compares v1 table names after calling v2 `import_pipeline.run_pipeline`; update or retire alongside legacy modules. |
+| `validation/identity_audit.py` | Reads v2 facts, placement and recording evidence, local projections, source coverage and report views. Compares input coordinates within the same export. |
 
 ### Library Extended ownership
 
@@ -542,7 +556,6 @@ Retain `storage/duckdb_library.py` and `storage/duckdb_library_details.py` as th
 | `storage/duckdb_songs.py` | `song_explorer.py`, `test_duckdb_songs.py`, `test_staged_songs.py`, `test_duckdb_snapshot.py`. |
 | `storage/duckdb_snapshot.py` | `reconcile.py`, `dashboard.py`, `test_duckdb_snapshot.py`, `test_duckdb_day_detail.py`. |
 | `identity/reconcile.py`, `metrics/song_explorer.py`, `reports/dashboard.py` | Check CLI, enrichment, topography, recovery, privacy and audit dependencies before retirement. The core import uses `facts.py`, `songs.py` and `views.sql`. |
-| `validation/identity_audit.py` (`compare()` `:506`) | Still queries v1 table names on fresh v2 builds (`snapshot`/`identity` helpers assume v1). |
 
 Before deleting any module, remove its imports, lazy exports, cache dependencies and script references, and migrate or retire its legacy tests.
 

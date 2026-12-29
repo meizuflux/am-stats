@@ -1,6 +1,7 @@
 import json
 import tempfile
 import unittest
+from unittest.mock import patch
 import zipfile
 from collections import Counter
 from datetime import datetime
@@ -8,6 +9,8 @@ from pathlib import Path
 
 import duckdb
 
+from amstats import import_pipeline
+from amstats.storage import demo
 from amstats.ingestion import library
 from amstats.validation import identity_audit as audit
 
@@ -70,6 +73,13 @@ class AuditTests(unittest.TestCase):
         result = audit.contributions({"private": (3, 1)}, {"private": 2})
         self.assertEqual(result["extra_plays"], 3)
         self.assertNotIn("private", json.dumps(result))
+
+    def test_missing_counter_does_not_become_a_measured_zero(self):
+        result = audit.contributions({1: (None, 0), 2: (None, 1)}, {1: 1})
+        self.assertNotIn("extra_plays", result)
+        self.assertNotIn("unlinked_plays", result)
+        self.assertEqual(result["unlinked_skips"], 1)
+        self.assertEqual(result["extra_skips"], 0)
 
     def test_fields_keep_absent_blank_na_and_zero_distinct(self):
         inventory = {}
@@ -170,18 +180,65 @@ class AuditTests(unittest.TestCase):
             self.assertNotIn("SecretUnique", json.dumps(report))
             self.assertNotIn("SecretAmbiguous", json.dumps(report))
 
+    def test_v2_missing_daily_and_playlists_preserve_unknown_measures(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(audit, "LOCAL", Path(tmp)):
+            export = Path(tmp) / "export"
+            demo.generate_export(export, scale="small")
+            root = library.locate_activity_dir(export)
+            for name in (library.DAILY_TRACKS_CSV, library.PLAYLISTS_ZIP):
+                (Path(root) / name).unlink()
+            output = Path(tmp) / "published"
+            self.assertEqual(import_pipeline.run_pipeline(
+                input_path=export, output_dir=output, profile="core"), 0)
+            report = audit.audit(export, output / "listening.duckdb", True)
+            self.assertFalse(report["inventory"]["daily"]["available"])
+            self.assertIsNone(report["inventory"]["daily"]["eligible"]["plays"])
+            self.assertIsNone(report["published"]["daily"]["plays"])
+            self.assertIsNone(report["comparison"]["metrics"]["home"]["plays"])
+
+    def test_v2_rebuild_and_counter_drift(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(audit, "LOCAL", Path(tmp)):
+            export = Path(tmp) / "export"
+            demo.generate_export(export, scale="small")
+            output = Path(tmp) / "published"
+            self.assertEqual(import_pipeline.run_pipeline(
+                input_path=export, output_dir=output, profile="core"), 0)
+            database = output / "listening.duckdb"
+            report = audit.audit(export, database, True)
+            json.dumps(report)
+            metrics = report["published"]
+            self.assertGreater(metrics["daily"]["rows"], 0)
+            for measure in audit.MEASURES:
+                self.assertEqual(metrics["daily"][measure], metrics["home"][measure])
+                self.assertEqual(metrics["daily"][measure], sum(
+                    metrics[k][measure] or 0 for k in ("detail", "unallocated")))
+            self.assertIn("fact_links", report["comparison"]["delta"])
+            for name, delta in report["comparison"]["delta"].items():
+                self.assertEqual(delta, {"published_only": 0, "fresh_only": 0}, name)
+            with duckdb.connect(str(database)) as db:
+                db.execute("""UPDATE daily_track_counts SET plays=coalesce(plays,0)+1
+                              WHERE count_id=(SELECT min(count_id) FROM daily_track_counts)""")
+            changed = audit.audit(export, database, True)
+            self.assertEqual(changed["comparison"]["delta"]["daily_track_counts"],
+                             {"published_only": 1, "fresh_only": 1})
+            self.assertEqual(changed["published"]["daily"]["plays"], metrics["daily"]["plays"]+1)
+
     def test_independent_review_reports_zero_denominator_and_unknown_accuracy(self):
         db = duckdb.connect()
         self.addCleanup(db.close)
-        db.execute("""CREATE TABLE songs_catalog (
-            id BIGINT, artist VARCHAR, title VARCHAR, isrc VARCHAR,
-            identity_status VARCHAR, recording_key VARCHAR, duration_ms BIGINT)""")
-        db.execute("""CREATE TABLE songs_monthly (
-            song_id BIGINT, plays BIGINT, skips BIGINT, milliseconds BIGINT)""")
-        db.execute("""INSERT INTO songs_catalog VALUES
-            (1,'A','Secret One','USABC2300001','confirmed','key',1000),
-            (2,'A','Secret Two',NULL,'probable',NULL,2000)""")
-        db.execute("INSERT INTO songs_monthly VALUES (1,3,1,1000),(2,4,0,2000)")
+        db.execute("""
+            CREATE TABLE tracks AS SELECT * FROM (VALUES
+              (1,1,'Secret One','confirmed',1,1000),
+              (2,2,'Secret Two','probable',NULL,2000)
+            ) t(track_id,source_row,title,recording_status,recording_id,duration_ms);
+            CREATE TABLE observations AS SELECT * FROM (VALUES
+              (1,'A','USABC2300001'),(2,'A',NULL)
+            ) o(row_id,artist,isrc);
+            CREATE TABLE recordings AS SELECT 1 recording_id,'USABC2300001' isrc;
+            CREATE TABLE daily_track_counts AS SELECT * FROM (VALUES
+              (1,'1',3,1,1000),(2,'2',4,0,2000)
+            ) d(track_id,raw_track_id,plays,skips,reported_ms);
+        """)
         result = audit.identity(db, {})
         review = result["independent_review"]
         self.assertEqual(review["reviewed"], 0)
