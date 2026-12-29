@@ -123,7 +123,8 @@ def build_rows() -> list[dict[str, str]]:
                 "Container Type": "ALBUM",
             }
         ),
-        # Row 3: Daily Tracks fallback, unknown flags, blank context, crossfade.
+        # Row 3: absent from library (Daily Tracks row exists but must not supply
+        # a circular artist fallback), unknown flags, blank context, crossfade.
         make_row(
             **{
                 "Event Start Timestamp": "2025-01-02T05:00:00Z",
@@ -349,7 +350,7 @@ class SyntheticExportTest(unittest.TestCase):
         self.assertEqual(twin.artist, "Artist Two")
         self.assertIsNone(twin.genre)
         daily = by_row[3]
-        self.assertEqual(daily.artist, "Daily Artist")
+        self.assertIsNone(daily.artist)
         self.assertIsNone(daily.genre)
         self.assertIsNone(daily.context)
         self.assertIsNone(daily.shuffle)
@@ -429,14 +430,18 @@ class SyntheticExportTest(unittest.TestCase):
         self.assertEqual(cov["last_utc_date"], "2025-01-06")
 
         self.assertEqual(
-            attr["enriched_unknown_artist"], {"events": 2, "ms": 9000}
+            attr["enriched_unknown_artist"], {"events": 3, "ms": 12_000}
         )
         self.assertEqual(
             attr["enriched_unknown_genre"], {"events": 4, "ms": 14_000}
         )
-        self.assertEqual(attr["daily_tracks"]["available"], True)
-        self.assertEqual(attr["artist_provenance"]["daily_tracks_utc_date_title"]["events"], 1)
+        self.assertEqual(
+            attr["daily_tracks"],
+            {"used": False, "reason": "circular_daily_tracks_artist_fallback_removed"},
+        )
+        self.assertNotIn("daily_tracks_utc_date_title", attr["artist_provenance"])
         self.assertEqual(attr["artist_provenance"]["library_artist_consistent"]["events"], 1)
+        self.assertEqual(attr["artist_provenance"]["library_exact"]["events"], 3)
 
         flags = self.report["flags"]
         self.assertEqual(
@@ -475,12 +480,21 @@ class SyntheticExportTest(unittest.TestCase):
         self.assertEqual(rec["segments"]["actual"], 7)
         self.assertEqual(rec["segments"]["delta"], 7 - events.EXPECTED_SEGMENTS)
         self.assertEqual(rec["recorded_ms"]["actual"], 90_016_100)
-        self.assertEqual(rec["enriched_artist_null_ms"]["actual"], 9000)
+        self.assertEqual(rec["enriched_artist_null_ms"]["actual"], 12000)
 
     def test_load_events_returns_list_only(self) -> None:
         loaded = events.load_events(self.root)
         self.assertIsInstance(loaded, list)
         self.assertEqual(loaded, self.events)
+
+    def test_daily_tracks_does_not_supply_circular_artist_fallback(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = write_export(Path(directory), build_rows(), daily=True)
+            loaded, report = events.load_events_with_report(root)
+        daily_event = next(e for e in loaded if e.row == 3)
+        self.assertIsNone(daily_event.artist)
+        self.assertIsNone(daily_event.genre)
+        self.assertFalse(report["attribution"]["daily_tracks"]["used"])
 
     def test_daily_tracks_missing_degrades(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -488,7 +502,8 @@ class SyntheticExportTest(unittest.TestCase):
             loaded, report = events.load_events_with_report(root)
         daily_event = next(e for e in loaded if e.row == 3)
         self.assertIsNone(daily_event.artist)
-        self.assertEqual(report["attribution"]["daily_tracks"]["available"], False)
+        self.assertFalse(report["attribution"]["daily_tracks"]["used"])
+        self.assertEqual(loaded, self.events)
 
     def test_markdown_and_cli_aggregate_only(self) -> None:
         markdown = events.render_markdown(self.report)
@@ -514,6 +529,7 @@ class SyntheticExportTest(unittest.TestCase):
             "Anomalies",
         ):
             self.assertIn(heading, markdown)
+        self.assertIn("Daily Tracks fallback: disabled", markdown)
 
         with tempfile.TemporaryDirectory() as directory:
             out = Path(directory) / "private" / "events.md"
@@ -583,9 +599,9 @@ class SyntheticExportTest(unittest.TestCase):
         self.assertIn("Item Type categories", markdown)
 
     def test_offset_is_stored_fixed_and_daily_lookup_uses_utc_date(self) -> None:
-        # 23:30 UTC on Jan 1 is Jan 2 local at +02:00, but the Daily Tracks
-        # fallback indexes by UTC date (Jan 1), so the Jan 2 daily row must not
-        # match. Out-of-range offsets (beyond +/-14 h) are excluded separately.
+        # 23:30 UTC on Jan 1 is Jan 2 local at +02:00. Daily Tracks is never
+        # used as an artist fallback, so both valid rows stay unattributed.
+        # Out-of-range offsets (beyond +/-14 h) are excluded separately.
         rows = [
             make_row(
                 **{

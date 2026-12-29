@@ -30,8 +30,7 @@ from typing import Any
 
 from amstats import common  # noqa: E402
 from amstats.storage import private_io  # noqa: E402
-from amstats.reports import dashboard  # noqa: E402
-from amstats.ingestion import library  # noqa: E402
+from amstats.ingestion import library, timestamps  # noqa: E402
 
 TARGET_ITEM_TYPE = "AGGREGATE_NON_CATALOG_PLAY_TIME"
 DEFAULT_INPUT = "temp"
@@ -652,7 +651,7 @@ def run_audit(input_path: str | os.PathLike[str] = DEFAULT_INPUT) -> tuple[dict[
             end_pos = _parse_int_allow_zero(cell(row, "End Position In Milliseconds"))
             s_utc = _parse_utc(cell(row, "Event Start Timestamp"))
             e_utc = _parse_utc(cell(row, "Event End Timestamp"))
-            ldt, _ = dashboard.parse_local_event_start(
+            ldt, _ = timestamps.parse_local_event_start(
                 cell(row, "Event Start Timestamp"), cell(row, "UTC Offset In Seconds")
             )
             off_s = library.parse_utc_offset_seconds(cell(row, "UTC Offset In Seconds"))

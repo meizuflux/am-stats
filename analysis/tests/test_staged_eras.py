@@ -22,7 +22,7 @@ class StagedErasTests(unittest.TestCase):
             root = Path(tmp)
             stack.enter_context(patch.dict(os.environ, {"AM_STATS_EXPORT_CACHE": str(root / "cache")}))
             os.environ.pop("AM_STATS_EXPORT_CACHE_REFRESH", None)
-            stack.enter_context(patch.object(eras.events.dashboard, "locate_activity_dir", return_value=root))
+            stack.enter_context(patch.object(eras.events, "locate_activity_dir", return_value=root))
             stack.enter_context(patch.object(eras.event_cache, "load_events", return_value=synthetic_export(12, 16)))
             stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
             for run in ("cold", "warm"):

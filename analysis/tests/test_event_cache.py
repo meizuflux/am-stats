@@ -277,6 +277,22 @@ class EventCacheTestCase(unittest.TestCase):
         self.assertNotIn("labels", payload)
         self.assertNotIn("model", payload)
 
+    def test_cache_version_and_active_inputs_exclude_daily_tracks(self) -> None:
+        self.assertEqual(event_cache.CACHE_SCHEMA_VERSION, 2)
+        before = event_cache.source_fingerprint(self.activity)
+        daily = self.activity / "Apple Music - Play History Daily Tracks.csv"
+        original = daily.stat()
+        daily.write_text(
+            "Track Description,Date Played\nChanged Artist - Changed Song,20250103\n",
+            encoding="utf-8",
+        )
+        os.utime(daily, ns=(original.st_atime_ns, original.st_mtime_ns + 1_000_000))
+        self.assertEqual(event_cache.source_fingerprint(self.activity), before)
+        self.assertEqual(
+            [label for label, _name in event_cache._ACTIVE_SOURCE_INPUTS],
+            ["play_activity", "library_tracks"],
+        )
+
     def test_source_stat_change_invalidates_cache(self) -> None:
         expected_before = event_cache.load_events(self.source, cache_path=self.cache)
         self.assertEqual(expected_before[0].duration_ms, 60_000)

@@ -26,6 +26,23 @@ def write_export(root: Path, daily_rows: list[dict[str, str]], play_rows: list[d
                 writer.writerow({field: row.get(field, "") for field in fields})
     return root
 class ReplayReconciliationTests(unittest.TestCase):
+    def test_uses_shared_timestamp_helpers_and_documents_utc_start_rule(self) -> None:
+        from amstats.ingestion import timestamps
+
+        self.assertIs(rr.LOCAL_REASONS, timestamps.LOCAL_TIME_EXCLUSION_REASONS)
+        self.assertFalse(hasattr(rr, "dashboard"))
+        report = rr.reconcile(
+            write_export(
+                Path(self.tmp.name) / "timestamps",
+                [daily(**{"Date Played": "2024-01-01"})],
+                [play(**{"Event Start Timestamp": "2024-01-01T12:00:00Z"})],
+            )
+        )
+        self.assertIn("UTC start", report["definitions"]["playActivityMs"])
+        self.assertTrue(
+            any("UTC start date, not UTC end" in item for item in report["limitations"])
+        )
+
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name)

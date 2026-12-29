@@ -183,6 +183,20 @@ class PrivacyHelperTests(unittest.TestCase):
         self.assertEqual(counts.get("secret_pattern"), 1)
         self.assertEqual(privacy_check.scan_text("plain documentation text"), {})
 
+    def test_audit_reports_are_registered_private_outputs(self) -> None:
+        self.assertEqual(identity_audit.DEFAULT_REPORT.name, "identity-audit.json")
+        self.assertEqual(identity_audit.DEFAULT_REPORT.parent.name, "local")
+        self.assertEqual(identity_audit.DEFAULT_REPORT, identity_audit.LOCAL / "identity-audit.json")
+        names = {
+            "identity-audit.json",
+            "facts-audit.json",
+            "resolution-audit.json",
+            "song-audit.json",
+        }
+        self.assertTrue(names <= privacy_check._PRIVATE_OUTPUT_NAMES)
+        findings = privacy_check.check_tracked_paths(Path("/nonexistent"), sorted(names))
+        self.assertEqual(findings, {"private_output_name": len(names)})
+
 
 class PrivacyWriterRootTests(unittest.TestCase):
     def test_writer_permissions_use_modules_from_alternate_root(self) -> None:

@@ -1251,7 +1251,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         json_path = Path(args.out_dir) / f"{REPORT_STEM}.json"
         key = None
         try:
-            activity_dir = events_module.dashboard.locate_activity_dir(Path(args.input))
+            activity_dir = events_module.locate_activity_dir(Path(args.input))
             key = export_cache.compute_key(
                 "weekly_profile",
                 1,
@@ -1272,13 +1272,12 @@ def main(argv: Sequence[str] | None = None) -> int:
                 modules=[
                     sys.modules[__name__],
                     events_module,
+                    events_module.timestamps,
                     event_cache,
                     sessions,
                     library,
-                    events_module.dashboard,
                     events_module.history,
                     events_module.segments,
-                    events_module.dashboard.music_metadata,
                 ],
             )
             cached = export_cache.load_cached(
@@ -1317,7 +1316,6 @@ def main(argv: Sequence[str] | None = None) -> int:
     except (
         WeeklyProfileError,
         events_module.EventsError,
-        events_module.dashboard.DashboardError,
         ValueError,
         OSError,
     ) as exc:
