@@ -309,6 +309,19 @@ def resolve_catalog(stage):
     for rid, tid in targets.items():
         placements[tid].append(library[rid])
         evidence(stage, rid, "track_id", tid, "library_placement", "tracks")
+    itunes_explicit = getattr(stage, "itunes_explicit", None) or {}
+    if itunes_explicit:
+        # Populate tracks.explicit_flag from offline US iTunes cache only when
+        # all catalog/purchased IDs for the track agree on one boolean.
+        track_flags = defaultdict(set)
+        for (namespace, ref), tids in aliases.items():
+            if namespace not in ("apple_music", "purchased") or ref not in itunes_explicit:
+                continue
+            for tid in tids:
+                track_flags[tid].add(itunes_explicit[ref])
+        for tid, flags in track_flags.items():
+            if tracks[tid].explicit_flag is None and len(flags) == 1:
+                tracks[tid].explicit_flag = next(iter(flags))
     entities(stage, items, tracks)
     corroboration, observations = defaultdict(list), defaultdict(list)
     for row in items:
@@ -321,6 +334,29 @@ def resolve_catalog(stage):
         if code := normalize_isrc(row.isrc):
             observations[code].append(row)
         tid = only(aliases.get(("apple_music", matched[rid]), set()))
+        if not tid:
+            # If an unpurchased shadow poisoned apple_music, allow purchased only
+            # when every conflicting row is unpurchased, within duration tolerance,
+            # and compatible on non-null artist/title.
+            cand_tid = only(aliases.get(("purchased", matched[rid]), set()))
+            if cand_tid is not None and tracks[cand_tid].duration_ms is not None:
+                cand = tracks[cand_tid]
+                shadow_rows = [
+                    library[r] for r in ids.get(("apple_music", matched[rid]), set())
+                    if targets[r] != cand_tid
+                ]
+                purchased_rows = {
+                    r for (ns, _), members in ids.items() if ns == "purchased" for r in members
+                }
+                if shadow_rows and all(
+                    sr.row_id not in purchased_rows
+                    and sr.duration_ms is not None
+                    and abs(sr.duration_ms - cand.duration_ms) <= DURATION_TOLERANCE_MS
+                    and (sr.artist_key is None or sr.artist_key == cand.artist_key)
+                    and (sr.title_key is None or sr.title_key == cand.title_key)
+                    for sr in shadow_rows
+                ):
+                    tid = cand_tid
         local = aliases.get(("library", row.library_ref), set())
         if not tid:
             continue

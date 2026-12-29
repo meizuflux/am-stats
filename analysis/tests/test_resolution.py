@@ -173,35 +173,68 @@ class ResolutionTests(MusicFixture):
         self.assertEqual(before,measures())
 
     def test_masked_title_matches_daily_and_activity_and_allocates_day(self):
-        self.music(["Record"], [20000], titles=["M**k Song"])
+        self.music(["Record"], [20000], titles=["F**k Song"])
         self.csv(library.DAILY_TRACKS_CSV, [{"Media type":"AUDIO", "Date Played":"20250102",
-            "Hours":"0", "Track Description":"Credit - Mark Song", "Track Identifier":"100",
+            "Hours":"0", "Track Description":"Credit - Fuck Song", "Track Identifier":"100",
             "Play Count":"4", "Skip Count":"1"}])
         self.csv(library.PLAY_ACTIVITY_CSV, [dict(self.event, **{
-            "Song Name":"Mark Song", "Artist Name":"", "Album Name":"Record"})])
+            "Song Name":"Fuck Song", "Artist Name":"", "Album Name":"Record"})])
         self.resolve()
         self.assertEqual(self.query("""SELECT d.match_reason, a.match_reason, d.track_id=a.track_id,
             d.day_status, day(d.local_day), d.plays
             FROM daily_track_counts d CROSS JOIN activity_events a"""),
             [("typed_id_and_masked_title", "release_match_masked", True, "unique", 1, 4)])
 
-    def test_masked_title_rejects_full_mask_non_alpha_missing_duration_and_daily_only(self):
-        self.music(["Record", "Other", "Third"], [20000, 20000, 20000],
-                   titles=["****", "M**k", "P**t"])
+    def test_masked_title_rejects_ordinary_words_and_exact_duration_conflicts(self):
+        self.music(["Record", "Other"], [20000, 20000], titles=["S**t", "F**k"])
         self.csv(library.DAILY_TRACKS_CSV, [
             {"Media type":"AUDIO", "Date Played":"20250102", "Hours":"0",
-             "Track Description":"Credit - Mark", "Track Identifier":"100", "Play Count":"1"},
+             "Track Description":"Credit - Shot", "Track Identifier":"100", "Play Count":"1"},
             {"Media type":"AUDIO", "Date Played":"20250102", "Hours":"0",
-             "Track Description":"Credit - M12k", "Track Identifier":"101", "Play Count":"1"},
-            {"Media type":"AUDIO", "Date Played":"20250102", "Hours":"0",
-             "Track Description":"Credit - Part", "Track Identifier":"999", "Play Count":"2"},
+             "Track Description":"Credit - Fork", "Track Identifier":"101", "Play Count":"1"},
         ])
         self.csv(library.PLAY_ACTIVITY_CSV, [
-            dict(self.event, **{"Song Name":"Mark", "Artist Name":"Credit", "Album Name":"Other",
-                                "Media Duration In Milliseconds":""}),
-            dict(self.event, **{"Song Name":"Mark", "Artist Name":"Wrong Artist", "Album Name":"Other",
+            dict(self.event, **{"Song Name":"Shot", "Artist Name":"", "Album Name":"Record",
                                 "Media Duration In Milliseconds":"20000"}),
-            dict(self.event, **{"Song Name":"Mark", "Artist Name":"Credit", "Album Name":"Other",
+            dict(self.event, **{"Song Name":"Fork", "Artist Name":"", "Album Name":"Other",
+                                "Media Duration In Milliseconds":"20000"}),
+        ])
+        self.resolve()
+        self.assertEqual(self.query("SELECT raw_track_id, match_reason FROM daily_track_counts ORDER BY raw_track_id"),
+                         [("100", "credit_conflict"), ("101", "credit_conflict")])
+        self.assertEqual(self.query("SELECT count(track_id) FROM activity_events"), [(0,)])
+
+        # Exact-title duration conflict on same album must NOT be overridden by a masked track.
+        self.db = duckdb.connect()
+        self.addCleanup(self.db.close)
+        self.music(["Record", "Record"], [20000, 90000], titles=["F**k", "Fuck"], codes=[None, None])
+        self.csv(library.PLAY_ACTIVITY_CSV, [
+            dict(self.event, **{"Song Name":"Fuck", "Artist Name":"Credit", "Album Name":"Record",
+                                "Media Duration In Milliseconds":"20000"}),
+        ])
+        self.resolve()
+        self.assertEqual(self.query("SELECT track_id, match_reason FROM activity_events"),
+                         [(None, "metadata_conflict")])
+        self.assertEqual(self.query("""SELECT count(*) FROM field_evidence
+            WHERE rule_code='release_match_masked'"""), [(0,)])
+
+    def test_masked_title_rejects_full_mask_non_alpha_missing_duration_and_daily_only(self):
+        self.music(["Record", "Other", "Third"], [20000, 20000, 20000],
+                   titles=["****", "F**k", "S**t"])
+        self.csv(library.DAILY_TRACKS_CSV, [
+            {"Media type":"AUDIO", "Date Played":"20250102", "Hours":"0",
+             "Track Description":"Credit - Fuck", "Track Identifier":"100", "Play Count":"1"},
+            {"Media type":"AUDIO", "Date Played":"20250102", "Hours":"0",
+             "Track Description":"Credit - F12k", "Track Identifier":"101", "Play Count":"1"},
+            {"Media type":"AUDIO", "Date Played":"20250102", "Hours":"0",
+             "Track Description":"Credit - Shit", "Track Identifier":"999", "Play Count":"2"},
+        ])
+        self.csv(library.PLAY_ACTIVITY_CSV, [
+            dict(self.event, **{"Song Name":"Fuck", "Artist Name":"Credit", "Album Name":"Other",
+                                "Media Duration In Milliseconds":""}),
+            dict(self.event, **{"Song Name":"Fuck", "Artist Name":"Wrong Artist", "Album Name":"Other",
+                                "Media Duration In Milliseconds":"20000"}),
+            dict(self.event, **{"Song Name":"Fuck", "Artist Name":"Credit", "Album Name":"Other",
                                 "Media Duration In Milliseconds":"22000"}),
         ])
         self.resolve()
@@ -305,6 +338,60 @@ class ResolutionTests(MusicFixture):
         self.resolve()
         self.assertEqual(self.query("SELECT match_reason, track_id FROM daily_track_counts"),
                          [("identifier_conflict", None)])
+
+    def test_purchased_shadow_rejects_unrelated_artist_or_title(self):
+        self.music(["Record"], [20000], ids=["100"], codes=[None])
+        tracks = library.load_json_zip(self.root / library.TRACKS_ZIP)
+        tracks[0]["Purchased Track Identifier"] = "100"
+        tracks.append({"Title":"Different Song", "Album":"Other Album", "Artist":"Other Artist",
+                       "Album Artist":"Other Artist", "Track Duration":20050,
+                       "Apple Music Track Identifier":"100", "Track Identifier":"2",
+                       "Playlist Only Track":False})
+        self.archive(library.TRACKS_ZIP, tracks)
+        self.resolve()
+        self.assertEqual(self.query("SELECT match_reason, track_id FROM daily_track_counts"),
+                         [("identifier_conflict", None)])
+
+    def test_unpurchased_shadow_preserves_import_isrc_confirmation(self):
+        self.music(["Record"], [20000], ids=["100"], codes=["USABC2300001"])
+        tracks = library.load_json_zip(self.root / library.TRACKS_ZIP)
+        tracks[0]["Purchased Track Identifier"] = "100"
+        tracks.append({"Title":"Test", "Album":"Custom Upload", "Artist":"Credit",
+                       "Album Artist":"Credit", "Track Duration":20050,
+                       "Apple Music Track Identifier":"100", "Track Identifier":"2",
+                       "Playlist Only Track":False})
+        self.archive(library.TRACKS_ZIP, tracks)
+        self.archive(lib.ALBUMS_ZIP, [{"Title":"Record", "Album ID":1},
+                                      {"Title":"Custom Upload", "Album ID":2}])
+        self.resolve()
+        self.assertEqual(self.query("""SELECT recording_status, recording_id IS NOT NULL
+            FROM tracks WHERE track_id=1"""), [("confirmed", True)])
+
+    def test_itunes_cache_populates_explicit_flag_and_blocks_clean_explicit_merge(self):
+        self.music(["Record", "Record (Clean)"], [20000, 20000], ids=["100", "101"], codes=["USABC2300001", "USABC2300001"])
+        cache = self.root / "itunes.json"
+        import json
+        cache.write_text(json.dumps({
+            "schemaVersion": 1, "provider": "itunes-lookup",
+            "entries": {
+                "itunes-lookup:us:100": {
+                    "provider": "itunes-lookup", "scope": "us", "catalogId": "100", "status": "ok",
+                    "attributes": {"trackId": 100, "kind": "song", "country": "USA",
+                                   "trackName": "Test", "artistName": "Credit", "collectionName": "Record",
+                                   "trackTimeMillis": 20000, "trackExplicitness": "explicit"},
+                },
+                "itunes-lookup:us:101": {
+                    "provider": "itunes-lookup", "scope": "us", "catalogId": "101", "status": "ok",
+                    "attributes": {"trackId": 101, "kind": "song", "country": "USA",
+                                   "trackName": "Test", "artistName": "Credit", "collectionName": "Record (Clean)",
+                                   "trackTimeMillis": 20000, "trackExplicitness": "cleaned"},
+                },
+            },
+        }))
+        facts.build(self.db, self.root, "test", resolve=True, utc_end=True,
+                    supplements={"itunes_lookup_us": cache})
+        self.assertEqual(self.query("SELECT track_id, explicit_flag, recording_id FROM tracks ORDER BY track_id"),
+                         [(1, True, None), (2, False, None)])
 
     def test_multiple_distinct_matched_ids_preserve_individual_evidence(self):
         self.music(["Record", "Other"], [20000, 20000], ids=["100", "101"])

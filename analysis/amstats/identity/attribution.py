@@ -5,8 +5,22 @@ from amstats.ingestion.library import normalize_text
 from amstats.storage.duckdb_bulk import insert_rows
 
 
+PROFANE_WORDS = frozenset({
+    "fuck", "fucks", "fucked", "fucker", "fuckers", "fuckin", "fucking",
+    "motherfuck", "motherfucker", "motherfuckers", "motherfuckin", "motherfucking",
+    "shit", "shits", "shitty", "bullshit",
+    "bitch", "bitches", "bitchin", "bitching",
+    "asshole", "assholes", "bastard", "bastards",
+    "cunt", "cunts", "dick", "dicks", "cock", "cocks", "pussy", "pussies",
+    "nigga", "niggas", "nigger", "niggers", "fag", "fags", "faggot", "faggots",
+    "whore", "whores", "slut", "sluts", "piss", "pissed", "damn", "damned",
+    "dickhead", "dipshit", "dumbass", "jackass", "shithead",
+})
+_EDGE_PUNCT = "()[]{}.,!?;:\"'`’"
+
+
 def masked_title_match(left, right):
-    """True when one normalized title masks alphabetic chars of the other with '*'."""
+    """True when one normalized title masks interior letters of a known profanity with '*'."""
     if not left or not right or left == right or len(left) != len(right):
         return False
     if "*" not in left and "*" not in right:
@@ -22,16 +36,24 @@ def masked_title_match(left, right):
         for raw_tok, masked_tok in zip(raw_tokens, masked_tokens):
             if len(raw_tok) != len(masked_tok):
                 return False
-            if "*" in masked_tok and not any(ch != "*" and ch.isalnum() for ch in masked_tok):
-                return False
-            for raw_ch, masked_ch in zip(raw_tok, masked_tok):
-                if masked_ch == "*":
-                    if not raw_ch.isalpha():
-                        return False
-                    stars += 1
-                elif raw_ch != masked_ch:
+            if "*" not in masked_tok:
+                if raw_tok != masked_tok:
                     return False
-        return stars >= 1
+                continue
+            core_raw = raw_tok.strip(_EDGE_PUNCT)
+            core_masked = masked_tok.strip(_EDGE_PUNCT)
+            if (len(core_raw) < 4
+                    or core_raw not in PROFANE_WORDS
+                    or len(core_raw) != len(core_masked)
+                    or core_masked[0] != core_raw[0]
+                    or core_masked[-1] != core_raw[-1]
+                    or any(ch != "*" for ch in core_masked[1:-1])):
+                return False
+            # Surrounding punctuation must still match identically.
+            if raw_tok.replace(core_raw, "") != masked_tok.replace(core_masked, ""):
+                return False
+            stars += len(core_masked) - 2
+        return stars >= 2
 
     return fits(left, right) or fits(right, left)
 
@@ -85,7 +107,7 @@ def _resolve_daily_fallbacks(db):
         if p_ms is None:
             continue
         others = db.execute("""
-            SELECT DISTINCT i.row_id, o.duration_ms,
+            SELECT DISTINCT i.row_id, o.duration_ms, o.artist_key, o.title_key,
                    EXISTS (SELECT 1 FROM st_track_identifiers p
                            WHERE p.row_id=i.row_id AND p.namespace='purchased') AS has_purchased
             FROM st_track_identifiers i
@@ -96,15 +118,19 @@ def _resolve_daily_fallbacks(db):
               AND pl.track_id IS DISTINCT FROM ?
         """, [raw_id, target_id]).fetchall()
         if not others or any(
-            has_purch or other_ms is None or abs(other_ms - p_ms) > DURATION_TOLERANCE_MS
-            for _, other_ms, has_purch in others
+            has_purch
+            or other_ms is None
+            or abs(other_ms - p_ms) > DURATION_TOLERANCE_MS
+            or (other_a is not None and other_a != pa)
+            or (other_t is not None and other_t != pt)
+            for _, other_ms, other_a, other_t, has_purch in others
         ):
             continue
         matched = _match_daily_credit(da, dt, desc, pa, pt)
         if matched is None:
             continue
         updates.append((f"purchased_id_and_{matched}", target_id, raw_id))
-        for shadow_row, _, _ in others:
+        for shadow_row, _, _, _, _ in others:
             shadows.append((raw_id, shadow_row))
     if updates:
         db.executemany(
@@ -374,7 +400,8 @@ def activity_links(db):
                  l.artist, l.artist_key, l.genre,
                  coalesce(abs(o.duration_ms-l.duration_ms)<=1000,true)
                    AND (o.artist_key IS NULL OR o.artist_key=l.artist_key)
-                   AND (o.explicit_flag IS NULL OR l.explicit_flag IS NULL OR o.explicit_flag=l.explicit_flag)
+                   AND (o.explicit_flag IS NULL OR coalesce(l.explicit_flag, t.explicit_flag) IS NULL
+                        OR o.explicit_flag=coalesce(l.explicit_flag, t.explicit_flag))
                    AS ok,
                  false AS is_masked
           FROM st_activity_events a JOIN st_observations o ON a.event_id=o.row_id
@@ -393,11 +420,12 @@ def activity_links(db):
           JOIN st_library_items i ON l.row_id=i.row_id AND i.item_kind='track'
           JOIN st_tracks t ON t.track_id=i.track_id
           LEFT JOIN st_track_artists c ON c.track_id=t.track_id AND c.credit_no=1
-          WHERE NOT EXISTS (SELECT 1 FROM exact_event_candidates e WHERE e.event_id=a.event_id AND e.ok)
+          WHERE NOT EXISTS (SELECT 1 FROM exact_event_candidates e WHERE e.event_id=a.event_id)
             AND (o.artist_key IS NULL OR o.artist_key=l.artist_key)
             AND o.duration_ms IS NOT NULL AND l.duration_ms IS NOT NULL
             AND abs(o.duration_ms-l.duration_ms)<=1000
-            AND (o.explicit_flag IS NULL OR l.explicit_flag IS NULL OR o.explicit_flag=l.explicit_flag);
+            AND (o.explicit_flag IS NULL OR coalesce(l.explicit_flag, t.explicit_flag) IS NULL
+                 OR o.explicit_flag=coalesce(l.explicit_flag, t.explicit_flag));
         CREATE TEMP TABLE event_choices AS
           SELECT event_id, CASE WHEN count(*)=1 THEN min(item_id) END AS item_id,
             CASE WHEN count(DISTINCT track_id)=1 THEN min(track_id) END AS track_id,
@@ -426,7 +454,9 @@ def activity_links(db):
             CASE WHEN selected THEN 'supports' ELSE 'conflicts' END,
             selected, 'tracks', ''
           FROM (
-            SELECT e.event_id, f.field_name, e.item_id, a.match_reason,
+            SELECT e.event_id, f.field_name, e.item_id,
+              CASE WHEN NOT e.ok AND NOT e.is_masked AND a.match_reason='release_match_masked'
+                   THEN 'metadata_conflict' ELSE a.match_reason END AS match_reason,
               coalesce(e.ok AND CASE f.field_name
                 WHEN 'track_id' THEN a.track_id IS NOT NULL
                 WHEN 'direct_recording_id' THEN a.direct_recording_id IS NOT NULL

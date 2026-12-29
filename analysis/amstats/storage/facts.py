@@ -54,6 +54,7 @@ class Stage:
         self.row_id = 0
         self.expected = Counter()
         self.child_counts = {}
+        self.itunes_explicit = {}
         for table in TABLES:
             db.execute(f"CREATE TEMP TABLE st_{table} AS SELECT * FROM {table} LIMIT 0")
             self.columns[table] = [col[0] for col in db.execute(f"SELECT * FROM {table} LIMIT 0").description]
@@ -435,6 +436,50 @@ class UnsupportedHeaderError(ValueError):
     pass
 
 
+def _load_itunes_explicitness(path):
+    """Map US iTunes catalog IDs to unambiguous explicit booleans (offline cache)."""
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    if (not isinstance(payload, dict)
+            or isinstance(payload.get("schemaVersion"), bool)
+            or payload.get("schemaVersion") != rs.ITUNES_CACHE_VERSION
+            or payload.get("provider") != rs.ITUNES_PROVIDER
+            or not isinstance(payload.get("entries"), dict)):
+        return {}
+    mapping = {}
+    conflicts = set()
+    for key, raw in payload["entries"].items():
+        if not isinstance(key, str) or not isinstance(raw, dict):
+            continue
+        if (raw.get("provider") != rs.ITUNES_PROVIDER
+                or not isinstance(raw.get("scope"), str)
+                or raw["scope"].strip().lower() != "us"
+                or raw.get("status") != "ok"):
+            continue
+        cid = rs._catalog_id(raw.get("catalogId"))
+        if cid is None or key != f"{rs.ITUNES_PROVIDER}:us:{cid}":
+            continue
+        attrs = raw.get("attributes")
+        if (not isinstance(attrs, dict)
+                or rs._catalog_id(attrs.get("trackId")) != cid
+                or attrs.get("kind") != "song"
+                or attrs.get("country") != "USA"):
+            continue
+        raw_exp = attrs.get("trackExplicitness")
+        if raw_exp == "explicit":
+            value = True
+        elif raw_exp in ("notExplicit", "cleaned"):
+            value = False
+        else:
+            continue
+        if cid in mapping and mapping[cid] != value:
+            conflicts.add(cid)
+        else:
+            mapping[cid] = value
+    for cid in conflicts:
+        mapping.pop(cid, None)
+    return mapping
+
+
 def supplemental_rows(path, kind):
     # JSON ordinals refer to validated adapter outputs, before candidate deduplication.
     if kind == "music_library":
@@ -522,6 +567,11 @@ def ingest(stage, root, supplements=None):
                         supplemental_observation(stage,kind,row)
                     else:
                         consume(stage, kind, row)
+            if kind == "itunes_lookup_us" and state == "available":
+                try:
+                    stage.itunes_explicit = _load_itunes_explicitness(path)
+                except (OSError, ValueError):
+                    stage.itunes_explicit = {}
         if kind == "tracks":
             stage.has_library = state in ("available", "partial")
         rule = {"activity": "local_start", "daily": "source_day_unallocated"}.get(kind, "utc")
