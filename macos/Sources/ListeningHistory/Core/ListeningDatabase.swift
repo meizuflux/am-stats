@@ -256,6 +256,25 @@ enum ListeningDatabase {
         return try withReadOnlySession(at: url) { try $0.distinctSongsCount(query: query) }
     }
 
+    static func allTimeDistinctSongs(at url: URL) throws -> Int? {
+        try withReadOnlySession(at: url) { (session) -> Int? in
+            if let result = try? statement(
+                session.connection,
+                "SELECT CAST(distinct_songs AS BIGINT) FROM home_summary WHERE period_key = 'all'",
+                []
+            ), result.rowCount == 1 {
+                return result[0].cast(to: Int64.self)[0].map { Int($0) }
+            }
+            guard let start = session.coverage.activityStartDate,
+                  let end = session.coverage.activityEndDate else {
+                return nil
+            }
+            return try session.distinctSongsCount(
+                query: ListeningQuery(startDate: start, endDate: end)
+            )
+        }
+    }
+
     fileprivate static func distinctSongsCount(connection: Connection, query: ListeningQuery) throws -> Int {
         let queryFilter = filter(for: query)
         let sql = """

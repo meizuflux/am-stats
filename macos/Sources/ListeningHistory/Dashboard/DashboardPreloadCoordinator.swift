@@ -24,6 +24,7 @@ enum HomeBackgroundPreloadHooks {
 final class DashboardPreloadCoordinator {
     enum Update {
         case catalog(ArtworkCatalogIndex?)
+        case archiveSongCount(Int?)
         case topography(TopographyArchive?)
         case rankings(SongsArchive)
         case songs(SongExplorerPreparedData?)
@@ -55,7 +56,8 @@ final class DashboardPreloadCoordinator {
             guard !Task.isCancelled else { return }
             apply(.catalog(index))
         }
-        let hasDatabase = ListeningDatabaseLocation.url(beside: path) != nil
+        let databaseURL = ListeningDatabaseLocation.url(beside: path)
+        let hasDatabase = databaseURL != nil
         if !hasDatabase {
             topography = Task.detached(priority: .utility) {
                 let archive = TopographyArchive.load(beside: path)
@@ -68,7 +70,13 @@ final class DashboardPreloadCoordinator {
         guard let path, ListeningDatabaseLocation.acceptsSourcePath(path) else { return }
         background = Task {
             // DuckDB reads Home directly and loads Songs on demand.
-            if !hasDatabase {
+            if let databaseURL {
+                let songCount = await Task.detached(priority: .utility) {
+                    try? ListeningDatabase.allTimeDistinctSongs(at: databaseURL)
+                }.value
+                guard !Task.isCancelled else { return }
+                apply(.archiveSongCount(songCount))
+            } else {
                 async let stats = StatisticsArchive.loadPrepared(beside: path)
                 async let songs = HomeBackgroundPreloadHooks.loadPreparedSongs(beside: path)
                 // Show rankings without waiting for the full search index.

@@ -301,4 +301,69 @@ final class HomeDashboardReaderTests: XCTestCase {
         XCTAssertEqual(febFallback.durationMilliseconds, 120_000)
         XCTAssertEqual(febFallback.plays, 8)
     }
+
+    @MainActor
+    func testAllTimeDistinctSongsAndPreloadEmitSidebarCount() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
+
+        func makeDB(name: String, rollupCount: Int?) throws -> URL {
+            let url = dir.appendingPathComponent(name)
+            let db = try Database(store: .file(at: url))
+            let con = try db.connect()
+            try con.execute("""
+                CREATE TABLE metadata (key VARCHAR PRIMARY KEY, value VARCHAR NOT NULL);
+                INSERT INTO metadata VALUES
+                    ('schema_version', '1'),
+                    ('activity_start_date', '2024-01-01'),
+                    ('activity_end_date', '2024-01-02'),
+                    ('daily_tracks_available', '0');
+                CREATE TABLE activity_duration (
+                    local_date VARCHAR NOT NULL, local_hour TINYINT NOT NULL,
+                    artist_key VARCHAR, artist_name VARCHAR,
+                    song_key VARCHAR, song_title VARCHAR,
+                    duration_ms BIGINT NOT NULL
+                );
+                CREATE TABLE daily_song_plays (
+                    local_date VARCHAR NOT NULL,
+                    artist_key VARCHAR NOT NULL, artist_name VARCHAR NOT NULL,
+                    song_key VARCHAR NOT NULL, song_title VARCHAR NOT NULL,
+                    plays BIGINT NOT NULL, skips BIGINT NOT NULL, source VARCHAR NOT NULL
+                );
+                INSERT INTO activity_duration VALUES
+                    ('2024-01-01', 10, 'alpha', 'Alpha', 's1', 'Song One', 60000),
+                    ('2024-01-02', 11, 'beta',  'Beta',  's2', 'Song Two', 60000);
+                """)
+            if let rollupCount {
+                try con.execute("""
+                    CREATE TABLE home_summary (
+                        period_key VARCHAR PRIMARY KEY, duration_ms BIGINT, plays BIGINT,
+                        distinct_artists BIGINT, distinct_songs BIGINT
+                    );
+                    INSERT INTO home_summary VALUES ('all', 120000, NULL, 2, \(rollupCount));
+                    """)
+            }
+            return url
+        }
+
+        // Prefers home_summary ('all') when present; falls back to distinctSongsCount otherwise.
+        let withRollup = try makeDB(name: "listening.duckdb", rollupCount: 9)
+        XCTAssertEqual(try ListeningDatabase.allTimeDistinctSongs(at: withRollup), 9)
+
+        let withoutRollup = try makeDB(name: "no-rollups.duckdb", rollupCount: nil)
+        XCTAssertEqual(try ListeningDatabase.allTimeDistinctSongs(at: withoutRollup), 2)
+
+        let coordinator = DashboardPreloadCoordinator()
+        let gotCount = expectation(description: "preload emits archiveSongCount")
+        var observed: Int?
+        coordinator.start(beside: withRollup.path) { update in
+            if case .archiveSongCount(let count) = update {
+                observed = count
+                gotCount.fulfill()
+            }
+        }
+        await fulfillment(of: [gotCount], timeout: 5.0)
+        XCTAssertEqual(observed, 9)
+    }
 }

@@ -16,6 +16,8 @@ extension DashboardWindowController {
         case .catalog(let catalog):
             artworkCatalog = catalog
             if catalog != nil { render(store.snapshot) }
+        case .archiveSongCount(let count):
+            navigation.updateArchiveSongCount(count)
         case .topography(let archive):
             applyTopography(archive)
         case .rankings(let archive):
