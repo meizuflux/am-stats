@@ -14,20 +14,20 @@ macos/run.command
 
 On a bare launch (no positional snapshot and no `--input`/`--import-only`), the app resolves the data directory (default `<repo>/analysis/local`, or `--data-dir DIR`):
 
-- If `<data-dir>/current.json` exists, it points to `snapshots/<UUID>/dashboard.json`. The app validates that generation's `manifest.json` and report files before opening it. A present but unreadable, incomplete, or mismatched `current.json` is an error; it does not fall back to the flat file.
-- Only when `current.json` is absent does the app fall back to the legacy/manual flat `<data-dir>/dashboard.json`.
-- If neither a valid generation nor a valid flat snapshot exists, the app shows the native Welcome/import screen.
+- If `<data-dir>/current.json` exists, it points to `snapshots/<UUID>/listening.duckdb`. The app validates that generation's `manifest.json` and database asset before opening it. A present but unreadable, incomplete, or mismatched `current.json` is an error; it does not fall back to a flat file.
+- Only when `current.json` is absent does the app resolve the manual flat `<data-dir>/listening.duckdb`.
+- If neither a valid generation nor a valid flat database exists, the app shows the native Welcome/import screen.
 
 Every pipeline publication creates a new `<data-dir>/snapshots/<UUID>/` generation (never overwriting an old one), writes its `manifest.json`, and atomically replaces `<data-dir>/current.json`. Older generations remain on disk for rollback or explicit opening. A failed or cancelled import removes only its incomplete new generation directory.
 
 Explicit snapshot paths are always literal: they are not resolved through `current.json` or joined to `--data-dir`.
 
 ```sh
-macos/run.command                              # bare: current.json generation, else flat fallback
+macos/run.command                              # bare: current.json generation, else flat database
 macos/run.command --data-dir local/research    # bare lookup in another data directory
-macos/run.command /absolute/path/to/dashboard.json
+macos/run.command /absolute/path/to/listening.duckdb
 # or
-macos/run.command --snapshot /absolute/path/to/dashboard.json
+macos/run.command --snapshot /absolute/path/to/listening.duckdb
 ```
 
 Build and open the dashboard directly from an Apple Music export folder without any clicking:
@@ -40,24 +40,24 @@ macos/run.command --input temp --data-dir local/research --generate
 macos/run.command --input temp --import-only
 ```
 
-When `--input` is supplied, the app computes a source identity from the export folder's canonical resolved path and records it in the generation manifest. A verified current generation whose manifest matches that source path is reopened immediately (fast path) unless `--generate` or `--import-only` is set. A mismatched current generation (a different export path) or a legacy flat `dashboard.json` cannot prove its source and is regenerated instead. `--generate` always runs the pipeline into a new generation, refreshing even same-path export changes; with no `--input` and no explicit snapshot it uses `<repo>/temp`. `--no-generate` never runs the pipeline: with `--input` it requires a current generation matching that source path and errors otherwise; without `--input` it resolves `current.json`, or the legacy flat snapshot when `current.json` is absent. For GUI imports, the app resolves the export folder (relative paths check the working directory first, then the repository root), shows the native Import screen with step-by-step progress and an aggregate-only streaming log, runs the offline pipeline into a new generation under `<data-dir>` (default `analysis/local`), validates the produced `dashboard.json` and reports, updates `current.json`, and then transitions straight into the dashboard. All sibling files in that generation directory (`days.json`, `replay.json`, `insights.json`, `statistics.json`, `songs.json`, `song_behavior.json`, `eras.json`, optional `library_insights.json`, optional `topography.json`, optional `discovery.json`, and `listening.duckdb` when listed in the manifest) are discovered automatically. `--skip-discovery` omits only the optional ML discovery step.
+When `--input` is supplied, the app computes a source identity from the export folder's canonical resolved path and records it in the generation manifest. A verified current generation whose manifest matches that source path is reopened immediately (fast path) unless `--generate` or `--import-only` is set. A mismatched current generation (a different export path) or a flat database cannot prove its source and is regenerated instead. `--generate` always runs the pipeline into a new generation, refreshing even same-path export changes; with no `--input` and no explicit snapshot it uses `<repo>/temp`. `--no-generate` never runs the pipeline: with `--input` it requires a current generation matching that source path and errors otherwise; without `--input` it resolves `current.json`, or the flat database when `current.json` is absent. For GUI imports, the app resolves the export folder (relative paths check the working directory first, then the repository root), shows the native Import screen with step-by-step progress and an aggregate-only streaming log, runs the offline pipeline into a new generation under `<data-dir>` (default `analysis/local`), validates the produced `listening.duckdb`, removes known disposable staged core JSON duplicates, updates `current.json`, and then transitions straight into the dashboard. Core data comes from `listening.duckdb`; optional WIP sibling JSON files (`replay.json`, `insights.json`, `statistics.json`, `song_behavior.json`, `eras.json`, optional `topography.json`, optional `discovery.json`) are discovered automatically when published. `--skip-discovery` omits only the optional ML discovery step.
 
-`just run` invokes the launcher unchanged after checking for an existing snapshot. Bare `just run` therefore resolves `current.json` or the legacy flat fallback; explicit paths and flags pass through literally. `just dev` runs the debug watcher (`macos/dev.py`), which rebuilds and relaunches on Swift/Metal source edits; bare `just dev` passes no positional snapshot (same `current.json`/legacy-flat resolution), and `just dev "/path/to/snapshot.json"` uses that existing snapshot path literally. Both bootstrap a flat dashboard from temp only on bare launch if the export directory exists and both current.json and dashboard.json are absent. `just dashboard` and `just analyze` remain manual flat workflows under `analysis/local`; when `current.json` exists, open their flat result explicitly with `macos/run.command "$PWD/analysis/local/dashboard.json"` or `just dev "$PWD/analysis/local/dashboard.json"`.
+`just run` invokes the launcher unchanged after checking for an existing snapshot. Bare `just run` therefore resolves `current.json` or the flat database fallback; explicit paths and flags pass through literally. `just dev` runs the debug watcher (`macos/dev.py`), which rebuilds and relaunches on Swift/Metal source edits; bare `just dev` passes no positional snapshot (same `current.json`/flat-database resolution), and `just dev "/path/to/listening.duckdb"` uses that existing path literally. Both bootstrap a flat database from temp only on bare launch if the export directory exists and both current.json and listening.duckdb are absent. `just dashboard` and `just analyze` remain manual standalone report workflows under `analysis/local`; open their flat database explicitly with `macos/run.command "$PWD/analysis/local/listening.duckdb"` or `just dev "$PWD/analysis/local/listening.duckdb"`.
 
 To try the app without a real Apple Music export, generate the synthetic demo dataset and launch
 it from its ignored directory:
 
 ```sh
 just demo
-macos/run.command "$PWD/analysis/local/demo/data/dashboard.json"
+macos/run.command "$PWD/analysis/local/demo/data/listening.duckdb"
 # or verify headlessly first:
-macos/run.command --verify "$PWD/analysis/local/demo/data/dashboard.json"
+macos/run.command --verify "$PWD/analysis/local/demo/data/listening.duckdb"
 ```
 
-The demo export, snapshot, `days.json`, and optional sibling analysis files all live under
+The demo export, listening database, and optional WIP sibling analysis files all live under
 `analysis/local/demo/` and are fictional/synthetic; they never replace the real active
-generation, flat `analysis/local/dashboard.json`, or read `temp/`. The demo directory is a
-manual flat workflow; passing its `dashboard.json` uses that path literally.
+generation, flat `analysis/local/listening.duckdb`, or read `temp/`. The demo directory is a
+manual flat workflow; passing its `listening.duckdb` uses that path literally.
 
 The app deliberately does not bundle a dataset. If an explicit snapshot is missing or invalid, the window shows the supplied path and concrete instructions; a bare launch with no usable snapshot shows the native Welcome screen instead of an error wall.
 
@@ -72,26 +72,26 @@ The app deliberately does not bundle a dataset. If an explicit snapshot is missi
 
 `ListeningHistory` parses these arguments directly (the launcher forwards them). `--flag=value` forms are also accepted:
 
-- Positional snapshot path, or `--snapshot <path>`: always literal; bypasses `current.json`/data-dir resolution. Siblings resolve only if the file is literally named `dashboard.json`.
+- Positional snapshot path, or `--snapshot <path>`: always literal; bypasses `current.json`/data-dir resolution. Generation assets and optional siblings resolve beside `listening.duckdb` (or a legacy `dashboard.json` fixture path).
 - `--input <folder>`: Apple Music export folder (absolute, or relative to the current directory / repository root). Its canonical resolved path identifies the generation source; a mismatch with the current generation regenerates, or errors under `--no-generate`.
-- `--data-dir <dir>`: data directory for generation lookup and pipeline output. The default is `<repo>/analysis/local`; relative values resolve against the repository root. Bare launch, `--verify`, and related lookup resolve `<data-dir>/current.json` to `snapshots/<UUID>/dashboard.json`, with legacy flat `<data-dir>/dashboard.json` only when `current.json` is absent.
+- `--data-dir <dir>`: data directory for generation lookup and pipeline output. The default is `<repo>/analysis/local`; relative values resolve against the repository root. Bare launch, `--verify`, and related lookup resolve `<data-dir>/current.json` to `snapshots/<UUID>/listening.duckdb`, with flat `<data-dir>/listening.duckdb` only when `current.json` is absent.
 - `--generate`: force the pipeline to run into a new generation and update `current.json`, even when a matching generation exists; this refreshes same-path export changes. With no `--input` (and no explicit snapshot), uses `<repo>/temp`. Older generations are retained.
-- `--no-generate`: never run the pipeline. With `--input`, requires the current generation's manifest to match that source path and errors on mismatch or missing generation; without `--input`, resolves `current.json` or the legacy flat snapshot.
+- `--no-generate`: never run the pipeline. With `--input`, requires the current generation's manifest to match that source path and errors on mismatch or missing generation; without `--input`, resolves `current.json` or the flat database.
 - `--skip-discovery`: skip the optional Discovery step (requires the `ml` extra when run through `uv`). Optional `library_insights` and `topography` steps still run.
 - `--show-settings`: open the Settings window on launch.
-- `--import-only`: run the pipeline headlessly into a new generation, validate the reports, update `current.json`, print aggregate progress, and exit with status 0/1 without opening a window. With no `--input`, uses `<repo>/temp`.
-- `--verify`: resolves/generates the snapshot using the same rules (bare: `current.json` generation, or legacy flat only without `current.json`; explicit path literal; `--input` matching/regeneration), loads it, checks the Metal engine, and prints an aggregate-only JSON report (row count, schema/endDate, 7/30/90/all-time millisecond and minute totals, all-time day/active-day/chart-bucket/granularity stats, 30-day artist/genre counts and unassigned totals, Metal device name, shader source kind). It never prints artist or genre names. Exits non-zero on load/import error or unavailable Metal. Pipeline progress goes to stderr so stdout stays parseable JSON.
-- `--capture-dir <dir>`: resolves/generates the snapshot the same way, then runs a headless (`activationPolicy = .prohibited`) render pass that writes 2× PNG captures into the directory at 1140×854, 900×660, and 708×660: overview, collapsed-sidebar overview (900×660), years/calendar, library, songs, and an overview day-drilldown (using `days.json` synchronously when present, selecting the last day with unknown artist or the peak day). Exits non-zero on load, import, or capture error.
+- `--import-only`: run the pipeline headlessly into a new generation, validate the database and optional WIP reports, update `current.json`, print aggregate progress, and exit with status 0/1 without opening a window. With no `--input`, uses `<repo>/temp`.
+- `--verify`: resolves/generates the snapshot using the same rules (bare: `current.json` generation, or flat database only without `current.json`; explicit path literal; `--input` matching/regeneration), loads it, checks the Metal engine, and prints an aggregate-only JSON report (row count, schema/endDate, 7/30/90/all-time millisecond and minute totals, all-time day/active-day/chart-bucket/granularity stats, 30-day artist/genre counts and unassigned totals, Metal device name, shader source kind). It never prints artist or genre names. Exits non-zero on load/import error or unavailable Metal. Pipeline progress goes to stderr so stdout stays parseable JSON.
+- `--capture-dir <dir>`: resolves/generates the snapshot the same way, then runs a headless (`activationPolicy = .prohibited`) render pass that writes 2× PNG captures into the directory at 1140×854, 900×660, and 708×660: overview, collapsed-sidebar overview (900×660), years/calendar, library, songs, and an overview day-drilldown (querying the listening database, selecting the last day with unknown artist or the peak day). Exits non-zero on load, import, or capture error.
 
 `--verify` example through the launcher:
 
 ```sh
-# active shared snapshot: analysis/local/current.json generation, or legacy flat if absent
+# active shared snapshot: analysis/local/current.json generation, or flat database if absent
 just verify
 # or against a specific snapshot path literally:
-macos/run.command --verify /absolute/path/to/dashboard.json
+macos/run.command --verify /absolute/path/to/listening.duckdb
 # explicit manual flat workflow even when a generation is active:
-macos/run.command --verify "$PWD/analysis/local/dashboard.json"
+macos/run.command --verify "$PWD/analysis/local/listening.duckdb"
 # or build a new generation from an export, verify, and capture without clicking:
 macos/run.command --input temp --data-dir local/demo --verify
 macos/run.command --input temp --data-dir local/demo --capture-dir /tmp/captures
@@ -99,7 +99,7 @@ macos/run.command --input temp --data-dir local/demo --capture-dir /tmp/captures
 
 The import pipeline runs the repository scripts with explicit paths and stays offline, writing a new generation directory `<data-dir>/snapshots/<UUID>/` (`<generation>` below), then publishing its manifest and `current.json`:
 
-1. The app reads its local Music library (including synchronized iCloud items) and passes an ephemeral private metadata snapshot to `amstats.identity.reconcile` alongside the export (`--input`, `--output reconciliation.json`, `--dashboard-output`, `--days-output`). Reconciliation fills missing attribution in both dashboard and day details and writes `listening.duckdb` next to the dashboard. If the library is unavailable, import continues using the export alone. An existing local `itunes-lookup/cache.json` under the data directory is also passed automatically. No media is downloaded, and the temporary library snapshot and reconciliation overlay are removed after the import.
+1. The app reads its local Music library (including synchronized iCloud items) and passes an ephemeral private metadata snapshot to `amstats.identity.reconcile` alongside the export (`--input`, `--output reconciliation.json`). Reconciliation fills missing attribution and writes the staged `listening.duckdb` (including day details and coverage tables). If the library is unavailable, import continues using the export alone. An existing local `itunes-lookup/cache.json` under the data directory is also passed automatically. No media is downloaded, and the temporary library snapshot and reconciliation overlay are removed after the import. Any staged `dashboard.json`, `days.json`, `songs.json`, or `library_insights.json` duplicates are excluded from publication and removed after the database validates.
 2. `amstats.reports.replay --input <export> --output <generation>/replay.json --staged-database <generation>/listening.duckdb`
 3. `amstats.reports.insights --input <generation>/replay.json --output <generation>/insights.json`
 4. `amstats.metrics.statistics_export --input <export> --output <generation>/statistics.json --weekdays`
@@ -122,16 +122,15 @@ Pipeline imports publish immutable generations under `<data-dir>/snapshots/<UUID
 <data-dir>/
   current.json                 # {"id":"<UUID>"}; atomically replaced on publication
   snapshots/<UUID>/
-    manifest.json              # version 3, id, generatedAt, source, core report schema/bytes, database metadata
-    dashboard.json             # plus days, replay, insights, statistics, songs, song_behavior, eras
-    listening.duckdb           # coverage-aware DuckDB snapshot (DuckDB-primary for new features)
-    ...                        # optional library_insights.json, topography.json, discovery.json
-  dashboard.json               # legacy/manual flat fallback, only when current.json is absent
+    manifest.json              # version 3, id, generatedAt, source, optional report metadata, database metadata
+    listening.duckdb           # sole core data store (coverage-aware DuckDB snapshot)
+    ...                        # optional WIP replay.json, insights.json, statistics.json, song_behavior.json, eras.json, topography.json, discovery.json
+  listening.duckdb             # manual flat database, only resolved when current.json is absent
 ```
 
-The manifest records a SHA-256 digest of the export folder’s canonical path. Use `--generate` when replacing data in the same folder. There is a single active manifest format (version 3): each managed import requires `dashboard`, `days`, and `songs`, plus `listening.duckdb` as the primary data store for new features. Other sibling reports (Replay, Insights, Statistics, Song Behavior, Eras, Library Insights, Topography, Discovery) are optional and discovered automatically; legacy manifest versions 1 and 2 are not supported pre-1.0.
+The manifest records a SHA-256 digest of the export folder’s canonical path. Use `--generate` when replacing data in the same folder. There is a single active manifest format (version 3): each managed import requires `listening.duckdb` with schema version 1; core reports (`dashboard`, `days`, `songs`, `library_insights`) are not required or published. Optional WIP sibling reports (Replay, Insights, Statistics, Song Behavior, Eras, Topography, Discovery) are verified when present and discovered automatically; legacy manifest versions 1 and 2 are not supported pre-1.0.
 
-On managed lookup, the app checks the generation ID, required report membership, schema versions, file existence, and positive byte counts — it does not verify per-file SHA-256 digests on open. An explicit input also requires a matching source path. Publication atomically replaces `current.json` and retains prior generations for Open Recent. Artwork stays in the shared cache at `<data-dir>/artwork/`. Manual recipes such as `just dashboard` still write flat files that can be opened explicitly.
+On managed lookup, the app checks the generation ID, optional report membership, schema versions, file existence, and positive byte counts — it does not verify per-file SHA-256 digests on open. An explicit input also requires a matching source path. Publication validates the staged database, removes only known disposable staged core JSON duplicates after successful DB creation, atomically replaces `current.json`, and retains prior generations for Open Recent. Artwork stays in the shared cache at `<data-dir>/artwork/`.
 
 ### Snapshot handoff contract
 
@@ -157,21 +156,21 @@ The loader rejects relative paths, missing files, unsupported schema versions, i
 
 ## Sibling JSON files
 
-The app discovers sibling reports beside files named `dashboard.json`. Explicit paths open the file directly, bypassing managed lookup. This supports standalone dashboards with only a subset of reports.
+Core app data is read from `listening.duckdb`; optional WIP JSON siblings resolve beside it. Explicit paths open the supplied database directly, bypassing managed lookup. Legacy standalone `dashboard.json` fixtures remain supported for isolated tests and explicit paths.
 
-Dashboard `endDate` reflects Play Activity. Daily Tracks can have a different cutoff. Publication checks ISO dates for Daily Tracks reports and requires matching `through` dates within each dependent pair (Replay and Insights, Songs and Song Behavior).
+The database's activity coverage reflects Play Activity while Daily Tracks can have a different cutoff. Publication validates database schema version 1 and base tables, checks ISO dates for optional Daily Tracks reports, and requires matching `through` dates for dependent WIP pairs (Replay and Insights, Song Behavior and database Songs coverage).
 
 | File | Produced by | Used by / fallback |
 | --- | --- | --- |
-| `days.json` | `just dashboard` / `amstats.reports.dashboard --days-output` | Overview day drilldown (`schemaVersion` 1: `days` keyed by ISO day with title, album, artist, genre, reason, milliseconds). Missing/invalid → honest legacy fallback to `dashboard.json` aggregates only (artists/unassigned; no song titles or reason codes). Loaded off-main when present; a loading state is shown while decoding. |
-| `listening.duckdb` | `amstats.identity.reconcile` / `amstats.reports.dashboard --duckdb-output` (published as `manifest.database`) | Coverage-aware DuckDB snapshot preferred by Overview/Home metrics, Calendar day queries, Songs, Artists/Albums, and Library/Playlists readers; JSON siblings remain the fallback. Missing/invalid → readers degrade to the JSON handoffs. |
+| `listening.duckdb` | `amstats.identity.reconcile` / `amstats.import_pipeline` (published as `manifest.database`) | Sole core data store for Overview/Home metrics, Calendar/day detail (`day_detail` + `day_play_coverage`), Songs, Artists/Albums, and Library/Playlists readers. Managed publication validates schema version 1 and removes disposable staged core JSON duplicates. |
+| `days.json` | standalone `just dashboard` / `amstats.reports.dashboard --days-output` | Legacy standalone report output only; production app imports no longer require or publish it. |
 | `eras.json` | `just eras` (`amstats.reports.eras`) | Listening eras timeline (WIP entry). Validated against the dashboard's all-time recorded total (`validation.actual_recorded_ms`); mismatch or missing/invalid rejects the report and the sidebar entry stays disabled. Supports detailed and compact era blocks; optional fields stay optional. |
 | `replay.json` | `just replay` (`amstats.reports.replay`) | Replay and Insights archive (schema 1: `through` + daily-track monthly/yearly `periods` with artists, songs, albums, genres, daily series). Missing/invalid → Replay shows a missing-archive card; Insights shows its missing-archive card. |
 | `insights.json` | `just replay` or `just insights` (`amstats.reports.insights`) | Ranked signals for Insights/Replay. Optional: only used when schema 1, its `through` matches `replay.json`, and insight periods exist in the replay periods; otherwise Insights still browses periods with no signals. |
 | `statistics.json` | `just statistics` (`amstats.metrics.statistics_export --weekdays`) | Statistics → Rankings (schema 1, top 100 artists/songs per period, including `all`; Daily Tracks aggregates excluding explicit radio). Missing/invalid → missing-handoff card with expected path and Copy button. |
-| `songs.json` | `just songs` (`amstats.metrics.song_explorer`) | Songs destination (all songs with monthly plays, skips and milliseconds). Missing/invalid → honest empty state with expected path and Copy button; Statistics remains independent. |
+| `songs.json` | standalone `just songs` (`amstats.metrics.song_explorer`) | Legacy standalone report output only; production app imports persist Songs data in `listening.duckdb` tables instead. |
 | `song_behavior.json` | `just song-behavior` or `just songs` (`amstats.metrics.song_behavior`) | Optional per-song behavior sibling for Song Explorer (summary, behavior heatmap, patterns/outliers). Missing/invalid/uncovered states are shown honestly; Song Explorer still works without it. |
-| `library_insights.json` | `just library-insights` (`amstats.reports.library_insights`) | Playlists/Library history cards and growth activity. Missing/invalid → honest empty state with the recipe hint. |
+| `library_insights.json` | standalone `just library-insights` (`amstats.reports.library_insights`) | Legacy standalone report output only; production app imports persist available Library data in `listening.duckdb` tables instead. |
 | `topography.json` | `just topography` (`amstats.metrics.topography`) | Listening topography/rhythm data when published with the generation (optional). |
 | `discovery.json` | `just discovery` (`amstats.discovery.discovery`, needs `--extra ml`) | Discovery (schema 1, unique tracks with neighbor IDs that must exist in the file; scores finite in -1…1). Missing/invalid → "Discovery not found" card showing the `just discovery` command and Copy button. |
 | `weekly_profile.json` / `.md` | `amstats.metrics.weekly_profile` | Optional offline analysis report that may sit in `analysis/local/`; the macOS app does not load it. |
@@ -202,17 +201,17 @@ The app menu includes About (custom credits with the local-only privacy line), S
 
 ### Overview
 
-- **Data source**: Home metrics, charts, rankings, and playlists query the generation's `listening.duckdb` when available (coverage-aware, with prior-period comparisons only on matched coverage), and fall back to the `dashboard.json` rows when no database is present.
+- **Data source**: Home metrics, charts, rankings, and playlists query the generation's `listening.duckdb` (coverage-aware, with prior-period comparisons only on matched coverage).
 - **Ranges**: 7 / 30 / 90 days and All Time relative to the snapshot, inclusive. Fixed ranges end at `endDate`; All Time spans the earliest recorded row through `endDate` (actual snapshot bounds) and its header shows that span and day count. Sparse coverage is labeled `Active X of Y days (Z%)`.
 - **Adaptive chart buckets**: 7 / 30 / 90-day charts keep one bar per day. All Time uses daily bars up to 120 days, calendar month buckets up to about three years, and calendar year buckets beyond that, including zero-time months/years. Bucket milliseconds sum to the exact window total; hover tooltips show actual date spans; the KPI peak day stays the best real day from daily data.
 - **Totals and attribution**: the total KPI is `PROVISIONAL RECORDED TIME` (summed playback-end segment durations, no deduplication/stitching/caps). Totals sum integer milliseconds first and convert/round to displayed minutes once. `null` genre becomes an explicit `Unknown genre` bucket; `null` artist time becomes an `Unassigned artist` row with its own time, share, active days, explanation, tooltip/accessibility help, and click-to-filter behavior. It counts toward totals/charts/filters/genre shares but is excluded from ranked artists and unique-artist counts.
 - **Ranked lists**: artists show at most the top 10 (with `Showing top 10 of N ranked artists`; a selected artist outside the cap is pinned and labeled). Genres show the top named genres plus `Unknown genre` when present, with remaining lower-frequency genres folded into one `Other` slice whose tooltip/legend reports how many genres it groups. Rows are reused across re-renders.
 - **Filters**: click an artist row (or the distinct unassigned row) to filter chart, KPIs, genre details, and day detail; click again, press `Esc`, or use `Show All`/`Reset`/the filter chip to clear. Genre rows and donut segments cross-highlight on hover. The `⌘F` artist finder completes against ranked artists in the current period and matches exact or containing names (case-insensitive). An artist filter carries over when that artist has time in the next range/period; switching to a range where it has no time drops it.
-- **Day drilldown**: on daily charts, click a bar to open the inline day-detail panel below the chart; click the same bar again or use its close button (`Esc`) to clear. The panel has previous/next day buttons, shows total/artists/songs/unassigned metrics, song rows (initial 15 with Show all), artist rows (initial 8 with Show all), reason rows and status banners from `days.json`, and falls back to `dashboard.json` artist aggregates when `days.json` is missing (or during off-main load). Song rows are plays-first when `days.json` carries exact Daily Tracks counters (`plays`/`skips`): bars and order use plays, time stays as a subtle secondary line, skips are noted, and unmatched rows show `— plays`. Dates without Daily Tracks coverage fall back honestly to time-sorted rows with a `time · play counts not covered` caption instead of treating PLAY_END segments as plays. Clicking an artist row in the drilldown toggles the artist filter. On the focused daily chart, `←` / `→` select or step the selected day, `Return` / `Space` selects the hovered bar (or the last day), and `Esc` clears the selected day before clearing any artist filter. Drilldown selection is kept only while the chart remains daily and still contains that day; changing granularity clears it.
+- **Day drilldown**: on daily charts, click a bar to open the inline day-detail panel below the chart; click the same bar again or use its close button (`Esc`) to clear. The panel has previous/next day buttons, shows total/artists/songs/unassigned metrics, song rows (initial 15 with Show all), artist rows (initial 8 with Show all), reason rows and status banners queried from the database's `day_detail` and `day_play_coverage` tables. Song rows are plays-first when Daily Tracks coverage provides exact counters (`plays`/`skips`): bars and order use plays, time stays as a subtle secondary line, skips are noted, and unmatched rows show `— plays`. Dates without Daily Tracks coverage fall back honestly to time-sorted rows with a `time · play counts not covered` caption instead of treating PLAY_END segments as plays. Clicking an artist row in the drilldown toggles the artist filter. On the focused daily chart, `←` / `→` select or step the selected day, `Return` / `Space` selects the hovered bar (or the last day), and `Esc` clears the selected day before clearing any artist filter. Drilldown selection is kept only while the chart remains daily and still contains that day; changing granularity clears it.
 
 ### Playlists and library history
 
-The Playlists section loads `library_insights.json` (with `library_extended` charts when present) and the private DuckDB snapshot when available. It presents library totals, playlist history/overlap, growth by month or year, genre/composition breakdowns, favorites/activity, and listening attribution, with honest empty or unavailable states when the optional handoff is absent.
+The Playlists section loads available library tables from `listening.duckdb` (with extended growth data when present). It presents library totals, playlist history/overlap, growth by month or year, genre/composition breakdowns, favorites/activity, and listening attribution, with honest empty or unavailable states when optional library data is absent.
 
 ### Calendar and Timeline
 
@@ -232,7 +231,7 @@ Period-scoped (`all`, years, months from `statistics.json`) top 100 artists and 
 
 ### Songs
 
-Dedicated all-time Song Explorer destination backed by `songs.json` beyond the top 100. Search matches every song title/artist (tokens, case/diacritic/width-folded; `Esc` or Clear restores all), sort by Plays / Time / Skips / Title (Plays default). Selecting a song shows total plays/skips/time, highlights (peak month, first seen), a **behavior view** (plays/skips/repeat-play summary, skip rate, completion/skip-backs when Play Activity matched, sample confidence), a year×month heatmap with Plays / Skips / Replays modes, numeric cell labels, a no-data vs recorded-zero distinction, text legend and action-driven hover details (no idle animation), plus the month-by-month table. A **Patterns** strip surfaces clickable outlier findings (Most skipped, Most replayed, Held to the end, Skip-backs) with thresholds/sample sizes in tooltips and accessibility help; clicking selects that song (clearing a hiding search) in the detail pane. Missing/invalid/uncovered `song_behavior.json` states are distinct and honest; missing/invalid `songs.json` shows an empty state with expected path and Copy button. Missing `song_behavior.json` suggests `just song-behavior`.
+Dedicated all-time Song Explorer destination backed by the database's `songs_*` tables beyond the top 100. Search matches every song title/artist (tokens, case/diacritic/width-folded; `Esc` or Clear restores all), sort by Plays / Time / Skips / Title (Plays default). Selecting a song shows total plays/skips/time, highlights (peak month, first seen), a **behavior view** (plays/skips/repeat-play summary, skip rate, completion/skip-backs when Play Activity matched, sample confidence), a year×month heatmap with Plays / Skips / Replays modes, numeric cell labels, a no-data vs recorded-zero distinction, text legend and action-driven hover details (no idle animation), plus the month-by-month table. A **Patterns** strip surfaces clickable outlier findings (Most skipped, Most replayed, Held to the end, Skip-backs) with thresholds/sample sizes in tooltips and accessibility help; clicking selects that song (clearing a hiding search) in the detail pane. Missing/invalid/uncovered `song_behavior.json` states are distinct and honest; missing Songs tables show an honest empty state. Missing `song_behavior.json` suggests `just song-behavior`.
 
 ### Discovery
 
@@ -262,7 +261,7 @@ fish -c 'macos/run.command --verify "$PWD/macos/Tests/ListeningHistoryTests/Fixt
 just verify
 
 # Deterministic headless layout captures
-macos/run.command --snapshot /absolute/path/to/dashboard.json --capture-dir /absolute/path/to/out
+macos/run.command --snapshot /absolute/path/to/listening.duckdb --capture-dir /absolute/path/to/out
 
 # All Python + Swift tests
 just test
@@ -273,8 +272,8 @@ To check a real snapshot without emitting any names, run `--verify` with its abs
 ## Limitations
 
 - Recorded `PLAY_END` durations are provisional segment time, not deduplicated plays, sessions, or track-stitched listens.
-- Overview prefers the generation's `listening.duckdb` when present and falls back to the handed-off aggregate rows; library/playlist membership is not inferred from listening rows. Replay, Insights, Statistics, Song explorer and Discovery depend on their separate optional sibling handoffs and show missing states without them.
+- Core app data is read from `listening.duckdb`; library/playlist membership is not inferred from listening rows. Replay, Insights, Statistics, Song explorer and Discovery depend on their separate optional WIP sibling handoffs and show missing states without them.
 - Artist primary genre labels are the highest-total genre for that artist across the loaded snapshot; rows with missing genre remain in the explicit `Unknown genre` bucket.
-- Sibling files only resolve beside a snapshot named `dashboard.json`; a custom-named snapshot loads alone (legacy day fallback, no eras/replay/statistics/songs/discovery).
+- Optional WIP sibling files resolve beside `listening.duckdb` (or an explicit legacy `dashboard.json` fixture); a custom-named JSON snapshot loads alone.
 - Precompiled `default.metallib` requires the Metal offline toolchain at build time; without it the app compiles the bundled shader source at runtime.
-- macOS 14.0+ and a Metal-capable Mac are required. This is a local single-user desktop visualization, not a server or multi-user service.
+- macOS 26.0+ and a Metal-capable Mac are required. This is a local single-user desktop visualization, not a server or multi-user service.

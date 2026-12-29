@@ -1,4 +1,4 @@
-// swift-tools-version: 6.0
+// swift-tools-version: 6.2
 import Foundation
 import PackageDescription
 
@@ -27,7 +27,7 @@ if useLocalDuckDB {
 let package = Package(
     name: "ListeningHistory",
     platforms: [
-        .macOS(.v14)
+        .macOS(.v26)
     ],
     products: [
         .executable(name: "ListeningHistory", targets: ["ListeningHistory"])
