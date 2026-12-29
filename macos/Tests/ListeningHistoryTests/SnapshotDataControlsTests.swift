@@ -204,6 +204,51 @@ final class SnapshotDataControlsTests: XCTestCase {
         XCTAssertTrue(controller.store === store)
     }
 
+    func testReimportSourceMatchesOriginalExportOrFallsBackToNil() throws {
+        func makeExport(_ name: String) throws -> URL {
+            let url = repo.appendingPathComponent(name)
+            try fm.createDirectory(at: url, withIntermediateDirectories: true)
+            for file in [ExportFolderInspector.playActivityCSVName, ExportFolderInspector.tracksArchiveName] {
+                try Data().write(to: url.appendingPathComponent(file))
+            }
+            return url
+        }
+
+        let original = try makeExport("export-original")
+        let other = try makeExport("export-other")
+        let dashboard = try publish(input: original)
+        let matchingRecent = RecentSource(
+            path: original.path, kind: .exportFolder,
+            dataDir: dashboard.deletingLastPathComponent().path, date: Date()
+        )
+        let otherRecent = RecentSource(
+            path: other.path, kind: .exportFolder,
+            dataDir: nil, date: Date()
+        )
+
+        // Exact match wins even when another valid export is newer in recent or fallback.
+        XCTAssertEqual(
+            controls.reimportSource(opened: dashboard, recent: [otherRecent, matchingRecent], fallback: other)?.path,
+            original.path
+        )
+
+        // Fallback URL matching manifest.source works when recent is empty.
+        XCTAssertEqual(
+            controls.reimportSource(opened: dashboard, recent: [], fallback: original)?.path,
+            original.path
+        )
+
+        // Non-generation (flat) database never silently picks an unrelated folder.
+        let flat = repo.appendingPathComponent("flat/listening.duckdb")
+        try fm.createDirectory(at: flat.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try writeControlsDatabase(to: flat)
+        XCTAssertNil(controls.reimportSource(opened: flat, recent: [matchingRecent], fallback: original))
+
+        // Deleting the original folder returns nil instead of substituting another export.
+        try fm.removeItem(at: original)
+        XCTAssertNil(controls.reimportSource(opened: dashboard, recent: [otherRecent, matchingRecent], fallback: other))
+    }
+
     func testManifestV3CoreGenerationInventoryAndExtraSiblings() throws {
         let generation = try SnapshotGeneration(root: root, input: repo)
         let dir = generation.directory

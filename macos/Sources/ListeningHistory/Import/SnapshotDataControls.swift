@@ -57,6 +57,34 @@ struct SnapshotDataControls: Sendable {
             .first { ExportFolderInspector.looksLikeAppleMusicExport($0) }
     }
 
+    private func manifestSource(for opened: URL?) -> String? {
+        guard let folder = opened?.resolvingSymlinksInPath().deletingLastPathComponent(),
+              SnapshotResolver.isGeneration(folder) else { return nil }
+        let manifestURL = folder.appendingPathComponent("manifest.json")
+        guard let data = try? Data(contentsOf: manifestURL),
+              let manifest = try? JSONDecoder().decode(Header.self, from: data),
+              manifest.version == SnapshotFormat.version,
+              manifest.source.count == 32 else { return nil }
+        return manifest.source.base64EncodedString()
+    }
+
+    func reimportSource(opened: URL?, recent: [RecentSource], fallback: URL?) -> URL? {
+        guard let expectedSource = manifestSource(for: opened) else { return nil }
+        let folder = opened?.resolvingSymlinksInPath().deletingLastPathComponent()
+        let candidates = recent.filter { $0.kind == .exportFolder }
+        let pinned = candidates.filter { $0.dataDir == folder?.path }.map(\.url)
+        let pool = pinned + candidates.map(\.url) + [fallback].compactMap { $0 }
+        var seen = Set<String>()
+        for candidate in pool {
+            let key = candidate.standardizedFileURL.resolvingSymlinksInPath().path
+            guard seen.insert(key).inserted else { continue }
+            guard SnapshotFormat.identity(candidate) == expectedSource,
+                  ExportFolderInspector.looksLikeAppleMusicExport(candidate) else { continue }
+            return candidate
+        }
+        return nil
+    }
+
     func reimport(selection: URL?, start: (URL, URL) -> Void) {
         guard let selection else { return }
         // Never use openRecentSource or the launch-time reuse path here.

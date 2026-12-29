@@ -324,7 +324,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         }
     }
 
-    private func inspectExportAndStartImport(_ url: URL, dataDir: URL? = nil) {
+    private func inspectExportAndStartImport(_ url: URL, dataDir: URL? = nil, replaceExistingWindows: Bool = false) {
         let standardized = url.standardizedFileURL
         var isDirectory: ObjCBool = false
         let exists = FileManager.default.fileExists(atPath: standardized.path, isDirectory: &isDirectory)
@@ -340,16 +340,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                 DispatchQueue.main.async {
                     guard let self, self.pendingInspectionID == token else { return }
                     self.pendingInspectionID = nil
-                    self.completeExportInspection(inspection, input: standardized, dataDir: dataDir)
+                    self.completeExportInspection(
+                        inspection, input: standardized, dataDir: dataDir,
+                        replaceExistingWindows: replaceExistingWindows
+                    )
                 }
             }
         } else {
             pendingInspectionID = nil
-            completeExportInspection(ExportFolderInspector.inspect(standardized), input: standardized, dataDir: dataDir)
+            completeExportInspection(
+                ExportFolderInspector.inspect(standardized), input: standardized, dataDir: dataDir,
+                replaceExistingWindows: replaceExistingWindows
+            )
         }
     }
 
-    private func completeExportInspection(_ inspection: ExportFolderInspection, input: URL, dataDir: URL?) {
+    private func completeExportInspection(
+        _ inspection: ExportFolderInspection, input: URL, dataDir: URL?,
+        replaceExistingWindows: Bool = false
+    ) {
         guard inspection.isValid else {
             reportImportSetupFailure(inspection.message)
             return
@@ -365,7 +374,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                 return
             }
         }
-        startImport(input: input, dataDir: destination, inspection: inspection)
+        startImport(
+            input: input, dataDir: destination, inspection: inspection,
+            replaceExistingWindows: replaceExistingWindows
+        )
+    }
+
+    private func closeDashboardAndSettings() {
+        openDashboardIdentity = nil
+        settingsWindowController?.close()
+        settingsWindowController = nil
+        windowController?.close()
+        windowController = nil
     }
 
     private func returnToExistingDashboard() {
@@ -395,7 +415,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             ? settingsWindowController?.window ?? window : window)
     }
 
-    private func startImport(input: URL, dataDir: URL, inspection: ExportFolderInspection) {
+    private func startImport(
+        input: URL, dataDir: URL, inspection: ExportFolderInspection,
+        replaceExistingWindows: Bool = false
+    ) {
         guard FileManager.default.fileExists(atPath: input.path) else {
             importSetupFailed(ImportFailure.missingExport(input.path).message)
             return
@@ -443,11 +466,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                 self.openDashboardWhenReady = true
             }
         }
-        view.setHasExistingDashboard(windowController != nil)
         let waveOrigin = welcomeView?.dropZone.wave.handoff
         importView = view
         welcomeView = nil
         showOnboarding(view: view, title: "Import Listening History")
+        if replaceExistingWindows {
+            closeDashboardAndSettings()
+        }
+        view.setHasExistingDashboard(windowController != nil)
 
         ArtworkFetchPolicy.setImportInProgress(true)
         let runner = ProcessImportRunner()
@@ -539,7 +565,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
 
 
-    private func chooseExportFolder(reimport: SnapshotDataControls? = nil) {
+    private func startReimport(using reimport: SnapshotDataControls) {
+        guard currentImportRunner == nil else { return }
+        let opened = windowController?.store.sourcePath.map { URL(fileURLWithPath: $0) }
+        let fallback = repoRoot.map {
+            SnapshotPreparer.resolveInputPath(options.inputPath ?? "temp", repoRoot: $0, cwd: cwd)
+        }
+        if let source = reimport.reimportSource(
+            opened: opened,
+            recent: recentStore.load(),
+            fallback: fallback
+        ) {
+            reimport.reimport(selection: source) { input, destination in
+                inspectExportAndStartImport(input, dataDir: destination, replaceExistingWindows: true)
+            }
+            return
+        }
+        chooseExportFolder(reimport: reimport, replaceExistingWindows: true)
+    }
+
+    private func chooseExportFolder(reimport: SnapshotDataControls? = nil, replaceExistingWindows: Bool = false) {
         let panel = NSOpenPanel()
         if let reimport {
             let fallback = repoRoot.map {
@@ -555,16 +600,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         panel.allowsMultipleSelection = false
         panel.canCreateDirectories = false
         panel.title = "Import Apple Music Export"
-        panel.message = "Choose the extracted Apple Music export folder or a .zip archive containing Apple Music Activity."
+        panel.message = reimport == nil
+            ? "Choose the extracted Apple Music export folder or a .zip archive containing Apple Music Activity."
+            : "The original export folder is no longer available. Choose the extracted Apple Music export folder or a .zip archive containing Apple Music Activity."
         panel.prompt = reimport == nil ? "Import" : "Reimport"
         let selection = panel.runModal() == .OK ? panel.url : nil
         if let reimport {
             guard currentImportRunner == nil else { return }
             reimport.reimport(selection: selection) { input, destination in
-                inspectExportAndStartImport(input, dataDir: destination)
+                inspectExportAndStartImport(input, dataDir: destination, replaceExistingWindows: true)
             }
         } else if let selection {
-            handleImportFolder(selection)
+            inspectExportAndStartImport(selection, replaceExistingWindows: replaceExistingWindows)
         }
     }
 
@@ -786,7 +833,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         }
         settingsWindowController?.onReimport = { [weak self] in
             guard let self, currentImportRunner == nil else { return }
-            chooseExportFolder(reimport: dataControls)
+            if let dataControls {
+                startReimport(using: dataControls)
+            } else {
+                chooseExportFolder(replaceExistingWindows: true)
+            }
         }
         settingsWindowController?.didRemove = { [weak self] controls, item in
             guard let self else { return }

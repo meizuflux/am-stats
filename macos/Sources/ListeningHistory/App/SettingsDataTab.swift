@@ -52,10 +52,10 @@ struct DataSettingsSection: View {
                         Button {
                             actions.reimport()
                         } label: {
-                            Label("Reimport…", systemImage: "arrow.triangle.2.circlepath")
+                            Label("Reimport", systemImage: "arrow.triangle.2.circlepath")
                         }
                         .settingsGlassButton(.prominent)
-                        .accessibilityHint("Choose the same export or a different folder to build a fresh import.")
+                        .accessibilityHint("Reimports from the original export folder to build a fresh snapshot, or asks for a folder if it is missing.")
 
                         Spacer(minLength: 8)
 
