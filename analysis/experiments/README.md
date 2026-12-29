@@ -11,6 +11,9 @@ path**.
 - `ml_lifecycle.py` — Kaplan-Meier song lifecycle survival analysis CLI.
 - `replication_audit.py` — independent replication audit of `amstats.metrics.cooccurrence`.
 - `import_index.py` — standalone projected-CSV reader prototype and benchmark.
+- `rediscovery.py` — temporal BPR-MLP ranking prototype for dormant (30-day) tracks.
+- `return_risk.py` — 30-day competing-risk survival prototype (`none`, `autoplay`, `manual`, `unknown`).
+- `taste_atlas.py` — seeded SOM 2D layout prototype for L2-normalized `PPMISVD` track embeddings.
 
 Run scripts directly from the repository root with `PYTHONPATH=analysis`, e.g.:
 
