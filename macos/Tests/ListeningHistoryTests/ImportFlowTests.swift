@@ -1239,6 +1239,7 @@ final class ImportServiceTests: XCTestCase {
     }
 
     func testProcessImportRunnerCancelsEntireProcessGroupPromptly() throws {
+        let started = expectation(description: "process group started")
         let finished = expectation(description: "runner exits after group SIGTERM")
         let result = LockedBox<Result<Int32, Error>?>(nil)
         let runner = ProcessImportRunner(terminationGraceSeconds: 0.2)
@@ -1246,19 +1247,21 @@ final class ImportServiceTests: XCTestCase {
             id: "process-group",
             title: "Process group",
             executable: "/bin/sh",
-            arguments: ["-c", "sleep 30 & wait"],
+            arguments: ["-c", "sleep 30 & echo ready; wait"],
             isOptional: false
         )
         DispatchQueue.global(qos: .userInitiated).async {
             do {
-                let code = try runner.run(command, environment: ["PATH": "/usr/bin:/bin"]) { _ in }
+                let code = try runner.run(command, environment: ["PATH": "/usr/bin:/bin"]) { line in
+                    if line == "ready" { started.fulfill() }
+                }
                 result.withValue { $0 = .success(code) }
             } catch {
                 result.withValue { $0 = .failure(error) }
             }
             finished.fulfill()
         }
-        Thread.sleep(forTimeInterval: 0.25)
+        wait(for: [started], timeout: 5.0)
         runner.cancel()
         wait(for: [finished], timeout: 5.0)
         guard case .failure(let error)? = result.current else {

@@ -1,5 +1,6 @@
 import AppKit
 import CoreGraphics
+import Dispatch
 import ImageIO
 import XCTest
 @testable import ListeningHistory
@@ -336,17 +337,21 @@ final class ArtworkTests: XCTestCase {
         let entry = ArtworkFixture.entry(id: "slow", file: "images/slow.png")
         let manifest = ArtworkManifest(source: "synthetic", entries: [entry], index: ArtworkIndex())
         let manifestURL = try ArtworkFixture.writeManifest(manifest, in: dir)
+        let loaderStarted = DispatchSemaphore(value: 0)
+        let allowLoaderReturn = DispatchSemaphore(value: 0)
         let store = try XCTUnwrap(ArtworkStore.load(
             manifestURL: manifestURL,
             dataLoader: { _ in
-                Thread.sleep(forTimeInterval: 0.15)
+                loaderStarted.signal()
+                _ = allowLoaderReturn.wait(timeout: .now() + 5)
                 return png
             }
         ))
 
         let task = Task { await store.loadImage(for: entry) }
-        try await Task.sleep(nanoseconds: 20_000_000)
+        XCTAssertTrue(loaderStarted.wait(timeout: .now() + 5) == .success)
         task.cancel()
+        allowLoaderReturn.signal()
         let result = await task.value
         XCTAssertNil(result)
         XCTAssertEqual(store.cachedImageCount, 0)
@@ -491,7 +496,7 @@ final class ArtworkTests: XCTestCase {
 
         let transport = MockArtworkTransport { url in
             if url.host == "itunes.apple.com" {
-                try await Task.sleep(nanoseconds: 25_000_000)
+                await Task.yield()
                 return (lookupData, 200, nil)
             }
             return (png, 200, nil)
