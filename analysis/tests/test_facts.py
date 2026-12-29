@@ -164,6 +164,72 @@ class FactImportTests(FactFixture):
         self.assertEqual(result["activity_ms"],246)
         self.assertEqual(self.query("SELECT count(track_id) FROM activity_events"),[(0,)])
 
+    def test_evidence_only_sources_do_not_emit_identifier_evidence(self):
+        from amstats.ingestion import recording_sources as rs
+        self.csv(rs.RECENTLY_PLAYED_TRACKS_CSV, [{
+            "Track Description": "Credit - Synthetic",
+            "Track Reference": "ref-1",
+            "Media duration in millis": "1000"}])
+        cache = self.root / "itunes-cache.json"
+        cache.write_text(json.dumps({
+            "schemaVersion": 1, "provider": "itunes-lookup",
+            "entries": {"itunes-lookup:us:42": {
+                "provider": "itunes-lookup", "scope": "us", "status": "ok",
+                "catalogId": "42", "attributes": {
+                    "trackId": 42, "kind": "song", "country": "USA",
+                    "trackName": "Synthetic", "artistName": "Credit",
+                    "trackTimeMillis": 1000}}}}))
+        result = facts.build(self.db, self.root, "test", resolve=True,
+                             supplements={"itunes_lookup_us": cache})
+        self.assertEqual(result["sources"]["recently_played_tracks"]["included"], 1)
+        self.assertEqual(result["sources"]["itunes_lookup_us"]["included"], 1)
+        self.assertEqual(self.query("SELECT count(*) FROM observations WHERE title='Synthetic'"), [(2,)])
+        self.assertEqual(self.query("""SELECT count(*) FROM track_identifiers i
+            JOIN source_rows r USING(row_id) JOIN sources s USING(source_id)
+            WHERE s.source_kind IN ('recently_played_tracks','itunes_lookup_us')"""), [(0,)])
+        self.assertEqual(self.query("""SELECT count(*) FROM field_evidence
+            WHERE origin IN ('recently_played_tracks','itunes_lookup_us')"""), [(0,)])
+
+    def test_itunes_playlist_reference_preferred_over_container_fallback(self):
+        event = {"Event Type": "PLAY_END", "Media Type": "AUDIO",
+                 "Event Start Timestamp": "2025-01-01T01:00:00Z",
+                 "UTC Offset In Seconds": "0", "Play Duration Milliseconds": "123",
+                 "Media Duration In Milliseconds": "500", "Container Type": "PLAYLIST",
+                 "Container ID": "container-fallback",
+                 "Container iTunes Playlist ID": "itunes-101",
+                 "Container Name": "Synthetic Playlist"}
+        self.csv(library.PLAY_ACTIVITY_CSV, [
+            event, dict(event, **{"Container iTunes Playlist ID": ""})])
+        self.build()
+        self.assertEqual(self.query("""SELECT playlist_ref, container_ref, playlist_title
+            FROM activity_events ORDER BY event_id"""),
+            [("itunes-101", "container-fallback", "Synthetic Playlist"),
+             ("container-fallback", "container-fallback", "Synthetic Playlist")])
+
+    def test_historical_transaction_tracks_do_not_emit_identifier_evidence(self):
+        self.archive(lib.ACTIVITY_ZIP, [{"Transaction Type": "addItems",
+            "Tracks": [{"Track Identifier": "hist-1",
+                        "Apple Music Track Identifier": "hist-am-1",
+                        "Title": "Historic", "Artist": "Credit", "Album": "Release",
+                        "Track Duration": "1234"}]}])
+        facts.build(self.db, self.root, "test", resolve=True)
+        self.assertEqual(self.query("SELECT item_ref FROM transaction_items"), [("hist-1",)])
+        self.assertEqual(self.query("SELECT title FROM observations WHERE title='Historic'"),
+                         [("Historic",)])
+        self.assertEqual(self.query("""SELECT count(*) FROM track_identifiers i
+            JOIN source_rows r USING(row_id) JOIN sources s USING(source_id)
+            WHERE s.source_kind='transactions'"""), [(0,)])
+        self.assertEqual(self.query("""SELECT count(*) FROM field_evidence
+            WHERE origin='transactions'"""), [(0,)])
+
+    def test_zero_duration_observations_are_unknown(self):
+        tracks = [{"Title": "Synthetic", "Album": "Record", "Artist": "Credit",
+                   "Track Duration": "0", "Track Identifier": "1"}]
+        self.archive(library.TRACKS_ZIP, tracks)
+        self.build()
+        self.assertEqual(self.query("""SELECT o.duration_ms FROM observations o
+            JOIN library_items i USING(row_id) WHERE i.item_kind='track'"""), [(None,)])
+
     def test_unreadable_daily(self):
         (self.root / library.DAILY_TRACKS_CSV).write_bytes(b"broken")
         report = self.build()

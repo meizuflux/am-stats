@@ -1,6 +1,6 @@
 import datetime as dt
 
-import test_resolution as fixtures
+from tests import test_resolution as fixtures
 from amstats.ingestion import library
 from amstats.storage import songs
 
