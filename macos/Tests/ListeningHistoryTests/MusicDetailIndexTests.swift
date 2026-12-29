@@ -136,6 +136,33 @@ enum MusicDetailTestSupport {
     }
 }
 
+private actor MusicDetailDecodeGate {
+    private var started = false
+    private var released = false
+    private var startWaiters: [CheckedContinuation<Void, Never>] = []
+    private var releaseWaiters: [CheckedContinuation<Void, Never>] = []
+
+    func pauseDecode() async {
+        started = true
+        for waiter in startWaiters { waiter.resume() }
+        startWaiters.removeAll()
+        if !released {
+            await withCheckedContinuation { releaseWaiters.append($0) }
+        }
+    }
+
+    func waitForDecodeStart() async {
+        if started { return }
+        await withCheckedContinuation { startWaiters.append($0) }
+    }
+
+    func release() {
+        released = true
+        for waiter in releaseWaiters { waiter.resume() }
+        releaseWaiters.removeAll()
+    }
+}
+
 final class MusicDetailIndexTests: XCTestCase {
 
     func testConfirmedRecordingGroupsResolveAnyMemberIDWithMergedMonthsAndMetadata() throws {
@@ -1147,9 +1174,7 @@ final class MusicDetailIndexTests: XCTestCase {
     func testCancellingOneSharedLoadWaiterDoesNotAbortOtherWaiters() async throws {
         let dir = MusicDetailTestSupport.temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }
-        // Enough synthetic rows that the shared off-main build is still in flight
-        // when the first waiter is cancelled.
-        let manySongs = (0..<8_000).map { index in
+        let manySongs = (0..<200).map { index in
             MusicDetailTestSupport.song(
                 "song-\(index)",
                 "Synthetic Song \(index)",
@@ -1172,18 +1197,23 @@ final class MusicDetailIndexTests: XCTestCase {
         )
         let store = DashboardStore.load(path: snapshot.dashboardPath)
         let cache = MusicDetailIndexCache()
+        let gate = MusicDetailDecodeGate()
+        await cache.setDecodeStartHookForTesting { await gate.pauseDecode() }
 
         let first = Task { await cache.load(store: store, beside: snapshot.dashboardPath) }
-        var spins = 0
-        while await cache.decodeStartCount() == 0 && spins < 10_000 {
-            await Task.yield()
-            spins += 1
-        }
+        await gate.waitForDecodeStart()
         let decodes = await cache.decodeStartCount()
         XCTAssertEqual(decodes, 1)
         let second = Task { await cache.load(store: store, beside: snapshot.dashboardPath) }
-        for _ in 0..<50 { await Task.yield() }
+        var spins = 0
+        while await cache.activeWaiterCount() < 2 && spins < 10_000 {
+            await Task.yield()
+            spins += 1
+        }
+        let activeWaiters = await cache.activeWaiterCount()
+        XCTAssertEqual(activeWaiters, 2)
         first.cancel()
+        await gate.release()
 
         let firstResult = await first.value
         let secondResult = await second.value
@@ -1212,7 +1242,7 @@ final class MusicDetailIndexTests: XCTestCase {
     func testCacheClearPreventsInFlightBuildFromRepopulatingCache() async throws {
         let dir = MusicDetailTestSupport.temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }
-        let manySongs = (0..<8_000).map { index in
+        let manySongs = (0..<200).map { index in
             MusicDetailTestSupport.song(
                 "clear-song-\(index)",
                 "Synthetic Song \(index)",
@@ -1228,14 +1258,15 @@ final class MusicDetailIndexTests: XCTestCase {
         )
         let store = DashboardStore.load(path: snapshot.dashboardPath)
         let cache = MusicDetailIndexCache()
+        let gate = MusicDetailDecodeGate()
+        await cache.setDecodeStartHookForTesting { await gate.pauseDecode() }
 
         let inFlightLoad = Task { await cache.load(store: store, beside: snapshot.dashboardPath) }
-        var spins = 0
-        while await cache.decodeStartCount() == 0 && spins < 10_000 {
-            await Task.yield()
-            spins += 1
-        }
+        await gate.waitForDecodeStart()
+        let decodes = await cache.decodeStartCount()
+        XCTAssertEqual(decodes, 1)
         await cache.clear()
+        await gate.release()
         let result = await inFlightLoad.value
         if case .loaded = result {
             XCTFail("Expected clear() to prevent stale in-flight build from returning .loaded")

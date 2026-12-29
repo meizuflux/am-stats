@@ -77,6 +77,8 @@ actor MusicDetailIndexCache {
     private var cachedIndex: MusicDetailIndex?
     private var inFlight: [MusicDetailSnapshotKey: Task<MusicDetailIndex?, Never>] = [:]
     private var decodesStarted = 0
+    private var activeWaiters = 0
+    private var decodeStartHook: (@Sendable () async -> Void)?
     private var cacheEpoch = 0
 
     func clear() {
@@ -90,6 +92,13 @@ actor MusicDetailIndexCache {
 
     func cachedEntryCount() -> Int { cachedIndex == nil ? 0 : 1 }
     func decodeStartCount() -> Int { decodesStarted }
+    func activeWaiterCount() -> Int { activeWaiters }
+
+    /// Test-only synchronization point invoked on the detached build task before
+    /// it reads the snapshot. Production leaves this nil.
+    func setDecodeStartHookForTesting(_ hook: (@Sendable () async -> Void)?) {
+        decodeStartHook = hook
+    }
 
     func load(store: DashboardStore, beside path: String? = nil) async -> MusicDetailLoadResult {
         await load(store: store, beside: path, attempt: 0)
@@ -108,8 +117,11 @@ actor MusicDetailIndexCache {
         let resolvedPath = path ?? store.sourcePath
         let databaseURL = ListeningDatabaseLocation.url(beside: resolvedPath)
         let epoch = cacheEpoch
+        let decodeStartHook = self.decodeStartHook
         decodesStarted += 1
         let task = Task.detached(priority: .userInitiated) { () -> MusicDetailIndex? in
+            if Task.isCancelled { return nil }
+            if let decodeStartHook { await decodeStartHook() }
             if Task.isCancelled { return nil }
             let songsResult = MusicDetailFileLoader.loadSongs(at: databaseURL)
             if Task.isCancelled { return nil }
@@ -136,6 +148,8 @@ actor MusicDetailIndexCache {
         path: String?,
         attempt: Int
     ) async -> MusicDetailLoadResult {
+        activeWaiters += 1
+        defer { activeWaiters -= 1 }
         let built = await task.value
         if inFlight[key] == task { inFlight.removeValue(forKey: key) }
         guard let built else {
