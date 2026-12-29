@@ -11,7 +11,7 @@
 | 3. Identity | Rules tightened in local commit `296d630e` (#17, #13). Independent accuracy unknown. | Review accepted and unlinked pairs separately. Record denominators and undecided cases before changing thresholds. |
 | 4. Reports | Song queries, coverage, report views and behavior implemented locally | Ingest Repeat Play before treating repeat segment counts as measured. Verify the seven extended Library chart families. |
 | 5. Python cutover | Core pipeline and demo use v2. Legacy standalone callers remain. | Migrate callers and tests before deleting writers. Keep the Library Extended pair. |
-| 6. Corrections | Prototype reviewed. Integration blocked by contract mismatches. | Implement library binding and revision checks first, then adapt the tested replay logic. See the [review](#phase-6-prototype-review). |
+| 6. Corrections | All five prototype findings addressed in the Python decision model. | Build the index from verified staged placements and integrate replay with import, preview and publication. See the [review](#phase-6-prototype-review). |
 
 ### Integration review
 
@@ -164,7 +164,7 @@ The real run covered seven pair categories, including deluxe, single and anniver
 ### 6. Add manual corrections after measuring residual errors
 
 - [ ] Prioritize remaining confirmed mistakes and high-impact ambiguous groups. Offer a comparison of source fields, conflicts, versions, releases, affected members and projected totals. Support group, separate, split, skip and undo. Preserve original releases.
-- [x] Designed the [decision storage and replay contract](docs/phase6-decision-contract.md) (`#3`, `22f709bb`): edits scoped to an explicit `library-identity.json` sidecar (never export path or snapshot ID alone), namespaced durable anchors, structured `expected_evidence` (no SHA-256 layer), and non-durable activity-only rows marked review-only. Implementation remains open.
+- [x] Designed the [decision storage and replay contract](docs/phase6-decision-contract.md) (`#3`, `22f709bb`): edits scoped to an explicit `library-identity.json` sidecar (never export path or snapshot ID alone), namespaced durable anchors, structured `expected_evidence` (no SHA-256 layer), and non-durable activity-only rows marked review-only. The Python model is implemented. Publication and UI integration remain open.
 - [ ] Keep revisions outside immutable snapshots. Apply decisions separately from machine confidence. Replay all members together, defer missing or contradictory anchors, and enforce separation across transitive groups. Make retries idempotent. Undo recomputes remaining constraints. Include correction removal in local data controls.
 - [ ] Preview against the current generation and decision revision. Rebuild through the same staging and Swift publication path. Show pending or failed edits without mixing generations. Never write to Apple Music.
 
@@ -172,15 +172,17 @@ The real run covered seven pair categories, including deluxe, single and anniver
 
 #### Phase 6 prototype review
 
-All 15 isolated synthetic tests passed. Preserve the tests for reordered imports, whole-decision deferral, transitive conflicts, splits and undo. Keep the archived prototype out of the pipeline until these [contract](docs/phase6-decision-contract.md) gaps are covered.
+The archived prototype remains unchanged. The active [decision model](analysis/amstats/identity/decisions.py) validates the [event contract](docs/phase6-decision-contract.md) in memory. Python reads a pinned decision document once and never writes user intent. [Synthetic tests](analysis/tests/test_decisions.py) cover the five review findings.
 
-| Priority | Finding in archived `decisions.py` | Acceptance test |
-| --- | --- | --- |
-| P0 | `replay` (743) applied a decision when the caller omitted the library ID. | Reject unbound and mismatched libraries before resolving any member. |
-| P0 | `create_decision` (617) accepted the same decision ID with a second operation ID. `parse_store` rejected the resulting document on reload. | Reject duplicate identities before mutation. Retrying the original operation must still return the same revision. Round-trip every successful mutation. |
-| P0 | `CorrectionStore` (501) stores decisions and operations without the contract’s store UUID or event history. | Reject stale previews after removal and recreation at the same revision. Read and write the documented event format. |
-| P1 | `select_anchor` (247) prefers library IDs over catalog IDs and accepts import-only references. Playlist anchors omit position. | Require confirmed placements, respect namespace priority, and defer moved playlist occurrences. |
-| P1 | `resolve_member` (322) deferred a 1 ms duration change. Evidence omits normalization version and explicitness. | Accept compatible enrichment and differences through 1,000 ms. Defer at 1,001 ms, changed normalization or a conflicting version. |
+| Finding | Implemented behavior |
+| --- | --- |
+| Library binding | Loading and replay require the matching library UUID. |
+| Duplicate identities | One event UUID identifies an operation and its retries. Reject conflicting reuse and duplicate history entries. |
+| Store recreation | Pin both store UUID and revision. Preserve ordered events and retractions through serialization. |
+| Durable anchors | Prefer confirmed catalog and purchase references over library IDs. Reject import-only references and require explicit eligibility for weak daily-only anchors. Playlist occurrences include position and item reference. |
+| Evidence compatibility | Require normalization version and explicitness fields on track evidence. Allow compatible enrichment and duration changes through 1,000 ms. Defer the whole decision on conflicting evidence. |
+
+**Remaining integration work.** Derive eligibility and current evidence from staged data, pass the pinned revision through the import pipeline, and verify effective recording groups and conserved measures before publication. The Python model currently has no effect on live imports.
 
 ## Legacy identity paths to check during migration
 
