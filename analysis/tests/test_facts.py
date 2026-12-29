@@ -1,4 +1,5 @@
 import csv
+import datetime as dt
 import json
 import tempfile
 import unittest
@@ -7,7 +8,7 @@ from pathlib import Path
 
 import duckdb
 
-from amstats.storage import facts
+from amstats.storage import facts, songs
 from amstats.ingestion import library
 from amstats.reports import library_insights as lib
 
@@ -169,3 +170,60 @@ class FactImportTests(FactFixture):
         report = self.build()
         self.assertEqual(report["sources"]["daily"]["availability"],"unreadable")
         self.assertIsNone(report["plays"])
+
+    def test_utc_timestamps_survive_read_only_reopen_in_non_utc_timezone(self):
+        event = {"Event Type": "PLAY_END", "Media Type": "AUDIO",
+                 "Event Start Timestamp": "2025-01-02T01:00:00Z",
+                 "Event End Timestamp": "2025-01-02T01:00:02Z",
+                 "UTC Offset In Seconds": "0", "Play Duration Milliseconds": "2000",
+                 "Song Name": "Test", "Album Name": "Record",
+                 "Media Duration In Milliseconds": "3000"}
+        self.csv(library.PLAY_ACTIVITY_CSV, [event])
+        self.archive(library.TRACKS_ZIP, [{
+            "Title": "Test", "Artist": "Credit", "Album": "Record",
+            "Album Artist": "Credit", "Track Duration": 3000,
+            "Track Identifier": "1", "Apple Music Track Identifier": "100",
+            "Date Added To Library": "2025-01-02T01:00:00Z",
+            "Last Played Date": "2025-01-03T02:30:00Z"}])
+        self.archive(library.PLAYLISTS_ZIP, [{
+            "Title": "Mix", "Container Identifier": "p1",
+            "Added Date": "2025-01-02T01:00:00Z",
+            "Playlist Items Modified Date": "2025-01-02T02:00:00Z",
+            "Last Played Date": "2025-01-02T03:00:00Z",
+            "Playlist Item Identifiers": []}])
+        self.csv(lib.FAVORITES_CSV, [{
+            "Favorite Type": "Song", "Item Reference": "100",
+            "Item Description": "Credit - Test", "Preference": "favorite",
+            "Last Modified": "2025-01-02T04:00:00Z"}])
+        self.archive(lib.ACTIVITY_ZIP, [{
+            "Transaction Type": "addItems",
+            "Transaction Date": "2025-01-02T05:00:00Z",
+            "UserAgent": "Internal"}])
+        db_path = self.root / "v2.duckdb"
+        with duckdb.connect(str(db_path), config={"TimeZone": "America/New_York"}) as db:
+            facts.build(db, self.root, "synthetic")
+            songs.install(db)
+            db.execute("CHECKPOINT")
+        with duckdb.connect(str(db_path), read_only=True,
+                            config={"TimeZone": "America/New_York"}) as db:
+            self.assertEqual(db.execute("SELECT current_setting('TimeZone')").fetchone(),
+                             ("America/New_York",))
+            self.assertEqual(len(db.execute("SELECT * FROM v_activity").fetchall()), 1)
+            self.assertEqual(db.execute(
+                "SELECT start_utc::DATE, hour(start_utc) FROM v_activity").fetchall(),
+                [(dt.date(2025, 1, 2), 1)])
+            self.assertEqual(db.execute("SELECT start_utc, end_utc FROM v_activity").fetchall(),
+                             [(dt.datetime(2025, 1, 2, 1, 0),
+                               dt.datetime(2025, 1, 2, 1, 0, 2))])
+            self.assertEqual(db.execute("SELECT added_at, last_played_at FROM library_items").fetchall(),
+                             [(dt.datetime(2025, 1, 2, 1, 0),
+                               dt.datetime(2025, 1, 3, 2, 30))])
+            self.assertEqual(db.execute(
+                "SELECT added_at, modified_at, last_played_at FROM playlists").fetchall(),
+                [(dt.datetime(2025, 1, 2, 1, 0),
+                  dt.datetime(2025, 1, 2, 2, 0),
+                  dt.datetime(2025, 1, 2, 3, 0))])
+            self.assertEqual(db.execute("SELECT modified_at FROM favorites").fetchall(),
+                             [(dt.datetime(2025, 1, 2, 4, 0),)])
+            self.assertEqual(db.execute("SELECT occurred_at FROM library_transactions").fetchall(),
+                             [(dt.datetime(2025, 1, 2, 5, 0),)])
