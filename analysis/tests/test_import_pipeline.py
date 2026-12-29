@@ -1009,6 +1009,75 @@ class PerformanceRegressionTests(unittest.TestCase):
             ):
                 self.assertEqual(warm_summary[field], cold_summary[field])
 
+    def test_pipeline_shares_supplemental_itunes_candidates_with_songs_catalog(
+        self,
+    ) -> None:
+        import duckdb
+
+        export = test_events.write_export(
+            self.root / "export",
+            [test_events.make_row()],
+        )
+        activity = export / "Apple Music Activity"
+        daily = activity / library.DAILY_TRACKS_CSV
+        daily.write_text(
+            "Track Identifier,Track Description,Media type,Date Played,"
+            "Play Count,Skip Count,Play Duration Milliseconds\n"
+            "1,Artist 1 - Track 1,AUDIO,20240101,1,0,120000\n"
+            "9090,Remote Artist - Remote Song,AUDIO,20240102,2,0,360000\n",
+            encoding="utf-8",
+        )
+        itunes_cache = self.root / "itunes-cache.json"
+        itunes_cache.write_text(
+            json.dumps(
+                {
+                    "schemaVersion": 1,
+                    "provider": "itunes-lookup",
+                    "entries": {
+                        "itunes-lookup:us:9090": {
+                            "provider": "itunes-lookup",
+                            "scope": "us",
+                            "catalogId": "9090",
+                            "status": "ok",
+                            "attributes": {
+                                "trackId": "9090",
+                                "trackName": "Remote Song",
+                                "artistName": "Remote Artist",
+                                "collectionName": "Remote Album",
+                                "primaryGenreName": "Electronic",
+                                "trackTimeMillis": 180000,
+                                "country": "USA",
+                                "kind": "song",
+                            },
+                        }
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
+        cache_root = self.root / "cache"
+        env = {"AM_STATS_EXPORT_CACHE": str(cache_root)}
+        out_dir = self.root / "out-itunes"
+        with mock.patch.dict(os.environ, env, clear=False):
+            rc = import_pipeline.run_pipeline(
+                input_path=export,
+                output_dir=out_dir,
+                itunes_cache=itunes_cache,
+                progress_jsonl=str(self.root / "itunes.jsonl"),
+            )
+        self.assertEqual(rc, 0)
+        con = duckdb.connect(str(out_dir / "listening.duckdb"), read_only=True)
+        try:
+            row = con.execute(
+                "SELECT album_title, genre, catalog_id, identity_status, metadata_source "
+                "FROM songs_catalog WHERE id = '9090'"
+            ).fetchone()
+        finally:
+            con.close()
+        self.assertEqual(
+            row,
+            ("Remote Album", "Electronic", "9090", "probable", "itunes_lookup_us"),
+        )
 
 
 if __name__ == "__main__":

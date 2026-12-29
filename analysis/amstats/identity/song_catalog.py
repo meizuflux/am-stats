@@ -65,6 +65,7 @@ from __future__ import annotations
 
 from collections import Counter, defaultdict
 from pathlib import Path
+import re
 from typing import Any, Iterable
 
 from amstats.identity import recording_identity
@@ -95,6 +96,132 @@ _SOURCE_PRIORITY = {
     recording_sources.SOURCE_MUSIC_LIBRARY: 3,
     recording_sources.SOURCE_ITUNES_LOOKUP_US: 4,
 }
+
+_FEATURE_QUALIFIER_RE = re.compile(
+    r"\s*[\(\[]\s*(?:feat\.?|ft\.?|featuring|with)\b[^\)\]]*[\)\]]",
+    re.IGNORECASE,
+)
+_SINGLE_EP_SUFFIX_RE = re.compile(r"\s*-\s*(?:single|ep)\s*$", re.IGNORECASE)
+_ARTIST_SPLIT_RE = re.compile(
+    r"\s*(?:,|&|\band\b|\bx\b|\bfeat\.?\b|\bft\.?\b|\bwith\b)\s*",
+    re.IGNORECASE,
+)
+
+
+def _strip_feature_qualifiers(value: str) -> str:
+    return normalize_text(_FEATURE_QUALIFIER_RE.sub("", value or ""))
+
+
+def _artist_credit_tokens(value: str) -> tuple[str, ...]:
+    return tuple(
+        token
+        for part in _ARTIST_SPLIT_RE.split(value or "")
+        if (token := normalize_text(part))
+    )
+
+
+def _titles_formatting_equivalent(
+    left: _CandidateView, right: _CandidateView
+) -> bool:
+    if not left.n_title or not right.n_title:
+        return True
+    if left.n_title == right.n_title:
+        return True
+    base_left = _strip_feature_qualifiers(left.title)
+    base_right = _strip_feature_qualifiers(right.title)
+    return bool(base_left) and base_left == base_right
+
+
+def _artists_formatting_equivalent(
+    left: _CandidateView, right: _CandidateView
+) -> bool:
+    if not left.n_artist or not right.n_artist:
+        return True
+    if left.n_artist == right.n_artist:
+        return True
+    left_tokens = _artist_credit_tokens(left.artist)
+    right_tokens = _artist_credit_tokens(right.artist)
+    if not left_tokens or not right_tokens:
+        return False
+    if left_tokens[0] != right_tokens[0]:
+        return False
+    left_set = set(left_tokens)
+    right_set = set(right_tokens)
+    return left_set <= right_set or right_set <= left_set
+
+
+def _albums_formatting_equivalent(
+    left: _CandidateView, right: _CandidateView
+) -> bool:
+    if not left.n_album or not right.n_album:
+        return True
+    if left.n_album == right.n_album:
+        return True
+    clean_left = normalize_album(
+        _FEATURE_QUALIFIER_RE.sub("", _SINGLE_EP_SUFFIX_RE.sub("", left.album))
+    )
+    clean_right = normalize_album(
+        _FEATURE_QUALIFIER_RE.sub("", _SINGLE_EP_SUFFIX_RE.sub("", right.album))
+    )
+    if clean_left and clean_left == clean_right:
+        return True
+    base_left = recording_identity._album_base(left.album)
+    base_right = recording_identity._album_base(right.album)
+    return bool(base_left) and base_left == base_right
+
+
+def _import_view_formatting_compatible(
+    import_view: _CandidateView,
+    library_views: list[_CandidateView],
+) -> bool:
+    if not library_views:
+        return False
+    for lib_view in library_views:
+        if (
+            import_view.duration_ms
+            and lib_view.duration_ms
+            and abs(import_view.duration_ms - lib_view.duration_ms)
+            > DURATION_TOLERANCE_MS
+        ):
+            return False
+        if not _titles_formatting_equivalent(lib_view, import_view):
+            return False
+        if not _artists_formatting_equivalent(lib_view, import_view):
+            return False
+        if not _albums_formatting_equivalent(lib_view, import_view):
+            return False
+    return True
+
+
+def _library_views_clean(
+    library_views: list[_CandidateView],
+    *,
+    n_song_title: str,
+    n_song_artist: str,
+) -> bool:
+    if not library_views or not n_song_title:
+        return False
+    if any(view.n_title and view.n_title != n_song_title for view in library_views):
+        return False
+    if n_song_artist:
+        if any(
+            view.n_artist and view.n_artist != n_song_artist
+            for view in library_views
+        ):
+            return False
+    else:
+        if len({view.n_artist for view in library_views if view.n_artist}) > 1:
+            return False
+    if len({view.n_album for view in library_views if view.n_album}) > 1:
+        return False
+    durations = [
+        view.duration_ms
+        for view in library_views
+        if view.duration_ms and view.duration_ms > 0
+    ]
+    if durations and (max(durations) - min(durations)) > DURATION_TOLERANCE_MS:
+        return False
+    return True
 
 
 def _source_priority(source: str | None) -> int:
@@ -410,6 +537,11 @@ def _enrich_one(
                 # Apple Music identifier in the same alias component.
                 if has_raw and identifier not in apple_ids:
                     continue
+            if view.source == recording_sources.SOURCE_ITUNES_LOOKUP_US and has_raw:
+                # Raw Library Tracks already owns this identifier; skip
+                # redundant iTunes Lookup rows so minor store/library wording
+                # differences never degrade a clean library match.
+                continue
             linked_views.append(view)
 
     if not linked_views:
@@ -418,9 +550,13 @@ def _enrich_one(
             catalog_id = next(iter(apple_ids))
         elif not has_raw and not raw_ambiguous:
             # With no raw library row the only verified Apple namespace is an
-            # Import Matched ID that directly equals the song identifier.
+            # Import Matched ID or US iTunes Lookup ID matching the song ID.
             if any(
-                view.source == recording_sources.SOURCE_IMPORT_TRACKS
+                view.source
+                in (
+                    recording_sources.SOURCE_IMPORT_TRACKS,
+                    recording_sources.SOURCE_ITUNES_LOOKUP_US,
+                )
                 and view.catalog_id == song_id
                 for view in views_by_id.get(song_id, ())
             ):
@@ -437,11 +573,54 @@ def _enrich_one(
 
     metadata_source = _join_sources(linked_views)
 
+    # When raw library rows cleanly match the song, keep formatting-only
+    # Spotify import differences (e.g. "- Single" suffixes, "(feat. ...)" title
+    # credits, or primary-only artist credits with matching duration) from
+    # blanking library metadata while still preserving their ISRC and strict
+    # confirmation rules.
+    library_views = [
+        view
+        for view in linked_views
+        if view.source == recording_sources.SOURCE_LIBRARY_TRACKS
+    ]
+    formatting_import_views: list[_CandidateView] = []
+    active_views: list[_CandidateView] = []
+    if _library_views_clean(
+        library_views,
+        n_song_title=n_song_title,
+        n_song_artist=n_song_artist,
+    ):
+        lib_albums = {view.n_album for view in library_views if view.n_album}
+        lib_artists = {view.n_artist for view in library_views if view.n_artist}
+        for view in linked_views:
+            if view.source == recording_sources.SOURCE_IMPORT_TRACKS:
+                differs_metadata = (
+                    (bool(view.n_title) and view.n_title != n_song_title)
+                    or (
+                        bool(view.n_artist)
+                        and bool(lib_artists)
+                        and view.n_artist not in lib_artists
+                    )
+                    or (
+                        bool(view.n_album)
+                        and bool(lib_albums)
+                        and view.n_album not in lib_albums
+                    )
+                )
+                if differs_metadata and _import_view_formatting_compatible(
+                    view, library_views
+                ):
+                    formatting_import_views.append(view)
+                    continue
+            active_views.append(view)
+    else:
+        active_views = list(linked_views)
+
     # Title/artist consistency against the observed Daily Tracks description
-    # and across every ID-linked candidate.
+    # and across every active ID-linked candidate.
     title_conflict = not n_song_title
     if not title_conflict:
-        for view in linked_views:
+        for view in active_views:
             if view.n_title and view.n_title != n_song_title:
                 title_conflict = True
                 break
@@ -449,19 +628,19 @@ def _enrich_one(
     effective_artist_norm = n_song_artist
     effective_artist_display = song_artist_raw or None
     if n_song_artist:
-        for view in linked_views:
+        for view in active_views:
             if view.n_artist and view.n_artist != n_song_artist:
                 artist_conflict = True
                 break
     else:
-        artist_norms = {view.n_artist for view in linked_views if view.n_artist}
+        artist_norms = {view.n_artist for view in active_views if view.n_artist}
         if len(artist_norms) > 1:
             artist_conflict = True
         elif len(artist_norms) == 1:
             effective_artist_norm = next(iter(artist_norms))
             effective_artist_display = _choose_display(
                 view.artist
-                for view in linked_views
+                for view in active_views
                 if view.n_artist == effective_artist_norm
             )
 
@@ -473,33 +652,33 @@ def _enrich_one(
         )
         return
 
-    album_norms = {view.n_album for view in linked_views if view.n_album}
+    album_norms = {view.n_album for view in active_views if view.n_album}
     album_conflict = len(album_norms) > 1
     album_display = None
     if len(album_norms) == 1:
         only_album = next(iter(album_norms))
         album_display = _choose_display(
-            view.album for view in linked_views if view.n_album == only_album
+            view.album for view in active_views if view.n_album == only_album
         )
 
-    genre_norms = {view.n_genre for view in linked_views if view.n_genre}
+    genre_norms = {view.n_genre for view in active_views if view.n_genre}
     genre_conflict = len(genre_norms) > 1
     genre_display = None
     if len(genre_norms) == 1:
         only_genre = next(iter(genre_norms))
         genre_display = _choose_display(
-            view.genre for view in linked_views if view.n_genre == only_genre
+            view.genre for view in active_views if view.n_genre == only_genre
         )
 
     durations = [
         view.duration_ms
-        for view in linked_views
+        for view in active_views
         if view.duration_ms and view.duration_ms > 0
     ]
     duration_conflict = bool(durations) and (
         max(durations) - min(durations)
     ) > DURATION_TOLERANCE_MS
-    duration_display = None if duration_conflict else _choose_duration(linked_views)
+    duration_display = None if duration_conflict else _choose_duration(active_views)
 
     isrc_values = {view.isrc for view in linked_views if view.isrc}
     isrc_conflict = len(isrc_values) > 1
@@ -511,9 +690,13 @@ def _enrich_one(
             catalog_id = next(iter(apple_ids))
     elif not raw_ambiguous:
         if any(
-            view.source == recording_sources.SOURCE_IMPORT_TRACKS
+            view.source
+            in (
+                recording_sources.SOURCE_IMPORT_TRACKS,
+                recording_sources.SOURCE_ITUNES_LOOKUP_US,
+            )
             and view.catalog_id == song_id
-            for view in linked_views
+            for view in active_views
         ):
             catalog_id = song_id
 
@@ -531,48 +714,69 @@ def _enrich_one(
     )
     if can_try_key:
         assert unique_isrc is not None
-        isrc_sources = {
-            view.source
-            for view in linked_views
-            if view.isrc == unique_isrc
-        }
-        consensus_album = next(iter(album_norms)) if len(album_norms) == 1 else ""
-        corroborators = [
-            view
-            for view in linked_views
-            if view.source not in isrc_sources
-            and view.n_title == n_song_title
-            and effective_artist_norm
-            and view.n_artist == effective_artist_norm
-            and view.n_album
-            and view.n_album == consensus_album
+        exact_isrc_views = [
+            view for view in active_views if view.isrc == unique_isrc
         ]
-        if corroborators and album_display:
-            corroborator_duration = _choose_duration(corroborators)
-            query = {
-                "title": song_title_raw,
-                "artist": effective_artist_display,
-                "album": album_display,
-                "genre": None,
-                "duration_ms": corroborator_duration,
-                "isrc": unique_isrc,
-                "catalog_id": catalog_id,
-                "source": None,
-                "item_type": "track",
-            }
-            resolver_result = resolver.resolve(query)
-            if (
-                resolver_result.get("status") == "confirmed"
-                and normalize_isrc(resolver_result.get("recording_key"))
-                == unique_isrc
-            ):
-                recording_key = unique_isrc
+        if exact_isrc_views:
+            isrc_sources = {view.source for view in exact_isrc_views}
+            consensus_album = next(iter(album_norms)) if len(album_norms) == 1 else ""
+            corroborators = [
+                view
+                for view in active_views
+                if view.source not in isrc_sources
+                and view.n_title == n_song_title
+                and effective_artist_norm
+                and view.n_artist == effective_artist_norm
+                and view.n_album
+                and view.n_album == consensus_album
+            ]
+            if corroborators and album_display:
+                corroborator_duration = _choose_duration(corroborators)
+                query = {
+                    "title": song_title_raw,
+                    "artist": effective_artist_display,
+                    "album": album_display,
+                    "genre": None,
+                    "duration_ms": corroborator_duration,
+                    "isrc": unique_isrc,
+                    "catalog_id": catalog_id,
+                    "source": None,
+                    "item_type": "track",
+                }
+                resolver_result = resolver.resolve(query)
+                if (
+                    resolver_result.get("status") == "confirmed"
+                    and normalize_isrc(resolver_result.get("recording_key"))
+                    == unique_isrc
+                ):
+                    recording_key = unique_isrc
+            else:
+                # Still consult the resolver for global ISRC collision detection,
+                # but omit release metadata so a lone ISRC source cannot confirm.
+                query = {
+                    "title": song_title_raw,
+                    "artist": effective_artist_display,
+                    "album": None,
+                    "genre": None,
+                    "duration_ms": None,
+                    "isrc": unique_isrc,
+                    "catalog_id": catalog_id,
+                    "source": None,
+                    "item_type": "track",
+                }
+                resolver_result = resolver.resolve(query)
         else:
-            # Still consult the resolver for global ISRC collision detection,
-            # but omit release metadata so a lone ISRC source cannot confirm.
+            # ISRC came from a formatting-equivalent import view: never confirm
+            # recordingKey, but still run global ISRC collision detection using
+            # the import view's own title/artist.
+            isrc_view = next(
+                view
+                for view in formatting_import_views
+                if view.isrc == unique_isrc
+            )
             query = {
-                "title": song_title_raw,
-                "artist": effective_artist_display,
+                "title": isrc_view.title or song_title_raw,
+                "artist": isrc_view.artist or effective_artist_display,
                 "album": None,
                 "genre": None,
                 "duration_ms": None,

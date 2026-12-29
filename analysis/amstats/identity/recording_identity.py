@@ -241,6 +241,25 @@ def _title_remaster_base(value: Any) -> str:
     return _title_remaster_base_normalized(raw)
 
 
+_SINGLE_TRAILING_QUALIFIER_RE = re.compile(r"\s*[\(\[][^\)\]]*[\)\]]\s*$")
+
+
+@lru_cache(maxsize=65536)
+def _title_stripped_prefixes(raw: str) -> tuple[str, ...]:
+    """Return progressive titles after peeling trailing (...)/[...] qualifiers."""
+    if not raw:
+        return ()
+    results: list[str] = []
+    current = raw
+    while True:
+        stripped = _SINGLE_TRAILING_QUALIFIER_RE.sub("", current).strip()
+        if not stripped or stripped == current:
+            break
+        results.append(stripped)
+        current = stripped
+    return tuple(results)
+
+
 def _norm_duration(value: Any) -> int | None:
     if isinstance(value, bool) or not isinstance(value, int):
         return None
@@ -338,6 +357,7 @@ class Resolver:
         self._by_artist_title: dict[tuple[str, str], list[_Candidate]] = {}
         self._by_title: dict[str, list[_Candidate]] = {}
         self._by_title_base: dict[str, list[_Candidate]] = {}
+        self._by_album_stripped_title: dict[tuple[str, str], list[_Candidate]] = {}
         self._history_by_title: dict[str, dict[str, dict[str, Any]]] = {}
         self._known_album_artists: dict[str, dict[str, Counter[str]]] = {}
         self._known_album_titles: dict[str, dict[str, set[str]]] = {}
@@ -390,6 +410,12 @@ class Resolver:
                         ).setdefault(candidate.n_artist, set()).add(
                             candidate.n_title
                         )
+                        for stripped_title in _title_stripped_prefixes(
+                            candidate.n_title
+                        ):
+                            self._by_album_stripped_title.setdefault(
+                                (candidate.n_album, stripped_title), []
+                            ).append(candidate)
             n_genre = normalize_text(candidate.genre)
             if candidate.genre and n_genre and n_genre not in _UNTRUSTED_GENRES:
                 if n_genre in _GENRE_ALIASES:
@@ -983,8 +1009,8 @@ class Resolver:
     ) -> dict[str, Any] | None:
         """Resolve absent artist from stored album metadata or history rows.
 
-        Returns ``None`` when no new evidence applies so the legacy result is
-        preserved unchanged. Every applied result is ``probable`` with no
+        Returns ``None`` when no new evidence applies so the baseline result
+        is preserved unchanged. Every applied result is ``probable`` with no
         recording key; conflicting new evidence returns ``ambiguous``.
         """
         album_norm = normalize_album(query_album)
@@ -1224,6 +1250,96 @@ class Resolver:
         )
 
 
+    def _infer_stripped_title_qualifier(
+        self,
+        *,
+        query_title: str,
+        query_genre: str,
+        query_album: str,
+        query_duration: int | None,
+    ) -> dict[str, Any] | None:
+        """Recover artist when Play Activity stripped a trailing qualifier.
+
+        Requires exact normalized album, explicit duration agreement within
+        1000 ms (never unknown), no exact-album exact-title duration conflict,
+        one unique normalized artist, and one unique qualified candidate title.
+        Never returns ``confirmed`` or a recording key.
+        """
+        if not query_album or query_duration is None:
+            return None
+        title_norm = normalize_text(query_title)
+        if not title_norm:
+            return None
+        # Never override an exact-title duration conflict on the exact same album.
+        for exact_cand in self._by_title.get(title_norm, ()):
+            if (
+                exact_cand.n_album == query_album
+                and _duration_compatible(query_duration, exact_cand.duration_ms)
+                == "conflict"
+            ):
+                return None
+
+        candidates = self._by_album_stripped_title.get(
+            (query_album, title_norm), ()
+        )
+        matched = [
+            c
+            for c in candidates
+            if c.artist
+            and c.n_artist
+            and c.n_title != title_norm
+            and _duration_compatible(query_duration, c.duration_ms) == "match"
+        ]
+        if not matched:
+            return None
+        artists = {c.n_artist for c in matched}
+        titles = {c.n_title for c in matched}
+        if len(artists) != 1 or len(titles) != 1:
+            return None
+
+        chosen_norm = next(iter(artists))
+        artist_out = self._choose_display(
+            [c.artist for c in matched if c.n_artist == chosen_norm]
+        )
+        evidence = [
+            "query:missing_artist",
+            "inference:missing_artist",
+            "title:stripped_trailing_qualifier",
+            "album:exact",
+            "duration:within_1000ms",
+            "artist:unique_normalized",
+        ]
+        if query_genre:
+            genre_out: str | None = query_genre
+            n_query_genre = normalize_text(query_genre)
+            if any(
+                c.genre and normalize_text(c.genre) != n_query_genre
+                for c in matched
+            ):
+                evidence.append("conflict:genre")
+                evidence.append("genre:preserved_query")
+        else:
+            by_norm: dict[str, list[str]] = {}
+            for c in matched:
+                ng = normalize_text(c.genre)
+                if c.genre and ng and ng not in _UNTRUSTED_GENRES:
+                    by_norm.setdefault(ng, []).append(c.genre)
+            if len(by_norm) == 1:
+                genre_out = self._choose_display(next(iter(by_norm.values())))
+                evidence.append("genre:inferred_unique")
+            else:
+                if len(by_norm) > 1:
+                    evidence.append("genre:conflict")
+                genre_out = None
+        return self._result(
+            "probable",
+            artist=artist_out,
+            genre=genre_out,
+            recording_key=None,
+            reason="inferred_stripped_title_qualifier_exact_album_duration",
+            evidence=evidence,
+        )
+
     def resolve(
         self,
         query: dict[str, Any],
@@ -1273,13 +1389,33 @@ class Resolver:
             and query_title
             and not isrc_present
         ):
-            legacy = self._infer_missing_artist(
+            baseline = self._infer_missing_artist(
                 query_title=query_title,
                 query_genre=query_genre,
                 query_album=query_album,
                 query_duration=query_duration,
             )
-            if legacy["status"] == "unresolved" and legacy["reason"] in (
+            if baseline["status"] == "unresolved" and baseline["reason"] in (
+                "inferred_no_artist_candidate",
+                "noncatalog",
+                "duration_conflict",
+                "inferred_album_conflict",
+            ):
+                stripped = self._infer_stripped_title_qualifier(
+                    query_title=query_title,
+                    query_genre=query_genre,
+                    query_album=query_album,
+                    query_duration=query_duration,
+                )
+                if stripped is not None:
+                    return self._maybe_fill_genre(
+                        stripped,
+                        query_artist=query_artist,
+                        query_title=query_title,
+                        query_genre=query_genre,
+                        query_album=query_album,
+                    )
+            if baseline["status"] == "unresolved" and baseline["reason"] in (
                 "inferred_no_artist_candidate",
                 "noncatalog",
             ):
@@ -1298,8 +1434,8 @@ class Resolver:
                         query_album=query_album,
                     )
             elif (
-                legacy["status"] == "unresolved"
-                and legacy["reason"] == "inferred_album_conflict"
+                baseline["status"] == "unresolved"
+                and baseline["reason"] == "inferred_album_conflict"
             ):
                 enhanced = self._infer_from_album_or_history(
                     query_title=query_title,
@@ -1323,7 +1459,7 @@ class Resolver:
                             query_album=query_album,
                         )
             return self._maybe_fill_genre(
-                legacy,
+                baseline,
                 query_artist=query_artist,
                 query_title=query_title,
                 query_genre=query_genre,

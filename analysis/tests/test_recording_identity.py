@@ -1209,6 +1209,175 @@ class MissingArtistInferenceTests(unittest.TestCase):
         self.assertEqual(res["reason"], "ambiguous_artist")
         self.assertIn("conflict:title_edition_artist", res["evidence"])
 
+    def test_stripped_trailing_qualifier_recovers_exact_album_and_duration(self):
+        candidates = [
+            candidate(
+                title="Opening Cut (Intro)",
+                artist="Artist One",
+                album="Debut LP",
+                genre="Hip-Hop/Rap",
+                duration_ms=211773,
+                isrc=None,
+                catalog_id="10",
+            ),
+            candidate(
+                title="Club Anthem (feat. Guest) [VIP]",
+                artist="Artist Two",
+                album="Remixes LP",
+                genre="Electronic",
+                duration_ms=174000,
+                isrc=None,
+                catalog_id="11",
+            ),
+            candidate(
+                title="Ballad",
+                artist="Artist Three",
+                album="Studio EP",
+                genre="R&B/Soul",
+                duration_ms=228382,
+                isrc=None,
+                catalog_id="12",
+            ),
+            candidate(
+                title="Ballad (Live)",
+                artist="Artist Three",
+                album="Live At Stadium",
+                genre="R&B/Soul",
+                duration_ms=242899,
+                isrc=None,
+                catalog_id="13",
+            ),
+            candidate(
+                title="Same Album Track",
+                artist="Artist Four",
+                album="Conflict LP",
+                genre="Pop",
+                duration_ms=240000,
+                isrc=None,
+                catalog_id="14",
+            ),
+            candidate(
+                title="Same Album Track (Live)",
+                artist="Artist Four",
+                album="Conflict LP",
+                genre="Pop",
+                duration_ms=180000,
+                isrc=None,
+                catalog_id="15",
+            ),
+            candidate(
+                title="Dual Version (Clean)",
+                artist="Artist Five",
+                album="Dual LP",
+                genre="Pop",
+                duration_ms=195000,
+                isrc=None,
+                catalog_id="16",
+            ),
+            candidate(
+                title="Dual Version (Explicit)",
+                artist="Artist Five",
+                album="Dual LP",
+                genre="Pop",
+                duration_ms=195000,
+                isrc=None,
+                catalog_id="17",
+            ),
+            candidate(
+                title="Other Compilation Track",
+                artist="Artist Six",
+                album="Dual LP",
+                genre="Pop",
+                duration_ms=210000,
+                isrc=None,
+                catalog_id="18",
+            ),
+        ]
+        resolver = Resolver(
+            candidates, infer_missing_artist=True, infer_missing_genre=True
+        )
+
+        # Single trailing qualifier stripped by Play Activity.
+        intro = resolver.resolve(
+            missing_artist_query(
+                title="Opening Cut", album="Debut LP", duration_ms=211820
+            )
+        )
+        self.assertEqual(intro["status"], "probable")
+        self.assertEqual(intro["artist"], "Artist One")
+        self.assertEqual(intro["genre"], "Hip-Hop/Rap")
+        self.assertIsNone(intro["recording_key"])
+        self.assertEqual(
+            intro["reason"],
+            "inferred_stripped_title_qualifier_exact_album_duration",
+        )
+        self.assertIn("title:stripped_trailing_qualifier", intro["evidence"])
+
+        # Stacked trailing qualifier where only outer [VIP] was stripped.
+        vip = resolver.resolve(
+            missing_artist_query(
+                title="Club Anthem (feat. Guest)",
+                album="Remixes LP",
+                duration_ms=174056,
+            )
+        )
+        self.assertEqual(vip["status"], "probable")
+        self.assertEqual(vip["artist"], "Artist Two")
+        self.assertEqual(vip["genre"], "Electronic")
+
+        # Cross-album studio track duration conflict does not block exact-album live match.
+        live = resolver.resolve(
+            missing_artist_query(
+                title="Ballad", album="Live At Stadium", duration_ms=242944
+            )
+        )
+        self.assertEqual(live["status"], "probable")
+        self.assertEqual(live["artist"], "Artist Three")
+        self.assertEqual(live["genre"], "R&B/Soul")
+
+        # Negative guards: wrong album, missing duration, duration > 1000ms,
+        # exact-album exact-title duration conflict, and multiple qualified titles.
+        for label, q_overrides in (
+            (
+                "wrong_album",
+                {"title": "Opening Cut", "album": "Other LP", "duration_ms": 211773},
+            ),
+            (
+                "missing_duration",
+                {"title": "Opening Cut", "album": "Debut LP", "duration_ms": None},
+            ),
+            (
+                "duration_mismatch",
+                {"title": "Opening Cut", "album": "Debut LP", "duration_ms": 215000},
+            ),
+            (
+                "same_album_exact_title_duration_conflict",
+                {
+                    "title": "Same Album Track",
+                    "album": "Conflict LP",
+                    "duration_ms": 180000,
+                },
+            ),
+            (
+                "multiple_qualified_titles",
+                {"title": "Dual Version", "album": "Dual LP", "duration_ms": 195000},
+            ),
+        ):
+            with self.subTest(case=label):
+                blocked = resolver.resolve(missing_artist_query(**q_overrides))
+                self.assertEqual(blocked["status"], "unresolved")
+                self.assertIsNone(blocked["artist"])
+
+        # Strict resolver never infers missing artist.
+        strict = Resolver(candidates, infer_missing_artist=False)
+        strict_res = strict.resolve(
+            missing_artist_query(
+                title="Opening Cut", album="Debut LP", duration_ms=211773
+            )
+        )
+        self.assertEqual(strict_res["status"], "unresolved")
+        self.assertEqual(strict_res["reason"], "missing_artist")
+
 
 if __name__ == "__main__":
     unittest.main()

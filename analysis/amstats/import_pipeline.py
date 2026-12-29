@@ -1548,7 +1548,6 @@ def run_pipeline(
                             output_path / "songs.json",
                             daily_tracks_provider=shared_sources.daily_tracks,
                             candidates_provider=shared_sources.candidates,
-                            music_library_path=music_library_path,
                             itunes_cache=itunes_cache_path,
                             precomputed_digests=file_digests,
                             write_json=False,

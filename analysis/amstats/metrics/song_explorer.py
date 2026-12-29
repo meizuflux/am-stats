@@ -527,6 +527,7 @@ def enrich_song_report(
     report: Mapping[str, Any],
     *,
     candidates: Any | None = None,
+    itunes_cache: str | os.PathLike[str] | None = None,
 ) -> bool:
     songs = report.get("songs")
     if not isinstance(songs, list) or not songs:
@@ -540,6 +541,12 @@ def enrich_song_report(
     enrich_songs = _load_enrich_songs()
     if enrich_songs is None:
         return False
+    if candidates is None and itunes_cache is not None:
+        from amstats.ingestion import recording_sources
+
+        candidates = recording_sources.load_candidates(root) + recording_sources.load_supplemental(
+            itunes_cache=itunes_cache,
+        )
     if candidates is not None:
         import inspect
 
@@ -611,6 +618,7 @@ def format_summary(stats: dict[str, int]) -> str:
 def _stage_cache_key(
     input_path: str | os.PathLike[str],
     *,
+    itunes_cache: str | os.PathLike[str] | None = None,
     precomputed_digests: Any | None = None,
     enrich: bool = True,
 ) -> str:
@@ -620,6 +628,21 @@ def _stage_cache_key(
     inputs: list[tuple[str, Any]] = [("daily_tracks", csv_path)]
     for index, path in enumerate(_identity_source_paths(input_path)):
         inputs.append((f"identity_source_{index}", path))
+    options: dict[str, Any] = {
+        "enrich": bool(enrich),
+        "has_itunes_cache": itunes_cache is not None,
+    }
+    if itunes_cache is not None:
+        itunes_path = Path(itunes_cache)
+        digest_entry = None
+        if isinstance(precomputed_digests, Mapping):
+            digest_entry = precomputed_digests.get(itunes_path) or precomputed_digests.get(
+                str(itunes_path)
+            )
+        if digest_entry is not None:
+            options["itunes_cache_digest"] = list(digest_entry)
+        else:
+            inputs.append(("itunes_cache", itunes_path))
     modules: list[Any] = [sys.modules[__name__], statistics_export, library]
     for module_name in (
         "amstats.ingestion.recording_sources",
@@ -645,7 +668,7 @@ def _stage_cache_key(
         "song_explorer",
         _CACHE_VERSION,
         inputs=inputs,
-        options={"enrich": bool(enrich)},
+        options=options,
         modules=modules,
         precomputed_digests=precomputed_digests,
     )
@@ -674,6 +697,7 @@ def run_pipeline_stage(
     daily_tracks_provider: Any | None = None,
     candidates: Any | None = None,
     candidates_provider: Any | None = None,
+    itunes_cache: str | os.PathLike[str] | None = None,
     precomputed_digests: Any | None = None,
     write_json: bool = True,
     enrich: bool = True,
@@ -687,6 +711,7 @@ def run_pipeline_stage(
         try:
             key = _stage_cache_key(
                 input_path,
+                itunes_cache=itunes_cache,
                 precomputed_digests=precomputed_digests,
                 enrich=enrich,
             )
@@ -754,7 +779,12 @@ def run_pipeline_stage(
         if enrich:
             if candidates is None and candidates_provider is not None:
                 candidates = candidates_provider()
-            enrich_song_report(input_path, payload, candidates=candidates)
+            enrich_song_report(
+                input_path,
+                payload,
+                candidates=candidates,
+                itunes_cache=itunes_cache,
+            )
         stdout_text = format_summary(stats) + "\n"
         distinct_songs = len(payload.get("songs") or [])
         if write_json:

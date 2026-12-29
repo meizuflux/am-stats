@@ -226,6 +226,105 @@ class SongExplorerTests(unittest.TestCase):
         with self.assertRaises(song_explorer.SongExplorerError):
             song_explorer.build_songs(bad_csv)
 
+    def test_stage_cache_key_invalidates_when_itunes_cache_added_or_updated(
+        self,
+    ) -> None:
+        import os
+        from unittest import mock
+
+        export_dir = self.root / "export"
+        write_csv(
+            export_dir / song_explorer.CSV_NAME,
+            [
+                make_row(
+                    **{
+                        "Track Identifier": "7007",
+                        "Track Description": "Alpha - Remote Cut",
+                    }
+                )
+            ],
+        )
+        itunes_path = self.root / "itunes-cache.json"
+        cache_dir = self.root / "cache"
+        env = {"AM_STATS_EXPORT_CACHE": str(cache_dir)}
+
+        def write_itunes(album_name: str) -> None:
+            payload = {
+                "schemaVersion": 1,
+                "provider": "itunes-lookup",
+                "entries": {
+                    "itunes-lookup:us:7007": {
+                        "provider": "itunes-lookup",
+                        "scope": "us",
+                        "catalogId": "7007",
+                        "status": "ok",
+                        "attributes": {
+                            "trackId": "7007",
+                            "trackName": "Remote Cut",
+                            "artistName": "Alpha",
+                            "collectionName": album_name,
+                            "primaryGenreName": "Electronic",
+                            "trackTimeMillis": 180000,
+                            "country": "USA",
+                            "kind": "song",
+                        },
+                    }
+                },
+            }
+            itunes_path.write_text(json.dumps(payload), encoding="utf-8")
+
+        with mock.patch.dict(os.environ, env, clear=False):
+            first = song_explorer.run_pipeline_stage(
+                export_dir,
+                self.root / "out1.json",
+                write_json=False,
+            )
+            self.assertEqual(first["exit_code"], 0)
+            self.assertFalse(first["cached"])
+            self.assertEqual(
+                first["payload"]["songs"][0]["identityStatus"], "unresolved"
+            )
+            self.assertIsNone(first["payload"]["songs"][0]["catalogID"])
+
+            write_itunes("Remote Album V1")
+            second = song_explorer.run_pipeline_stage(
+                export_dir,
+                self.root / "out2.json",
+                itunes_cache=itunes_path,
+                write_json=False,
+            )
+            self.assertEqual(second["exit_code"], 0)
+            self.assertFalse(second["cached"])
+            row2 = second["payload"]["songs"][0]
+            self.assertEqual(row2["identityStatus"], "probable")
+            self.assertEqual(row2["albumTitle"], "Remote Album V1")
+            self.assertEqual(row2["catalogID"], "7007")
+            self.assertEqual(row2["metadataSource"], "itunes_lookup_us")
+
+            # Identical supplemental file hits stage cache cleanly.
+            second_warm = song_explorer.run_pipeline_stage(
+                export_dir,
+                self.root / "out2b.json",
+                itunes_cache=itunes_path,
+                write_json=False,
+            )
+            self.assertTrue(second_warm["cached"])
+
+            # Updating supplemental cache invalidates the songs stage cache key.
+            write_itunes("Remote Album V2 Updated")
+            third = song_explorer.run_pipeline_stage(
+                export_dir,
+                self.root / "out3.json",
+                itunes_cache=itunes_path,
+                write_json=False,
+            )
+            self.assertEqual(third["exit_code"], 0)
+            self.assertFalse(third["cached"])
+            self.assertEqual(
+                third["payload"]["songs"][0]["albumTitle"],
+                "Remote Album V2 Updated",
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

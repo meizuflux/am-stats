@@ -1663,13 +1663,13 @@ def run_reconciliation(
             candidates = load_candidates(Path(input_path), **candidate_kwargs)
         else:
             candidates = load_candidates(Path(input_path))
-        if shared_sources is not None and hasattr(shared_sources, "set_candidates"):
-            shared_sources.set_candidates(candidates)
         if music_library_path is not None or itunes_cache is not None:
             candidates = candidates + load_supplemental(
                 music_library_path=music_library_path,
                 itunes_cache=itunes_cache,
             )
+        if shared_sources is not None and hasattr(shared_sources, "set_candidates"):
+            shared_sources.set_candidates(candidates)
         album_kwargs: dict[str, Any] = {}
         if tracks is not None:
             album_kwargs["tracks"] = tracks

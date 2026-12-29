@@ -341,6 +341,185 @@ class SongCatalogIdentityTests(unittest.TestCase):
             [{"month": "2024-03", "plays": 2, "skips": 1, "milliseconds": 360000}],
         )
 
+    def test_itunes_lookup_only_row_populates_metadata_and_emits_catalog_id(
+        self,
+    ) -> None:
+        self.write_tracks([library_row(apple=1001)])
+        itunes_candidate = {
+            "title": "Remote Song",
+            "artist": "Remote Artist",
+            "album": "Remote Album",
+            "genre": "Electronic",
+            "duration_ms": 205000,
+            "isrc": None,
+            "catalog_id": "5005",
+            "source": recording_sources.SOURCE_ITUNES_LOOKUP_US,
+        }
+        songs = [song("5005", title="Remote Song", artist="Remote Artist")]
+        base_candidates = recording_sources.load_candidates(self.root)
+        enrich_songs(self.root, songs, candidates=base_candidates + [itunes_candidate])
+        row = songs[0]
+        self.assertEqual(row["identityStatus"], "probable")
+        self.assertEqual(row["metadataSource"], "itunes_lookup_us")
+        self.assertEqual(row["albumTitle"], "Remote Album")
+        self.assertEqual(row["genre"], "Electronic")
+        self.assertEqual(row["durationMS"], 205000)
+        self.assertEqual(row["catalogID"], "5005")
+        self.assertIsNone(row["recordingKey"])
+
+    def test_itunes_lookup_does_not_regress_clean_library_track(self) -> None:
+        self.write_tracks(
+            [library_row(apple=1001, album="Synthetic Explicit Album")]
+        )
+        itunes_candidate = {
+            "title": "Synthetic Song",
+            "artist": "Synthetic Artist",
+            "album": "Synthetic E******t Album",
+            "genre": "Pop",
+            "duration_ms": 180000,
+            "isrc": None,
+            "catalog_id": "1001",
+            "source": recording_sources.SOURCE_ITUNES_LOOKUP_US,
+        }
+        songs = [song("1001")]
+        base_candidates = recording_sources.load_candidates(self.root)
+        enrich_songs(self.root, songs, candidates=base_candidates + [itunes_candidate])
+        row = songs[0]
+        self.assertEqual(row["identityStatus"], "probable")
+        self.assertEqual(row["metadataSource"], "library_tracks")
+        self.assertEqual(row["albumTitle"], "Synthetic Explicit Album")
+        self.assertEqual(row["genre"], "Pop")
+        self.assertEqual(row["catalogID"], "1001")
+
+    def test_spotify_import_formatting_differences_preserve_clean_library_match(
+        self,
+    ) -> None:
+        self.write_tracks(
+            [
+                library_row(
+                    apple=1010,
+                    title="Track One (feat. Guest)",
+                    artist="Primary Artist",
+                    album="Album One",
+                    genre="Hip-Hop/Rap",
+                    duration=200000,
+                ),
+                library_row(
+                    apple=1011,
+                    title="Track Two",
+                    artist="Primary Artist",
+                    album="Track Two - Single",
+                    genre="Alternative",
+                    duration=190000,
+                ),
+                library_row(
+                    apple=1012,
+                    title="Track Three",
+                    artist="Primary Artist & Guest Artist",
+                    album="Collab Album",
+                    genre="R&B/Soul",
+                    duration=210000,
+                ),
+            ]
+        )
+        self.write_imports(
+            [
+                import_row(
+                    matched_id=1010,
+                    title="Track One",
+                    artist="Primary Artist",
+                    album="Album One",
+                    duration=200100,
+                    isrc="USABC2300010",
+                ),
+                import_row(
+                    matched_id=1011,
+                    title="Track Two",
+                    artist="Primary Artist",
+                    album="Track Two",
+                    duration=190000,
+                    isrc="USABC2300011",
+                ),
+                import_row(
+                    matched_id=1012,
+                    title="Track Three",
+                    artist="Primary Artist",
+                    album="Collab Album",
+                    duration=210000,
+                    isrc="USABC2300012",
+                ),
+            ]
+        )
+        songs = [
+            song("1010", title="Track One (feat. Guest)", artist="Primary Artist"),
+            song("1011", title="Track Two", artist="Primary Artist"),
+            song(
+                "1012",
+                title="Track Three",
+                artist="Primary Artist & Guest Artist",
+            ),
+        ]
+        self.enrich(songs)
+        expected = [
+            ("Album One", "Hip-Hop/Rap", 200000, "1010", "USABC2300010"),
+            ("Track Two - Single", "Alternative", 190000, "1011", "USABC2300011"),
+            ("Collab Album", "R&B/Soul", 210000, "1012", "USABC2300012"),
+        ]
+        for row, (album, genre, dur, cid, isrc) in zip(songs, expected):
+            self.assertEqual(row["identityStatus"], "probable")
+            self.assertIsNone(row["recordingKey"])
+            self.assertEqual(row["albumTitle"], album)
+            self.assertEqual(row["genre"], genre)
+            self.assertEqual(row["durationMS"], dur)
+            self.assertEqual(row["catalogID"], cid)
+            self.assertEqual(row["isrc"], isrc)
+            self.assertEqual(
+                row["metadataSource"], "library_tracks+library_import_tracks"
+            )
+
+    def test_formatting_equivalent_import_still_flags_global_isrc_collision(
+        self,
+    ) -> None:
+        self.write_tracks(
+            [
+                library_row(
+                    apple=1020,
+                    title="Track Alpha (feat. Guest)",
+                    artist="Artist A",
+                    album="Album A",
+                ),
+                library_row(
+                    apple=1021,
+                    title="Track Beta",
+                    artist="Artist B",
+                    album="Album B",
+                ),
+            ]
+        )
+        self.write_imports(
+            [
+                import_row(
+                    matched_id=1020,
+                    title="Track Alpha",
+                    artist="Artist A",
+                    album="Album A",
+                    isrc=ISRC_A,
+                ),
+                import_row(
+                    matched_id=1021,
+                    title="Track Beta",
+                    artist="Artist B",
+                    album="Album B",
+                    isrc=ISRC_A,
+                ),
+            ]
+        )
+        songs = [song("1020", title="Track Alpha (feat. Guest)", artist="Artist A")]
+        self.enrich(songs)
+        self.assertEqual(songs[0]["identityStatus"], "ambiguous")
+        self.assertIsNone(songs[0]["recordingKey"])
+        self.assertEqual(songs[0]["isrc"], ISRC_A)
+
 
 if __name__ == "__main__":
     unittest.main()
