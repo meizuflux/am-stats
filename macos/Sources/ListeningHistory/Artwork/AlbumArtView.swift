@@ -109,9 +109,8 @@ final class CoverLibrary {
             return portrait
         }
         guard let localStore = await loading.value, !Task.isCancelled else { return nil }
-        let orderedStores = [localStore]
-        var matched = firstMatchingEntry(
-            in: orderedStores,
+        var matched = matchingEntry(
+            in: localStore,
             catalogID: id,
             title: title,
             artist: artist,
@@ -121,55 +120,41 @@ final class CoverLibrary {
         // artwork always wins before any optional Apple lookup.
         if matched == nil,
            let resolved = await ArtworkCatalogIndex.load(beside: sourcePath)?.resolve(title: title, artist: artist) {
-            matched = firstMatchingResolvedEntry(
-                in: orderedStores,
+            matched = matchingResolvedEntry(
+                in: localStore,
                 catalogID: resolved.id,
                 title: resolved.title,
                 artist: resolved.artist
             )
         }
         guard let matched else { return nil }
-        let store = matched.store
-        let entry = matched.entry
-        if let cached = store.cachedImage(for: entry) { return cached }
-        await store.prepareImage(for: entry)
-        return store.cachedImage(for: entry)
+        if let cached = localStore.cachedImage(for: matched) { return cached }
+        await localStore.prepareImage(for: matched)
+        return localStore.cachedImage(for: matched)
     }
 
-    private func firstMatchingEntry(
-        in stores: [ArtworkStore],
+    private func matchingEntry(
+        in store: ArtworkStore,
         catalogID: String?,
         title: String?,
         artist: String?,
         album: String?
-    ) -> (store: ArtworkStore, entry: ArtworkEntry)? {
-        for store in stores {
-            if let exact = store.entry(catalogID: catalogID) {
-                return (store, exact)
-            }
-            if artist?.isEmpty == false {
-                if let named = store.entry(title: title, artist: artist)
-                    ?? store.entry(album: album, artist: artist) {
-                    return (store, named)
-                }
-            }
+    ) -> ArtworkEntry? {
+        if let exact = store.entry(catalogID: catalogID) {
+            return exact
         }
-        return nil
+        guard artist?.isEmpty == false else { return nil }
+        return store.entry(title: title, artist: artist)
+            ?? store.entry(album: album, artist: artist)
     }
 
-    private func firstMatchingResolvedEntry(
-        in stores: [ArtworkStore],
+    private func matchingResolvedEntry(
+        in store: ArtworkStore,
         catalogID: String,
         title: String?,
         artist: String?
-    ) -> (store: ArtworkStore, entry: ArtworkEntry)? {
-        for store in stores {
-            if let matched = store.entry(catalogID: catalogID)
-                ?? store.entry(title: title, artist: artist) {
-                return (store, matched)
-            }
-        }
-        return nil
+    ) -> ArtworkEntry? {
+        store.entry(catalogID: catalogID) ?? store.entry(title: title, artist: artist)
     }
 
     /// Returns local artwork if present (never initiates unsolicited network requests).
@@ -295,12 +280,7 @@ final class AlbumArtView: NSView {
         cancelActiveRequest(clearPending: true)
         artwork = nil
         colorSeedText = playlistTitle.trimmingCharacters(in: .whitespacesAndNewlines)
-        monogram = playlistTitle
-            .split(whereSeparator: { $0.isWhitespace })
-            .prefix(2)
-            .compactMap { $0.first(where: { $0.isLetter || $0.isNumber }) }
-            .map(String.init)
-            .joined()
+        monogram = Self.monogram(from: playlistTitle)
         guard let library else {
             observedRemoteFetchEnabled = false
             return
@@ -338,12 +318,7 @@ final class AlbumArtView: NSView {
             .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
             .joined(separator: "\u{1F}")
-        monogram = name
-            .split(whereSeparator: { $0.isWhitespace })
-            .prefix(2)
-            .compactMap { $0.first(where: { $0.isLetter || $0.isNumber }) }
-            .map(String.init)
-            .joined()
+        monogram = Self.monogram(from: name)
         guard let library, !name.isEmpty else {
             observedRemoteFetchEnabled = false
             return
@@ -676,6 +651,15 @@ final class AlbumArtView: NSView {
     override var isOpaque: Bool { false }
 
     override var intrinsicContentSize: NSSize { NSSize(width: 44, height: 44) }
+
+    private static func monogram(from value: String) -> String {
+        value
+            .split(whereSeparator: { $0.isWhitespace })
+            .prefix(2)
+            .compactMap { $0.first(where: { $0.isLetter || $0.isNumber }) }
+            .map(String.init)
+            .joined()
+    }
 
     private static func sanitizedMonogram(_ value: String) -> String {
         let letters = value.uppercased().filter { $0.isLetter || $0.isNumber }

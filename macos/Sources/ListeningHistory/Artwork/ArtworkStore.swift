@@ -826,52 +826,57 @@ private enum ArtworkCacheScanner {
         guard limit > 0 else { return [] }
         var candidates: [SortablePreview] = []
 
+        func append(
+            bucket: ArtworkCacheBucket,
+            relativeID: String,
+            fileURL: URL,
+            byteSize: Int64,
+            modificationDate: Date,
+            dimensions: (width: Int, height: Int)
+        ) {
+            let item = ArtworkCachePreviewItem(
+                id: "\(bucket.rawValue)/\(relativeID)",
+                bucket: bucket,
+                pixelWidth: dimensions.width,
+                pixelHeight: dimensions.height,
+                byteSize: byteSize,
+                fileURL: fileURL
+            )
+            candidates.append(SortablePreview(item: item, modificationDate: modificationDate))
+        }
+
         for record in localRecords(cache: cache) {
-            let width: Int
-            let height: Int
-            if record.entry.width > 0, record.entry.height > 0 {
-                width = record.entry.width
-                height = record.entry.height
-            } else {
-                let dimensions = pixelDimensions(of: record.fileURL)
-                width = dimensions.width
-                height = dimensions.height
-            }
-            let item = ArtworkCachePreviewItem(
-                id: "\(ArtworkCacheBucket.local.rawValue)/\(record.entry.file)",
+            let dimensions = record.entry.width > 0 && record.entry.height > 0
+                ? (record.entry.width, record.entry.height)
+                : pixelDimensions(of: record.fileURL)
+            append(
                 bucket: .local,
-                pixelWidth: width,
-                pixelHeight: height,
+                relativeID: record.entry.file,
+                fileURL: record.fileURL,
                 byteSize: record.byteSize,
-                fileURL: record.fileURL
+                modificationDate: record.modificationDate,
+                dimensions: dimensions
             )
-            candidates.append(SortablePreview(item: item, modificationDate: record.modificationDate))
         }
-
         for record in remoteRecords(cache: cache) {
-            let dimensions = pixelDimensions(of: record.fileURL)
-            let item = ArtworkCachePreviewItem(
-                id: "\(ArtworkCacheBucket.remote.rawValue)/\(record.relativePath)",
+            append(
                 bucket: .remote,
-                pixelWidth: dimensions.width,
-                pixelHeight: dimensions.height,
+                relativeID: record.relativePath,
+                fileURL: record.fileURL,
                 byteSize: record.byteSize,
-                fileURL: record.fileURL
+                modificationDate: record.modificationDate,
+                dimensions: pixelDimensions(of: record.fileURL)
             )
-            candidates.append(SortablePreview(item: item, modificationDate: record.modificationDate))
         }
-
         for record in playlistRecords(cache: cache) {
-            let dimensions = pixelDimensions(of: record.fileURL)
-            let item = ArtworkCachePreviewItem(
-                id: "\(ArtworkCacheBucket.playlists.rawValue)/\(record.relativePath)",
+            append(
                 bucket: .playlists,
-                pixelWidth: dimensions.width,
-                pixelHeight: dimensions.height,
+                relativeID: record.relativePath,
+                fileURL: record.fileURL,
                 byteSize: record.byteSize,
-                fileURL: record.fileURL
+                modificationDate: record.modificationDate,
+                dimensions: pixelDimensions(of: record.fileURL)
             )
-            candidates.append(SortablePreview(item: item, modificationDate: record.modificationDate))
         }
 
         candidates.sort { lhs, rhs in

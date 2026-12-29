@@ -42,18 +42,11 @@ enum ArtworkPrefetchPlanner {
         let milliseconds: Int64
     }
 
-    private struct YearArtistGroup {
+    private struct ArtistGroup<Song> {
         let key: String
         let plays: Int
         let milliseconds: Int64
-        let songs: [YearSongCandidate]
-    }
-
-    private struct ArtistGroup {
-        let key: String
-        let plays: Int
-        let milliseconds: Int64
-        let songs: [SongRecord]
+        let songs: [Song]
     }
 
     static func landingYear(
@@ -115,7 +108,12 @@ enum ArtworkPrefetchPlanner {
             appendTier1(candidate.song.id)
         }
 
-        let yearArtistGroups = makeYearArtistGroups(from: yearCandidates)
+        let yearArtistGroups = makeArtistGroups(
+            from: yearCandidates,
+            artist: { $0.song.displayArtist },
+            plays: { $0.plays },
+            milliseconds: { $0.milliseconds }
+        )
         for group in yearArtistGroups.prefix(tier1ArtistLimit) {
             if let top = group.songs.sorted(by: yearSongOrderWithoutArtist).first {
                 appendTier1(top.song.id)
@@ -126,7 +124,12 @@ enum ArtworkPrefetchPlanner {
             appendTier1(song.id)
         }
 
-        let allTimeArtistGroups = makeArtistGroups(from: songs, playSortKey: { $0.totalPlays }, timeSortKey: { $0.totalMilliseconds })
+        let allTimeArtistGroups = makeArtistGroups(
+            from: songs,
+            artist: { $0.displayArtist },
+            plays: { $0.totalPlays },
+            milliseconds: { $0.totalMilliseconds }
+        )
         for group in allTimeArtistGroups.prefix(tier1ArtistLimit) {
             if let top = group.songs.sorted(by: allTimeSongOrder).first {
                 appendTier1(top.id)
@@ -255,37 +258,18 @@ enum ArtworkPrefetchPlanner {
         return key < otherKey
     }
 
-    private static func makeYearArtistGroups(from candidates: [YearSongCandidate]) -> [YearArtistGroup] {
-        var grouped: [String: (plays: Int, milliseconds: Int64, songs: [YearSongCandidate])] = [:]
-        for candidate in candidates {
-            guard let key = normalizedArtist(candidate.song.displayArtist) else { continue }
-            var entry = grouped[key] ?? (0, 0, [])
-            entry.plays = SafeMath.saturatingAdd(entry.plays, candidate.plays)
-            entry.milliseconds = SafeMath.saturatingAdd(entry.milliseconds, candidate.milliseconds)
-            entry.songs.append(candidate)
-            grouped[key] = entry
-        }
-        return grouped.map { key, value in
-            YearArtistGroup(key: key, plays: value.plays, milliseconds: value.milliseconds, songs: value.songs)
-        }.sorted { lhs, rhs in
-            artistGroupOrder(
-                key: lhs.key, plays: lhs.plays, milliseconds: lhs.milliseconds,
-                otherKey: rhs.key, otherPlays: rhs.plays, otherMilliseconds: rhs.milliseconds
-            )
-        }
-    }
-
-    private static func makeArtistGroups(
-        from songs: [SongRecord],
-        playSortKey: (SongRecord) -> Int,
-        timeSortKey: (SongRecord) -> Int64
-    ) -> [ArtistGroup] {
-        var grouped: [String: (plays: Int, milliseconds: Int64, songs: [SongRecord])] = [:]
+    private static func makeArtistGroups<Song>(
+        from songs: [Song],
+        artist: (Song) -> String?,
+        plays: (Song) -> Int,
+        milliseconds: (Song) -> Int64
+    ) -> [ArtistGroup<Song>] {
+        var grouped: [String: (plays: Int, milliseconds: Int64, songs: [Song])] = [:]
         for song in songs {
-            guard let key = normalizedArtist(song.displayArtist) else { continue }
+            guard let key = normalizedArtist(artist(song)) else { continue }
             var entry = grouped[key] ?? (0, 0, [])
-            entry.plays = SafeMath.saturatingAdd(entry.plays, playSortKey(song))
-            entry.milliseconds = SafeMath.saturatingAdd(entry.milliseconds, timeSortKey(song))
+            entry.plays = SafeMath.saturatingAdd(entry.plays, plays(song))
+            entry.milliseconds = SafeMath.saturatingAdd(entry.milliseconds, milliseconds(song))
             entry.songs.append(song)
             grouped[key] = entry
         }
@@ -368,20 +352,11 @@ final class ArtworkPrefetchCoordinator {
         landingYear: Int? = nil,
         includeTier2: Bool = true
     ) async -> ArtworkPrefetchSummary {
-        guard isFetchingAllowed() else { return .empty }
-        guard let sourcePath, !sourcePath.isEmpty else { return .empty }
-        let library: CoverLibrary
-        if let covers {
-            library = covers
-        } else if let created = CoverLibrary(sourcePath: sourcePath) {
-            library = created
-        } else {
-            return .empty
-        }
-        guard library.canFetchRemotely, isFetchingAllowed() else { return .empty }
-
-        let plan = await plan(beside: sourcePath, landingYear: landingYear)
-        guard !Task.isCancelled else { return .empty }
+        guard let (library, plan) = await resolveLibraryAndPlan(
+            beside: sourcePath,
+            covers: covers,
+            landingYear: landingYear
+        ) else { return .empty }
 
         var warmedPlaylistTitles: [String] = []
         for title in plan.tier1PlaylistTitles {
@@ -398,28 +373,11 @@ final class ArtworkPrefetchCoordinator {
             warmedCatalogIDs.append(id)
         }
 
-        if !plan.tier1CatalogIDs.isEmpty,
-           isFetchingAllowed(),
-           library.canFetchRemotely,
-           !Task.isCancelled {
-            let tier1Images = await library.fetchRemoteImages(
-                catalogIDs: plan.tier1CatalogIDs,
-                priority: Self.tier1Priority
-            )
-            for id in plan.tier1CatalogIDs where tier1Images[id] != nil {
-                appendWarmed(id)
-            }
+        for id in await warmRemoteImages(plan.tier1CatalogIDs, priority: Self.tier1Priority, library: library) {
+            appendWarmed(id)
         }
-        if includeTier2,
-           !plan.tier2CatalogIDs.isEmpty,
-           isFetchingAllowed(),
-           library.canFetchRemotely,
-           !Task.isCancelled {
-            let tier2Images = await library.fetchRemoteImages(
-                catalogIDs: plan.tier2CatalogIDs,
-                priority: Self.tier2Priority
-            )
-            for id in plan.tier2CatalogIDs where tier2Images[id] != nil {
+        if includeTier2 {
+            for id in await warmRemoteImages(plan.tier2CatalogIDs, priority: Self.tier2Priority, library: library) {
                 appendWarmed(id)
             }
         }
@@ -462,41 +420,61 @@ final class ArtworkPrefetchCoordinator {
         covers: CoverLibrary? = nil,
         landingYear: Int? = nil
     ) async -> ArtworkPrefetchSummary {
-        guard isFetchingAllowed() else { return .empty }
-        guard let sourcePath, !sourcePath.isEmpty else { return .empty }
+        guard let (library, plan) = await resolveLibraryAndPlan(
+            beside: sourcePath,
+            covers: covers,
+            landingYear: landingYear
+        ) else { return .empty }
+
+        let warmedCatalogIDs = await warmRemoteImages(
+            plan.tier2CatalogIDs,
+            priority: Self.tier2Priority,
+            library: library
+        )
+        return ArtworkPrefetchSummary(
+            plan: plan,
+            warmedCatalogIDs: warmedCatalogIDs,
+            warmedPlaylistTitles: []
+        )
+    }
+
+    private func resolveLibraryAndPlan(
+        beside sourcePath: String?,
+        covers: CoverLibrary?,
+        landingYear: Int?
+    ) async -> (CoverLibrary, ArtworkPrefetchPlan)? {
+        guard isFetchingAllowed(), let sourcePath, !sourcePath.isEmpty else { return nil }
         let library: CoverLibrary
         if let covers {
             library = covers
         } else if let created = CoverLibrary(sourcePath: sourcePath) {
             library = created
         } else {
-            return .empty
+            return nil
         }
-        guard library.canFetchRemotely, isFetchingAllowed() else { return .empty }
-
+        guard library.canFetchRemotely, isFetchingAllowed() else { return nil }
         let plan = await plan(beside: sourcePath, landingYear: landingYear)
-        guard !Task.isCancelled else { return .empty }
+        guard !Task.isCancelled else { return nil }
+        return (library, plan)
+    }
 
-        var warmedCatalogIDs: [String] = []
-        var warmedSeen = Set<String>()
-        if !plan.tier2CatalogIDs.isEmpty,
-           isFetchingAllowed(),
-           library.canFetchRemotely,
-           !Task.isCancelled {
-            let tier2Images = await library.fetchRemoteImages(
-                catalogIDs: plan.tier2CatalogIDs,
-                priority: Self.tier2Priority
-            )
-            for id in plan.tier2CatalogIDs where tier2Images[id] != nil {
-                if warmedSeen.insert(id).inserted {
-                    warmedCatalogIDs.append(id)
-                }
-            }
+    private func warmRemoteImages(
+        _ catalogIDs: [String],
+        priority: Int,
+        library: CoverLibrary
+    ) async -> [String] {
+        guard !catalogIDs.isEmpty,
+              isFetchingAllowed(),
+              library.canFetchRemotely,
+              !Task.isCancelled else {
+            return []
         }
-        return ArtworkPrefetchSummary(
-            plan: plan,
-            warmedCatalogIDs: warmedCatalogIDs,
-            warmedPlaylistTitles: []
-        )
+        let images = await library.fetchRemoteImages(catalogIDs: catalogIDs, priority: priority)
+        var warmed: [String] = []
+        var seen = Set<String>()
+        for id in catalogIDs where images[id] != nil {
+            if seen.insert(id).inserted { warmed.append(id) }
+        }
+        return warmed
     }
 }

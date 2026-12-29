@@ -70,7 +70,7 @@ private final class SafeArtworkRedirectDelegate: NSObject, URLSessionTaskDelegat
             return
         }
         // Only follow HTTPS redirects that remain on Apple's lookup host or trusted CDN.
-        if AppleArtworkFetcher.isAllowedLookupURL(url) || AppleArtworkFetcher.validateArtworkURL(url.absoluteString) != nil {
+        if AppleArtworkFetcher.isAllowedTransportURL(url) {
             completionHandler(request)
         } else {
             completionHandler(nil)
@@ -101,8 +101,7 @@ final class EphemeralArtworkTransport: ArtworkHTTPTransport, @unchecked Sendable
     }
 
     func fetch(url: URL) async throws -> (data: Data, statusCode: Int, retryAfterSeconds: TimeInterval?) {
-        guard AppleArtworkFetcher.isAllowedLookupURL(url)
-                || AppleArtworkFetcher.validateArtworkURL(url.absoluteString) != nil else {
+        guard AppleArtworkFetcher.isAllowedTransportURL(url) else {
             throw URLError(.unsupportedURL)
         }
         var request = URLRequest(url: url)
@@ -113,8 +112,7 @@ final class EphemeralArtworkTransport: ArtworkHTTPTransport, @unchecked Sendable
         guard let http = response as? HTTPURLResponse, let finalURL = http.url else {
             throw URLError(.badServerResponse)
         }
-        guard AppleArtworkFetcher.isAllowedLookupURL(finalURL)
-                || AppleArtworkFetcher.validateArtworkURL(finalURL.absoluteString) != nil else {
+        guard AppleArtworkFetcher.isAllowedTransportURL(finalURL) else {
             throw URLError(.unsupportedURL)
         }
         guard data.count <= AppleArtworkFetcher.maxArtworkBytes else {
@@ -242,17 +240,7 @@ actor AppleArtworkFetcher {
     }
 
     static func lookupURL(for validatedID: String, country: String = defaultCountry) -> URL? {
-        guard let id = validatedCatalogID(validatedID) else { return nil }
-        var components = URLComponents()
-        components.scheme = "https"
-        components.host = lookupHost
-        components.path = lookupPath
-        components.queryItems = [
-            URLQueryItem(name: "id", value: id),
-            URLQueryItem(name: "country", value: country)
-        ]
-        guard let url = components.url, isAllowedLookupURL(url) else { return nil }
-        return url
+        lookupURL(forCatalogIDs: [validatedID], country: country)
     }
 
     private static func validatedBatchIDList(_ value: String) -> [String]? {
@@ -346,6 +334,10 @@ actor AppleArtworkFetcher {
         return sawID && sawCountry
     }
 
+    static func isAllowedTransportURL(_ url: URL) -> Bool {
+        isAllowedLookupURL(url) || validateArtworkURL(url.absoluteString) != nil
+    }
+
     /// Allows only HTTPS image URLs on Apple's `*.mzstatic.com` CDN with no userinfo or odd port.
     static func validateArtworkURL(_ raw: String?) -> URL? {
         guard let raw, !raw.isEmpty,
@@ -397,17 +389,15 @@ actor AppleArtworkFetcher {
         }
         guard let number = value as? NSNumber else { return nil }
         if CFGetTypeID(number) == CFBooleanGetTypeID() { return nil }
+        let doubleValue = number.doubleValue
+        guard doubleValue.isFinite, doubleValue >= 1, doubleValue.rounded() == doubleValue else { return nil }
         let type = String(cString: number.objCType)
         if type == "d" || type == "f" {
-            let doubleValue = number.doubleValue
-            guard doubleValue.isFinite, doubleValue >= 1, doubleValue.rounded() == doubleValue else { return nil }
             if doubleValue <= Double(Int64.max) {
                 return validatedCatalogID(String(Int64(doubleValue)))
             }
             return validatedCatalogID(String(format: "%.0f", doubleValue))
         }
-        let doubleValue = number.doubleValue
-        guard doubleValue.isFinite, doubleValue >= 1, doubleValue.rounded() == doubleValue else { return nil }
         return validatedCatalogID(number.stringValue)
     }
 
@@ -685,25 +675,7 @@ actor AppleArtworkFetcher {
             return nil
         }
 
-        let now = clock()
-        var waitSeconds: TimeInterval = 0
-        if let backoffUntil, backoffUntil > now {
-            waitSeconds = max(waitSeconds, backoffUntil.timeIntervalSince(now))
-        }
-        if let lastRequestDate, minInterval > 0 {
-            let elapsed = now.timeIntervalSince(lastRequestDate)
-            if elapsed < minInterval {
-                waitSeconds = max(waitSeconds, minInterval - elapsed)
-            }
-        }
-        if waitSeconds > 0 {
-            do {
-                try await sleeper(waitSeconds)
-            } catch {
-                return nil
-            }
-        }
-        guard !Task.isCancelled else { return nil }
+        guard await waitForRateLimit(now: clock()) else { return nil }
         guard let lookupURL = Self.lookupURL(for: id, country: country) else { return nil }
 
         lastRequestDate = clock()
@@ -718,9 +690,7 @@ actor AppleArtworkFetcher {
         }
         guard !Task.isCancelled else { return nil }
 
-        if lookupResponse.statusCode == 429 || lookupResponse.statusCode == 503 {
-            let delay = lookupResponse.retryAfterSeconds ?? max(minInterval, 5.0)
-            backoffUntil = clock().addingTimeInterval(delay)
+        if applyBackoff(statusCode: lookupResponse.statusCode, retryAfterSeconds: lookupResponse.retryAfterSeconds) {
             recordMiss(hash: keyHash, ttl: Self.transientErrorTTL)
             return nil
         }
@@ -744,15 +714,11 @@ actor AppleArtworkFetcher {
             return nil
         }
         guard !Task.isCancelled else { return nil }
-        if imageResponse.statusCode == 429 || imageResponse.statusCode == 503 {
-            let delay = imageResponse.retryAfterSeconds ?? max(minInterval, 5.0)
-            backoffUntil = clock().addingTimeInterval(delay)
+        if applyBackoff(statusCode: imageResponse.statusCode, retryAfterSeconds: imageResponse.retryAfterSeconds) {
             recordMiss(hash: keyHash, ttl: Self.transientErrorTTL)
             return nil
         }
-        guard (200...299).contains(imageResponse.statusCode),
-              imageResponse.data.count <= Self.maxArtworkBytes,
-              Self.decodeImage(imageResponse.data) != nil else {
+        guard Self.isValidImageResponse(data: imageResponse.data, statusCode: imageResponse.statusCode) else {
             recordMiss(hash: keyHash, ttl: Self.notFoundTTL)
             return nil
         }
@@ -792,24 +758,7 @@ actor AppleArtworkFetcher {
         guard !pending.isEmpty else { return results }
         guard !Task.isCancelled else { return results }
 
-        var waitSeconds: TimeInterval = 0
-        if let backoffUntil, backoffUntil > now {
-            waitSeconds = max(waitSeconds, backoffUntil.timeIntervalSince(now))
-        }
-        if let lastRequestDate, minInterval > 0 {
-            let elapsed = now.timeIntervalSince(lastRequestDate)
-            if elapsed < minInterval {
-                waitSeconds = max(waitSeconds, minInterval - elapsed)
-            }
-        }
-        if waitSeconds > 0 {
-            do {
-                try await sleeper(waitSeconds)
-            } catch {
-                return results
-            }
-        }
-        guard !Task.isCancelled else { return results }
+        guard await waitForRateLimit(now: now) else { return results }
         guard let lookupURL = Self.lookupURL(forCatalogIDs: pending.map(\.id), country: country) else {
             return results
         }
@@ -828,9 +777,7 @@ actor AppleArtworkFetcher {
         }
         guard !Task.isCancelled else { return results }
 
-        if lookupResponse.statusCode == 429 || lookupResponse.statusCode == 503 {
-            let delay = lookupResponse.retryAfterSeconds ?? max(minInterval, 5.0)
-            backoffUntil = clock().addingTimeInterval(delay)
+        if applyBackoff(statusCode: lookupResponse.statusCode, retryAfterSeconds: lookupResponse.retryAfterSeconds) {
             for item in pending {
                 recordMiss(hash: item.keyHash, ttl: Self.transientErrorTTL)
             }
@@ -859,17 +806,13 @@ actor AppleArtworkFetcher {
                 continue
             }
             guard !Task.isCancelled else { break }
-            if imageResponse.statusCode == 429 || imageResponse.statusCode == 503 {
-                let delay = imageResponse.retryAfterSeconds ?? max(minInterval, 5.0)
-                backoffUntil = clock().addingTimeInterval(delay)
+            if applyBackoff(statusCode: imageResponse.statusCode, retryAfterSeconds: imageResponse.retryAfterSeconds) {
                 for remaining in pending[index...] {
                     recordMiss(hash: remaining.keyHash, ttl: Self.transientErrorTTL)
                 }
                 break
             }
-            guard (200...299).contains(imageResponse.statusCode),
-                  imageResponse.data.count <= Self.maxArtworkBytes,
-                  Self.decodeImage(imageResponse.data) != nil else {
+            guard Self.isValidImageResponse(data: imageResponse.data, statusCode: imageResponse.statusCode) else {
                 recordMiss(hash: item.keyHash, ttl: Self.notFoundTTL)
                 continue
             }
@@ -880,6 +823,40 @@ actor AppleArtworkFetcher {
         return results
     }
 
+
+    private func waitForRateLimit(now: Date) async -> Bool {
+        var waitSeconds: TimeInterval = 0
+        if let backoffUntil, backoffUntil > now {
+            waitSeconds = max(waitSeconds, backoffUntil.timeIntervalSince(now))
+        }
+        if let lastRequestDate, minInterval > 0 {
+            let elapsed = now.timeIntervalSince(lastRequestDate)
+            if elapsed < minInterval {
+                waitSeconds = max(waitSeconds, minInterval - elapsed)
+            }
+        }
+        if waitSeconds > 0 {
+            do {
+                try await sleeper(waitSeconds)
+            } catch {
+                return false
+            }
+        }
+        return !Task.isCancelled
+    }
+
+    private func applyBackoff(statusCode: Int, retryAfterSeconds: TimeInterval?) -> Bool {
+        guard statusCode == 429 || statusCode == 503 else { return false }
+        let delay = retryAfterSeconds ?? max(minInterval, 5.0)
+        backoffUntil = clock().addingTimeInterval(delay)
+        return true
+    }
+
+    private static func isValidImageResponse(data: Data, statusCode: Int) -> Bool {
+        (200...299).contains(statusCode)
+            && data.count <= maxArtworkBytes
+            && decodeImage(data) != nil
+    }
 
     private func ensureCacheDirectory() -> URL? {
         guard let cacheDirectory else { return nil }
