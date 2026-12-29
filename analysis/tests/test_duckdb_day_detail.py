@@ -213,42 +213,43 @@ class DayDetailDatabaseTests(unittest.TestCase):
                 profile="core",
             )
         self.assertEqual(rc, 0)
-        self.assertTrue((output / "reconciliation.json").is_file())
+        self.assertFalse((output / "reconciliation.json").exists())
         self.assertTrue((output / "listening.duckdb").is_file())
         con = duckdb.connect(str(output / "listening.duckdb"), read_only=True)
         try:
-            tables = {
+            objects = {
                 row[0]
                 for row in con.execute(
                     "SELECT table_name FROM information_schema.tables "
                     "WHERE table_schema = 'main'"
                 ).fetchall()
             }
-            for table in (
-                "day_detail",
-                "day_play_coverage",
-                "songs_metadata",
-                "songs_catalog",
-                "songs_monthly",
+            for name in (
+                "v_day_detail_events",
+                "v_day_play_coverage",
+                "v_songs_catalog",
+                "v_coverage_bounds",
                 "library_summary",
                 "library_listening_summary",
             ):
-                self.assertIn(table, tables)
+                self.assertIn(name, objects)
+            metadata = dict(con.execute("SELECT key, value FROM metadata").fetchall())
+            self.assertEqual(metadata["schema_version"], "2")
             detail_count, detail_ms = con.execute(
-                "SELECT COUNT(*), CAST(SUM(milliseconds) AS BIGINT) FROM day_detail"
+                "SELECT COUNT(*), CAST(SUM(duration_ms) AS BIGINT) FROM v_day_detail_events"
+            ).fetchone()
+            raw_count, raw_ms = con.execute(
+                "SELECT COUNT(*), CAST(SUM(duration_ms) AS BIGINT) FROM activity_events"
             ).fetchone()
             self.assertGreater(detail_count, 0)
-            metadata = dict(con.execute("SELECT key, value FROM metadata").fetchall())
-            self.assertEqual(str(detail_ms), metadata["activity_total_ms"])
-            coverage = con.execute(
-                "SELECT available, through, matched_day_rows, unmatched_day_rows, "
-                "ambiguous_keys, unavailable_reason FROM day_play_coverage"
-            ).fetchall()
-            self.assertEqual(len(coverage), 1)
-            self.assertTrue(coverage[0][0])
-            self.assertEqual(coverage[0][2] + coverage[0][3], detail_count)
+            self.assertEqual((detail_count, detail_ms), (raw_count, raw_ms))
+            bounds = con.execute(
+                "SELECT daily_available, daily_through_day FROM v_coverage_bounds"
+            ).fetchone()
+            self.assertTrue(bounds[0])
+            self.assertIsNotNone(bounds[1])
             self.assertGreater(
-                con.execute("SELECT COUNT(*) FROM songs_catalog").fetchone()[0], 0
+                con.execute("SELECT COUNT(*) FROM v_songs_catalog").fetchone()[0], 0
             )
             self.assertGreater(
                 con.execute("SELECT tracks FROM library_summary").fetchone()[0], 0

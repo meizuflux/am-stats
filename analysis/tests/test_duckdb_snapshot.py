@@ -856,10 +856,12 @@ class DuckDBSnapshotTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             builder.add_event({"date": "2024-02-02", "local_hour": 1,
                                "title": "Late", "artist": "Late", "duration_ms": 1})
-        staged_reports.insert_reports(
-            connection,
-            [(test_duckdb_songs.make_report(), duckdb_songs.write_songs)],
-        )
+        with self.assertRaises(ValueError):
+            staged_reports.insert_reports(
+                connection,
+                [(test_duckdb_songs.make_report(), duckdb_songs.write_songs)],
+            )
+        duckdb_songs.write_songs(connection, test_duckdb_songs.make_report())
         with self.assertRaises(RuntimeError):
             builder.publish()
         builder.finalize()
@@ -889,9 +891,11 @@ class DuckDBSnapshotTests(unittest.TestCase):
         )
         handed = builder.finish_writes()
         self.assertIs(handed, builder.connection)
-        staged_reports.insert_report_on_connection(
-            handed, test_duckdb_songs.make_report(), duckdb_songs.write_songs
-        )
+        with self.assertRaises(ValueError):
+            staged_reports.insert_report_on_connection(
+                handed, test_duckdb_songs.make_report(), duckdb_songs.write_songs
+            )
+        duckdb_songs.write_songs(handed, test_duckdb_songs.make_report())
         builder.close()
         builder.publish()
         con = duckdb.connect(str(destination2), read_only=True)

@@ -23,7 +23,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from amstats.discovery import discovery  # noqa: E402
-from amstats.metrics import song_behavior, topography  # noqa: E402
+from amstats.metrics import topography  # noqa: E402
 from amstats.reports import insights, library_insights  # noqa: E402
 from amstats.storage import demo, event_cache, export_cache  # noqa: E402
 
@@ -154,66 +154,6 @@ class ExportCacheCoverageTests(unittest.TestCase):
         if not directory.is_dir():
             return []
         return sorted(directory.iterdir())
-
-    def test_song_behavior_reused_across_destination_paths(self) -> None:
-        out_a = self.root / "gen-a" / "song_behavior.json"
-        out_b = self.root / "gen-b" / "song_behavior.json"
-        out_c = self.root / "gen-c" / "song_behavior.json"
-        out_d = self.root / "gen-d" / "song_behavior.json"
-        cold_stdout = self._run(
-            song_behavior.main,
-            ["--input", str(self.base_export), "--output", str(out_a)],
-        )
-        cold_bytes = out_a.read_bytes()
-        self.assertEqual(len(self._entries("song_behavior")), 1)
-        self.assertNotIn(str(out_a), cold_stdout)
-
-        with mock.patch.object(
-            song_behavior, "export_behavior", side_effect=AssertionError("cache miss")
-        ):
-            warm_stdout = self._run(
-                song_behavior.main,
-                ["--input", str(self.base_export), "--output", str(out_b)],
-            )
-        self.assertEqual(out_b.read_bytes(), cold_bytes)
-        self.assertEqual(warm_stdout, cold_stdout)
-        self.assertEqual(len(self._entries("song_behavior")), 1)
-        self.assertEqual(stat.S_IMODE(out_b.stat().st_mode), 0o600)
-
-        play_activity = (
-            self.base_export / "Apple Music Activity" / PLAY_ACTIVITY_CSV
-        )
-        explicit_a = self._run(
-            song_behavior.main,
-            [
-                "--input",
-                str(self.base_export),
-                "--output",
-                str(out_c),
-                "--play-activity",
-                str(play_activity),
-            ],
-        )
-        self.assertEqual(out_c.read_bytes(), cold_bytes)
-        self.assertEqual(explicit_a, cold_stdout)
-        self.assertEqual(len(self._entries("song_behavior")), 2)
-        with mock.patch.object(
-            song_behavior, "export_behavior", side_effect=AssertionError("cache miss")
-        ):
-            explicit_b = self._run(
-                song_behavior.main,
-                [
-                    "--input",
-                    str(self.base_export),
-                    "--output",
-                    str(out_d),
-                    "--play-activity",
-                    str(play_activity),
-                ],
-            )
-        self.assertEqual(out_d.read_bytes(), cold_bytes)
-        self.assertEqual(explicit_b, cold_stdout)
-        self.assertEqual(len(self._entries("song_behavior")), 2)
 
     def test_topography_reused_across_destination_paths(self) -> None:
         out_a = self.root / "gen-a" / "topography.json"
@@ -411,12 +351,6 @@ class ExportCacheCoverageTests(unittest.TestCase):
         gen_a = self.root / "gen-a"
         gen_b = self.root / "gen-b"
         cold_inputs = {
-            "song_behavior": [
-                "--input",
-                str(self.base_export),
-                "--output",
-                str(gen_a / "song_behavior.json"),
-            ],
             "topography": [
                 "--input",
                 str(self.base_export),
@@ -443,7 +377,6 @@ class ExportCacheCoverageTests(unittest.TestCase):
             ],
         }
         modules = {
-            "song_behavior": (song_behavior.main, song_behavior, "export_behavior"),
             "topography": (topography.main, topography, "build_export"),
             "library_insights": (
                 library_insights.main,
@@ -454,7 +387,6 @@ class ExportCacheCoverageTests(unittest.TestCase):
             "discovery": (discovery.main, discovery, "export_discovery"),
         }
         outputs = {
-            "song_behavior": gen_a / "song_behavior.json",
             "topography": gen_a / "topography.json",
             "library_insights": gen_a / "library_insights.json",
             "insights": gen_a / "insights.json",
@@ -471,12 +403,6 @@ class ExportCacheCoverageTests(unittest.TestCase):
         write_replay_archive(changed_replay, artist_name="Changed Artist")
 
         changed_inputs = {
-            "song_behavior": [
-                "--input",
-                str(changed_export),
-                "--output",
-                str(gen_b / "song_behavior.json"),
-            ],
             "topography": [
                 "--input",
                 str(changed_export),
@@ -503,7 +429,6 @@ class ExportCacheCoverageTests(unittest.TestCase):
             ],
         }
         changed_outputs = {
-            "song_behavior": gen_b / "song_behavior.json",
             "topography": gen_b / "topography.json",
             "library_insights": gen_b / "library_insights.json",
             "insights": gen_b / "insights.json",
@@ -527,7 +452,6 @@ class ExportCacheCoverageTests(unittest.TestCase):
         for component in modules:
             self.assertEqual(len(self._entries(component)), 2)
         for component in (
-            "song_behavior",
             "topography",
             "library_insights",
             "insights",
@@ -539,16 +463,6 @@ class ExportCacheCoverageTests(unittest.TestCase):
 
     def test_disabled_cache_recomputes_all_stages(self) -> None:
         cases = [
-            (
-                "song_behavior",
-                song_behavior.main,
-                song_behavior,
-                "export_behavior",
-                [
-                    "--input",
-                    str(self.base_export),
-                ],
-            ),
             (
                 "topography",
                 topography.main,

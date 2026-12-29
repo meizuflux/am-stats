@@ -258,82 +258,49 @@ class PipelineMetadataIntegrationTests(unittest.TestCase):
         rc, output = self.run_pipeline("recordings")
         self.assertEqual(rc, 0)
         with duckdb.connect(str(output / "listening.duckdb"), read_only=True) as con:
-            rows = con.execute("""
-                SELECT id, catalog_id, recording_key, identity_status, plays
-                FROM songs_catalog JOIN songs_monthly ON song_id = id ORDER BY id
+            ids = con.execute("""
+                SELECT DISTINCT external_id FROM track_identifiers
+                WHERE namespace = 'apple_music' AND track_id IS NOT NULL
+                  AND external_id IN ('1001', '1002')
+                ORDER BY external_id
             """).fetchall()
-        self.assertEqual(rows, [
-            (str(i), str(i), fixtures.ISRC_A, "confirmed", plays)
-            for i, plays in [(1001, 3), (1002, 5)]
-        ])
+            releases = con.execute("""
+                SELECT ti.external_id, r.plays
+                FROM track_identifiers ti
+                JOIN v_release_totals r ON r.track_id = ti.track_id
+                WHERE ti.namespace = 'apple_music' AND ti.external_id IN ('1001', '1002')
+                ORDER BY ti.external_id
+            """).fetchall()
+            song_rows = con.execute("""
+                SELECT isrc, release_count, plays
+                FROM v_songs_catalog WHERE isrc = ?
+            """, [fixtures.ISRC_A]).fetchall()
+        self.assertEqual(ids, [("1001",), ("1002",)])
+        self.assertEqual(releases, [("1001", 3), ("1002", 5)])
+        self.assertEqual(song_rows, [(fixtures.ISRC_A, 2, 8)])
 
-    def test_pipeline_enriches_once_before_db_staging_and_preserves_cached_metadata(self):
-        observed = {}
-
-        def mutate(input_root: Path, song: dict) -> None:
-            if "db_exists" not in observed:
-                observed["db_exists"] = (self.root / "cold" / "listening.duckdb").exists()
-            song.update(
-                {
-                    "recordingKey": None,
-                    "isrc": None,
-                    "albumTitle": f"Album {song['id']}",
-                    "genre": "Pop",
-                    "durationMS": 180000,
-                    "catalogID": None,
-                    "identityStatus": "probable",
-                    "metadataSource": "synthetic_fixture",
-                }
-            )
-
-        fake = make_fake_song_catalog(mutate=mutate)
-        with mock.patch.dict(
-            sys.modules, {"amstats.identity.song_catalog": fake}
-        ):
-            rc, cold = self.run_pipeline("cold")
-            self.assertEqual(rc, 0)
-            self.assertEqual(len(fake.calls), 1)
-            self.assertFalse(observed["db_exists"])
-            with mock.patch.object(
-                song_explorer,
-                "build_songs",
-                side_effect=AssertionError("recomputed songs"),
-            ):
-                rc, warm = self.run_pipeline("warm")
-            self.assertEqual(rc, 0)
-            self.assertEqual(len(fake.calls), 1)
-
+    def test_v2_pipeline_produces_deterministic_song_months(self):
+        rc, cold = self.run_pipeline("cold")
+        self.assertEqual(rc, 0)
+        rc, warm = self.run_pipeline("warm")
+        self.assertEqual(rc, 0)
         for output in (cold, warm):
-            with duckdb.connect(
-                str(output / "listening.duckdb"), read_only=True
-            ) as con:
-                rows = con.execute(
-                    "SELECT id, album_title, genre, duration_ms, identity_status, "
-                    "metadata_source, recording_key, isrc, catalog_id "
-                    "FROM songs_catalog ORDER BY position"
-                ).fetchall()
-                self.assertTrue(rows)
-                for row in rows:
-                    self.assertEqual(row[1], f"Album {row[0]}")
-                    self.assertEqual(row[2], "Pop")
-                    self.assertEqual(row[3], 180000)
-                    self.assertEqual(row[4], "probable")
-                    self.assertEqual(row[5], "synthetic_fixture")
-                    self.assertIsNone(row[6])
-                    self.assertIsNone(row[7])
-                    self.assertIsNone(row[8])
+            with duckdb.connect(str(output / "listening.duckdb"), read_only=True) as con:
                 self.assertGreater(
-                    con.execute("SELECT COUNT(*) FROM songs_monthly").fetchone()[0], 0
+                    con.execute("SELECT COUNT(*) FROM v_songs_catalog").fetchone()[0], 0
+                )
+                self.assertGreater(
+                    con.execute("SELECT COUNT(*) FROM v_song_months").fetchone()[0], 0
                 )
         with duckdb.connect(str(cold / "listening.duckdb"), read_only=True) as con:
             cold_monthly = con.execute(
-                "SELECT song_id, month, plays, skips, milliseconds "
-                "FROM songs_monthly ORDER BY song_id, month"
+                "SELECT month_start, recording_id, standalone_track_id, plays, skips, reported_ms "
+                "FROM v_song_months ORDER BY 1, 2 NULLS LAST, 3 NULLS LAST"
             ).fetchall()
         with duckdb.connect(str(warm / "listening.duckdb"), read_only=True) as con:
             warm_monthly = con.execute(
-                "SELECT song_id, month, plays, skips, milliseconds "
-                "FROM songs_monthly ORDER BY song_id, month"
+                "SELECT month_start, recording_id, standalone_track_id, plays, skips, reported_ms "
+                "FROM v_song_months ORDER BY 1, 2 NULLS LAST, 3 NULLS LAST"
             ).fetchall()
         self.assertEqual(cold_monthly, warm_monthly)
 
