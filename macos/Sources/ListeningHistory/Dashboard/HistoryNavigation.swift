@@ -568,6 +568,7 @@ final class HistoryNavigation: NSView {
 
     private let groupsStack = NSStackView()
     private var sectionHeaders: [NSTextField] = []
+    private var groupRecords: [(title: String?, stack: NSStackView, sections: [HistorySection])] = []
     private let rightRule = HairlineView(axis: .vertical, color: Theme.sidebarDivider)
     private let backdrop = LiquidGlassSurfaceView(configuration: .init(
         style: .regular,
@@ -587,11 +588,13 @@ final class HistoryNavigation: NSView {
     private let sidebarSettler = MotionSettler()
 
     private let store: DashboardStore
+    private let settings: AppSettings
     private lazy var years = ListeningPeriod.years(in: store)
     private lazy var eras = ListeningPeriod.eras(in: store)
 
-    init(store: DashboardStore) {
+    init(store: DashboardStore, settings: AppSettings = .shared) {
         self.store = store
+        self.settings = settings
         super.init(frame: .zero)
         wantsLayer = true
         clipsToBounds = true
@@ -700,8 +703,17 @@ final class HistoryNavigation: NSView {
 
             groupsStack.addArrangedSubview(groupStack)
             groupStack.widthAnchor.constraint(equalTo: groupsStack.widthAnchor).isActive = true
+            groupRecords.append((title: group.title, stack: groupStack, sections: group.sections))
         }
+        applyWorkInProgressVisibility()
         syncSelectionHighlight()
+
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(appSettingsDidChange(_:)),
+            name: .appSettingsDidChange,
+            object: settings
+        )
 
         navDocument.addSubview(groupsStack)
 
@@ -777,6 +789,48 @@ final class HistoryNavigation: NSView {
     }
 
     required init?(coder: NSCoder) { fatalError() }
+
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+    }
+
+    var visibleSectionButtons: [SidebarItemButton] {
+        sectionButtons.filter { !$0.isHidden }
+    }
+
+    var visibleSectionTitles: [String] {
+        visibleSectionButtons.map(\.section.title)
+    }
+
+    var visibleGroupTitles: [String] {
+        groupRecords.filter { !$0.stack.isHidden }.compactMap(\.title)
+    }
+
+    func isSectionVisible(_ section: HistorySection) -> Bool {
+        guard let button = sectionButtons.first(where: { $0.section == section }) else { return false }
+        return !button.isHidden
+    }
+
+    private func sectionIsHidden(_ section: HistorySection) -> Bool {
+        section.isWorkInProgress && !settings.showWorkInProgressSections
+    }
+
+    private func applyWorkInProgressVisibility() {
+        let showWorkInProgress = settings.showWorkInProgressSections
+        for button in sectionButtons where button.section.isWorkInProgress {
+            button.isHidden = !showWorkInProgress
+        }
+        for record in groupRecords {
+            let hasVisibleSection = record.sections.contains { !$0.isWorkInProgress || showWorkInProgress }
+            record.stack.isHidden = !hasVisibleSection
+        }
+    }
+
+    @objc private func appSettingsDidChange(_ notification: Notification) {
+        guard let changed = notification.object as? AppSettings, changed === settings else { return }
+        applyWorkInProgressVisibility()
+        syncSelectionHighlight()
+    }
 
     func refreshAppearance() {
         collapseButton.contentTintColor = Theme.textSecondary
@@ -938,7 +992,7 @@ final class HistoryNavigation: NSView {
     private func syncSelectionHighlight() {
         let highlighted = currentSection.sidebarParent
         for button in sectionButtons {
-            button.isHidden = false
+            button.isHidden = sectionIsHidden(button.section)
             button.isSelectedItem = (button.section == highlighted)
         }
     }

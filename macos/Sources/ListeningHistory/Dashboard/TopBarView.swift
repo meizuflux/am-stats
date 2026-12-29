@@ -32,6 +32,9 @@ final class UnifiedTopBarView: NSObject, NSToolbarDelegate {
     private var pillBackings: [LiquidGlassSurfaceView] = []
     private let searchIcon = NSImageView()
     let searchField = NSTextField()
+    let searchClearButton = NSButton()
+    private var searchFieldTrailingToContent: NSLayoutConstraint?
+    private var searchFieldTrailingToClear: NSLayoutConstraint?
 
     private weak var hostWindow: NSWindow?
     var onSearchSubmit: ((String) -> Void)?
@@ -184,10 +187,27 @@ final class UnifiedTopBarView: NSObject, NSToolbarDelegate {
         searchField.toolTip = "Search songs (Return to open)"
         searchField.delegate = self
         searchField.translatesAutoresizingMaskIntoConstraints = false
+
+        searchClearButton.translatesAutoresizingMaskIntoConstraints = false
+        searchClearButton.isBordered = false
+        searchClearButton.bezelStyle = .inline
+        searchClearButton.title = ""
+        searchClearButton.imagePosition = .imageOnly
+        searchClearButton.image = NSImage(systemSymbolName: "xmark.circle.fill", accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 11, weight: .semibold))
+        searchClearButton.contentTintColor = Theme.textTertiary
+        searchClearButton.focusRingType = .exterior
+        searchClearButton.setAccessibilityLabel("Clear search")
+        searchClearButton.toolTip = "Clear search"
+        searchClearButton.target = self
+        searchClearButton.action = #selector(clearSearchAction(_:))
+        searchClearButton.isHidden = true
+
         let searchContent = NSView()
         searchContent.translatesAutoresizingMaskIntoConstraints = false
         searchContent.addSubview(searchIcon)
         searchContent.addSubview(searchField)
+        searchContent.addSubview(searchClearButton)
         searchGlass.setContentView(searchContent)
 
         rightCluster.addSubview(searchPill)
@@ -195,6 +215,17 @@ final class UnifiedTopBarView: NSObject, NSToolbarDelegate {
         let searchWidth = searchPill.widthAnchor.constraint(equalToConstant: 210)
         searchWidth.priority = .defaultHigh
         searchWidth.isActive = true
+
+        let fieldTrailingToContent = searchField.trailingAnchor.constraint(
+            equalTo: searchContent.trailingAnchor,
+            constant: -9
+        )
+        let fieldTrailingToClear = searchField.trailingAnchor.constraint(
+            equalTo: searchClearButton.leadingAnchor,
+            constant: -4
+        )
+        searchFieldTrailingToContent = fieldTrailingToContent
+        searchFieldTrailingToClear = fieldTrailingToClear
 
         NSLayoutConstraint.activate([
             rightCluster.heightAnchor.constraint(equalToConstant: 32),
@@ -211,8 +242,14 @@ final class UnifiedTopBarView: NSObject, NSToolbarDelegate {
             searchIcon.heightAnchor.constraint(equalToConstant: 14),
 
             searchField.leadingAnchor.constraint(equalTo: searchIcon.trailingAnchor, constant: 6),
-            searchField.trailingAnchor.constraint(equalTo: searchContent.trailingAnchor, constant: -9),
-            searchField.centerYAnchor.constraint(equalTo: searchContent.centerYAnchor)
+            searchField.centerYAnchor.constraint(equalTo: searchContent.centerYAnchor),
+
+            searchClearButton.trailingAnchor.constraint(equalTo: searchContent.trailingAnchor, constant: -9),
+            searchClearButton.centerYAnchor.constraint(equalTo: searchContent.centerYAnchor),
+            searchClearButton.widthAnchor.constraint(equalToConstant: 16),
+            searchClearButton.heightAnchor.constraint(equalToConstant: 16),
+
+            fieldTrailingToContent
         ])
     }
 
@@ -248,6 +285,7 @@ final class UnifiedTopBarView: NSObject, NSToolbarDelegate {
         for glass in pillBackings { glass.refreshSurface() }
         searchIcon.contentTintColor = Theme.textTertiary
         searchField.textColor = Theme.textPrimary
+        searchClearButton.contentTintColor = Theme.textTertiary
     }
 
     func setSectionTitle(_ title: String, animated: Bool = true) {
@@ -271,6 +309,34 @@ final class UnifiedTopBarView: NSObject, NSToolbarDelegate {
     func focusSearch() {
         hostWindow?.makeFirstResponder(searchField)
         searchField.selectText(nil)
+    }
+
+    @objc private func clearSearchAction(_ sender: Any?) {
+        clearSearchText()
+        hostWindow?.makeFirstResponder(searchField)
+    }
+
+    private func clearSearchText() {
+        searchField.stringValue = ""
+        if let editor = searchField.currentEditor() as? NSTextView {
+            editor.string = ""
+        }
+        updateClearButtonVisibility(text: "")
+    }
+
+    private func updateClearButtonVisibility(text: String? = nil) {
+        let currentText = text
+            ?? (searchField.currentEditor() as? NSTextView)?.string
+            ?? searchField.stringValue
+        let hasText = !currentText.isEmpty
+        searchClearButton.isHidden = !hasText
+        if hasText {
+            searchFieldTrailingToContent?.isActive = false
+            searchFieldTrailingToClear?.isActive = true
+        } else {
+            searchFieldTrailingToClear?.isActive = false
+            searchFieldTrailingToContent?.isActive = true
+        }
     }
 
 
@@ -304,6 +370,11 @@ final class UnifiedTopBarView: NSObject, NSToolbarDelegate {
 }
 
 extension UnifiedTopBarView: NSTextFieldDelegate {
+    func controlTextDidChange(_ obj: Notification) {
+        guard (obj.object as? NSControl) === searchField else { return }
+        updateClearButtonVisibility()
+    }
+
     func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
         guard control === searchField else { return false }
         if commandSelector == #selector(NSResponder.insertNewline(_:)) {
@@ -314,8 +385,9 @@ extension UnifiedTopBarView: NSTextFieldDelegate {
             return true
         }
         if commandSelector == #selector(NSResponder.cancelOperation(_:)) {
-            if !searchField.stringValue.isEmpty {
-                searchField.stringValue = ""
+            if !textView.string.isEmpty || !searchField.stringValue.isEmpty {
+                textView.string = ""
+                clearSearchText()
             } else {
                 hostWindow?.makeFirstResponder(nil)
             }
