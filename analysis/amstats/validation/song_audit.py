@@ -31,8 +31,17 @@ def verify_song(db, tid):
                      [ids,recording]).fetchone()
     raw += db.execute("SELECT sum(duration_ms) FROM activity_events"+where,[ids,recording]).fetchone()
     for key,expected in zip(MEASURES,raw,strict=True):
+        if f"{key}_state" not in detail["totals"]:
+            raise ValueError("Missing coverage state in song totals")
         by_release = total(x[key] for x in detail["releases"]+[detail["without_track"]])
-        by_day = total(x[key] for x in detail["local"]+detail["source"])
+        if key == "activity_ms":
+            by_day = total(x["activity_ms"] for x in detail["local"])
+        else:
+            by_day = total(x[key] for x in detail["source"])
+            by_local = total(x["allocated_" + key] for x in detail["local"])
+            pending = total(x[key] for x in detail["unallocated"])
+            if total([by_local, pending]) != expected:
+                raise ValueError("Song local allocation changed totals")
         if not expected == detail["totals"][key] == by_release == by_day:
             raise ValueError("Song measures changed")
     positions = db.execute("SELECT count(*) FROM playlist_items WHERE list_contains(?,track_id)",[ids]).fetchone()[0]
@@ -80,6 +89,9 @@ def audit(db, report):
                  unallocated_plays=total(x["plays"] for x in d["unallocated"]))
             for d in ([a] if linked else [a,b])])
     ranked = timed("rankings",lambda:songs.rankings(db))
+    ranked_rows = ranked["rows"]
+    ranked_source = songs.rankings(db, basis="source", measure="plays")
+    ranked_local = songs.rankings(db, basis="local", measure="plays")
     residual = songs.query(db,"SELECT "+songs.SUMS+" FROM v_unattributed")[0]
     result["unattributed"] = residual
     for key in MEASURES:
@@ -88,22 +100,30 @@ def audit(db, report):
                               [basis,key]).fetchone()[0]
         monthly = "v_song_activity_months" if key=="activity_ms" else "v_song_months"
         assigned = db.execute(f"SELECT sum({key}) FROM {monthly}").fetchone()[0]
-        if (assigned != total(x[key] for x in ranked)
+        if (assigned != total(x[key] for x in ranked_rows)
                 or total([assigned,residual[key]]) != report[key] or calendar != report[key]):
             raise ValueError("Inconsistent song, month or calendar totals")
         if key!="activity_ms":
+            if total(x[key] for x in ranked_source["rows"]) != assigned:
+                raise ValueError("Source ranking basis diverged")
             allocated = db.execute("SELECT sum(amount) FROM v_day_measures WHERE basis='local' AND measure=?",
                                    [key]).fetchone()[0]
             pending = db.execute(f"SELECT sum({key}) FROM v_unallocated").fetchone()[0]
-            if total([allocated,pending])!=report[key]:
+            local_unattr = db.execute(
+                f"SELECT sum({key}) FROM v_local_song_facts WHERE track_id IS NULL AND recording_id IS NULL"
+            ).fetchone()[0]
+            local_assigned = total(x[key] for x in ranked_local["rows"])
+            if total([allocated,pending])!=report[key] or total([local_assigned,local_unattr,pending])!=report[key]:
                 raise ValueError("Local allocation changed totals")
     end = db.execute("SELECT max(day) FROM v_song_facts").fetchone()[0]
     if end:
-        timed("date_filter", lambda:songs.rankings(db,first=end,last=end))
+        timed("date_filter_local", lambda:songs.rankings(db,basis="local",first=end,last=end))
+        timed("date_filter_source", lambda:songs.rankings(db,basis="source",measure="plays",first=end,last=end))
     artist = db.execute("SELECT min(artist_id) FROM artists").fetchone()[0]
     if artist is not None:
         timed("artist_filter",lambda:songs.rankings(db,artist_id=artist))
     result["coverage"] = dict(db.execute("SELECT reason,count(*) FROM coverage GROUP BY reason").fetchall())
+    result["coverage_state"] = {k: v["state"] for k, v in ranked["coverage"].items()}
     result["saved_items_played"] = db.execute("""SELECT count(*) FROM v_library_membership
         WHERE membership='saved' AND activity_ms IS NOT NULL""").fetchone()[0]
     result["saved_tracks_with_shared_activity"] = db.execute("""SELECT count(*)

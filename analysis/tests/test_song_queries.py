@@ -21,7 +21,10 @@ class SongTests(fixtures.MusicFixture):
     def test_song_keeps_releases_and_positions(self):
         self.prepare()
         song = songs.detail(self.db, 2)
-        self.assertEqual(song["totals"], dict(plays=8, skips=0, reported_ms=None, activity_ms=40000))
+        self.assertEqual(
+            {k: song["totals"][k] for k in ("plays", "skips", "reported_ms", "activity_ms")},
+            dict(plays=8, skips=0, reported_ms=None, activity_ms=40000),
+        )
         self.assertEqual([x["plays"] for x in song["releases"]], [3, 5])
         self.assertEqual([x["position"] for x in song["positions"]], [1, 2])
         self.assertEqual([x["membership"] for x in song["items"]], ["saved","saved"])
@@ -71,8 +74,8 @@ class SongTests(fixtures.MusicFixture):
         artist = self.query("SELECT artist_id FROM artists")[0][0]
         self.db.execute("""INSERT INTO track_artists SELECT track_id,2,artist_id,credited_as,'guest'
                             FROM track_artists WHERE credit_no=1""")
-        self.assertEqual(songs.rankings(self.db,artist_id=artist)[0]["activity_ms"],20000)
-        self.assertEqual(songs.rankings(self.db,first="2025-01-02")[0]["activity_ms"],None)
+        self.assertEqual(songs.rankings(self.db,artist_id=artist)["rows"][0]["activity_ms"],20000)
+        self.assertEqual(songs.rankings(self.db,basis="local",first="2025-01-02")["rows"],[])
 
     def test_unverified_month_vs_certified_silence(self):
         self.prepare()
@@ -397,8 +400,13 @@ class SongTests(fixtures.MusicFixture):
                                          "unknown_item_count", "unique_activity_ms",
                                          "shared_activity_ms", "matched_activity_ms"),
             "v_release_totals": ("plays", "skips", "reported_ms", "activity_ms"),
-            "v_song_activity_months": ("activity_ms",),
-            "v_song_months": ("plays", "skips", "reported_ms"),
+            "v_song_activity_months": ("activity_ms", "observed_days", "unknown_days",
+                                       "gap_days", "outside_range_days", "partial_days"),
+            "v_song_months": ("plays", "skips", "reported_ms",
+                              "plays_observed_days", "plays_unknown_days", "plays_gap_days",
+                              "skips_observed_days", "skips_unknown_days", "skips_gap_days",
+                              "reported_ms_observed_days", "reported_ms_unknown_days",
+                              "reported_ms_gap_days"),
             "v_song_totals": ("plays", "skips", "reported_ms", "activity_ms"),
             "v_unattributed": ("plays", "skips", "reported_ms", "activity_ms"),
             "v_month_coverage": ("observed_days", "unknown_days", "gap_days",
@@ -453,8 +461,8 @@ class SongTests(fixtures.MusicFixture):
             FROM v_artist_credit_multiplicity WHERE track_id=1
         """), [(2, True, True)])
         self.assertEqual(self.query("SELECT plays, activity_ms FROM v_song_totals"), [(3, 20000)])
-        self.assertEqual(songs.rankings(self.db, artist_id=artist1)[0]["activity_ms"], 20000)
-        self.assertEqual(songs.rankings(self.db, artist_id=2)[0]["activity_ms"], 20000)
+        self.assertEqual(songs.rankings(self.db, artist_id=artist1)["rows"][0]["activity_ms"], 20000)
+        self.assertEqual(songs.rankings(self.db, artist_id=2)["rows"][0]["activity_ms"], 20000)
 
     def test_shared_library_match_activity_not_dropped_or_multiplied(self):
         self.music(["Record", "Record"], [20000, 20000], ids=["100", "100"])
@@ -473,3 +481,198 @@ class SongTests(fixtures.MusicFixture):
         """), [(1, 2, 2, None, 20000, 20000)])
         self.assertEqual(self.query("SELECT sum(activity_ms) FROM v_library_membership"), [(None,)])
         self.assertEqual(self.query("SELECT sum(shared_activity_ms) FROM v_library_track_activity"), [(20000,)])
+
+    def test_rankings_rejects_date_filter_without_basis(self):
+        self.prepare()
+        with self.assertRaisesRegex(ValueError, "basis"):
+            songs.rankings(self.db, first="2025-01-02")
+        with self.assertRaisesRegex(ValueError, "basis"):
+            songs.rankings(self.db, last="2025-01-02")
+        with self.assertRaisesRegex(ValueError, "activity_ms"):
+            songs.rankings(self.db, basis="source", measure="activity_ms")
+        with self.assertRaisesRegex(ValueError, "basis"):
+            songs.rankings(self.db, basis="invalid")
+        with self.assertRaisesRegex(ValueError, "first"):
+            songs.rankings(self.db, basis="local", first="2025-01-05", last="2025-01-01")
+
+    def test_rankings_midnight_crossing_separates_source_and_local_bases(self):
+        self.prepare()
+        # Local window on 2025-01-02 excludes the 2025-01-01 local event and allocated plays,
+        # while surfacing the unallocated 2025-01-02 daily row impact in coverage/unallocated.
+        local_jan2 = songs.rankings(self.db, basis="local", first="2025-01-02", last="2025-01-02")
+        self.assertEqual(local_jan2["basis"], "local")
+        self.assertEqual(local_jan2["rows"], [])
+        self.assertEqual(local_jan2["coverage"]["plays"]["state"], "partial")
+        self.assertEqual(local_jan2["coverage"]["plays"]["unallocated_days"], 1)
+        self.assertEqual(local_jan2["coverage"]["activity_ms"]["state"], "unknown")
+        self.assertEqual(local_jan2["coverage"]["activity_ms"]["reason"], "outside_observed_range")
+        self.assertEqual(local_jan2["unallocated"]["plays"], 5)
+        self.assertEqual(local_jan2["unallocated"]["row_count"], 1)
+
+        # Local window on 2025-01-01 gets local activity (40000) and ONLY allocated plays (3).
+        local_jan1 = songs.rankings(self.db, basis="local", first="2025-01-01", last="2025-01-01")
+        self.assertEqual(len(local_jan1["rows"]), 1)
+        row = local_jan1["rows"][0]
+        self.assertEqual(row["activity_ms"], 40000)
+        self.assertEqual(row["activity_ms_state"], "partial")
+        self.assertEqual(row["plays"], 3)
+        self.assertEqual(row["plays_state"], "partial")
+        self.assertEqual(local_jan1["unallocated"]["plays"], 5)
+
+        # Source window on 2025-01-02 gets all source plays (8) and never mixes in activity_ms.
+        source_jan2 = songs.rankings(self.db, basis="source", measure="plays",
+                                     first="2025-01-02", last="2025-01-02")
+        self.assertEqual(source_jan2["basis"], "source")
+        self.assertNotIn("activity_ms", source_jan2["coverage"])
+        self.assertEqual(len(source_jan2["rows"]), 1)
+        self.assertEqual(source_jan2["rows"][0]["plays"], 8)
+        self.assertEqual(source_jan2["rows"][0]["plays_state"], "partial")
+        self.assertIsNone(source_jan2["rows"][0]["activity_ms"])
+        self.assertIsNone(source_jan2["rows"][0]["activity_ms_state"])
+        self.assertIsNone(source_jan2["unallocated"])
+
+        # Source window on 2025-01-01 is outside observed source plays.
+        source_jan1 = songs.rankings(self.db, basis="source", measure="plays",
+                                     first="2025-01-01", last="2025-01-01")
+        self.assertEqual(source_jan1["rows"], [])
+        self.assertEqual(source_jan1["coverage"]["plays"]["state"], "unknown")
+        self.assertEqual(source_jan1["coverage"]["plays"]["reason"], "outside_observed_range")
+
+    def test_detail_propagates_coverage_state_allocated_and_unallocated(self):
+        self.prepare()
+        song = songs.detail(self.db, 2)
+        self.assertEqual(song["totals"]["plays"], 8)
+        self.assertEqual(song["totals"]["plays_state"], "partial")
+        self.assertEqual(song["totals"]["skips_state"], "partial")
+        self.assertEqual(song["totals"]["reported_ms"], None)
+        self.assertEqual(song["totals"]["reported_ms_state"], "unknown")
+        self.assertEqual(song["totals"]["activity_ms_state"], "partial")
+        self.assertEqual(song["source"][0]["day"], dt.date(2025, 1, 2))
+        self.assertEqual(song["source"][0]["plays_state"], "partial")
+        self.assertEqual(song["source"][0]["plays_reason"], "observed_subtotal")
+        self.assertEqual(song["source"][0]["reported_ms_state"], "unknown")
+        self.assertEqual(song["local"][0]["day"], dt.date(2025, 1, 1))
+        self.assertEqual(song["local"][0]["activity_ms"], 40000)
+        self.assertEqual(song["local"][0]["activity_ms_state"], "partial")
+        self.assertEqual(song["local"][0]["allocated_plays"], 3)
+        self.assertEqual(song["local"][0]["allocated_skips"], 0)
+        self.assertEqual(song["local"][0]["plays_state"], "partial")
+        self.assertEqual(song["local"][0]["plays_reason"], "observed_subtotal_with_unallocated")
+        self.assertEqual(song["coverage"]["source"]["plays"]["observed_days"], 1)
+        self.assertEqual(song["coverage"]["source"]["reported_ms"]["state"], "unknown")
+        self.assertEqual(song["coverage"]["local"]["plays"]["unallocated_days"], 4)
+        self.assertEqual(song["coverage"]["local"]["activity_ms"]["required_sources_available"], True)
+        self.assertEqual(song["local"][0]["allocated_plays"] + song["unallocated"][0]["plays"],
+                         song["totals"]["plays"])
+        self.assertFalse(song["non_additive_across_artists"])
+
+    def test_activity_months_and_song_months_carry_coverage_state(self):
+        self.prepare()
+        activity_months = songs.query(self.db, "SELECT * FROM v_song_activity_months")
+        self.assertEqual(len(activity_months), 1)
+        am = activity_months[0]
+        self.assertEqual(am["activity_ms"], 40000)
+        self.assertEqual(am["activity_ms_complete"], False)
+        self.assertEqual(am["activity_ms_state"], "partial")
+        self.assertEqual(am["observed_days"], 1)
+        self.assertEqual(am["unknown_days"], 30)
+        self.assertEqual(am["gap_days"], 0)
+        self.assertEqual(am["outside_range_days"], 30)
+        self.assertEqual(am["partial_days"], 1)
+        self.assertEqual(am["required_sources_available"], True)
+        self.assertEqual(am["attribution_complete"], True)
+
+        song_months = songs.query(self.db, "SELECT * FROM v_song_months")
+        self.assertEqual(len(song_months), 1)
+        sm = song_months[0]
+        self.assertEqual(sm["plays_state"], "partial")
+        self.assertEqual(sm["skips_state"], "partial")
+        self.assertEqual(sm["reported_ms_state"], "unknown")
+        self.assertEqual(sm["plays_observed_days"], 1)
+        self.assertEqual(sm["plays_unknown_days"], 30)
+        self.assertEqual(sm["plays_gap_days"], 0)
+        self.assertEqual(sm["reported_ms_observed_days"], 0)
+        self.assertEqual(sm["required_sources_available"], True)
+        self.assertEqual(sm["attribution_complete"], True)
+
+        # Adding an unattributed activity row flips v_song_activity_months.attribution_complete to False.
+        self.db.execute("""
+            INSERT INTO source_rows(row_id,source_id,ordinal,subrow,disposition,reason)
+            SELECT 900, source_id, 900, 0, 'included', NULL
+            FROM sources WHERE source_kind='activity'
+        """)
+        self.db.execute("""
+            INSERT INTO activity_events(
+              event_id,start_utc,end_utc,offset_s,local_start,local_end,duration_ms,
+              library_match,match_reason)
+            VALUES (900,'2025-01-10 10:00:00','2025-01-10 10:01:00',0,
+                    '2025-01-10 10:00:00','2025-01-10 10:01:00',1000,'unmatched','no_release_match')
+        """)
+        self.assertEqual(self.query("SELECT attribution_complete FROM v_song_activity_months"),
+                         [(False,)])
+
+    def test_rankings_and_detail_preserve_partial_counter_and_non_additive_flag(self):
+        self.music(["Record"], [20000])
+        self.csv(library.DAILY_TRACKS_CSV, [{
+            "Media type": "AUDIO", "Date Played": "20250102", "Hours": "0",
+            "Track Description": "Credit - Test", "Track Identifier": "100",
+            "Play Count": "3", "Skip Count": "", "Play Duration Milliseconds": ""}])
+        self.resolve()
+        songs.install(self.db)
+        self.db.execute("""
+            INSERT INTO artists(artist_id,source_row,name,name_key)
+            SELECT 2, source_row, 'Guest', 'guest' FROM artists LIMIT 1
+        """)
+        self.db.execute("""
+            INSERT INTO track_artists(track_id,credit_no,artist_id,credited_as,credit_role)
+            VALUES (1, 2, 2, 'Guest', 'feat')
+        """)
+        ranked = songs.rankings(self.db, artist_id=2)
+        self.assertEqual(len(ranked["rows"]), 1)
+        r = ranked["rows"][0]
+        self.assertEqual(r["plays"], 3)
+        self.assertEqual(r["plays_state"], "partial")
+        self.assertIsNone(r["skips"])
+        self.assertEqual(r["skips_state"], "unknown")
+        self.assertIsNone(r["reported_ms"])
+        self.assertEqual(r["reported_ms_state"], "unknown")
+        self.assertEqual(r["activity_ms"], 20000)
+        self.assertTrue(r["non_additive_across_artists"])
+        self.assertTrue(songs.detail(self.db, 1)["non_additive_across_artists"])
+
+    def test_unattributed_and_unallocated_reconcile_with_rankings(self):
+        self.prepare()
+        # Add one unattributed activity event and one unattributed daily row (no track/recording).
+        act_src = self.query("SELECT source_id FROM sources WHERE source_kind='activity'")[0][0]
+        day_src = self.query("SELECT source_id FROM sources WHERE source_kind='daily'")[0][0]
+        self.db.execute("""
+            INSERT INTO source_rows(row_id,source_id,ordinal,subrow,disposition,reason)
+            VALUES (901, ?, 901, 0, 'included', NULL), (902, ?, 902, 0, 'included', NULL)
+        """, [act_src, day_src])
+        self.db.execute("""
+            INSERT INTO activity_events(
+              event_id,start_utc,end_utc,offset_s,local_start,local_end,duration_ms,
+              library_match,match_reason)
+            VALUES (901,'2025-01-03 10:00:00','2025-01-03 10:00:30',0,
+                    '2025-01-03 10:00:00','2025-01-03 10:00:30',5000,'unmatched','no_release_match')
+        """)
+        self.db.execute("""
+            INSERT INTO daily_track_counts(
+              count_id,source_day,plays,skips,match_reason,local_day,day_status,day_reason)
+            VALUES (902,'2025-01-03',4,1,'unmatched',NULL,'unmatched','no_identity')
+        """)
+        songs.install(self.db)
+        native = songs.rankings(self.db)
+        local_r = songs.rankings(self.db, basis="local", measure="plays")
+        source_r = songs.rankings(self.db, basis="source", measure="plays")
+        unattr = songs.query(self.db, f"SELECT basis, {songs.SUMS} FROM v_unattributed GROUP BY basis")
+        unattr_by_basis = {u["basis"]: u for u in unattr}
+        unalloc = songs.query(self.db, "SELECT CAST(sum(plays) AS BIGINT) AS plays FROM v_unallocated")[0]["plays"]
+        raw_plays = self.query("SELECT CAST(sum(plays) AS BIGINT) FROM daily_track_counts")[0][0]
+        raw_ms = self.query("SELECT CAST(sum(duration_ms) AS BIGINT) FROM activity_events")[0][0]
+
+        self.assertEqual(sum(r["plays"] for r in native["rows"]) + unattr_by_basis["source"]["plays"], raw_plays)
+        self.assertEqual(sum(r["plays"] for r in source_r["rows"]) + unattr_by_basis["source"]["plays"], raw_plays)
+        self.assertEqual(sum(r["activity_ms"] for r in native["rows"]) + unattr_by_basis["local"]["activity_ms"], raw_ms)
+        self.assertEqual(sum(r["plays"] for r in local_r["rows"]) + unalloc, raw_plays)
+        self.assertEqual(local_r["unallocated"]["plays"], unalloc)

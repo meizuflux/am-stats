@@ -21,6 +21,22 @@ SELECT count_id, track_id, recording_id,
        artist_id, source_day, 'source', NULL, plays, skips, reported_ms, day_status, match_reason
 FROM v_counts;
 
+-- Local-day projection: activity events plus daily counts uniquely allocated to local_day.
+-- Unallocated daily rows (local_day IS NULL) stay in v_unallocated and affect local coverage.
+CREATE OR REPLACE VIEW v_local_song_facts AS
+SELECT event_id AS row_id, track_id, recording_id,
+       CASE WHEN recording_id IS NULL THEN track_id END AS standalone_track_id,
+       artist_id, local_day AS day, 'local' AS basis, duration_ms AS activity_ms,
+       NULL::BIGINT AS plays, NULL::BIGINT AS skips, NULL::BIGINT AS reported_ms,
+       NULL::VARCHAR AS day_status, match_reason
+FROM v_activity
+UNION ALL
+SELECT count_id, track_id, recording_id,
+       CASE WHEN recording_id IS NULL THEN track_id END,
+       artist_id, local_day, 'local', NULL, plays, skips, reported_ms, day_status, match_reason
+FROM v_counts
+WHERE local_day IS NOT NULL;
+
 CREATE OR REPLACE VIEW v_song_totals AS
 SELECT recording_id, standalone_track_id,
        CAST(sum(plays) AS BIGINT) AS plays,
@@ -416,10 +432,32 @@ WITH scope AS (
   SELECT DISTINCT date_trunc('month', source_day)::DATE AS month_start
   FROM v_counts WHERE recording_id IS NULL AND track_id IS NULL
 )
-SELECT m.*, coalesce(p.complete, false) AS plays_complete,
+SELECT m.*,
+       coalesce(p.complete, false) AS plays_complete,
        coalesce(s.complete, false) AS skips_complete,
        coalesce(r.complete, false) AS reported_ms_complete,
-       u.month_start IS NULL AS attribution_complete
+       u.month_start IS NULL AS attribution_complete,
+       CASE WHEN coalesce(p.complete, false) THEN 'complete'
+            WHEN coalesce(p.partial_days, 0) > 0 OR coalesce(p.observed_days, 0) > 0 THEN 'partial'
+            ELSE 'unknown' END AS plays_state,
+       CASE WHEN coalesce(s.complete, false) THEN 'complete'
+            WHEN coalesce(s.partial_days, 0) > 0 OR coalesce(s.observed_days, 0) > 0 THEN 'partial'
+            ELSE 'unknown' END AS skips_state,
+       CASE WHEN coalesce(r.complete, false) THEN 'complete'
+            WHEN coalesce(r.partial_days, 0) > 0 OR coalesce(r.observed_days, 0) > 0 THEN 'partial'
+            ELSE 'unknown' END AS reported_ms_state,
+       coalesce(p.observed_days, 0) AS plays_observed_days,
+       coalesce(p.unknown_days, 0) AS plays_unknown_days,
+       coalesce(p.gap_days, 0) AS plays_gap_days,
+       coalesce(s.observed_days, 0) AS skips_observed_days,
+       coalesce(s.unknown_days, 0) AS skips_unknown_days,
+       coalesce(s.gap_days, 0) AS skips_gap_days,
+       coalesce(r.observed_days, 0) AS reported_ms_observed_days,
+       coalesce(r.unknown_days, 0) AS reported_ms_unknown_days,
+       coalesce(r.gap_days, 0) AS reported_ms_gap_days,
+       coalesce(p.required_sources_available, false)
+         AND coalesce(s.required_sources_available, false)
+         AND coalesce(r.required_sources_available, false) AS required_sources_available
 FROM monthly m
 LEFT JOIN scope p ON m.month_start = p.month_start AND p.measure = 'plays'
 LEFT JOIN scope s ON m.month_start = s.month_start AND s.measure = 'skips'
@@ -427,10 +465,32 @@ LEFT JOIN scope r ON m.month_start = r.month_start AND r.measure = 'reported_ms'
 LEFT JOIN unresolved u ON m.month_start = u.month_start;
 
 CREATE OR REPLACE VIEW v_song_activity_months AS
-SELECT date_trunc('month', day)::DATE AS month_start, recording_id, standalone_track_id,
-       CAST(sum(activity_ms) AS BIGINT) AS activity_ms
-FROM v_song_facts WHERE basis = 'local' AND (recording_id IS NOT NULL OR standalone_track_id IS NOT NULL)
-GROUP BY ALL;
+WITH scope AS (
+  SELECT * FROM v_month_coverage WHERE basis = 'local' AND measure = 'activity_ms'
+), monthly AS (
+  SELECT date_trunc('month', day)::DATE AS month_start, recording_id, standalone_track_id,
+         CAST(sum(activity_ms) AS BIGINT) AS activity_ms
+  FROM v_song_facts WHERE basis = 'local' AND (recording_id IS NOT NULL OR standalone_track_id IS NOT NULL)
+  GROUP BY ALL
+), unresolved AS (
+  SELECT DISTINCT date_trunc('month', local_day)::DATE AS month_start
+  FROM v_activity WHERE recording_id IS NULL AND track_id IS NULL
+)
+SELECT m.*,
+       coalesce(a.complete, false) AS activity_ms_complete,
+       CASE WHEN coalesce(a.complete, false) THEN 'complete'
+            WHEN coalesce(a.partial_days, 0) > 0 OR coalesce(a.observed_days, 0) > 0 THEN 'partial'
+            ELSE 'unknown' END AS activity_ms_state,
+       coalesce(a.observed_days, 0) AS observed_days,
+       coalesce(a.unknown_days, 0) AS unknown_days,
+       coalesce(a.gap_days, 0) AS gap_days,
+       coalesce(a.outside_range_days, 0) AS outside_range_days,
+       coalesce(a.partial_days, 0) AS partial_days,
+       coalesce(a.required_sources_available, false) AS required_sources_available,
+       u.month_start IS NULL AS attribution_complete
+FROM monthly m
+LEFT JOIN scope a ON m.month_start = a.month_start
+LEFT JOIN unresolved u ON m.month_start = u.month_start;
 
 -- Only credits independently present on every placement apply without a release.
 CREATE OR REPLACE VIEW v_recording_artists AS
