@@ -361,7 +361,6 @@ class DemoSmallPipelineTests(unittest.TestCase):
                 <= names
             )
             for filename in (
-                "reconciliation.json",
                 "listening.duckdb",
                 "replay.json",
                 "insights.json",
@@ -385,34 +384,28 @@ class DemoSmallPipelineTests(unittest.TestCase):
             con = duckdb.connect(str(data_dir / "listening.duckdb"), read_only=True)
             try:
                 metadata = dict(con.execute("SELECT key, value FROM metadata").fetchall())
-                self.assertEqual(metadata["schema_version"], "1")
+                self.assertEqual(metadata["schema_version"], "2")
                 detail_count, detail_ms = con.execute(
-                    "SELECT COUNT(*), CAST(SUM(milliseconds) AS BIGINT) FROM day_detail"
+                    "SELECT COUNT(*), CAST(SUM(duration_ms) AS BIGINT) FROM v_day_detail_events"
                 ).fetchone()
                 self.assertGreater(detail_count, 0)
-                self.assertEqual(str(detail_ms), metadata["activity_total_ms"])
-                coverage = con.execute(
-                    "SELECT available, through, matched_day_rows, unmatched_day_rows, "
-                    "ambiguous_keys, unavailable_reason FROM day_play_coverage"
-                ).fetchall()
-                self.assertEqual(len(coverage), 1)
-                self.assertTrue(coverage[0][0])
-                self.assertEqual(coverage[0][2] + coverage[0][3], detail_count)
-                self.assertIsNotNone(coverage[0][1])
-                songs_count = con.execute("SELECT COUNT(*) FROM songs_catalog").fetchone()[0]
+                bounds = con.execute(
+                    "SELECT daily_available, daily_through_day FROM v_coverage_bounds"
+                ).fetchone()
+                self.assertTrue(bounds[0])
+                self.assertIsNotNone(bounds[1])
+                songs_count = con.execute("SELECT COUNT(*) FROM v_songs_catalog").fetchone()[0]
                 self.assertGreater(songs_count, 0)
-                self.assertEqual(
-                    con.execute("SELECT schema_version FROM songs_metadata").fetchone(),
-                    (1,),
-                )
                 self.assertGreater(
                     con.execute("SELECT tracks FROM library_summary").fetchone()[0], 0
                 )
                 song_ms = con.execute(
-                    "SELECT CAST(SUM(milliseconds) AS BIGINT) FROM songs_monthly"
+                    "SELECT CAST(SUM(reported_ms) AS BIGINT) FROM daily_track_counts"
                 ).fetchone()[0]
             finally:
                 con.close()
+            behavior = json.loads((data_dir / "song_behavior.json").read_text(encoding="utf-8"))
+            self.assertEqual(behavior["schemaVersion"], 2)
             dashboard_ms = int(detail_ms)
             self.assertGreater(len(statistics["periods"]), 1)
             self.assertGreater(len(replay["periods"]), 1)

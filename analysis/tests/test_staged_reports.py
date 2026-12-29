@@ -28,7 +28,7 @@ class StagedReportsTests(unittest.TestCase):
                 database = directory / "listening.duckdb"
                 output = directory / "replay.json"
                 with duckdb.connect(str(database)) as con:
-                    con.execute("CREATE TABLE metadata AS SELECT 'schema_version' AS key, '1' AS value")
+                    con.execute("CREATE TABLE metadata AS SELECT 'schema_version' AS key, '2' AS value")
                 with contextlib.ExitStack() as stack:
                     stack.enter_context(patch.dict(os.environ, {export_cache.ENV_CACHE: str(root / "cache")}))
                     stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
@@ -67,7 +67,7 @@ class StagedReportsTests(unittest.TestCase):
             database = Path(tmp) / "listening.duckdb"
             with duckdb.connect(str(database)) as con:
                 con.execute("CREATE TABLE metadata (key VARCHAR PRIMARY KEY, value VARCHAR)")
-                con.execute("INSERT INTO metadata VALUES ('schema_version', '1')")
+                con.execute("INSERT INTO metadata VALUES ('schema_version', '2')")
                 con.execute("CREATE TABLE first_table (id INTEGER)")
                 con.execute("CREATE TABLE second_table (id INTEGER)")
 
@@ -93,6 +93,6 @@ class StagedReportsTests(unittest.TestCase):
                 self.assertEqual(
                     con.execute("SELECT COUNT(*) FROM second_table").fetchone(), (0,)
                 )
-                con.execute("UPDATE metadata SET value = '2' WHERE key = 'schema_version'")
+                con.execute("UPDATE metadata SET value = '1' WHERE key = 'schema_version'")
                 with self.assertRaises(ValueError):
                     staged_reports.insert_report_on_connection(con, {}, write_first)

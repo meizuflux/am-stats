@@ -98,7 +98,7 @@ class UnifiedPipelineTests(unittest.TestCase):
         return rc, output, read_events(progress), progress
 
     def test_core_pipeline_emits_v1_jsonl_and_bulk_stages_duckdb(self) -> None:
-        rc, output, events, progress_path = self.run_core()
+        rc, output, events, progress_path = self.run_core(snapshot_id="snap-test-001")
         self.assertEqual(rc, 0)
         self.assertTrue(progress_path.is_file())
         expected_types = {"plan", "phase", "progress", "stage", "log", "complete", "error"}
@@ -170,7 +170,7 @@ class UnifiedPipelineTests(unittest.TestCase):
         )
 
         self.assertTrue((output / "listening.duckdb").is_file())
-        self.assertTrue((output / "reconciliation.json").is_file())
+        self.assertFalse((output / "reconciliation.json").exists())
 
         # Progress JSONL contains aggregate counts and enum ids only, no paths.
         text = progress_path.read_text(encoding="utf-8")
@@ -180,144 +180,75 @@ class UnifiedPipelineTests(unittest.TestCase):
         self.assertNotIn("Apple Music Activity", text)
 
         with duckdb.connect(str(output / "listening.duckdb"), read_only=True) as con:
-            tables = {
-                row[0]
-                for row in con.execute(
-                    "SELECT table_name FROM information_schema.tables "
-                    "WHERE table_schema = 'main'"
-                ).fetchall()
-            }
+            rows = con.execute(
+                "SELECT table_name, table_type FROM information_schema.tables "
+                "WHERE table_schema = 'main'"
+            ).fetchall()
+            tables = {name for name, kind in rows if kind == "BASE TABLE"}
+            views = {name for name, kind in rows if kind == "VIEW"}
+            for table in import_pipeline.REQUIRED_V2_TABLES:
+                self.assertIn(table, tables)
+            for view in import_pipeline.REQUIRED_V2_VIEWS:
+                self.assertIn(view, views)
+            for legacy in import_pipeline.FORBIDDEN_V1_TABLES:
+                self.assertNotIn(legacy, tables | views)
             for table in (
-                "metadata",
-                "activity_duration",
-                "daily_song_plays",
-                "day_detail",
-                "day_play_coverage",
-                "songs_metadata",
-                "songs_catalog",
-                "songs_monthly",
                 "library_summary",
                 "library_playlist_summary",
                 "library_listening_summary",
                 "library_stream_months",
             ):
                 self.assertIn(table, tables)
-            self.assertEqual(
-                con.execute(
-                    "SELECT value FROM metadata WHERE key = 'schema_version'"
-                ).fetchone(),
-                ("1",),
+            metadata = dict(con.execute("SELECT key, value FROM metadata").fetchall())
+            self.assertEqual(metadata["schema_version"], "2")
+            self.assertEqual(metadata["snapshot_id"], "snap-test-001")
+            self.assertEqual(metadata["resolver_version"], "1")
+            self.assertIn(metadata["library_playback_available"], ("0", "1"))
+            self.assertGreater(
+                con.execute("SELECT COUNT(*) FROM v_songs_catalog").fetchone()[0], 0
             )
             self.assertGreater(
-                con.execute("SELECT COUNT(*) FROM songs_catalog").fetchone()[0], 0
-            )
-            self.assertGreater(
-                con.execute("SELECT COUNT(*) FROM songs_monthly").fetchone()[0], 0
+                con.execute("SELECT COUNT(*) FROM v_song_months").fetchone()[0], 0
             )
             self.assertGreater(
                 con.execute("SELECT tracks FROM library_summary").fetchone()[0], 0
             )
             self.assertGreater(
-                con.execute("SELECT COUNT(*) FROM day_detail").fetchone()[0], 0
+                con.execute("SELECT COUNT(*) FROM v_day_detail_events").fetchone()[0], 0
             )
-            self.assertEqual(
-                con.execute("SELECT COUNT(*) FROM day_play_coverage").fetchone()[0], 1
+            self.assertTrue(
+                con.execute("SELECT daily_available FROM v_coverage_bounds").fetchone()[0]
             )
             self.assertGreater(
-                con.execute("SELECT COUNT(*) FROM activity_duration").fetchone()[0], 0
+                con.execute("SELECT COUNT(*) FROM activity_events").fetchone()[0], 0
             )
 
-    def test_warm_pipeline_uses_streamed_cache_without_reparsing(self) -> None:
-        cold_rc, cold_out, cold_events, _ = self.run_core(name="cold")
+    def test_warm_pipeline_caches_library_insights_without_reparsing(self) -> None:
+        cold_rc, _, cold_events, _ = self.run_core(name="cold")
         self.assertEqual(cold_rc, 0)
         self.assertEqual(cold_events[-1]["summary"]["cacheHits"], 0)
-
-        with (
-            mock.patch.object(
-                reconcile, "load_candidates", side_effect=AssertionError("recomputed")
-            ),
-            mock.patch.object(
-                dashboard, "analyze_export", side_effect=AssertionError("reparsed CSV")
-            ),
-            mock.patch.object(
-                song_explorer, "build_songs", side_effect=AssertionError("recomputed songs")
-            ),
-            mock.patch.object(
-                library_insights,
-                "build_insights",
-                side_effect=AssertionError("recomputed library"),
-            ),
+        with mock.patch.object(
+            library_insights,
+            "build_insights",
+            side_effect=AssertionError("recomputed library"),
         ):
-            warm_rc, warm_out, warm_events, _ = self.run_core(name="warm")
+            warm_rc, _, warm_events, _ = self.run_core(name="warm")
         self.assertEqual(warm_rc, 0)
         done = {
             event["stage"]: event.get("cached")
             for event in warm_events
             if event["type"] == "stage" and event["status"] == "done"
         }
-        self.assertTrue(done["reconcile"])
-        self.assertTrue(done["songs"])
+        self.assertFalse(done["reconcile"])
+        self.assertFalse(done["songs"])
         self.assertTrue(done["library_insights"])
-        self.assertGreaterEqual(warm_events[-1]["summary"]["cacheHits"], 3)
+        self.assertEqual(warm_events[-1]["summary"]["cacheHits"], 1)
 
-        for path in sorted(cold_out.iterdir()):
-            if path.name == "reconciliation.json":
-                continue
-            self.assertEqual(
-                path.read_bytes(),
-                (warm_out / path.name).read_bytes(),
-                path.name,
-            )
-
-    def test_warm_pipeline_reuses_cache_when_supplement_path_changes(self) -> None:
-        snapshot_a = self.root / "snapshots" / "uuid-a" / "music-library-temporary.json"
-        snapshot_b = self.root / "snapshots" / "uuid-b" / "music-library-temporary.json"
-        payload = json.dumps({"schemaVersion": 1, "tracks": []})
-        snapshot_a.parent.mkdir(parents=True, exist_ok=True)
-        snapshot_b.parent.mkdir(parents=True, exist_ok=True)
-        snapshot_a.write_text(payload, encoding="utf-8")
-        snapshot_b.write_text(payload, encoding="utf-8")
-
-        cold_rc, cold_out, cold_events, _ = self.run_core(
-            name="cold-music", music_library=snapshot_a
-        )
-        self.assertEqual(cold_rc, 0)
-        self.assertEqual(cold_events[-1]["summary"]["cacheHits"], 0)
-        with (
-            mock.patch.object(
-                reconcile, "load_candidates", side_effect=AssertionError("recomputed")
-            ),
-            mock.patch.object(
-                dashboard, "analyze_export", side_effect=AssertionError("reparsed CSV")
-            ),
-            mock.patch.object(
-                song_explorer, "build_songs", side_effect=AssertionError("recomputed songs")
-            ),
-            mock.patch.object(
-                library_insights,
-                "build_insights",
-                side_effect=AssertionError("recomputed library"),
-            ),
-        ):
-            warm_rc, warm_out, warm_events, _ = self.run_core(
-                name="warm-music", music_library=snapshot_b
-            )
-        self.assertEqual(warm_rc, 0)
-        self.assertGreaterEqual(warm_events[-1]["summary"]["cacheHits"], 3)
-        for path in sorted(cold_out.iterdir()):
-            if path.name == "reconciliation.json":
-                continue
-            self.assertEqual(
-                path.read_bytes(),
-                (warm_out / path.name).read_bytes(),
-                path.name,
-            )
-
-    def test_corrupt_export_cache_entries_recompute_transparently(self) -> None:
+    def test_corrupt_library_export_cache_entry_recomputes_transparently(self) -> None:
         cold_rc, _, _, _ = self.run_core(name="cold-corrupt")
         self.assertEqual(cold_rc, 0)
         manifests = list(self.cache.rglob("manifest.json"))
-        self.assertGreaterEqual(len(manifests), 3)
+        self.assertGreaterEqual(len(manifests), 1)
         for manifest in manifests:
             entry = manifest.parent
             for gz in entry.glob("*.gz"):
@@ -328,14 +259,33 @@ class UnifiedPipelineTests(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertEqual(events[-1]["summary"]["cacheHits"], 0)
         self.assertTrue((output / "listening.duckdb").is_file())
-        self.assertTrue((output / "reconciliation.json").is_file())
         with duckdb.connect(str(output / "listening.duckdb"), read_only=True) as con:
             self.assertGreater(
-                con.execute("SELECT COUNT(*) FROM activity_duration").fetchone()[0], 0
+                con.execute("SELECT COUNT(*) FROM activity_events").fetchone()[0], 0
             )
             self.assertGreater(
-                con.execute("SELECT COUNT(*) FROM day_detail").fetchone()[0], 0
+                con.execute("SELECT COUNT(*) FROM v_day_detail_events").fetchone()[0], 0
             )
+
+    def test_cli_snapshot_id_and_enable_song_behavior_v2(self) -> None:
+        output = self.root / "cli-gen"
+        progress = self.root / "cli-gen.jsonl"
+        rc = import_pipeline.main([
+            "--input", str(self.export),
+            "--output-dir", str(output),
+            "--snapshot-id", "cli-uuid-123",
+            "--enable-stage", "song_behavior",
+            "--progress-jsonl", str(progress),
+        ])
+        self.assertEqual(rc, 0)
+        with duckdb.connect(str(output / "listening.duckdb"), read_only=True) as con:
+            self.assertEqual(
+                con.execute("SELECT value FROM metadata WHERE key = 'snapshot_id'").fetchone(),
+                ("cli-uuid-123",),
+            )
+        behavior = json.loads((output / "song_behavior.json").read_text(encoding="utf-8"))
+        self.assertEqual(behavior["schemaVersion"], 2)
+        self.assertEqual(behavior["hoursBasis"], "utc_end")
 
     def test_zip_archive_input_and_safe_extraction_guards(self) -> None:
         zip_path = make_zip_from_directory(self.export, self.root / "export.zip")
@@ -409,28 +359,17 @@ class UnifiedPipelineTests(unittest.TestCase):
         finally:
             shutil.rmtree(extracted_again, ignore_errors=True)
 
-    def test_zip_reimport_hits_export_cache_across_stages(self) -> None:
+    def test_zip_reimport_reuses_library_cache(self) -> None:
         zip_path = make_zip_from_directory(self.export, self.root / "reimport.zip")
         cold_rc, _, cold_events, _ = self.run_core(
             input_path=zip_path, name="zip-cold"
         )
         self.assertEqual(cold_rc, 0)
         self.assertEqual(cold_events[-1]["summary"]["cacheHits"], 0)
-        with (
-            mock.patch.object(
-                reconcile, "load_candidates", side_effect=AssertionError("recomputed")
-            ),
-            mock.patch.object(
-                dashboard, "analyze_export", side_effect=AssertionError("reparsed CSV")
-            ),
-            mock.patch.object(
-                song_explorer, "build_songs", side_effect=AssertionError("recomputed songs")
-            ),
-            mock.patch.object(
-                library_insights,
-                "build_insights",
-                side_effect=AssertionError("recomputed library"),
-            ),
+        with mock.patch.object(
+            library_insights,
+            "build_insights",
+            side_effect=AssertionError("recomputed library"),
         ):
             warm_rc, _, warm_events, _ = self.run_core(
                 input_path=zip_path, name="zip-warm"
@@ -441,10 +380,8 @@ class UnifiedPipelineTests(unittest.TestCase):
             for event in warm_events
             if event["type"] == "stage" and event["status"] == "done"
         }
-        self.assertTrue(done["reconcile"])
-        self.assertTrue(done["songs"])
         self.assertTrue(done["library_insights"])
-        self.assertGreaterEqual(warm_events[-1]["summary"]["cacheHits"], 3)
+        self.assertEqual(warm_events[-1]["summary"]["cacheHits"], 1)
 
     def test_unified_stat_digest_matches_export_cache_fingerprint(self) -> None:
         activity = self.root / "digest-export" / "Apple Music Activity"
@@ -642,20 +579,24 @@ class UnifiedPipelineTests(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertNotIn("error", {event["type"] for event in events})
         with duckdb.connect(str(output / "listening.duckdb"), read_only=True) as con:
-            self.assertEqual(
-                con.execute("SELECT COUNT(*) FROM songs_catalog").fetchone()[0], 0
+            # In v2, library tracks stay in v_songs_catalog even when Daily Tracks is missing;
+            # daily counters remain NULL and v_songs_through reports unavailable/NULL.
+            self.assertGreater(
+                con.execute("SELECT COUNT(*) FROM v_songs_catalog").fetchone()[0], 0
             )
-            metadata = dict(con.execute("SELECT key, value FROM metadata").fetchall())
-            songs_through = con.execute(
-                "SELECT through::VARCHAR FROM songs_metadata"
+            self.assertEqual(
+                con.execute("SELECT COUNT(plays), COUNT(skips), COUNT(reported_ms) FROM v_songs_catalog").fetchone(),
+                (0, 0, 0),
+            )
+            through = con.execute(
+                "SELECT daily_available, daily_through_day, daily_source_availability "
+                "FROM v_songs_through"
             ).fetchone()
-            self.assertEqual(songs_through, (metadata["activity_end_date"],))
-            coverage = con.execute(
-                "SELECT available, unavailable_reason FROM day_play_coverage"
-            ).fetchall()
-            self.assertEqual(len(coverage), 1)
-            self.assertFalse(coverage[0][0])
-            self.assertEqual(coverage[0][1], "missing_file")
+            self.assertEqual(through, (False, None, "missing"))
+            bounds = con.execute(
+                "SELECT activity_available, daily_available FROM v_coverage_bounds"
+            ).fetchone()
+            self.assertEqual(bounds, (True, False))
         # library_insights either completes with limitations or is skipped cleanly.
         stage_status = {
             event["status"]
@@ -907,8 +848,10 @@ class PerformanceRegressionTests(unittest.TestCase):
         self.assertEqual(len(first), 1)
         self.assertEqual(len(second), 0)
 
-        # Within a single pipeline run, reconcile's parsed export candidates
-        # are shared with song_catalog.enrich_songs via _SharedSources.
+        # In v2, import_pipeline invokes facts.build once directly (no legacy
+        # reconcile/song_catalog recording_sources.load_candidates pass).
+        from amstats.storage import facts
+
         export = test_events.write_export(
             self.root / "export",
             [test_events.make_row()],
@@ -924,11 +867,7 @@ class PerformanceRegressionTests(unittest.TestCase):
         env = {"AM_STATS_EXPORT_CACHE": str(self.root / "cache")}
         with (
             mock.patch.dict(os.environ, env, clear=False),
-            mock.patch.object(
-                recording_sources,
-                "load_candidates",
-                wraps=recording_sources.load_candidates,
-            ) as spy,
+            mock.patch.object(facts, "build", wraps=facts.build) as spy,
         ):
             rc = import_pipeline.run_pipeline(
                 input_path=export,
@@ -938,7 +877,7 @@ class PerformanceRegressionTests(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertEqual(spy.call_count, 1)
 
-    def test_warm_cache_uses_manifest_summary_and_falls_back_without_it(self) -> None:
+    def test_warm_pipeline_preserves_summary_and_caches_library_only(self) -> None:
         export = test_events.write_export(
             self.root / "export",
             [test_events.make_row()],
@@ -975,19 +914,8 @@ class PerformanceRegressionTests(unittest.TestCase):
             )
             cold_summary = read_complete(p_cold)
             self.assertEqual(cold_summary["cacheHits"], 0)
-
-            reconcile_manifest_paths = list((cache_root / "reconcile").rglob("manifest.json"))
-            songs_manifest_paths = list((cache_root / "song_explorer").rglob("manifest.json"))
-            self.assertEqual(len(reconcile_manifest_paths), 1)
-            self.assertEqual(len(songs_manifest_paths), 1)
-            reconcile_manifest = json.loads(
-                reconcile_manifest_paths[0].read_text(encoding="utf-8")
-            )
-            songs_manifest = json.loads(
-                songs_manifest_paths[0].read_text(encoding="utf-8")
-            )
-            self.assertIn("summary", reconcile_manifest)
-            self.assertIn("distinctSongs", songs_manifest.get("summary", {}))
+            self.assertEqual(list((cache_root / "reconcile").rglob("manifest.json")), [])
+            self.assertEqual(list((cache_root / "song_explorer").rglob("manifest.json")), [])
 
             self.assertEqual(
                 import_pipeline.run_pipeline(
@@ -998,7 +926,7 @@ class PerformanceRegressionTests(unittest.TestCase):
                 0,
             )
             warm_summary = read_complete(p_warm)
-            self.assertEqual(warm_summary["cacheHits"], 3)
+            self.assertEqual(warm_summary["cacheHits"], 1)
             for field in (
                 "totalMilliseconds",
                 "distinctArtists",
@@ -1009,9 +937,7 @@ class PerformanceRegressionTests(unittest.TestCase):
             ):
                 self.assertEqual(warm_summary[field], cold_summary[field])
 
-    def test_pipeline_shares_supplemental_itunes_candidates_with_songs_catalog(
-        self,
-    ) -> None:
+    def test_v2_pipeline_records_supplemental_itunes_evidence(self) -> None:
         import duckdb
 
         export = test_events.write_export(
@@ -1055,29 +981,29 @@ class PerformanceRegressionTests(unittest.TestCase):
             ),
             encoding="utf-8",
         )
-        cache_root = self.root / "cache"
-        env = {"AM_STATS_EXPORT_CACHE": str(cache_root)}
         out_dir = self.root / "out-itunes"
-        with mock.patch.dict(os.environ, env, clear=False):
-            rc = import_pipeline.run_pipeline(
-                input_path=export,
-                output_dir=out_dir,
-                itunes_cache=itunes_cache,
-                progress_jsonl=str(self.root / "itunes.jsonl"),
-            )
+        rc = import_pipeline.run_pipeline(
+            input_path=export,
+            output_dir=out_dir,
+            itunes_cache=itunes_cache,
+            progress_jsonl=str(self.root / "itunes.jsonl"),
+        )
         self.assertEqual(rc, 0)
         con = duckdb.connect(str(out_dir / "listening.duckdb"), read_only=True)
         try:
-            row = con.execute(
-                "SELECT album_title, genre, catalog_id, identity_status, metadata_source "
-                "FROM songs_catalog WHERE id = '9090'"
+            src = con.execute(
+                "SELECT availability, date_rule, rows_seen FROM sources "
+                "WHERE source_kind = 'itunes_lookup_us'"
             ).fetchone()
+            self.assertEqual(src, ("available", "evidence_only", 1))
+            obs = con.execute(
+                "SELECT title, artist, album, genre FROM observations o "
+                "JOIN source_rows r USING(row_id) JOIN sources s USING(source_id) "
+                "WHERE s.source_kind = 'itunes_lookup_us'"
+            ).fetchone()
+            self.assertEqual(obs, ("Remote Song", "Remote Artist", "Remote Album", "Electronic"))
         finally:
             con.close()
-        self.assertEqual(
-            row,
-            ("Remote Album", "Electronic", "9090", "probable", "itunes_lookup_us"),
-        )
 
 
 if __name__ == "__main__":

@@ -31,7 +31,7 @@ class StagedLibraryTests(unittest.TestCase):
                 output = directory / "library_insights.json"
                 with duckdb.connect(str(database)) as con:
                     con.execute("CREATE TABLE metadata (key VARCHAR PRIMARY KEY, value VARCHAR)")
-                    con.execute("INSERT INTO metadata VALUES ('schema_version','1')")
+                    con.execute("INSERT INTO metadata VALUES ('schema_version','2')")
                     duckdb_replay.write_replay(con, make_report())
                     duckdb_eras.write_eras(con, empty_report())
                     previous = con.execute("SELECT * FROM replay_metadata CROSS JOIN eras_report").fetchall()

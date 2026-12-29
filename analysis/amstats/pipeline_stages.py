@@ -11,7 +11,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Iterable, Sequence
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 CORE_PROFILE = "core"
 FULL_PROFILE = "full"
 PROFILES = (CORE_PROFILE, FULL_PROFILE)
@@ -77,13 +77,10 @@ STAGES: tuple[Stage, ...] = (
     Stage(
         id="reconcile",
         phase="read",
-        title="Reconciling listening history",
+        title="Building listening database",
         tier="core",
         depends_on=("preflight",),
-        outputs=(
-            "listening.duckdb",
-            "reconciliation.json",
-        ),
+        outputs=("listening.duckdb",),
     ),
     Stage(
         id="songs",
@@ -91,7 +88,6 @@ STAGES: tuple[Stage, ...] = (
         title="Songs",
         tier="core",
         depends_on=("reconcile",),
-        duckdb_writer="songs",
     ),
     Stage(
         id="replay",

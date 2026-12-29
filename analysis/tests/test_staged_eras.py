@@ -30,7 +30,7 @@ class StagedErasTests(unittest.TestCase):
                 folder.mkdir()
                 database = folder / "listening.duckdb"
                 with duckdb.connect(str(database)) as con:
-                    con.execute("CREATE TABLE metadata AS SELECT 'schema_version' AS key, '1' AS value")
+                    con.execute("CREATE TABLE metadata AS SELECT 'schema_version' AS key, '2' AS value")
                     duckdb_replay.write_replay(con, make_report())
                     prior = con.execute("SELECT * FROM replay_periods ORDER BY period_key").fetchall()
                 if run == "warm":

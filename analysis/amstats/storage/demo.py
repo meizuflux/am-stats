@@ -1759,7 +1759,7 @@ def run_pipeline(
         ],
         [
             py, "-m", "amstats.metrics.song_behavior",
-            "--input", str(export_dir),
+            "--database", str(data_dir / "listening.duckdb"),
             "--output", str(data_dir / "song_behavior.json"),
         ],
         _eras_command(py, export_dir, data_dir),
@@ -1813,44 +1813,28 @@ def summarize_outputs(data_dir: Path) -> dict[str, Any]:
 
             con = duckdb.connect(str(database), read_only=True)
             try:
-                try:
-                    row = con.execute(
-                        "SELECT value FROM metadata WHERE key = 'schema_version'"
-                    ).fetchone()
-                    schema_version = row[0] if row else None
-                except Exception:
-                    schema_version = None
-                if schema_version == "2":
-                    summary["day_detail_rows"] = int(
-                        con.execute("SELECT COUNT(*) FROM activity_events").fetchone()[0]
-                    )
-                    summary["days"] = int(
-                        con.execute(
-                            "SELECT COUNT(DISTINCT local_start::DATE) FROM activity_events"
-                        ).fetchone()[0]
-                    )
-                    summary["songs"] = int(
-                        con.execute("SELECT COUNT(*) FROM tracks").fetchone()[0]
-                    )
-                    end_date = con.execute(
-                        "SELECT MAX(local_start::DATE) FROM activity_events"
+                row = con.execute(
+                    "SELECT value FROM metadata WHERE key = 'schema_version'"
+                ).fetchone()
+                if row != ("2",):
+                    raise ValueError("Unsupported snapshot schema")
+                summary["day_detail_rows"] = int(
+                    con.execute("SELECT COUNT(*) FROM activity_events").fetchone()[0]
+                )
+                summary["days"] = int(
+                    con.execute(
+                        "SELECT COUNT(DISTINCT local_start::DATE) FROM activity_events"
                     ).fetchone()[0]
-                    summary["dashboard_end_date"] = (
-                        end_date.isoformat() if hasattr(end_date, "isoformat") else end_date
-                    )
-                else:
-                    summary["day_detail_rows"] = int(
-                        con.execute("SELECT COUNT(*) FROM day_detail").fetchone()[0]
-                    )
-                    summary["days"] = int(
-                        con.execute("SELECT COUNT(DISTINCT local_date) FROM day_detail").fetchone()[0]
-                    )
-                    summary["songs"] = int(
-                        con.execute("SELECT COUNT(*) FROM songs_catalog").fetchone()[0]
-                    )
-                    summary["dashboard_end_date"] = con.execute(
-                        "SELECT MAX(local_date) FROM day_detail"
-                    ).fetchone()[0]
+                )
+                summary["songs"] = int(
+                    con.execute("SELECT COUNT(*) FROM tracks").fetchone()[0]
+                )
+                end_date = con.execute(
+                    "SELECT MAX(local_start::DATE) FROM activity_events"
+                ).fetchone()[0]
+                summary["dashboard_end_date"] = (
+                    end_date.isoformat() if hasattr(end_date, "isoformat") else end_date
+                )
             finally:
                 con.close()
         except Exception:

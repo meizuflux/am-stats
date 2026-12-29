@@ -11,7 +11,7 @@ def validate_snapshot(connection: Any) -> None:
     version = connection.execute(
         "SELECT value FROM metadata WHERE key = 'schema_version'"
     ).fetchone()
-    if version != ("1",):
+    if version != ("2",):
         raise ValueError("Unsupported snapshot schema")
 
 

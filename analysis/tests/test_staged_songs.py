@@ -32,7 +32,7 @@ class StagedSongsTests(unittest.TestCase):
                 db = folder / "listening.duckdb"
                 output = folder / "songs.json"
                 with duckdb.connect(str(db)) as con:
-                    con.execute("CREATE TABLE metadata AS SELECT 'schema_version' AS key, '1' AS value")
+                    con.execute("CREATE TABLE metadata AS SELECT 'schema_version' AS key, '2' AS value")
                     con.execute("CREATE TABLE replay_metadata AS SELECT 1 AS schema_version")
                 if stage == "warm":
                     stack.enter_context(patch.object(song_explorer, "build_songs", side_effect=AssertionError))
