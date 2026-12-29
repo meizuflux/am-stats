@@ -14,9 +14,9 @@ import duckdb
 
 from amstats import common
 from amstats.ingestion import recording_sources as rs
-from amstats.ingestion import daily_tracks, events, library, segments
+from amstats.ingestion import daily_tracks, events, library, segments, timestamps
 from amstats.metrics import statistics_export as stats
-from amstats.reports import dashboard, library_insights as lib
+from amstats.reports import library_insights as lib
 from amstats.storage import private_io
 from amstats.storage.duckdb_bulk import insert_rows
 
@@ -148,11 +148,11 @@ def activity(stage, row):
                          reason="duration_" + reason)
         return
     offset = get("UTC Offset In Seconds")
-    local, start, reason = dashboard._parse_event_start(get("Event Start Timestamp"), offset)
+    local, start, reason = timestamps.parse_event_start(get("Event Start Timestamp"), offset)
     if start is None:
         stage.source_row(disposition="invalid", reason=reason)
         return
-    finish, end, reason = dashboard._parse_event_start(get("Event End Timestamp"), offset)
+    finish, end, reason = timestamps.parse_event_start(get("Event End Timestamp"), offset)
     rid = stage.source_row(reason=None if end else "end_" + reason)
     stage.expected["activity_ms"] += ms
     stage.expected["activity_ms_rows"] += 1

@@ -549,19 +549,24 @@ def main(argv: Sequence[str] | None = None) -> int:
         output = Path(args.output)
         key = None
         try:
-            activity_dir = ml_data.events_module.dashboard.locate_activity_dir(Path(args.input))
-            modules = [sys.modules[__name__], ml_data]
-            for name in ("event_cache", "events", "sessions", "dashboard", "library"):
-                module = sys.modules.get(name)
-                if module is not None:
-                    modules.append(module)
+            activity_dir = ml_data.events_module.locate_activity_dir(Path(args.input))
+            modules = [
+                sys.modules[__name__],
+                ml_data,
+                ml_data.events_module,
+                ml_data.events_module.timestamps,
+                ml_data.events_module.history,
+                ml_data.events_module.library,
+                ml_data.events_module.segments,
+                ml_data.sessions,
+                ml_data.event_cache,
+            ]
             key = export_cache.compute_key(
                 "ml_lifecycle",
                 1,
                 inputs=[
                     ("play_activity", activity_dir / ml_data.events_module.library.PLAY_ACTIVITY_CSV),
                     ("tracks", activity_dir / ml_data.events_module.library.TRACKS_ZIP),
-                    ("daily_tracks", activity_dir / ml_data.events_module.library.DAILY_TRACKS_CSV),
                 ],
                 options={
                     "input": str(args.input),

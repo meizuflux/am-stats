@@ -19,7 +19,7 @@ from uuid import UUID
 
 import duckdb
 
-from amstats.ingestion import library
+from amstats.ingestion import library, timestamps
 from amstats.metrics import statistics_export as stats
 from amstats.reports import dashboard, library_insights
 from amstats.storage import private_io
@@ -196,12 +196,12 @@ def activity_rows(path, db, inventory):
             counts["duration_" + reason] += 1
             continue
         offset = row.get("UTC Offset In Seconds")
-        local, start, reason = dashboard._parse_event_start(row.get("Event Start Timestamp"), offset)
+        local, start, reason = timestamps.parse_event_start(row.get("Event Start Timestamp"), offset)
         if not local:
             counts[reason] += 1
             counts["excluded_ms"] += ms
             continue
-        finish, end, _ = dashboard._parse_event_start(row.get("Event End Timestamp"), offset)
+        finish, end, _ = timestamps.parse_event_start(row.get("Event End Timestamp"), offset)
         offsets.append((start, local - start))
         counts["included"] += 1
         counts["ms"] += ms

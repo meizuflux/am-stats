@@ -537,7 +537,7 @@ def main(argv: list[str] | None = None) -> int:
 
     key = None
     try:
-        activity_dir = ml_data.events_module.dashboard.locate_activity_dir(args.input)
+        activity_dir = ml_data.events_module.locate_activity_dir(args.input)
         from types import SimpleNamespace
 
         modules = [sys.modules[__name__], ml_data]
@@ -548,11 +548,10 @@ def main(argv: list[str] | None = None) -> int:
             "amstats.metrics.sessions",
             "amstats.storage.event_cache",
             "amstats.ingestion.events",
-            "amstats.reports.dashboard",
+            "amstats.ingestion.timestamps",
             "amstats.metrics.history",
             "amstats.ingestion.library",
             "amstats.ingestion.segments",
-            "amstats.ingestion.music_metadata",
         ):
             module = sys.modules.get(fq_name)
             if module is not None:
@@ -569,7 +568,6 @@ def main(argv: list[str] | None = None) -> int:
             inputs=[
                 ("play_activity", activity_dir / ml_data.events_module.library.PLAY_ACTIVITY_CSV),
                 ("tracks", activity_dir / ml_data.events_module.library.TRACKS_ZIP),
-                ("daily_tracks", activity_dir / ml_data.events_module.library.DAILY_TRACKS_CSV),
             ],
             options={
                 "input": str(args.input),
