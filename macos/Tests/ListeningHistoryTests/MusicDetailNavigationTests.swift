@@ -149,6 +149,12 @@ final class MusicDetailNavigationTests: XCTestCase {
 
     func testNavigationModelRetainsOriginFiltersSelectionFocusAndScroll() {
         let model = MusicNavigationModel()
+        let filter = HomeSelection(
+            startDate: "2024-01-01", endDate: "2024-03-15",
+            artist: .named("The Band"), measure: .songs,
+            scope: MusicDetailScope(kind: .dayRange(startISO: "2024-01-01", endISO: "2024-03-15"), label: "Range"),
+            activityCoverage: .full, dailyTracksCoverage: .full
+        )
         let origin = MusicOriginState(
             section: .overview,
             timeRange: .days90,
@@ -160,7 +166,10 @@ final class MusicDetailNavigationTests: XCTestCase {
             sortRawValue: 2,
             scrollX: 12.5,
             scrollY: 430.25,
-            focusID: "overview.artist.row.1"
+            focusID: "overview.artist.row.1",
+            scopedFilter: filter,
+            expandedRanking: .songs,
+            expandedRankingQuery: "band"
         )
         let artist = MusicRoute.artist(name: "The Band")
         let song = MusicRoute.song(id: "s1", title: "First Song", artist: "The Band")

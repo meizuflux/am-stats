@@ -27,7 +27,17 @@ final class HomeRankings: NSStackView, NSSearchFieldDelegate {
     private var covers: CoverLibrary?
     private var lastSnapshot: DashboardSnapshot?
     var onExpansionChange: (() -> Void)?
+    var onSeeAll: ((HomeRankingKind) -> Void)? {
+        didSet {
+            songs.onSeeAll = onSeeAll == nil ? nil : { [weak self] in self?.onSeeAll?(.songs) }
+            artists.onSeeAll = onSeeAll == nil ? nil : { [weak self] in self?.onSeeAll?(.artists) }
+        }
+    }
     private(set) var expanded: HomeRankingKind? { didSet { onExpansionChange?() } }
+    private var databaseHasMoreSongs = false
+    private var databaseHasMoreArtists = false
+    var songsMeasureSubtitleForTesting: String? { songs.subtitleForTesting }
+    var artistsMeasureSubtitleForTesting: String? { artists.subtitleForTesting }
     var onOpen: ((MusicRoute) -> Void)? {
         didSet {
             let handler: ((MusicRoute) -> Void)? = onOpen.map { _ in
@@ -165,16 +175,31 @@ final class HomeRankings: NSStackView, NSSearchFieldDelegate {
             resolved = true
             buildDatabaseItems(state)
             let current = state.current
-            if current.dailyTracksCoverage == .none && current.activityCoverage != .none {
-                caption.stringValue = "Plays not covered in this range; songs ranked by recorded time."
+            let songUsesPlays = current.dailyTracksCoverage != .none
+            let songMeasure = songUsesPlays
+                ? "Plays"
+                : (current.activityCoverage != .none ? "Listening time" : "Unavailable")
+            let songSubtitle = current.dailyTracksCoverage == .partial && songUsesPlays
+                ? "\(songMeasure) · partial"
+                : songMeasure
+            let artistUsesTime = current.activityCoverage != .none
+            let artistMeasure = artistUsesTime
+                ? "Listening time"
+                : (current.dailyTracksCoverage != .none ? "Plays" : "Unavailable")
+            let artistSubtitle = current.activityCoverage == .partial && artistUsesTime
+                ? "\(artistMeasure) · partial"
+                : artistMeasure
+            if !songUsesPlays && current.activityCoverage != .none {
+                caption.stringValue = "Daily Tracks plays are not covered in this range; songs ranked by recorded listening time."
                 caption.isHidden = false
             } else {
                 caption.stringValue = ""
                 caption.isHidden = true
             }
-            songs.setSubtitle(nil)
+            songs.setSubtitle(songSubtitle)
+            artists.setSubtitle(artistSubtitle)
             let range = "\(state.request.startDate) – \(state.request.endDate)"
-            let sourceHelp = "Top songs and artists from the private listening database for \(range). Song plays come only from Daily Tracks; unknown coverage stays unavailable."
+            let sourceHelp = "Top songs ranked by \(songSubtitle.lowercased()) and top artists ranked by \(artistSubtitle.lowercased()) from the private listening database for \(range). Song plays come only from Daily Tracks; listening time comes from Play Activity; unknown or partial coverage stays visible."
             songs.setAccessibilityHelp(sourceHelp)
             artists.setAccessibilityHelp(sourceHelp)
             caption.setAccessibilityHelp(sourceHelp)
@@ -189,12 +214,14 @@ final class HomeRankings: NSStackView, NSSearchFieldDelegate {
         let archiveSongs = archive?.songs ?? []
         let covers = self.covers
 
+        let songUsesPlays = current.dailyTracksCoverage != .none
+        let previewSongs = songUsesPlays ? current.topSongs.filter { $0.plays != nil } : current.topSongs
         let songMetric: (ListeningRankItem) -> Double = { item in
             if let plays = item.plays { return Double(plays) }
             return Double(item.milliseconds ?? 0)
         }
-        let topSongMetric = max(1, current.topSongs.map(songMetric).max() ?? 1)
-        songItems = current.topSongs.enumerated().map { index, item in
+        let topSongMetric = max(1, previewSongs.map(songMetric).max() ?? 1)
+        songItems = previewSongs.enumerated().map { index, item in
             let record = archiveSongs.first { song in
                 FormatSupport.fold(song.title) == FormatSupport.fold(item.title)
                     && FormatSupport.fold(song.displayArtist ?? "") == FormatSupport.fold(item.artist ?? "")
@@ -245,6 +272,8 @@ final class HomeRankings: NSStackView, NSSearchFieldDelegate {
                 shareRatio: artistMetric(item) / topArtistMetric
             )
         }
+        databaseHasMoreSongs = current.topSongs.count == 5 && (current.distinctSongs ?? Int.max) > 5
+        databaseHasMoreArtists = current.topArtists.count == 5 && (current.distinctArtists ?? Int.max) > 5
         _ = covers
     }
 
@@ -252,6 +281,10 @@ final class HomeRankings: NSStackView, NSSearchFieldDelegate {
         task?.cancel()
         if databaseState != nil { return }
         songItems = []
+        songs.setSubtitle("Plays")
+        artists.setSubtitle("Listening time")
+        databaseHasMoreSongs = false
+        databaseHasMoreArtists = false
         let sourceHelp = "Song plays come from Daily Tracks. Artist time comes from Play Activity."
         caption.setAccessibilityHelp(sourceHelp)
         guard let archive, let scope else {
@@ -310,6 +343,8 @@ final class HomeRankings: NSStackView, NSSearchFieldDelegate {
         }
         guard alwaysShow || next != nil else { return }
         if databaseState == nil {
+            songs.setSubtitle("Plays")
+            artists.setSubtitle("Listening time")
             let rankedArtists = snapshot.rankedArtists.filter { !$0.isUnknown }
             let topArtistMs = max(1, rankedArtists.first?.milliseconds ?? 1)
             artistItems = rankedArtists.prefix(100).map { artist in
@@ -424,7 +459,8 @@ final class HomeRankings: NSStackView, NSSearchFieldDelegate {
                 emptyMessage: isExpanded ? nil : songEmptyMessage,
                 emptyActionTitle: isExpanded ? nil : recoveryTitle,
                 onEmptyAction: isExpanded ? nil : recoveryHandler,
-                loading: showSongLoading
+                loading: showSongLoading,
+                hasMore: isExpanded ? false : (databaseState != nil && databaseHasMoreSongs)
             )
         }
         if !artists.isHidden {
@@ -433,7 +469,8 @@ final class HomeRankings: NSStackView, NSSearchFieldDelegate {
                 limit: isExpanded ? 100 : 5,
                 covers: covers,
                 emptyMessage: isExpanded ? nil : artistEmptyMessage,
-                loading: showArtistLoading
+                loading: showArtistLoading,
+                hasMore: isExpanded ? false : (databaseState != nil && databaseHasMoreArtists)
             )
         }
     }

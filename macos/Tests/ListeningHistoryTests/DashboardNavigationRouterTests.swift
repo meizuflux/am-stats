@@ -22,7 +22,12 @@ final class DashboardNavigationRouterTests: XCTestCase {
         date: DashboardNavigationRouter.DateDestination,
         ahead: [DashboardNavigationRouter.DateDestination] = [],
         songsQuery: String? = nil,
-        songsSelectionID: String? = nil
+        songsSelectionID: String? = nil,
+        songsScopedFilter: HomeSelection? = nil,
+        artistsScopedFilter: HomeSelection? = nil,
+        expandedRanking: HomeRankingKind? = nil,
+        expandedRankingQuery: String? = nil,
+        focusID: String? = nil
     ) -> DashboardNavigationRouter.SectionVisit {
         DashboardNavigationRouter.SectionVisit(
             section: section,
@@ -44,7 +49,12 @@ final class DashboardNavigationRouterTests: XCTestCase {
             albumsQuery: nil,
             albumsSort: nil,
             libraryScrollY: nil,
-            music: MusicDetailLocation(stack: [], origin: nil, forward: [])
+            music: MusicDetailLocation(stack: [], origin: nil, forward: []),
+            songsScopedFilter: songsScopedFilter,
+            artistsScopedFilter: artistsScopedFilter,
+            expandedRanking: expandedRanking,
+            expandedRankingQuery: expandedRankingQuery,
+            focusID: focusID
         )
     }
 
@@ -305,4 +315,33 @@ final class DashboardNavigationRouterTests: XCTestCase {
         XCTAssertEqual(cappedRouter.priorSections.first?.songsQuery, "query-6")
         XCTAssertEqual(cappedRouter.priorSections.last?.songsQuery, "query-69")
     }
+    func testSectionVisitPreservesScopedFiltersExpandedRankingAndFocus() {
+        var router = DashboardNavigationRouter()
+        let date = destination(navigation: router.periodNavigation)
+        let filter = HomeSelection(
+            startDate: "2024-01-01", endDate: "2024-01-31",
+            artist: .named("Artist A"), measure: .plays,
+            scope: MusicDetailScope(kind: .month(2024, 1), label: "Jan 2024"),
+            activityCoverage: .full, dailyTracksCoverage: .full
+        )
+        let scopedVisit = visit(
+            section: .songs,
+            date: date,
+            songsScopedFilter: filter,
+            expandedRanking: .songs,
+            expandedRankingQuery: "alpha",
+            focusID: "songs.table"
+        )
+        router.recordSectionDeparture(scopedVisit)
+        let overview = visit(section: .overview, date: date)
+        let back = router.consumeSectionBack(currentVisit: overview)
+        XCTAssertEqual(back, scopedVisit)
+        XCTAssertEqual(back?.songsScopedFilter, filter)
+        XCTAssertEqual(back?.expandedRanking, .songs)
+        XCTAssertEqual(back?.expandedRankingQuery, "alpha")
+        XCTAssertEqual(back?.focusID, "songs.table")
+        let forward = router.consumeSectionForward(currentVisit: overview)
+        XCTAssertEqual(forward, overview)
+    }
+
 }

@@ -142,6 +142,82 @@ final class SongExplorerTableView: NSTableView {
 }
 
 
+final class ScopedFilterBannerView: NSView {
+    private let detailLabel = NSTextField(labelWithString: "")
+    private let messageLabel = NSTextField(wrappingLabelWithString: "")
+    private let clearButton = InsightActionButton(title: "Clear", style: .quiet)
+    private let allTimeButton = InsightActionButton(title: "All Time", style: .quiet)
+    var onClear: (() -> Void)?
+    var onAllTime: (() -> Void)?
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        translatesAutoresizingMaskIntoConstraints = false
+        wantsLayer = true
+        layer?.cornerRadius = 10
+        layer?.cornerCurve = .continuous
+        layer?.backgroundColor = Theme.surfaceSubtle.cgColor
+        detailLabel.font = Typography.system(12, .semibold)
+        detailLabel.textColor = Theme.textPrimary
+        detailLabel.lineBreakMode = .byTruncatingTail
+        messageLabel.font = Typography.system(11.5, .regular)
+        messageLabel.textColor = Theme.secondaryInk
+        messageLabel.maximumNumberOfLines = 2
+        messageLabel.isHidden = true
+        clearButton.target = self
+        clearButton.action = #selector(clearPressed)
+        clearButton.setAccessibilityLabel("Clear scoped filter")
+        allTimeButton.target = self
+        allTimeButton.action = #selector(allTimePressed)
+        allTimeButton.setAccessibilityLabel("All Time")
+        allTimeButton.isHidden = true
+        let textStack = NSStackView(views: [detailLabel, messageLabel])
+        textStack.orientation = .vertical
+        textStack.alignment = .leading
+        textStack.spacing = 2
+        textStack.translatesAutoresizingMaskIntoConstraints = false
+        let buttons = NSStackView(views: [clearButton, allTimeButton])
+        buttons.orientation = .horizontal
+        buttons.alignment = .centerY
+        buttons.spacing = 8
+        buttons.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(textStack)
+        addSubview(buttons)
+        NSLayoutConstraint.activate([
+            textStack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
+            textStack.topAnchor.constraint(equalTo: topAnchor, constant: 8),
+            textStack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -8),
+            textStack.trailingAnchor.constraint(lessThanOrEqualTo: buttons.leadingAnchor, constant: -10),
+            buttons.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
+            buttons.centerYAnchor.constraint(equalTo: centerYAnchor)
+        ])
+        isHidden = true
+        setAccessibilityElement(true)
+        setAccessibilityRole(.group)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    func refreshAppearance() {
+        layer?.backgroundColor = Theme.surfaceSubtle.cgColor
+        detailLabel.textColor = Theme.textPrimary
+        messageLabel.textColor = Theme.secondaryInk
+    }
+
+    func configure(detail: String, message: String?, loading: Bool, showsAllTime: Bool) {
+        let detailText = loading ? "\(detail) · Loading…" : detail
+        detailLabel.stringValue = detailText
+        messageLabel.stringValue = message ?? ""
+        messageLabel.isHidden = (message ?? "").isEmpty
+        allTimeButton.isHidden = !showsAllTime
+        clearButton.isHidden = false
+        setAccessibilityLabel(message.map { "Scoped filter: \(detailText). \($0)" } ?? "Scoped filter: \(detailText)")
+    }
+
+    @objc private func clearPressed() { onClear?() }
+    @objc private func allTimePressed() { onAllTime?() }
+}
+
 final class SongExplorerView: AppSurfaceView, NSSearchFieldDelegate, NSTableViewDataSource, NSTableViewDelegate {
     private(set) var archive: SongsArchive?
     let sourcePath: String?
@@ -155,6 +231,20 @@ final class SongExplorerView: AppSurfaceView, NSSearchFieldDelegate, NSTableView
     private(set) var isLoading = false
     private(set) var behaviorArchive: SongBehaviorArchive?
     private(set) var behaviorLoadState: SongBehaviorLoadResult = .missing
+    private(set) var scopedSelection: HomeSelection?
+    private var scopedRecords: [SongRecord]?
+    private var scopedLoading = false
+    private var scopedMessage: String?
+    private var scopedShowsAllTime = false
+    private var savedOrdinaryState: (query: String, sort: SongSort, selectedSongID: String?)?
+    private let scopedBanner = ScopedFilterBannerView()
+    private var hasBuiltScopedBanner = false
+    var onClearScopedFilter: (() -> Void)?
+    var onAllTime: (() -> Void)?
+    var scopedRecordsForTesting: [SongRecord]? { scopedRecords }
+    var scopedLoadingForTesting: Bool { scopedLoading }
+    var scopedMessageForTesting: String? { scopedMessage }
+    var scopedShowsAllTimeForTesting: Bool { scopedShowsAllTime }
     let outliersMenu = NSPopUpButton(frame: .zero, pullsDown: true)
     private var loadTask: Task<Void, Never>?
     private var loadGeneration: Int = 0
@@ -316,6 +406,14 @@ final class SongExplorerView: AppSurfaceView, NSSearchFieldDelegate, NSTableView
         prepared = nil
         archive = nil
         index = nil
+        if scopedSelection != nil {
+            if hasBuiltContent {
+                updateSourceLabel()
+                refreshResults(selectFirst: false)
+            }
+            onMetadataChanged?()
+            return
+        }
         displayedSongs = []
         selectedSongID = nil
         behaviorArchive = nil
@@ -355,6 +453,7 @@ final class SongExplorerView: AppSurfaceView, NSSearchFieldDelegate, NSTableView
     }
 
     private func showEmptyState(missing: Bool) {
+        if scopedSelection != nil { return }
         fillColor = Theme.surface
         borderWidth = 0.5
         shadowOpacity = 0.032
@@ -489,17 +588,128 @@ final class SongExplorerView: AppSurfaceView, NSSearchFieldDelegate, NSTableView
         if bodyView.browser, selectedSongID == id { listTable.onActivate?() }
     }
 
+    func beginScopedFilter(_ selection: HomeSelection) {
+        if scopedSelection == nil {
+            savedOrdinaryState = (query: query, sort: sort, selectedSongID: selectedSongID)
+        }
+        scopedSelection = selection
+        scopedRecords = []
+        scopedLoading = true
+        scopedMessage = nil
+        scopedShowsAllTime = false
+        query = ""
+        searchField.stringValue = ""
+        clearSearchButton.isHidden = true
+        sort = selection.measure == .plays ? .plays : .time
+        sortControl.selectedSegment = sort.rawValue
+        selectedSongID = nil
+        if !hasBuiltContent {
+            emptyStateView.removeFromSuperview()
+            loadingStateView.removeFromSuperview()
+            buildContent()
+        }
+        if hasBuiltContent {
+            contentStack.isHidden = false
+            updateSourceLabel()
+            updateScopedBanner()
+            refreshResults(selectFirst: false)
+        }
+    }
+
+    func applyScopedSongs(selection: HomeSelection, records: [SongRecord], message: String? = nil) {
+        guard scopedSelection == selection else { return }
+        scopedRecords = records
+        scopedLoading = false
+        scopedMessage = message
+        scopedShowsAllTime = false
+        if !hasBuiltContent {
+            emptyStateView.removeFromSuperview()
+            loadingStateView.removeFromSuperview()
+            buildContent()
+        }
+        if hasBuiltContent {
+            contentStack.isHidden = false
+            updateSourceLabel()
+            updateScopedBanner()
+            refreshResults(selectFirst: false)
+        }
+    }
+
+    func applyScopedUnavailable(selection: HomeSelection, message: String) {
+        guard scopedSelection == selection else { return }
+        scopedRecords = []
+        scopedLoading = false
+        scopedMessage = message
+        scopedShowsAllTime = true
+        if !hasBuiltContent {
+            emptyStateView.removeFromSuperview()
+            loadingStateView.removeFromSuperview()
+            buildContent()
+        }
+        if hasBuiltContent {
+            contentStack.isHidden = false
+            updateSourceLabel()
+            updateScopedBanner()
+            refreshResults(selectFirst: false)
+        }
+    }
+
+    func clearScopedFilter() {
+        guard scopedSelection != nil else { return }
+        let saved = savedOrdinaryState
+        scopedSelection = nil
+        scopedRecords = nil
+        scopedLoading = false
+        scopedMessage = nil
+        scopedShowsAllTime = false
+        savedOrdinaryState = nil
+        if let saved {
+            query = saved.query
+            searchField.stringValue = saved.query
+            sort = saved.sort
+            sortControl.selectedSegment = saved.sort.rawValue
+            selectedSongID = saved.selectedSongID
+            clearSearchButton.isHidden = saved.query.isEmpty
+        }
+        updateScopedBanner()
+        if hasBuiltContent {
+            updateSourceLabel()
+            refreshResults(selectFirst: false)
+        }
+    }
+
+    private func updateScopedBanner() {
+        guard hasBuiltScopedBanner else { return }
+        guard let selection = scopedSelection else {
+            scopedBanner.isHidden = true
+            return
+        }
+        scopedBanner.isHidden = false
+        scopedBanner.configure(
+            detail: selection.filterSummary,
+            message: scopedMessage,
+            loading: scopedLoading,
+            showsAllTime: scopedShowsAllTime
+        )
+    }
+
     func selectSong(id: String) {
-        guard hasBuiltContent, let index,
-              let target = index.song(matchingID: id) else { return }
-        let targetID = target.id
+        guard hasBuiltContent else { return }
+        let targetID: String
+        if scopedSelection != nil {
+            guard let target = scopedRecords?.first(where: { $0.id == id || $0.memberIDs.contains(id) }) else { return }
+            targetID = target.id
+        } else {
+            guard let index, let target = index.song(matchingID: id) else { return }
+            targetID = target.id
+        }
         if !displayedSongs.contains(where: { $0.id == targetID }) {
             if !query.isEmpty {
                 query = ""
                 searchField.stringValue = ""
                 clearSearchButton.isHidden = true
                 displayedSongs = results(matching: "", sort: sort)
-                let total = index.songs.count
+                let total = scopedSelection != nil ? (scopedRecords?.count ?? 0) : (index?.songs.count ?? 0)
                 countLabel.stringValue = "\(total) \(total == 1 ? "song" : "songs")"
                 listTable.reloadData()
                 listEmptyLabel.isHidden = true
@@ -526,13 +736,19 @@ final class SongExplorerView: AppSurfaceView, NSSearchFieldDelegate, NSTableView
     /// a query that would hide it. A nil or absent ID never forces a wrong
     /// selection; a supplied query instead prefills the explorer search.
     func select(songID: String? = nil, query requestedQuery: String? = nil) {
-        guard hasBuiltContent, let index else { return }
+        guard hasBuiltContent else { return }
+        func lookup(_ raw: String) -> SongRecord? {
+            if scopedSelection != nil {
+                return scopedRecords?.first { $0.id == raw || $0.memberIDs.contains(raw) }
+            }
+            return index?.song(matchingID: raw)
+        }
         let targetID: String?
-        if let songID, let target = index.song(matchingID: songID) {
+        if let songID, let target = lookup(songID) {
             targetID = target.id
         } else if let trimmed = songID?.trimmingCharacters(in: .whitespacesAndNewlines),
                   !trimmed.isEmpty,
-                  let target = index.song(matchingID: trimmed) {
+                  let target = lookup(trimmed) {
             targetID = target.id
         } else {
             targetID = nil
@@ -555,6 +771,43 @@ final class SongExplorerView: AppSurfaceView, NSSearchFieldDelegate, NSTableView
     }
 
     private func results(matching query: String, sort: SongSort) -> [SongRecord] {
+        if let scopedRecords {
+            let tokens = SongExplorerIndex.tokens(for: query)
+            let filtered: [SongRecord]
+            if tokens.isEmpty {
+                filtered = scopedRecords
+            } else {
+                filtered = scopedRecords.filter { song in
+                    let title = FormatSupport.fold(song.title)
+                    let artist = song.displayArtist.map(FormatSupport.fold) ?? ""
+                    return tokens.allSatisfy { title.contains($0) || artist.contains($0) }
+                }
+            }
+            return filtered.sorted { lhs, rhs in
+                switch sort {
+                case .plays:
+                    if lhs.totalPlays != rhs.totalPlays { return lhs.totalPlays > rhs.totalPlays }
+                    if lhs.totalMilliseconds != rhs.totalMilliseconds {
+                        return lhs.totalMilliseconds > rhs.totalMilliseconds
+                    }
+                case .time:
+                    if lhs.totalMilliseconds != rhs.totalMilliseconds {
+                        return lhs.totalMilliseconds > rhs.totalMilliseconds
+                    }
+                    if lhs.totalPlays != rhs.totalPlays { return lhs.totalPlays > rhs.totalPlays }
+                case .skips:
+                    if lhs.totalSkips != rhs.totalSkips { return lhs.totalSkips > rhs.totalSkips }
+                    if lhs.totalPlays != rhs.totalPlays { return lhs.totalPlays > rhs.totalPlays }
+                    if lhs.totalMilliseconds != rhs.totalMilliseconds {
+                        return lhs.totalMilliseconds > rhs.totalMilliseconds
+                    }
+                }
+                if lhs.title != rhs.title { return lhs.title < rhs.title }
+                let la = lhs.displayArtist ?? "", ra = rhs.displayArtist ?? ""
+                if la != ra { return la < ra }
+                return lhs.id < rhs.id
+            }
+        }
         if let prepared {
             return prepared.results(query: query, sort: sort)
         }
@@ -563,6 +816,13 @@ final class SongExplorerView: AppSurfaceView, NSSearchFieldDelegate, NSTableView
     }
 
     private func updateSourceLabel() {
+        if let selection = scopedSelection {
+            sourceLabel.stringValue = "Scoped · \(selection.filterSummary)"
+            sourceLabel.setAccessibilityLabel("Scoped song source: \(selection.filterSummary)")
+            sourceLabel.toolTip = "Showing the temporary Overview filter. Clear it to return to your ordinary Songs view."
+            onMetadataChanged?()
+            return
+        }
         guard let archive else { return }
         let throughText = CivilDate.parseISO(archive.through)?.monthDayYear ?? archive.through
         let display = "Through \(throughText)"
@@ -759,6 +1019,12 @@ final class SongExplorerView: AppSurfaceView, NSSearchFieldDelegate, NSTableView
         detailView.onOpenHistory = { [weak self] song in
             self?.onOpenSongHistory?(song)
         }
+        if !hasBuiltScopedBanner {
+            hasBuiltScopedBanner = true
+            scopedBanner.onClear = { [weak self] in self?.onClearScopedFilter?() }
+            scopedBanner.onAllTime = { [weak self] in self?.onAllTime?() }
+            contentStack.addArrangedSubview(scopedBanner)
+        }
         contentStack.addArrangedSubview(controlsRow)
         if bodyView.browser {
             contentStack.addArrangedSubview(sortRow)
@@ -787,6 +1053,7 @@ final class SongExplorerView: AppSurfaceView, NSSearchFieldDelegate, NSTableView
             contentStack.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor),
 
             controlsRow.widthAnchor.constraint(equalTo: contentStack.widthAnchor),
+            scopedBanner.widthAnchor.constraint(equalTo: contentStack.widthAnchor),
             bodyView.widthAnchor.constraint(equalTo: contentStack.widthAnchor),
             searchMin,
             searchField.heightAnchor.constraint(equalToConstant: 28)
@@ -938,7 +1205,60 @@ final class SongExplorerView: AppSurfaceView, NSSearchFieldDelegate, NSTableView
     }
 
     private func refreshResults(selectFirst: Bool) {
-        guard hasBuiltContent, let index else { return }
+        guard hasBuiltContent else { return }
+        if scopedSelection != nil {
+            displayedSongs = results(matching: query, sort: sort)
+            let total = scopedRecords?.count ?? 0
+            let hideControls = total == 0 && query.isEmpty
+            controlsRow.isHidden = hideControls
+            sortRow.isHidden = hideControls
+            clearSearchButton.isHidden = true
+            let countText = query.isEmpty
+                ? "\(total) \(total == 1 ? "song" : "songs")"
+                : "\(displayedSongs.count) of \(total) \(total == 1 ? "song" : "songs")"
+            if countLabel.stringValue != countText { countLabel.stringValue = countText }
+            onMetadataChanged?()
+            listTable.reloadData()
+            if displayedSongs.isEmpty {
+                let message: String
+                if scopedLoading {
+                    message = "Loading scoped songs…"
+                } else if let scopedMessage, !scopedMessage.isEmpty {
+                    message = scopedMessage
+                } else if total == 0 {
+                    message = "No songs recorded in this selection."
+                } else {
+                    message = "No songs match \"\(query)\" in this selection."
+                }
+                if listEmptyLabel.stringValue != message { listEmptyLabel.stringValue = message }
+                listEmptyClearButton.isHidden = true
+                listEmptyLabel.isHidden = false
+                listEmptyContainer.isHidden = false
+                selectedSongID = nil
+                if detailView.song != nil { detailView.update(song: nil) }
+                updateExplorerAccessibility(selectionTitle: nil)
+                return
+            }
+            listEmptyLabel.isHidden = true
+            listEmptyContainer.isHidden = true
+            if let selectedSongID,
+               let row = displayedSongs.firstIndex(where: { $0.id == selectedSongID }) {
+                if listTable.selectedRow != row {
+                    isProgrammaticSelection = true
+                    listTable.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+                    isProgrammaticSelection = false
+                }
+                let song = displayedSongs[row]
+                if detailView.song != song { detailView.update(song: song) }
+                updateExplorerAccessibility(selectionTitle: song.title)
+            } else {
+                selectedSongID = nil
+                if listTable.selectedRow != -1 { listTable.deselectAll(nil) }
+                updateExplorerAccessibility(selectionTitle: nil)
+            }
+            return
+        }
+        guard let index else { return }
         if let prepared {
             displayedSongs = prepared.results(query: query, sort: sort)
         } else {

@@ -167,6 +167,220 @@ struct HomeDatabaseRequest: Hashable, Sendable {
     }
 }
 
+
+
+/// The measure a user asked to inspect from an Overview metric or ranking.
+enum HomeMeasure: String, Equatable, Sendable {
+    case listeningTime
+    case plays
+    case songs
+    case artists
+}
+
+/// One resolved Overview selection shared by metric links, scoped browsers,
+/// detail pages, and navigation restoration. Dates are inclusive civil dates
+/// already resolved against the imported archive; the artist filter keeps the
+/// unknown-artist bucket distinct from "no artist filter".
+struct HomeSelection: Equatable, Sendable {
+    enum Artist: Equatable, Sendable {
+        case none
+        case named(String)
+        case unknown
+
+        var displayName: String? {
+            switch self {
+            case .none: return nil
+            case .named(let name): return MusicIdentity.display(name) ?? name
+            case .unknown: return UnassignedArtistStat.displayName
+            }
+        }
+
+        var key: String? {
+            switch self {
+            case .none, .unknown: return nil
+            case .named(let name): return ListeningDatabase.canonicalArtistKey(name)
+            }
+        }
+
+        var isUnknown: Bool {
+            if case .unknown = self { return true }
+            return false
+        }
+    }
+
+    let startDate: String
+    let endDate: String
+    let artist: Artist
+    let measure: HomeMeasure
+    let scope: MusicDetailScope
+    let activityCoverage: ListeningMetricCoverage
+    let dailyTracksCoverage: ListeningMetricCoverage
+
+    init(
+        startDate: String,
+        endDate: String,
+        artist: Artist,
+        measure: HomeMeasure,
+        scope: MusicDetailScope,
+        activityCoverage: ListeningMetricCoverage,
+        dailyTracksCoverage: ListeningMetricCoverage
+    ) {
+        self.startDate = startDate
+        self.endDate = endDate
+        self.artist = artist
+        self.measure = measure
+        self.scope = scope
+        self.activityCoverage = activityCoverage
+        self.dailyTracksCoverage = dailyTracksCoverage
+    }
+
+    static func resolve(
+        store: DashboardStore,
+        snapshot s: DashboardSnapshot,
+        effectivePeriod: ListeningPeriod?,
+        selectedDayISO: String? = nil,
+        database: HomeDatabaseState? = nil,
+        measure: HomeMeasure
+    ) -> HomeSelection {
+        let startDay: Int
+        let endDay: Int
+        let scope: MusicDetailScope
+        if let selectedDayISO, let civil = CivilDate.parseISO(selectedDayISO) {
+            startDay = civil.dayNumber
+            endDay = civil.dayNumber
+            scope = MusicDetailScope(
+                kind: .dayRange(startISO: selectedDayISO, endISO: selectedDayISO),
+                label: civil.monthDayYear
+            )
+        } else {
+            startDay = s.windowStartDayNumber
+            endDay = s.endDayNumber
+            if let period = effectivePeriod {
+                switch period.kind {
+                case .year:
+                    scope = MusicDetailScope(kind: .year(period.startYear), label: period.title)
+                case .month:
+                    scope = MusicDetailScope(
+                        kind: .month(period.startYear, period.startMonth),
+                        label: period.title
+                    )
+                case .era:
+                    let start = CivilDate.fromDayNumber(period.days.lowerBound).isoString
+                    let end = CivilDate.fromDayNumber(period.days.upperBound).isoString
+                    scope = MusicDetailScope(
+                        kind: .dayRange(startISO: start, endISO: end),
+                        label: period.title
+                    )
+                }
+            } else if s.range == .allTime {
+                scope = .allTime
+            } else {
+                let start = CivilDate.fromDayNumber(startDay).isoString
+                let end = CivilDate.fromDayNumber(endDay).isoString
+                let label: String
+                switch s.range {
+                case .days7: label = "Last 7 days"
+                case .days30: label = "Last 30 days"
+                case .days90: label = "Last 90 days"
+                case .custom:
+                    let days = max(1, endDay - startDay + 1)
+                    label = "Last \(days) days"
+                case .allTime: label = "All Time"
+                }
+                scope = MusicDetailScope(
+                    kind: .dayRange(startISO: start, endISO: end),
+                    label: label
+                )
+            }
+        }
+        let startDate = CivilDate.fromDayNumber(startDay).isoString
+        let endDate = CivilDate.fromDayNumber(endDay).isoString
+        let artist: Artist
+        if s.selectedArtistIsUnknown {
+            artist = .unknown
+        } else if let name = s.selectedArtist, !name.isEmpty {
+            artist = .named(name)
+        } else {
+            artist = .none
+        }
+
+        var activityCoverage: ListeningMetricCoverage = .none
+        var dailyTracksCoverage: ListeningMetricCoverage = .none
+        if let database,
+           database.request.startDate == startDate,
+           database.request.endDate == endDate,
+           selectionArtistMatches(artist, request: database.request) {
+            let policy = database.coveragePolicy
+            activityCoverage = policy.activity.current
+            dailyTracksCoverage = policy.dailyTracks.current
+        }
+
+        return HomeSelection(
+            startDate: startDate,
+            endDate: endDate,
+            artist: artist,
+            measure: measure,
+            scope: scope,
+            activityCoverage: activityCoverage,
+            dailyTracksCoverage: dailyTracksCoverage
+        )
+    }
+
+    private static func selectionArtistMatches(_ artist: Artist, request: HomeDatabaseRequest) -> Bool {
+        switch artist {
+        case .none: return request.artist == nil
+        case .unknown: return false
+        case .named(let name):
+            return request.artistKey == ListeningDatabase.canonicalArtistKey(name)
+        }
+    }
+
+    func coverage(for measure: HomeMeasure) -> ListeningMetricCoverage {
+        switch measure {
+        case .plays:
+            return dailyTracksCoverage
+        case .songs, .artists, .listeningTime:
+            return activityCoverage
+        }
+    }
+
+    var isAvailable: Bool { coverage(for: measure) != .none }
+    var isPartial: Bool { coverage(for: measure) == .partial }
+
+    var dateRangeLabel: String {
+        TimeRange.rangeLabel(firstISO: startDate, lastISO: endDate)
+    }
+
+    var filterSummary: String {
+        if let artistName = artist.displayName, !artistName.isEmpty {
+            return "\(dateRangeLabel) · \(artistName)"
+        }
+        return dateRangeLabel
+    }
+
+    var measureLabel: String {
+        switch measure {
+        case .plays: return "Plays"
+        case .songs: return "Listening time"
+        case .artists: return "Listening time"
+        case .listeningTime: return "Listening time"
+        }
+    }
+
+    func unavailableMessage() -> String {
+        switch measure {
+        case .plays:
+            return "Daily Tracks plays are not covered for this date range."
+        case .songs:
+            return "Play Activity listening time is not covered for this date range."
+        case .artists:
+            return "Play Activity listening time is not covered for this date range."
+        case .listeningTime:
+            return "Play Activity listening time is not covered for this date range."
+        }
+    }
+}
+
 struct HomeMatchedDelta: Equatable, Sendable {
     let delta: HomeMetricDelta
     let priorValue: Int64

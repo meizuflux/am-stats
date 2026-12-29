@@ -28,6 +28,10 @@ struct HomeCoveragePolicy: Equatable, Sendable {
             return Double(total) / Double(coveredDays)
         }
 
+        var isAvailable: Bool { current != .none }
+        var isComplete: Bool { current == .full }
+        var isPartial: Bool { current == .partial }
+
         fileprivate init(_ now: Window?, _ then: Window?, compatible: Bool) {
             current = now?.status ?? .none
             prior = then?.status ?? .none

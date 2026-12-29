@@ -268,7 +268,13 @@ final class MusicDetailCoordinator {
     /// Returns `true` when handled.
     @discardableResult
     func handleBack() -> Bool {
-        guard isVisible, let current = navigation.current else { return false }
+        guard isVisible else { return false }
+        guard let current = navigation.current else {
+            cancelPendingLoad()
+            detailView?.cancelPendingBehaviorLoad()
+            hideOverlay(restoreFocus: true)
+            return true
+        }
         forwardRoutes.append((current, navigation.origin))
         cancelPendingLoad()
         switch navigation.back() {

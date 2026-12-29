@@ -61,13 +61,14 @@ final class HomeRankingColumn: NSView {
     var onSeeAll: (() -> Void)? {
         didSet {
             model.onSeeAll = onSeeAll
-            model.showsSeeAll = onSeeAll != nil && totalItemCount > currentLimit
+            model.showsSeeAll = onSeeAll != nil && (totalItemCount > currentLimit || hasMoreItems)
         }
     }
     var environmentOverride: InteractionEnvironment?
 
     private var totalItemCount = 0
     private var currentLimit = 5
+    private var hasMoreItems = false
     private var visibleItems: [HomeRankItem] = []
     private let model: HomeRankingColumnModel
     private let hostingView: NSHostingView<HomeRankingColumnRootView>
@@ -109,6 +110,7 @@ final class HomeRankingColumn: NSView {
     var loadingViewForTesting: ObsidianLoadingWellView { model.loadingView }
     var emptyMessageForTesting: String? { model.emptyMessage }
     var titleForTesting: String { model.title }
+    var subtitleForTesting: String? { model.subtitle }
     var showsSeeAllForTesting: Bool { model.showsSeeAll }
     var isInteractiveForTesting: Bool { model.isInteractive }
 
@@ -132,11 +134,13 @@ final class HomeRankingColumn: NSView {
         emptyMessage: String? = nil,
         emptyActionTitle: String? = nil,
         onEmptyAction: (() -> Void)? = nil,
-        loading: Bool = false
+        loading: Bool = false,
+        hasMore: Bool = false
     ) {
         totalItemCount = items.count
         currentLimit = limit
-        model.showsSeeAll = onSeeAll != nil && items.count > limit
+        hasMoreItems = hasMore
+        model.showsSeeAll = onSeeAll != nil && (items.count > limit || hasMore)
         let visible = Array(items.prefix(max(0, limit)))
         let loadingMessage = emptyMessage?.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("Loading ") == true
         model.isLoading = visible.isEmpty && (loading || loadingMessage)

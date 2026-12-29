@@ -241,15 +241,27 @@ extension DashboardWindowController {
     func openCalendar(for bucket: HomeActivityBucket) {
         guard let start = CivilDate.parseISO(bucket.isoStart) else { return }
         let granularity = homeChartsPair.activityChart.series.granularity
-        navigation.select(.years, preferredYear: start.year)
+        let targetPeriod: ListeningPeriod?
         switch granularity {
         case .year:
-            drillIntoYear(start.year)
-        case .month, .week:
-            drillIntoMonth(year: start.year, month: start.month)
-        case .day:
-            drillIntoMonth(year: start.year, month: start.month, selectDayISO: bucket.isoStart)
+            targetPeriod = ListeningPeriod.year(start.year, in: store)
+        case .month, .week, .day:
+            targetPeriod = ListeningPeriod.month(year: start.year, month: start.month, in: store)
         }
+        guard let targetPeriod else { return }
+        navigation.select(.years, preferredYear: start.year)
+        discardForwardDates()
+        selectedDayISO = granularity == .day ? bucket.isoStart : nil
+        periodNavigation.clearDrill()
+        store.selectPeriod(targetPeriod)
+        render(store.snapshot)
+        updateCalendarJournal(for: store.snapshot)
+        calendarJournalView.scrollToMonth(year: start.year, month: start.month)
+        if let day = selectedDayISO {
+            _ = selectDay(day)
+            calendarJournalView.scrollToDay(iso: day)
+        }
+        saveSessionState()
     }
 
     func currentHomeDatabaseState(for s: DashboardSnapshot) -> HomeDatabaseState? {
@@ -325,12 +337,13 @@ extension DashboardWindowController {
         homeMetricsRow.update(data: data)
     }
 
-    func presentGenreArtistsPopover(for genre: GenreStat, from anchor: NSView) {
+    func makeGenreArtistsMenu(for genre: GenreStat) -> NSMenu {
         let targetName = HomeMetricsBuilder.canonicalGenreName(genre.name).lowercased()
         let matches = store.snapshot.rankedArtists
             .filter { !$0.isUnknown && HomeMetricsBuilder.canonicalGenreName($0.genre).lowercased() == targetName }
             .prefix(10)
         let menu = NSMenu(title: genre.name)
+        menu.autoenablesItems = false
         let header = NSMenuItem(title: "\(genre.name) · Top Artists", action: nil, keyEquivalent: "")
         header.isEnabled = false
         menu.addItem(header)
@@ -342,11 +355,28 @@ extension DashboardWindowController {
         } else {
             for artist in matches {
                 let dur = FormatSupport.formatDuration(milliseconds: artist.milliseconds)
-                let item = NSMenuItem(title: "\(artist.name)  ·  \(dur)", action: nil, keyEquivalent: "")
-                item.isEnabled = false
+                let item = NSMenuItem(
+                    title: "\(artist.name)  ·  \(dur)",
+                    action: #selector(openGenreArtistFromMenu(_:)),
+                    keyEquivalent: ""
+                )
+                item.target = self
+                item.representedObject = artist.name
+                item.isEnabled = true
+                item.toolTip = "Open artist detail for \(artist.name)"
                 menu.addItem(item)
             }
         }
+        return menu
+    }
+
+    func presentGenreArtistsPopover(for genre: GenreStat, from anchor: NSView) {
+        let menu = makeGenreArtistsMenu(for: genre)
         menu.popUp(positioning: nil, at: NSPoint(x: 8, y: anchor.bounds.height + 2), in: anchor)
+    }
+
+    @objc func openGenreArtistFromMenu(_ sender: NSMenuItem) {
+        guard let name = sender.representedObject as? String else { return }
+        openArtistDetail(name)
     }
 }

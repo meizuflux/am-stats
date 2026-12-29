@@ -237,6 +237,24 @@ extension DashboardWindowController {
         homeRankings.onOpen = { [weak self] route in
             self?.openMusicDetail(route)
         }
+        homeRankings.onSeeAll = { [weak self] kind in
+            self?.openScopedFromRankings(kind)
+        }
+        homeMetricsRow.onOpenPlays = { [weak self] in
+            self?.openScopedSongs(measure: .plays)
+        }
+        homeMetricsRow.onOpenSongs = { [weak self] in
+            self?.openScopedSongs(measure: .songs)
+        }
+        homeMetricsRow.onOpenArtists = { [weak self] in
+            self?.openScopedArtists(measure: .artists)
+        }
+        homeChartsPair.activityChart.onSelectBucket = { [weak self] bucket in
+            self?.openCalendar(for: bucket)
+        }
+        homePlaylistsView.onSeeAll = { [weak self] in
+            self?.navigation.select(.library)
+        }
         homeRankings.onRecoveryAction = { [weak self] in
             guard let self else { return }
             if let year = self.homeYear {

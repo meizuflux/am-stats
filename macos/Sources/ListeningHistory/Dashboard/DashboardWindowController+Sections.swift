@@ -7,6 +7,18 @@ extension DashboardWindowController {
         let previousSection = currentSection
         let sectionChanged = previousSection != section
         if sectionChanged { recordSectionDeparture() }
+        if !navigationRouter.restoringVisit {
+            let preserve = navigationRouter.preserveScopedFilterOnNextShow
+            if preserve != .songs && (section == .songs || previousSection == .songs) {
+                clearSongsScopedFilterState()
+            }
+            if preserve != .artists && (section == .artists || previousSection == .artists) {
+                clearArtistsScopedFilterState()
+            }
+            if preserve == section {
+                navigationRouter.preserveScopedFilterOnNextShow = nil
+            }
+        }
         if section != .songs {
             pendingSongsAction = nil
             pendingSongsVisitRestore = nil
@@ -60,8 +72,249 @@ extension DashboardWindowController {
         case .eras, .insights, .replay, .statistics, .discovery:
             break
         }
+        if section == .songs { applyScopedSongsFilterIfReady() }
+        if section == .artists { applyScopedArtistsFilterIfReady() }
         if sectionChanged {
             saveSessionState()
+        }
+    }
+
+    func makeHomeSelection(measure: HomeMeasure) -> HomeSelection {
+        let s = store.snapshot
+        return HomeSelection.resolve(
+            store: store,
+            snapshot: s,
+            effectivePeriod: effectiveHomePeriod(for: s),
+            selectedDayISO: selectedDayISO,
+            database: currentHomeDatabaseState(for: s),
+            measure: measure
+        )
+    }
+
+    func openScopedSongs(measure: HomeMeasure) {
+        let selection = makeHomeSelection(measure: measure)
+        pendingSongsAction = nil
+        pendingSongsVisitRestore = nil
+        navigationRouter.songsScopedFilter = selection
+        navigationRouter.songsScopedLoadedFilter = nil
+        navigationRouter.songsScopedLoadingFilter = nil
+        navigationRouter.preserveScopedFilterOnNextShow = .songs
+        navigation.select(.songs)
+    }
+
+    func openScopedArtists(measure: HomeMeasure) {
+        let selection = makeHomeSelection(measure: measure)
+        navigationRouter.artistsScopedFilter = selection
+        navigationRouter.artistsScopedLoadedFilter = nil
+        navigationRouter.artistsScopedLoadingFilter = nil
+        navigationRouter.preserveScopedFilterOnNextShow = .artists
+        navigation.select(.artists)
+    }
+
+    func openScopedFromRankings(_ kind: HomeRankingKind) {
+        let state = currentHomeDatabaseState(for: store.snapshot)
+        switch kind {
+        case .songs:
+            let usesPlays = state.map { $0.current.dailyTracksCoverage != .none } ?? false
+            openScopedSongs(measure: usesPlays ? .plays : .songs)
+        case .artists:
+            let usesPlays = state.map {
+                $0.current.activityCoverage == .none && $0.current.dailyTracksCoverage != .none
+            } ?? false
+            openScopedArtists(measure: usesPlays ? .plays : .artists)
+        }
+    }
+
+    func clearSongsScopedFilter() {
+        navigationRouter.songsScopedFilter = nil
+        navigationRouter.songsScopedLoadedFilter = nil
+        navigationRouter.songsScopedLoadingFilter = nil
+        navigationRouter.songsScopedLoadToken &+= 1
+        songsView?.explorer.clearScopedFilter()
+    }
+
+    func clearArtistsScopedFilter() {
+        navigationRouter.artistsScopedFilter = nil
+        navigationRouter.artistsScopedLoadedFilter = nil
+        navigationRouter.artistsScopedLoadingFilter = nil
+        navigationRouter.artistsScopedLoadToken &+= 1
+        artistsView?.clearScopedFilter()
+    }
+
+    private func clearSongsScopedFilterState() {
+        navigationRouter.songsScopedFilter = nil
+        navigationRouter.songsScopedLoadedFilter = nil
+        navigationRouter.songsScopedLoadingFilter = nil
+        navigationRouter.songsScopedLoadToken &+= 1
+        songsView?.explorer.clearScopedFilter()
+    }
+
+    private func clearArtistsScopedFilterState() {
+        navigationRouter.artistsScopedFilter = nil
+        navigationRouter.artistsScopedLoadedFilter = nil
+        navigationRouter.artistsScopedLoadingFilter = nil
+        navigationRouter.artistsScopedLoadToken &+= 1
+        artistsView?.clearScopedFilter()
+    }
+
+    func applyScopedSongsFilterIfReady() {
+        guard let songs = songsView else { return }
+        guard let selection = navigationRouter.songsScopedFilter else {
+            songs.explorer.clearScopedFilter()
+            return
+        }
+        if songs.explorer.scopedSelection == selection,
+           navigationRouter.songsScopedLoadedFilter == selection || navigationRouter.songsScopedLoadingFilter == selection {
+            return
+        }
+        navigationRouter.songsScopedLoadToken &+= 1
+        let token = navigationRouter.songsScopedLoadToken
+        navigationRouter.songsScopedLoadingFilter = selection
+        navigationRouter.songsScopedLoadedFilter = nil
+        songs.explorer.beginScopedFilter(selection)
+        guard let sourcePath = store.sourcePath,
+              let url = ListeningDatabaseLocation.url(beside: sourcePath) else {
+            navigationRouter.songsScopedLoadingFilter = nil
+            navigationRouter.songsScopedLoadedFilter = selection
+            songs.explorer.applyScopedUnavailable(
+                selection: selection,
+                message: "Scoped results require listening.duckdb."
+            )
+            return
+        }
+        guard selection.isAvailable else {
+            navigationRouter.songsScopedLoadingFilter = nil
+            navigationRouter.songsScopedLoadedFilter = selection
+            songs.explorer.applyScopedUnavailable(
+                selection: selection,
+                message: selection.unavailableMessage()
+            )
+            return
+        }
+        let partialNote = selection.isPartial
+            ? "Partial coverage in this date range; totals include only covered days."
+            : nil
+        Task { [weak self] in
+            let result = await Task.detached(priority: .userInitiated) { () -> ([SongRecord]?, String?) in
+                do {
+                    return (try ListeningDatabase.scopedSongs(at: url, selection: selection), partialNote)
+                } catch {
+                    return (nil, "Scoped results could not be read from listening.duckdb.")
+                }
+            }.value
+            guard let self, self.navigationRouter.songsScopedLoadToken == token,
+                  self.navigationRouter.songsScopedFilter == selection,
+                  self.currentSection == .songs,
+                  let songs = self.songsView else { return }
+            self.navigationRouter.songsScopedLoadingFilter = nil
+            self.navigationRouter.songsScopedLoadedFilter = selection
+            if let records = result.0 {
+                songs.explorer.applyScopedSongs(
+                    selection: selection,
+                    records: records,
+                    message: result.1
+                )
+            } else {
+                songs.explorer.applyScopedUnavailable(
+                    selection: selection,
+                    message: result.1 ?? selection.unavailableMessage()
+                )
+            }
+            self.applyPendingSongsActionIfReady()
+        }
+    }
+
+    func applyScopedArtistsFilterIfReady() {
+        guard let artists = artistsView else { return }
+        guard let selection = navigationRouter.artistsScopedFilter else {
+            artists.clearScopedFilter()
+            return
+        }
+        if artists.scopedSelection == selection,
+           navigationRouter.artistsScopedLoadedFilter == selection || navigationRouter.artistsScopedLoadingFilter == selection {
+            return
+        }
+        navigationRouter.artistsScopedLoadToken &+= 1
+        let token = navigationRouter.artistsScopedLoadToken
+        navigationRouter.artistsScopedLoadingFilter = selection
+        navigationRouter.artistsScopedLoadedFilter = nil
+        artists.beginScopedFilter(
+            selection,
+            banner: ScopedFilterBanner(
+                detail: selection.filterSummary,
+                message: nil,
+                loading: true,
+                showsAllTime: false
+            )
+        )
+        guard let sourcePath = store.sourcePath,
+              let url = ListeningDatabaseLocation.url(beside: sourcePath) else {
+            navigationRouter.artistsScopedLoadingFilter = nil
+            navigationRouter.artistsScopedLoadedFilter = selection
+            artists.applyScopedUnavailable(
+                selection: selection,
+                banner: ScopedFilterBanner(
+                    detail: selection.filterSummary,
+                    message: "Scoped results require listening.duckdb.",
+                    loading: false,
+                    showsAllTime: true
+                )
+            )
+            return
+        }
+        guard selection.isAvailable else {
+            navigationRouter.artistsScopedLoadingFilter = nil
+            navigationRouter.artistsScopedLoadedFilter = selection
+            artists.applyScopedUnavailable(
+                selection: selection,
+                banner: ScopedFilterBanner(
+                    detail: selection.filterSummary,
+                    message: selection.unavailableMessage(),
+                    loading: false,
+                    showsAllTime: true
+                )
+            )
+            return
+        }
+        let partialNote = selection.isPartial
+            ? "Partial coverage in this date range; totals include only covered days."
+            : nil
+        Task { [weak self] in
+            let result = await Task.detached(priority: .userInitiated) { () -> ([MusicArtistBrowseEntry]?, String?) in
+                do {
+                    return (try ListeningDatabase.scopedArtists(at: url, selection: selection), partialNote)
+                } catch {
+                    return (nil, "Scoped results could not be read from listening.duckdb.")
+                }
+            }.value
+            guard let self, self.navigationRouter.artistsScopedLoadToken == token,
+                  self.navigationRouter.artistsScopedFilter == selection,
+                  self.currentSection == .artists,
+                  let artists = self.artistsView else { return }
+            self.navigationRouter.artistsScopedLoadingFilter = nil
+            self.navigationRouter.artistsScopedLoadedFilter = selection
+            if let entries = result.0 {
+                artists.applyScopedItems(
+                    entries,
+                    selection: selection,
+                    banner: ScopedFilterBanner(
+                        detail: selection.filterSummary,
+                        message: result.1,
+                        loading: false,
+                        showsAllTime: false
+                    )
+                )
+            } else {
+                artists.applyScopedUnavailable(
+                    selection: selection,
+                    banner: ScopedFilterBanner(
+                        detail: selection.filterSummary,
+                        message: result.1 ?? selection.unavailableMessage(),
+                        loading: false,
+                        showsAllTime: true
+                    )
+                )
+            }
         }
     }
 
@@ -147,6 +400,8 @@ extension DashboardWindowController {
                 guard archive != nil else { return }
                 self?.applyPendingSongsActionIfReady()
             }
+            existing.explorer.onClearScopedFilter = { [weak self] in self?.clearSongsScopedFilter() }
+            existing.explorer.onAllTime = { [weak self] in self?.clearSongsScopedFilter() }
             if existing.explorer.archive == nil {
                 if let songsData = sectionLoader.preloadedSongsData {
                     existing.explorer.applyPrepared(songsData)
@@ -172,8 +427,22 @@ extension DashboardWindowController {
             guard archive != nil else { return }
             self?.applyPendingSongsActionIfReady()
         }
+        view.explorer.onClearScopedFilter = { [weak self] in self?.clearSongsScopedFilter() }
+        view.explorer.onAllTime = { [weak self] in self?.clearSongsScopedFilter() }
         view.onOpenSongDetail = { [weak self] route, origin in
-            self?.openMusicDetail(route, origin: origin)
+            guard let self else { return }
+            var scopedOrigin = origin
+            if self.currentSection == .songs {
+                scopedOrigin.scopedFilter = self.navigationRouter.songsScopedFilter
+            }
+            let resolvedRoute: MusicRoute
+            if case let .song(id, title, artist) = route, id?.hasPrefix("scoped:") == true {
+                resolvedRoute = MusicRoute.songLink(id: nil, title: title, artist: artist)
+                    ?? route
+            } else {
+                resolvedRoute = route
+            }
+            self.openMusicDetail(resolvedRoute, origin: scopedOrigin)
         }
         pin(view, to: host)
         songsView = view
@@ -197,10 +466,16 @@ extension DashboardWindowController {
 
     func loadArtistsView() {
         guard let host = artistsHost else { return }
-        if let existing = artistsView, existing.superview === host { return }
+        if let existing = artistsView, existing.superview === host {
+            existing.onClearScopedFilter = { [weak self] in self?.clearArtistsScopedFilter() }
+            existing.onAllTime = { [weak self] in self?.clearArtistsScopedFilter() }
+            return
+        }
         for view in host.subviews { view.removeFromSuperview() }
         let view = ArtistsBrowseView()
         view.covers = covers
+        view.onClearScopedFilter = { [weak self] in self?.clearArtistsScopedFilter() }
+        view.onAllTime = { [weak self] in self?.clearArtistsScopedFilter() }
         view.onOpenArtist = { [weak self] route in
             self?.musicDetailCoordinator.open(route)
         }

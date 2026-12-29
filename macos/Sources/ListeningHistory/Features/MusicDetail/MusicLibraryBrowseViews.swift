@@ -101,6 +101,17 @@ private enum MusicBrowseFormat {
     }
 }
 
+struct ScopedFilterBanner: Equatable, Sendable {
+    let detail: String
+    let message: String?
+    let loading: Bool
+    let showsAllTime: Bool
+
+    var detailText: String {
+        loading ? "\(detail) · Loading…" : detail
+    }
+}
+
 private let browsePageSize = 100
 
 @MainActor
@@ -111,6 +122,9 @@ final class BrowseStore<Item: Equatable & Identifiable>: ObservableObject {
     @Published private(set) var items: [Item] = []
     @Published private(set) var visible: [Item] = []
     @Published private(set) var displayLimit: Int
+    @Published var scopedBanner: ScopedFilterBanner?
+    var onClearScopedFilter: (() -> Void)?
+    var onAllTime: (() -> Void)?
     let pageSize: Int
     private let matches: @MainActor (Item, String) -> Bool
     private let order: @MainActor (Item, Item, Int) -> Bool
@@ -249,6 +263,9 @@ private struct MusicBrowseRootView<Item: MusicBrowseModel>: View {
     }
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
+            if let banner = store.scopedBanner {
+                scopedBannerView(banner)
+            }
             header
             if !coverage.isEmpty {
                 Text(coverage)
@@ -300,6 +317,44 @@ private struct MusicBrowseRootView<Item: MusicBrowseModel>: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(Color(nsColor: Theme.canvas))
     }
+    private func scopedBannerView(_ banner: ScopedFilterBanner) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                Text(banner.detailText)
+                    .font(browseFont(Typography.system(12, .semibold)))
+                    .foregroundStyle(Color(nsColor: Theme.textPrimary))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                Spacer(minLength: 0)
+                Button("Clear") { store.onClearScopedFilter?() }
+                    .buttonStyle(.plain)
+                    .font(browseFont(Typography.system(12, .medium)))
+                    .foregroundStyle(Color(nsColor: Theme.raspberryDeep))
+                    .accessibilityLabel("Clear scoped filter")
+                if banner.showsAllTime {
+                    Button("All Time") { store.onAllTime?() }
+                        .buttonStyle(.plain)
+                        .font(browseFont(Typography.system(12, .medium)))
+                        .foregroundStyle(Color(nsColor: Theme.raspberryDeep))
+                        .accessibilityLabel("All Time")
+                }
+            }
+            if let message = banner.message, !message.isEmpty {
+                Text(message)
+                    .font(browseFont(Typography.system(11.5)))
+                    .foregroundStyle(Color(nsColor: Theme.textSecondary))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color(nsColor: Theme.surfaceSubtle)))
+        .padding(.horizontal, 28)
+        .padding(.top, 14)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(banner.message.map { "Scoped filter: \(banner.detailText). \($0)" } ?? "Scoped filter: \(banner.detailText)")
+    }
+
     private var header: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .firstTextBaseline, spacing: 10) {
@@ -539,6 +594,12 @@ class MusicBrowseHostView<Item: MusicBrowseModel>: NSView {
     let store: BrowseStore<Item>
     private var hostingView: NSHostingView<MusicBrowseRootView<Item>>?
     private var index: MusicDetailIndex?
+    private(set) var scopedSelection: HomeSelection?
+    private var savedOrdinaryState: (items: [Item], query: String, sort: Int, previewOnly: Bool)?
+    var onClearScopedFilter: (() -> Void)?
+    var onAllTime: (() -> Void)?
+    var scopedItemsForTesting: [Item] { store.items }
+    var scopedBannerForTesting: ScopedFilterBanner? { store.scopedBanner }
     var onOpenRoute: ((MusicRoute) -> Void)?
     var covers: CoverLibrary? {
         didSet { if oldValue !== covers { refreshRootView() } }
@@ -548,6 +609,8 @@ class MusicBrowseHostView<Item: MusicBrowseModel>: NSView {
         store = BrowseStore(pageSize: initialPageSize,
                             matches: { Item.matches($0, $1) }, order: { Item.order($0, $1, sortIndex: $2) })
         super.init(frame: frameRect)
+        store.onClearScopedFilter = { [weak self] in self?.onClearScopedFilter?() }
+        store.onAllTime = { [weak self] in self?.onAllTime?() }
         wantsLayer = true
         setLayerBackground(Theme.canvas)
         identifier = NSUserInterfaceItemIdentifier("music-\(Item.title.lowercased())-browse")
@@ -561,7 +624,60 @@ class MusicBrowseHostView<Item: MusicBrowseModel>: NSView {
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
     func configure(index: MusicDetailIndex, items: [Item]) {
         self.index = index
+        if scopedSelection != nil {
+            if savedOrdinaryState != nil {
+                savedOrdinaryState?.items = items
+            }
+            refreshRootView()
+            return
+        }
         store.setItems(items)
+        refreshRootView()
+    }
+
+    func beginScopedFilter(_ selection: HomeSelection, banner: ScopedFilterBanner) {
+        if scopedSelection == nil {
+            savedOrdinaryState = (
+                items: store.items,
+                query: store.query,
+                sort: store.sortIndex,
+                previewOnly: store.previewOnly
+            )
+        }
+        scopedSelection = selection
+        store.setQuery("")
+        store.setSort(0)
+        store.scopedBanner = banner
+        refreshRootView()
+    }
+
+    func applyScopedItems(_ items: [Item], selection: HomeSelection, banner: ScopedFilterBanner) {
+        guard scopedSelection == selection else { return }
+        store.setItems(items)
+        store.previewOnly = false
+        store.scopedBanner = banner
+        refreshRootView()
+    }
+
+    func applyScopedUnavailable(selection: HomeSelection, banner: ScopedFilterBanner) {
+        guard scopedSelection == selection else { return }
+        store.setItems([])
+        store.scopedBanner = banner
+        refreshRootView()
+    }
+
+    func clearScopedFilter() {
+        guard scopedSelection != nil else { return }
+        let saved = savedOrdinaryState
+        scopedSelection = nil
+        savedOrdinaryState = nil
+        store.scopedBanner = nil
+        if let saved {
+            store.previewOnly = saved.previewOnly
+            store.setItems(saved.items)
+            store.setQuery(saved.query)
+            store.setSort(saved.sort)
+        }
         refreshRootView()
     }
     func refreshAppearance() {
@@ -595,6 +711,8 @@ extension MusicArtistBrowseEntry: MusicBrowseModel {
         case .playtime:
             let left = lhs.creditedMilliseconds ?? Int64.min, right = rhs.creditedMilliseconds ?? Int64.min
             if left != right { return left > right }
+            let leftPlays = lhs.playCount ?? Int.min, rightPlays = rhs.playCount ?? Int.min
+            if leftPlays != rightPlays { return leftPlays > rightPlays }
         case .plays:
             let left = lhs.playCount ?? Int.min, right = rhs.playCount ?? Int.min
             if left != right { return left > right }

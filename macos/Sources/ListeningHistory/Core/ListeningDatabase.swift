@@ -25,8 +25,8 @@ enum ListeningDatabase {
     }
 
     struct Session: Sendable {
-        fileprivate let connection: Connection
-        fileprivate let metadata: [String: String]
+        let connection: Connection
+        let metadata: [String: String]
         let coverage: ListeningDatabaseCoverage
 
         var hasHomeRollups: Bool { metadata["home_rollup_version"] == "1" }

@@ -6,11 +6,15 @@ final class HomePlaylistsView: NSStackView {
     var onSeeAll: (() -> Void)? {
         didSet {
             model.onSeeAll = onSeeAll
-            model.showsSeeAll = onSeeAll != nil && hasLibraryPlaylists
+            updateSeeAllVisibility()
         }
     }
 
     private var hasLibraryPlaylists = false
+    private var hasDatabasePlaylists = false
+    private func updateSeeAllVisibility() {
+        model.showsSeeAll = onSeeAll != nil && (hasLibraryPlaylists || hasDatabasePlaylists)
+    }
     private var covers: CoverLibrary?
     private let model = HomePlaylistsModel()
     private let hostingView: NSHostingView<HomePlaylistsRootView>
@@ -42,12 +46,13 @@ final class HomePlaylistsView: NSStackView {
     var subtitleTextForTesting: String { model.subtitle }
     var emptyTextForTesting: String { model.emptyText ?? "" }
     var playlistTitlesForTesting: [String] { model.rows.map(\.title) }
+    var seeAllTitleForTesting: String { model.seeAllTitle }
 
     func update(insights: LibraryInsights?, covers: CoverLibrary? = nil, resolved: Bool) {
         if let covers { self.covers = covers; model.covers = covers }
         // The independent library callback controls only the library link.
         hasLibraryPlaylists = resolved && (insights?.playlists.total ?? 0) > 0
-        model.showsSeeAll = onSeeAll != nil && hasLibraryPlaylists
+        updateSeeAllVisibility()
     }
 
     func apply(_ state: HomeDatabaseState?, loading: Bool, covers: CoverLibrary?) {
@@ -59,6 +64,8 @@ final class HomePlaylistsView: NSStackView {
         model.loadingView.isHidden = !model.isLoading
         model.loadingView.setLoading(model.isLoading)
         guard let state, let items = state.playlists else {
+            hasDatabasePlaylists = false
+            updateSeeAllVisibility()
             model.subtitle = loading ? "" : "Playlist activity unavailable"
             model.subtitleHelp = "Only plays with an explicit playlist ID in Play Activity are counted."
             model.rows = []
@@ -71,6 +78,8 @@ final class HomePlaylistsView: NSStackView {
         model.subtitleHelp = state.current.activityCoverage == .partial
             ? "Only plays with an explicit playlist ID in Play Activity are counted. Partial coverage."
             : "Only plays with an explicit playlist ID in Play Activity are counted."
+        hasDatabasePlaylists = !items.isEmpty
+        updateSeeAllVisibility()
         guard let leader = items.first else {
             model.rows = []
             model.emptyText = state.current.activityCoverage == .none
@@ -103,6 +112,7 @@ private final class HomePlaylistsModel: ObservableObject {
     @Published var rows: [HomePlaylistRow] = []
     @Published var emptyText: String?
     @Published var showsSeeAll = false
+    @Published var seeAllTitle = "See all playlists"
     @Published var hoverResetToken = 0
     var covers: CoverLibrary?
     var onSeeAll: (() -> Void)?
@@ -128,11 +138,11 @@ private struct HomePlaylistsRootView: View {
                     .foregroundStyle(Color(nsColor: Theme.textPrimary))
                 Spacer(minLength: 0)
                 if model.showsSeeAll && !model.isLoading {
-                    Button("Library") { model.onSeeAll?() }
+                    Button(model.seeAllTitle) { model.onSeeAll?() }
                         .buttonStyle(.plain)
                         .font(.system(size: 12, weight: .medium))
                         .foregroundStyle(Color(nsColor: Theme.raspberryDeep))
-                        .accessibilityLabel("See library playlists")
+                        .accessibilityLabel(model.seeAllTitle)
                 }
             }
             if model.isLoading {

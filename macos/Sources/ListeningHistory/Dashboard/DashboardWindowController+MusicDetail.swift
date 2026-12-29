@@ -18,7 +18,12 @@ extension DashboardWindowController {
             customDayCount: store.customDayCount,
             artistFilter: store.snapshot.selectedArtist,
             selectedDayISO: selectedDayISO,
-            scrollY: Double(scrollView.contentView.bounds.origin.y)
+            scrollY: Double(scrollView.contentView.bounds.origin.y),
+            scopedFilter: currentSection == .songs
+                ? navigationRouter.songsScopedFilter
+                : (currentSection == .artists ? navigationRouter.artistsScopedFilter : nil),
+            expandedRanking: currentSection == .overview ? homeRankings.expanded : nil,
+            expandedRankingQuery: currentSection == .overview ? homeRankings.expandedQuery : nil
         )
     }
 
@@ -27,40 +32,14 @@ extension DashboardWindowController {
             return .allTime
         }
         let s = store.snapshot
-        if let iso = selectedDayISO, let civil = CivilDate.parseISO(iso) {
-            return MusicDetailScope(
-                kind: .dayRange(startISO: iso, endISO: iso),
-                label: civil.monthDayYear
-            )
-        }
-        if let period = effectiveHomePeriod(for: s) {
-            switch period.kind {
-            case .year:
-                return MusicDetailScope(kind: .year(period.startYear), label: period.title)
-            case .month:
-                return MusicDetailScope(kind: .month(period.startYear, period.startMonth), label: period.title)
-            case .era:
-                let start = CivilDate.fromDayNumber(period.days.lowerBound).isoString
-                let end = CivilDate.fromDayNumber(period.days.upperBound).isoString
-                return MusicDetailScope(kind: .dayRange(startISO: start, endISO: end), label: period.title)
-            }
-        }
-        if s.range == .allTime {
-            return .allTime
-        }
-        let start = CivilDate.fromDayNumber(s.windowStartDayNumber).isoString
-        let end = CivilDate.fromDayNumber(s.endDayNumber).isoString
-        let label: String
-        switch s.range {
-        case .days7: label = "Last 7 days"
-        case .days30: label = "Last 30 days"
-        case .days90: label = "Last 90 days"
-        case .custom:
-            let days = max(1, s.endDayNumber - s.windowStartDayNumber + 1)
-            label = "Last \(days) days"
-        case .allTime: label = "All Time"
-        }
-        return MusicDetailScope(kind: .dayRange(startISO: start, endISO: end), label: label)
+        return HomeSelection.resolve(
+            store: store,
+            snapshot: s,
+            effectivePeriod: effectiveHomePeriod(for: s),
+            selectedDayISO: selectedDayISO,
+            database: currentHomeDatabaseState(for: s),
+            measure: .listeningTime
+        ).scope
     }
 
     func openMusicDetail(_ route: MusicRoute, origin: MusicOriginState? = nil) {
@@ -87,7 +66,8 @@ extension DashboardWindowController {
     }
 
     func applyPendingSongsActionIfReady() {
-        guard let songs = songsView, songs.explorer.archive != nil else { return }
+        guard let songs = songsView,
+              songs.explorer.archive != nil || songs.explorer.scopedSelection != nil else { return }
         if let action = pendingSongsAction {
             pendingSongsAction = nil
             pendingSongsVisitRestore = nil
@@ -99,7 +79,8 @@ extension DashboardWindowController {
     }
 
     func restoreSongsVisit(_ restore: SongsVisitRestore) {
-        if let songs = songsView, songs.explorer.archive != nil {
+        let scopedLoading = songsView?.explorer.scopedLoadingForTesting == true
+        if let songs = songsView, songs.explorer.archive != nil, !scopedLoading {
             pendingSongsVisitRestore = nil
             applySongsVisitRestore(restore, to: songs)
         } else {

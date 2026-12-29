@@ -46,6 +46,11 @@ struct DashboardNavigationRouter {
         var albumsSort: Int?
         var libraryScrollY: CGFloat?
         var music: MusicDetailLocation
+        var songsScopedFilter: HomeSelection? = nil
+        var artistsScopedFilter: HomeSelection? = nil
+        var expandedRanking: HomeRankingKind? = nil
+        var expandedRankingQuery: String? = nil
+        var focusID: String? = nil
 
         static func == (lhs: SectionVisit, rhs: SectionVisit) -> Bool {
             lhs.section == rhs.section
@@ -73,6 +78,11 @@ struct DashboardNavigationRouter {
                 && zip(lhs.music.forward, rhs.music.forward).allSatisfy {
                     $0.route == $1.route && $0.origin == $1.origin
                 }
+                && lhs.songsScopedFilter == rhs.songsScopedFilter
+                && lhs.artistsScopedFilter == rhs.artistsScopedFilter
+                && lhs.expandedRanking == rhs.expandedRanking
+                && lhs.expandedRankingQuery == rhs.expandedRankingQuery
+                && lhs.focusID == rhs.focusID
         }
     }
 
@@ -101,6 +111,17 @@ struct DashboardNavigationRouter {
     var forwardRankings: (kind: HomeRankingKind, query: String)?
     var priorSections: [SectionVisit] = []
     var nextSections: [SectionVisit] = []
+
+    // Transient scoped-browser state owned by the controller through this router.
+    var songsScopedFilter: HomeSelection?
+    var artistsScopedFilter: HomeSelection?
+    var songsScopedLoadToken: UInt64 = 0
+    var artistsScopedLoadToken: UInt64 = 0
+    var songsScopedLoadedFilter: HomeSelection?
+    var artistsScopedLoadedFilter: HomeSelection?
+    var songsScopedLoadingFilter: HomeSelection?
+    var artistsScopedLoadingFilter: HomeSelection?
+    var preserveScopedFilterOnNextShow: HistorySection?
 
 
     mutating func recordSectionDeparture(_ visit: SectionVisit) {

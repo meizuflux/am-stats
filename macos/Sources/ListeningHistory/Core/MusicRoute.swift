@@ -81,6 +81,9 @@ struct MusicOriginState: Equatable, Sendable {
     var scrollX: Double?
     var scrollY: Double?
     var focusID: String?
+    var scopedFilter: HomeSelection?
+    var expandedRanking: HomeRankingKind?
+    var expandedRankingQuery: String?
 
     init(
         section: HistorySection? = nil,
@@ -93,7 +96,10 @@ struct MusicOriginState: Equatable, Sendable {
         sortRawValue: Int? = nil,
         scrollX: Double? = nil,
         scrollY: Double? = nil,
-        focusID: String? = nil
+        focusID: String? = nil,
+        scopedFilter: HomeSelection? = nil,
+        expandedRanking: HomeRankingKind? = nil,
+        expandedRankingQuery: String? = nil
     ) {
         self.section = section
         self.timeRange = timeRange
@@ -106,6 +112,9 @@ struct MusicOriginState: Equatable, Sendable {
         self.scrollX = scrollX
         self.scrollY = scrollY
         self.focusID = focusID
+        self.scopedFilter = scopedFilter
+        self.expandedRanking = expandedRanking
+        self.expandedRankingQuery = expandedRankingQuery
     }
 }
 

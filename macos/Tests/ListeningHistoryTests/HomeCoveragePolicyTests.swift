@@ -82,4 +82,105 @@ final class HomeCoveragePolicyTests: XCTestCase {
         XCTAssertNil(HomeCoveragePolicy.playsPerSong(plays: 8, songs: 2, numerator: .statsArchive, denominator: .songsArchive))
         XCTAssertEqual(HomeCoveragePolicy.playsPerSong(plays: 8, songs: 2, numerator: .songsArchive, denominator: .songsArchive), 4)
     }
+    func testHomeSelectionResolvesInclusiveDatesArtistIdentityAndSourceCoverage() throws {
+        let end = CivilDate(year: 2024, month: 1, day: 5)
+        let store = DashboardStore(rawRows: [
+            DashboardRow(date: "2023-12-20", artist: "Artist A", genre: "Pop", milliseconds: 1_000),
+            DashboardRow(date: "2024-01-02", artist: "Artist A", genre: "Pop", milliseconds: 2_000),
+            DashboardRow(date: "2024-01-03", artist: nil, genre: "Pop", milliseconds: 3_000)
+        ], endDate: end)
+        store.setCustomRange(days: 10)
+        let start = "2023-12-27", finish = "2024-01-05"
+        func days() -> [ListeningDayActivity] {
+            let a = CivilDate.parseISO(start)!.dayNumber
+            let b = CivilDate.parseISO(finish)!.dayNumber
+            return (a...b).map { day in
+                let iso = CivilDate.fromDayNumber(day).isoString
+                return ListeningDayActivity(
+                    date: iso,
+                    milliseconds: 100,
+                    plays: iso >= "2024-01-01" ? 1 : nil
+                )
+            }
+        }
+        let coverage = ListeningDatabaseCoverage(
+            activityStartDate: "2023-12-20", activityEndDate: "2024-01-05",
+            dailyTracksAvailable: true,
+            dailyTracksStartDate: "2024-01-01", dailyTracksThroughDate: "2024-01-05"
+        )
+        func summary(artist: String?) -> ListeningSummary {
+            let query = ListeningQuery(startDate: start, endDate: finish, artist: artist)
+            return ListeningSummary(
+                query: query, coverage: coverage,
+                activityCoverage: coverage.activityCoverage(for: query),
+                dailyTracksCoverage: coverage.dailyTracksCoverage(for: query),
+                durationMilliseconds: 1_000, plays: 5,
+                distinctArtists: 1, distinctSongs: 1,
+                topSongs: [], topArtists: [], dailyActivity: days(),
+                heatmap: .empty(coverage: .full)
+            )
+        }
+        let request = HomeDatabaseRequest(
+            sourcePath: "synthetic", startDate: start, endDate: finish,
+            priorStartDate: nil, priorEndDate: nil, priorLabel: nil, priorSuffix: nil, artist: nil
+        )
+        let state = HomeDatabaseState(request: request, current: summary(artist: nil), prior: nil)
+        let rolling = HomeSelection.resolve(
+            store: store, snapshot: store.snapshot, effectivePeriod: nil,
+            database: state, measure: .plays
+        )
+        XCTAssertEqual(rolling.startDate, start)
+        XCTAssertEqual(rolling.endDate, finish)
+        XCTAssertEqual(rolling.scope.kind, .dayRange(startISO: start, endISO: finish))
+        XCTAssertEqual(rolling.artist, .none)
+        XCTAssertEqual(rolling.coverage(for: .plays), .partial)
+        XCTAssertEqual(rolling.coverage(for: .songs), .full)
+        XCTAssertTrue(rolling.isPartial)
+        XCTAssertFalse(rolling.isAvailable == false)
+
+        store.toggleArtist(named: "Artist A")
+        let requestA = HomeDatabaseRequest(
+            sourcePath: "synthetic", startDate: start, endDate: finish,
+            priorStartDate: nil, priorEndDate: nil, priorLabel: nil, priorSuffix: nil, artist: "Artist A"
+        )
+        let stateA = HomeDatabaseState(request: requestA, current: summary(artist: "Artist A"), prior: nil)
+        let filtered = HomeSelection.resolve(
+            store: store, snapshot: store.snapshot, effectivePeriod: nil,
+            database: stateA, measure: .songs
+        )
+        XCTAssertEqual(filtered.artist, .named("Artist A"))
+        XCTAssertEqual(filtered.coverage(for: .songs), .full)
+
+        let unknownIndex = try XCTUnwrap(store.artistIsUnknown.firstIndex(of: true))
+        store.clearArtistFilter()
+        store.toggleArtist(index: unknownIndex)
+        let unknown = HomeSelection.resolve(
+            store: store, snapshot: store.snapshot, effectivePeriod: nil,
+            database: nil, measure: .songs
+        )
+        XCTAssertEqual(unknown.artist, .unknown)
+        XCTAssertNotEqual(unknown.artist, .none)
+        XCTAssertEqual(unknown.artist.displayName, UnassignedArtistStat.displayName)
+
+        store.clearArtistFilter()
+        let year = try XCTUnwrap(ListeningPeriod.year(2024, in: store))
+        store.selectPeriod(year)
+        let yearly = HomeSelection.resolve(
+            store: store, snapshot: store.snapshot, effectivePeriod: year,
+            database: nil, measure: .songs
+        )
+        XCTAssertEqual(yearly.scope.kind, .year(2024))
+        XCTAssertEqual(yearly.startDate, "2024-01-01")
+        XCTAssertEqual(yearly.endDate, "2024-01-05")
+
+        store.setRange(.allTime)
+        let all = HomeSelection.resolve(
+            store: store, snapshot: store.snapshot, effectivePeriod: nil,
+            database: nil, measure: .listeningTime
+        )
+        XCTAssertEqual(all.scope, .allTime)
+        XCTAssertEqual(all.startDate, "2023-12-20")
+        XCTAssertEqual(all.endDate, "2024-01-05")
+    }
+
 }

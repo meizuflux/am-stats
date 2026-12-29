@@ -116,7 +116,12 @@ extension DashboardWindowController {
                      albumsQuery: albumsView?.store.query,
                      albumsSort: albumsView?.store.sortIndex,
                      libraryScrollY: libraryView?.scrollView.contentView.bounds.origin.y,
-                     music: musicDetailCoordinator.location)
+                     music: musicDetailCoordinator.location,
+                     songsScopedFilter: currentSection == .songs ? navigationRouter.songsScopedFilter : nil,
+                     artistsScopedFilter: currentSection == .artists ? navigationRouter.artistsScopedFilter : nil,
+                     expandedRanking: homeRankings.expanded,
+                     expandedRankingQuery: homeRankings.expandedQuery,
+                     focusID: (window?.firstResponder as? NSView)?.identifier?.rawValue)
     }
 
     private func restoreVerticalScroll(_ scrollView: NSScrollView, y: CGFloat?) {
@@ -149,6 +154,13 @@ extension DashboardWindowController {
     private func restoreSectionVisit(_ target: SectionVisit) {
         navigationRouter.restoringVisit = true
         defer { navigationRouter.restoringVisit = false; updateHistoryButtons() }
+        navigationRouter.songsScopedFilter = target.songsScopedFilter
+        navigationRouter.artistsScopedFilter = target.artistsScopedFilter
+        navigationRouter.songsScopedLoadedFilter = nil
+        navigationRouter.songsScopedLoadingFilter = nil
+        navigationRouter.artistsScopedLoadedFilter = nil
+        navigationRouter.artistsScopedLoadingFilter = nil
+        navigationRouter.preserveScopedFilterOnNextShow = nil
         homeYear = target.homeYear
         showingHomeYear = target.showingYear
         navigationRouter.overviewScrollOrigin = target.overviewScroll
@@ -184,6 +196,13 @@ extension DashboardWindowController {
         } else if target.section == .library, let library = libraryView {
             restoreVerticalScroll(library.scrollView, y: target.libraryScrollY)
         }
+        if target.section == .overview {
+            if let kind = target.expandedRanking {
+                homeRankings.expand(kind, query: target.expandedRankingQuery ?? "")
+            } else {
+                _ = homeRankings.collapseIfNeeded()
+            }
+        }
         musicDetailCoordinator.restore(target.music)
         saveSessionState()
     }
@@ -216,7 +235,12 @@ extension DashboardWindowController {
 
     private func restoreScroll(_ origin: NSPoint) {
         scrollView.layoutSubtreeIfNeeded()
-        scrollDocument.scroll(origin)
+        scrollDocument.layoutSubtreeIfNeeded()
+        let clip = scrollView.contentView
+        let maxY = max(0, (scrollView.documentView?.bounds.height ?? 0) - clip.bounds.height)
+        let target = NSPoint(x: origin.x, y: min(max(0, origin.y), maxY))
+        clip.setBoundsOrigin(target)
+        scrollView.reflectScrolledClipView(clip)
     }
 
     func drillIntoYear(_ year: Int) {
