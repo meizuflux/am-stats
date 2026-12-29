@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import csv
+import datetime as dt
 import io
 import json
 import os
@@ -392,6 +393,200 @@ class UnifiedPipelineTests(unittest.TestCase):
         error = next(event for event in bad_events if event["type"] == "error")
         self.assertEqual(error["code"], "invalid_zip_archive")
         self.assertTrue(error["recoverable"])
+
+    def test_extract_export_zip_preserves_member_timestamps(self) -> None:
+        archive_path = self.root / "timestamps.zip"
+        info = zipfile.ZipInfo("sample.txt", date_time=(2020, 1, 2, 3, 4, 6))
+        with zipfile.ZipFile(archive_path, "w") as archive:
+            archive.writestr(info, "synthetic")
+        expected = dt.datetime(
+            2020, 1, 2, 3, 4, 6, tzinfo=dt.timezone.utc
+        ).timestamp()
+        extracted = import_pipeline.extract_export_zip(archive_path)
+        try:
+            member = extracted / "sample.txt"
+            self.assertAlmostEqual(member.stat().st_mtime, expected, delta=1.0)
+            first_mtime = member.stat().st_mtime_ns
+        finally:
+            shutil.rmtree(extracted, ignore_errors=True)
+        extracted_again = import_pipeline.extract_export_zip(archive_path)
+        try:
+            self.assertEqual(
+                (extracted_again / "sample.txt").stat().st_mtime_ns,
+                first_mtime,
+            )
+        finally:
+            shutil.rmtree(extracted_again, ignore_errors=True)
+
+    def test_zip_reimport_hits_export_cache_across_stages(self) -> None:
+        zip_path = make_zip_from_directory(self.export, self.root / "reimport.zip")
+        cold_rc, _, cold_events, _ = self.run_core(
+            input_path=zip_path, name="zip-cold"
+        )
+        self.assertEqual(cold_rc, 0)
+        self.assertEqual(cold_events[-1]["summary"]["cacheHits"], 0)
+        with (
+            mock.patch.object(
+                reconcile, "load_candidates", side_effect=AssertionError("recomputed")
+            ),
+            mock.patch.object(
+                dashboard, "analyze_export", side_effect=AssertionError("reparsed CSV")
+            ),
+            mock.patch.object(
+                song_explorer, "build_songs", side_effect=AssertionError("recomputed songs")
+            ),
+            mock.patch.object(
+                library_insights,
+                "build_insights",
+                side_effect=AssertionError("recomputed library"),
+            ),
+        ):
+            warm_rc, _, warm_events, _ = self.run_core(
+                input_path=zip_path, name="zip-warm"
+            )
+        self.assertEqual(warm_rc, 0)
+        done = {
+            event["stage"]: event.get("cached")
+            for event in warm_events
+            if event["type"] == "stage" and event["status"] == "done"
+        }
+        self.assertTrue(done["reconcile"])
+        self.assertTrue(done["songs"])
+        self.assertTrue(done["library_insights"])
+        self.assertGreaterEqual(warm_events[-1]["summary"]["cacheHits"], 3)
+
+    def test_unified_stat_digest_matches_export_cache_fingerprint(self) -> None:
+        activity = self.root / "digest-export" / "Apple Music Activity"
+        activity.mkdir(parents=True)
+        (activity / library.PLAY_ACTIVITY_CSV).write_text("header\n", encoding="utf-8")
+        (activity / library.TRACKS_ZIP).write_bytes(b"synthetic tracks")
+        inputs = [
+            ("play_activity", activity / library.PLAY_ACTIVITY_CSV),
+            ("tracks", activity / library.TRACKS_ZIP),
+            ("playlists", activity / library.PLAYLISTS_ZIP),
+            ("daily_tracks", activity / library.DAILY_TRACKS_CSV),
+        ]
+        digests = import_pipeline._collect_source_digests(activity)
+        self.assertEqual(
+            reconcile._fingerprint_inputs_with_file_hashes(inputs, digests),
+            export_cache.fingerprint_inputs(inputs),
+        )
+
+    def test_shared_csv_loaders_accept_crlf_and_reject_malformed(self) -> None:
+        try:
+            import polars  # noqa: F401
+        except ImportError:
+            self.skipTest("polars unavailable")
+        activity = self.root / "crlf-export" / "Apple Music Activity"
+        activity.mkdir(parents=True)
+        activity_header = list(dashboard.REQUIRED_COLUMNS) + [
+            "Media Duration In Milliseconds",
+            "Item Type",
+        ]
+        activity_row = {
+            "Event Type": "PLAY_END",
+            "Media Type": "AUDIO",
+            "Event Start Timestamp": "2025-01-10T10:00:00Z",
+            "UTC Offset In Seconds": "0",
+            "Play Duration Milliseconds": "1000",
+            "Song Name": "Synthetic Song",
+            "Album Name": "Synthetic Album",
+            "Media Duration In Milliseconds": "2000",
+            "Item Type": "STREAM",
+        }
+        activity_csv = activity / library.PLAY_ACTIVITY_CSV
+        activity_csv.write_bytes(
+            (
+                ",".join(activity_header)
+                + "\r\n"
+                + ",".join(activity_row[name] for name in activity_header)
+                + "\r\n"
+            ).encode("utf-8")
+        )
+        frame = import_pipeline._load_shared_activity_frame(activity_csv)
+        self.assertIsNotNone(frame)
+        self.assertEqual(frame.height, 1)
+
+        daily_header = [
+            "Media type",
+            "Track Description",
+            "Date Played",
+            "Play Count",
+            "Skip Count",
+            "Play Duration Milliseconds",
+            "Track Identifier",
+        ]
+        daily_csv = activity / library.DAILY_TRACKS_CSV
+        daily_csv.write_bytes(
+            (
+                ",".join(daily_header)
+                + "\r\n"
+                + "AUDIO,Artist - Song,20250110,1,0,1000,1\r\n"
+            ).encode("utf-8")
+        )
+        daily_frame = import_pipeline._load_shared_daily_frame(daily_csv)
+        self.assertIsNotNone(daily_frame)
+        self.assertEqual(daily_frame.height, 1)
+
+        malformed = activity / "malformed.csv"
+        malformed.write_bytes(
+            b"Event Type,Event Type\r\nPLAY_END,PLAY_END\r\n"
+        )
+        self.assertIsNone(import_pipeline._load_shared_activity_frame(malformed))
+        self.assertIsNone(import_pipeline._load_shared_daily_frame(malformed))
+
+    def test_progress_uses_weighted_pacing_and_emits_extraction_build_ticks(self) -> None:
+        zip_path = make_zip_from_directory(self.export, self.root / "progress.zip")
+        rc, _, events, _ = self.run_core(input_path=zip_path, name="progress-gen")
+        self.assertEqual(rc, 0)
+        progress = [event for event in events if event["type"] == "progress"]
+        self.assertTrue(progress)
+        overalls = [event["overallFraction"] for event in progress]
+        self.assertEqual(overalls, sorted(overalls))
+        preflight = [
+            event for event in progress if event.get("stage") == "preflight"
+        ]
+        self.assertTrue(preflight)
+        self.assertLessEqual(max(e["overallFraction"] for e in preflight), 0.051)
+        self.assertTrue(
+            any(
+                e.get("metric", {}).get("label") == "files extracted"
+                for e in preflight
+            )
+        )
+        done_by_stage = {
+            e["stage"]: e["overallFraction"]
+            for e in progress
+            if e.get("fraction") == 1.0 and e.get("stage") in {
+                "reconcile",
+                "songs",
+                "library_insights",
+            }
+        }
+        self.assertAlmostEqual(done_by_stage["reconcile"], 0.70, delta=0.01)
+        self.assertAlmostEqual(done_by_stage["songs"], 0.82, delta=0.01)
+        self.assertAlmostEqual(done_by_stage["library_insights"], 0.90, delta=0.01)
+        build = [
+            event for event in progress if event.get("stage") == "staged_database"
+        ]
+        self.assertTrue(build)
+        self.assertGreaterEqual(min(e["overallFraction"] for e in build), 0.899)
+        self.assertLessEqual(max(e["overallFraction"] for e in build), 0.999)
+        build_log_indexes = [
+            index
+            for index, event in enumerate(events)
+            if event.get("type") == "log"
+            and event.get("stage") == "staged_database"
+        ]
+        final_progress_indexes = [
+            index
+            for index, event in enumerate(events)
+            if event.get("type") == "progress"
+            and event.get("overallFraction", 0) >= 0.999
+        ]
+        self.assertTrue(build_log_indexes)
+        self.assertTrue(final_progress_indexes)
+        self.assertGreater(max(final_progress_indexes), max(build_log_indexes))
 
     def test_missing_required_files_emit_structured_errors(self) -> None:
         empty = self.root / "empty-export"

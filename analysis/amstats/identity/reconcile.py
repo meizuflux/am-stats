@@ -1328,6 +1328,8 @@ def _resolve_file_digest(
                 if len(text) == 64 and all(c in "0123456789abcdef" for c in text):
                     digest = text
                 elif text.startswith("stat:") and text[5:].isdigit():
+                    digest = text[5:]
+                elif text.isdigit() and size is not None and digest is None:
                     digest = text
                 elif text.isdigit() and size is None:
                     size = int(text)
@@ -1338,6 +1340,8 @@ def _resolve_file_digest(
             text = value.strip().lower()
             if len(text) == 64 and all(c in "0123456789abcdef" for c in text):
                 digest = text
+            elif text.startswith("stat:") and text[5:].isdigit():
+                digest = text[5:]
     if digest is None:
         return None
     if size is None:
@@ -1373,6 +1377,8 @@ def _fingerprint_inputs_with_file_hashes(
         if resolved is None:
             return None
         size, file_digest = resolved
+        if file_digest.startswith("stat:"):
+            file_digest = file_digest[5:]
         digest.update(f"file\x00{size}\x00{file_digest}\x00".encode())
     return digest.hexdigest()
 

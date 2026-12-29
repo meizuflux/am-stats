@@ -17,6 +17,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import csv
+import datetime as dt
 import importlib
 import importlib.util
 import io
@@ -31,7 +32,7 @@ import time
 import zipfile
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Any, Iterable, Sequence
+from typing import Any, Callable, Iterable, Sequence
 
 from amstats import pipeline_stages
 from amstats.pipeline_stages import CORE_PROFILE
@@ -71,6 +72,20 @@ EXPECTED_EXPORT_FILES = REQUIRED_EXPORT_FILES + OPTIONAL_EXPORT_FILES
 
 _PATH_TOKEN_RE = re.compile(r"(?<![\w])(?:~|/)[^\s,;='\"]+")
 _MAX_LOG_LINES_PER_STAGE = 40
+_STAGE_PROGRESS_WEIGHTS = {
+    "preflight": 0.05,
+    "reconcile": 0.65,
+    "songs": 0.12,
+    "library_insights": 0.08,
+    "replay": 0.12,
+    "statistics": 0.08,
+    "topography": 0.05,
+    "insights": 0.06,
+    "song_behavior": 0.06,
+    "eras": 0.08,
+    "discovery": 0.04,
+}
+_BUILD_PROGRESS_WEIGHT = 0.10
 
 
 class PipelineError(Exception):
@@ -139,6 +154,7 @@ class ProgressEmitter:
                 self._owns_handle = True
         self._current_phase: str | None = None
         self._last_progress_at = 0.0
+        self._last_overall = 0.0
 
     def _ts_ms(self) -> int:
         return max(0, int((time.monotonic() - self.start) * 1000))
@@ -217,14 +233,16 @@ class ProgressEmitter:
         if not force and now - self._last_progress_at < 0.055:
             return
         self._last_progress_at = now
+        overall = min(1.0, max(0.0, float(overall_fraction)))
+        if overall < self._last_overall:
+            overall = self._last_overall
+        self._last_overall = overall
         event: dict[str, Any] = {
             "type": "progress",
             "phase": phase,
             "stage": stage,
             "fraction": round(min(1.0, max(0.0, float(fraction))), 4),
-            "overallFraction": round(
-                min(1.0, max(0.0, float(overall_fraction))), 4
-            ),
+            "overallFraction": round(overall, 4),
             "cached": bool(cached),
         }
         if metric is not None:
@@ -323,11 +341,21 @@ def _sanitize(
     return cleaned
 
 
+def _zip_member_timestamp(info: zipfile.ZipInfo) -> float | None:
+    try:
+        return dt.datetime(
+            *info.date_time, tzinfo=dt.timezone.utc
+        ).timestamp()
+    except (TypeError, ValueError, OverflowError, OSError):
+        return None
+
+
 def extract_export_zip(
     archive_path: Path,
     *,
     max_members: int = MAX_ZIP_MEMBERS,
     max_total_bytes: int = MAX_ZIP_TOTAL_BYTES,
+    progress_callback: Callable[[int, int], None] | None = None,
 ) -> Path:
     """Safely extract an export ZIP into a private 0700 temp directory.
 
@@ -349,6 +377,14 @@ def extract_export_zip(
         names_seen: set[str] = set()
         with archive:
             infos = archive.infolist()
+            total_files = sum(
+                1
+                for info in infos
+                if info.filename
+                and not info.is_dir()
+                and not info.filename.replace("\\", "/").endswith("/")
+            )
+            processed_files = 0
             if len(infos) > max_members:
                 raise PipelineError(
                     "invalid_zip_archive",
@@ -453,6 +489,15 @@ def extract_export_zip(
                                     )
                                 sink.write(chunk)
                     os.chmod(target, 0o600)
+                    timestamp = _zip_member_timestamp(info)
+                    if timestamp is not None:
+                        try:
+                            os.utime(target, (timestamp, timestamp))
+                        except OSError:
+                            pass
+                    processed_files += 1
+                    if progress_callback is not None:
+                        progress_callback(processed_files, total_files)
                 except PipelineError:
                     raise
                 except (
@@ -581,7 +626,7 @@ def _collect_source_digests(
                 entry = (size, digest)
             else:
                 status = path.stat()
-                entry = (int(status.st_size), f"stat:{int(status.st_mtime_ns)}")
+                entry = (int(status.st_size), str(int(status.st_mtime_ns)))
         except OSError:
             continue
         digests[path] = entry
@@ -599,13 +644,6 @@ def _load_shared_activity_frame(path: Path) -> Any | None:
     try:
         if not path.is_file():
             return None
-        with open(path, "rb") as raw_handle:
-            while True:
-                chunk = raw_handle.read(1 << 20)
-                if not chunk:
-                    break
-                if b"\r" in chunk:
-                    return None
         with open(path, "r", encoding="utf-8-sig", newline="") as handle:
             reader = csv.reader(handle)
             try:
@@ -665,13 +703,6 @@ def _load_shared_daily_frame(path: Path) -> Any | None:
     try:
         if not path.is_file():
             return None
-        with open(path, "rb") as raw_handle:
-            while True:
-                chunk = raw_handle.read(1 << 20)
-                if not chunk:
-                    break
-                if b"\r" in chunk:
-                    return None
         with open(path, "r", encoding="utf-8-sig", newline="") as handle:
             reader = csv.reader(handle)
             try:
@@ -1185,6 +1216,19 @@ def run_pipeline(
         emitter.close()
         return 2
 
+    stage_weights = {
+        stage.id: _STAGE_PROGRESS_WEIGHTS.get(stage.id, 0.05) for stage in stages
+    }
+    stage_weight_total = sum(stage_weights.values()) or 1.0
+    stage_scale = (1.0 - _BUILD_PROGRESS_WEIGHT) / stage_weight_total
+    stage_ranges: dict[str, tuple[float, float]] = {}
+    cursor = 0.0
+    for stage in stages:
+        weight = stage_weights[stage.id] * stage_scale
+        stage_ranges[stage.id] = (cursor, cursor + weight)
+        cursor += weight
+    build_start_fraction = 1.0 - _BUILD_PROGRESS_WEIGHT
+
     try:
         os.makedirs(output_path, mode=0o700, exist_ok=True)
         private_paths.extend([str(output_path), str(raw_input), str(raw_input.resolve())])
@@ -1196,13 +1240,46 @@ def run_pipeline(
         emitter.phase("prepare")
 
         # Resolve/validate input path, including safe ZIP extraction.
+        extraction_overall = 0.0
         resolved_input: Path
         if raw_input.is_dir():
             resolved_input = raw_input.resolve()
         elif raw_input.is_file():
             resolved_input = raw_input.resolve()
             if resolved_input.suffix.lower() == ".zip" or zipfile.is_zipfile(resolved_input):
-                temp_extract = extract_export_zip(resolved_input)
+                last_extract_bucket = -1
+
+                def on_extract_progress(processed: int, total: int) -> None:
+                    nonlocal extraction_overall, last_extract_bucket
+                    fraction = (
+                        min(1.0, processed / float(total)) if total > 0 else 0.0
+                    )
+                    bucket = int(fraction * 20)
+                    force = (
+                        processed == 1
+                        or processed >= total
+                        or bucket > last_extract_bucket
+                    )
+                    if not force:
+                        return
+                    last_extract_bucket = max(last_extract_bucket, bucket)
+                    extraction_overall = 0.04 * fraction
+                    emitter.progress(
+                        "prepare",
+                        "preflight",
+                        fraction,
+                        extraction_overall,
+                        metric={
+                            "label": "files extracted",
+                            "value": int(processed),
+                            "total": int(total),
+                        },
+                        force=True,
+                    )
+
+                temp_extract = extract_export_zip(
+                    resolved_input, progress_callback=on_extract_progress
+                )
                 resolved_input = temp_extract
                 private_paths.append(str(temp_extract))
             else:
@@ -1263,7 +1340,10 @@ def run_pipeline(
             emitter.phase(stage.phase)
             stage_started_at = time.perf_counter()
             emitter.stage(stage.id, stage.phase, "started")
-            overall_base = (stage_position - 1) / max(1, total_stages)
+            stage_start_overall, stage_end_overall = stage_ranges[stage.id]
+            if stage.id == "preflight":
+                stage_start_overall = max(stage_start_overall, extraction_overall)
+            overall_base = stage_start_overall
             emitter.progress(
                 stage.phase,
                 stage.id,
@@ -1307,7 +1387,7 @@ def run_pipeline(
                     stage.phase,
                     stage.id,
                     1.0,
-                    stage_position / max(1, total_stages),
+                    stage_end_overall,
                     metric={"label": "stages complete", "value": stage_position, "total": total_stages},
                     force=True,
                 )
@@ -1390,7 +1470,8 @@ def run_pipeline(
                         stage.phase,
                         stage.id,
                         fraction,
-                        overall_base + fraction / max(1, total_stages),
+                        stage_start_overall
+                        + fraction * (stage_end_overall - stage_start_overall),
                         metric=metric,
                         force=first_read_tick,
                     )
@@ -1580,7 +1661,7 @@ def run_pipeline(
                     stage.phase,
                     stage.id,
                     1.0,
-                    stage_position / max(1, total_stages),
+                    stage_end_overall,
                     metric={
                         "label": "stages complete",
                         "value": stage_position,
@@ -1638,6 +1719,20 @@ def run_pipeline(
 
         # Write all enabled staged DuckDB tables over one connection/transaction.
         emitter.phase("build")
+        build_span = 1.0 - build_start_fraction
+
+        def emit_build_progress(fraction: float, label: str, value: int = 0) -> None:
+            bounded = min(0.95, max(0.0, float(fraction)))
+            emitter.progress(
+                "build",
+                "staged_database",
+                bounded,
+                build_start_fraction + bounded * build_span,
+                metric={"label": label, "value": int(value)},
+                force=True,
+            )
+
+        emit_build_progress(0.0, "build steps", 0)
         try:
             if songs_payload is not None and not songs_enriched:
                 from amstats.metrics import song_explorer
@@ -1647,6 +1742,7 @@ def run_pipeline(
                     songs_payload,
                     candidates=shared_sources.candidates(),
                 )
+            emit_build_progress(0.25, "build steps", 1)
             database_path = output_path / "listening.duckdb"
             writer_stages = [
                 stage for stage in completed if stage.duckdb_writer
@@ -1677,6 +1773,7 @@ def run_pipeline(
                     completed,
                     in_memory_reports=in_memory_reports,
                 )
+                emit_build_progress(0.45, "build steps", 2)
                 if open_builder is not None:
                     from amstats.storage import staged_reports
 
@@ -1695,6 +1792,7 @@ def run_pipeline(
                                 ],
                             )
                     _validate_staged_connection(connection, staged_items)
+                    emit_build_progress(0.75, "build steps", 3)
                     open_builder.finalize()
                     open_builder.publish()
                     open_builder = None
@@ -1724,8 +1822,10 @@ def run_pipeline(
                                     for _stage_id, report, writer in staged_items
                                 ],
                             )
+                            emit_build_progress(0.65, "build steps", 3)
                             connection.execute("CHECKPOINT")
                             _validate_staged_connection(connection, staged_items)
+                            emit_build_progress(0.85, "build steps", 4)
                         finally:
                             connection.close()
         except StageFailure as exc:
@@ -1748,6 +1848,7 @@ def run_pipeline(
             "staged_database",
             "Staged listening database written, checkpointed, and validated.",
         )
+        emit_build_progress(0.95, "build steps", 5)
 
         if distinct_songs_count is None:
             distinct_songs_count = len((songs_payload or {}).get("songs") or [])
@@ -1761,6 +1862,18 @@ def run_pipeline(
             cache_hits=cache_hits,
         )
         emitter.phase("ready")
+        emitter.progress(
+            "ready",
+            "complete",
+            1.0,
+            1.0,
+            metric={
+                "label": "stages complete",
+                "value": total_stages,
+                "total": total_stages,
+            },
+            force=True,
+        )
         emitter.complete(summary)
         return 0
     except PipelineError as error:
