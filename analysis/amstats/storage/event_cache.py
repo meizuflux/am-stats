@@ -9,6 +9,13 @@ validated against the source content fingerprint, relevant extraction-code
 fingerprint, and cache schema before use.  Any miss, mismatch, corruption, or
 permission/write failure falls back transparently to the source loader.
 
+The cached Event attribution uses only the active Library Tracks snapshot and
+Play Activity CSV inputs (the circular Daily Tracks fallback was removed).
+Optional supplements and v2 decision revisions are not consumed by
+``events.load_events`` and therefore never share this pre-decision cache key;
+consumers that apply them must resolve from the database rather than reuse
+this cache.
+
 Default location: ignored ``analysis/local/event-cache/events.json.gz``.
 Opt out with ``use_cache=False`` or ``AM_STATS_EVENT_CACHE=off``.  Force a
 source refresh with ``refresh=True`` or ``AM_STATS_EVENT_CACHE_REFRESH=1``.
@@ -27,15 +34,14 @@ from typing import Any
 
 _THIS_DIR = Path(__file__).resolve().parents[2]
 
-from amstats.reports import dashboard  # noqa: E402
 from amstats.ingestion import events as events_module  # noqa: E402
 from amstats.metrics import history  # noqa: E402
 from amstats.ingestion import library  # noqa: E402
-from amstats.ingestion import music_metadata  # noqa: E402
 from amstats.storage import private_io  # noqa: E402
 from amstats.ingestion import segments  # noqa: E402
+from amstats.ingestion import timestamps  # noqa: E402
 
-CACHE_SCHEMA_VERSION = 1
+CACHE_SCHEMA_VERSION = 2
 ENV_CACHE = "AM_STATS_EVENT_CACHE"
 ENV_REFRESH = "AM_STATS_EVENT_CACHE_REFRESH"
 DEFAULT_CACHE_PATH = _THIS_DIR / "local" / "event-cache" / "events.json.gz"
@@ -61,11 +67,17 @@ _EVENT_FIELDS = (
 
 _FINGERPRINT_MODULES = (
     events_module,
-    dashboard,
     history,
     library,
     segments,
-    music_metadata,
+    timestamps,
+)
+
+# Inputs that can affect events.load_events output. Daily Tracks, optional
+# supplements, and v2 decisions are deliberately absent.
+_ACTIVE_SOURCE_INPUTS = (
+    ("play_activity", library.PLAY_ACTIVITY_CSV),
+    ("library_tracks", library.TRACKS_ZIP),
 )
 
 
@@ -110,21 +122,12 @@ def _file_stat(path: Path) -> tuple[int, int]:
 def source_fingerprint(activity_dir: Path) -> str:
     digest = hashlib.sha256()
     digest.update(f"event-cache-source-v{CACHE_SCHEMA_VERSION}\x00".encode())
-    required = (
-        ("play_activity", Path(activity_dir) / library.PLAY_ACTIVITY_CSV),
-        ("library_tracks", Path(activity_dir) / library.TRACKS_ZIP),
-    )
-    for label, path in required:
+    for label, filename in _ACTIVE_SOURCE_INPUTS:
+        path = Path(activity_dir) / filename
         if not path.is_file():
             raise CacheError(f"Missing source input: {label}")
         size, mtime_ns = _file_stat(path)
         digest.update(f"{label}\x00{size}\x00{mtime_ns}\x00".encode())
-    daily = Path(activity_dir) / library.DAILY_TRACKS_CSV
-    if daily.is_file():
-        size, mtime_ns = _file_stat(daily)
-        digest.update(f"daily_tracks\x00{size}\x00{mtime_ns}\x00".encode())
-    else:
-        digest.update(b"daily_tracks\x00missing\x00")
     return digest.hexdigest()
 
 
@@ -254,7 +257,7 @@ def load_events(
     force_refresh = refresh or _refresh_env()
 
     try:
-        activity_dir = dashboard.locate_activity_dir(Path(root))
+        activity_dir = events_module.locate_activity_dir(Path(root))
     except Exception:
         # Preserve the source loader's exact error type/message.
         return events_module.load_events(Path(root))
@@ -294,7 +297,7 @@ def cache_info(
     path = resolve_cache_path(cache_path)
     if path is None:
         return {"enabled": False, "cachePath": None, "exists": False}
-    activity_dir = dashboard.locate_activity_dir(Path(root))
+    activity_dir = events_module.locate_activity_dir(Path(root))
     source_fp = source_fingerprint(activity_dir)
     code_fp = code_fingerprint()
     try:

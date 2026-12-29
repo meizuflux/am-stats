@@ -84,6 +84,7 @@ PLAY_HEADER = [
     "Shuffle Play",
     "Ownership Type",
     "Song Name",
+    "Artist Name",
     "Album Name",
     "Container Artist Name",
     "Transition Type",
@@ -107,12 +108,11 @@ DAILY_HEADER = [
 ]
 
 FAVORITES_HEADER = [
-    "Track Identifier",
-    "Title",
-    "Artist",
-    "Album",
-    "Genre",
-    "Date Favorited",
+    "Favorite Type",
+    "Preference",
+    "Last Modified",
+    "Item Description",
+    "Item Reference",
 ]
 
 GENRES = [
@@ -1151,6 +1151,7 @@ def _play_activity_row(
         "Shuffle Play": "SHUFFLE_OFF",
         "Ownership Type": "ORIGINATING_DEVICE",
         "Song Name": song,
+        "Artist Name": artist,
         "Album Name": album,
         "Container Artist Name": artist,
         "Transition Type": transition,
@@ -1505,32 +1506,48 @@ def _build_albums_artists(catalog: dict[str, Any]) -> tuple[list[dict[str, Any]]
         key = (track["album"], track["artist"])
         entry = albums.get(key)
         if entry is None:
+            matching = [
+                t for t in catalog["tracks"]
+                if t["album"] == track["album"]
+                and t["artist"] == track["artist"]
+                and t["added"]
+            ]
+            added = min((t["added"] for t in matching), default=None)
+            index = len(albums)
             entry = {
+                "Album ID": 660000000 + index * 101,
                 "Title": track["album"],
-                "Artist": track["artist"],
+                "Artist Name": track["artist"],
                 "Genre": track["genre"],
                 "Track Count": 0,
                 "Year": track["year"],
-                "Date Added": _iso(min(t["added"] for t in catalog["tracks"] if t["album"] == track["album"] and t["artist"] == track["artist"] and t["added"])),
-                "Apple Music Album Identifier": 650000000 + len(albums) * 101,
-                "Artwork Available": len(albums) % 6 != 0,
+                "Date Created In Library": _iso(added) if added else "",
+                "Catalog Identifiers - Album": [650000000 + index * 101],
+                "Favorite Album - Status": False,
+                "Artwork Available": index % 6 != 0,
             }
             albums[key] = entry
         entry["Track Count"] += 1
+        if track.get("favorite_album"):
+            entry["Favorite Album - Status"] = True
     artists: list[dict[str, Any]] = []
     for artist in catalog["artists"]:
         owned = [t for t in catalog["tracks"] if t["artist"] == artist["name"] and t["content_type"] == "Song"]
         if not owned:
             continue
+        added = min((t["added"] for t in owned if t["added"]), default=None)
+        index = artist["index"]
         artists.append(
             {
-                "Name": artist["name"],
+                "Artist Identifier": 610000000 + index * 101,
+                "Artist Name": artist["name"],
                 "Genre": artist["genre"],
                 "Album Count": len({t["album"] for t in owned}),
                 "Track Count": len(owned),
-                "Date Added": _iso(min(t["added"] for t in owned)),
-                "Apple Music Artist Identifier": 640000000 + artist["index"] * 101,
-                "Artwork Available": artist["index"] % 5 != 0,
+                "Date Created In Library": _iso(added) if added else "",
+                "Catalog Identifiers - Artist": [640000000 + index * 101],
+                "Favorite Artist - Status": False,
+                "Artwork Available": index % 5 != 0,
             }
         )
     return list(albums.values()), artists
@@ -1590,18 +1607,22 @@ def generate_export(
 
     favorite_rows = []
     for track in catalog["tracks"]:
-        if track["favorite_track"] and track["content_type"] == "Song":
+        if (
+            track["favorite_track"]
+            and track["content_type"] == "Song"
+            and track["artist"]
+            and track["catalog_id"]
+        ):
             favorited = max(track["added"], datetime(2022, 1, 1)) + timedelta(
                 days=rng.randrange(0, 500), hours=rng.randrange(0, 20)
             )
             favorite_rows.append(
                 {
-                    "Track Identifier": track["lib_id"],
-                    "Title": track["title"],
-                    "Artist": track["artist"],
-                    "Album": track["album"],
-                    "Genre": track["genre"] if track["genre"] is not None else "",
-                    "Date Favorited": _iso(favorited),
+                    "Favorite Type": "Song",
+                    "Preference": "Loved",
+                    "Last Modified": _iso(favorited),
+                    "Item Description": f"{track['artist']} - {track['title']}",
+                    "Item Reference": str(track["catalog_id"]),
                 }
             )
 
@@ -1792,18 +1813,44 @@ def summarize_outputs(data_dir: Path) -> dict[str, Any]:
 
             con = duckdb.connect(str(database), read_only=True)
             try:
-                summary["day_detail_rows"] = int(
-                    con.execute("SELECT COUNT(*) FROM day_detail").fetchone()[0]
-                )
-                summary["days"] = int(
-                    con.execute("SELECT COUNT(DISTINCT local_date) FROM day_detail").fetchone()[0]
-                )
-                summary["songs"] = int(
-                    con.execute("SELECT COUNT(*) FROM songs_catalog").fetchone()[0]
-                )
-                summary["dashboard_end_date"] = con.execute(
-                    "SELECT MAX(local_date) FROM day_detail"
-                ).fetchone()[0]
+                try:
+                    row = con.execute(
+                        "SELECT value FROM metadata WHERE key = 'schema_version'"
+                    ).fetchone()
+                    schema_version = row[0] if row else None
+                except Exception:
+                    schema_version = None
+                if schema_version == "2":
+                    summary["day_detail_rows"] = int(
+                        con.execute("SELECT COUNT(*) FROM activity_events").fetchone()[0]
+                    )
+                    summary["days"] = int(
+                        con.execute(
+                            "SELECT COUNT(DISTINCT local_start::DATE) FROM activity_events"
+                        ).fetchone()[0]
+                    )
+                    summary["songs"] = int(
+                        con.execute("SELECT COUNT(*) FROM tracks").fetchone()[0]
+                    )
+                    end_date = con.execute(
+                        "SELECT MAX(local_start::DATE) FROM activity_events"
+                    ).fetchone()[0]
+                    summary["dashboard_end_date"] = (
+                        end_date.isoformat() if hasattr(end_date, "isoformat") else end_date
+                    )
+                else:
+                    summary["day_detail_rows"] = int(
+                        con.execute("SELECT COUNT(*) FROM day_detail").fetchone()[0]
+                    )
+                    summary["days"] = int(
+                        con.execute("SELECT COUNT(DISTINCT local_date) FROM day_detail").fetchone()[0]
+                    )
+                    summary["songs"] = int(
+                        con.execute("SELECT COUNT(*) FROM songs_catalog").fetchone()[0]
+                    )
+                    summary["dashboard_end_date"] = con.execute(
+                        "SELECT MAX(local_date) FROM day_detail"
+                    ).fetchone()[0]
             finally:
                 con.close()
         except Exception:

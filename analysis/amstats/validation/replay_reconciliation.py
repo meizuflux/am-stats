@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
 """Aggregate-only Daily Tracks vs Play Activity replay reconciliation.
 
-Descriptive arithmetic over recorded durations only; no causal claims. No
-identifiers, titles, artists, albums, devices, raw rows, or private values are
-emitted. Output is written atomically with owner-only (0600) permissions.
+Descriptive arithmetic over recorded durations only; no causal claims. Play
+Activity retained rows are keyed by the UTC calendar date of Event Start
+Timestamp (not Event End Timestamp), so this exploratory reconciliation does not
+validate the Phase 1 UTC-end clock convention. No identifiers, titles, artists,
+albums, devices, raw rows, or private values are emitted. Output is written
+atomically with owner-only (0600) permissions.
 """
 from __future__ import annotations
 import argparse, csv, datetime as dt, sys
@@ -14,8 +17,8 @@ from typing import Any
 
 from amstats import common  # noqa: E402
 from amstats.eligibility import AUDIO_PLAY_END, NON_AUDIO_PLAY_END, OTHER_EVENT, classify_play_activity_row  # noqa: E402
-from amstats.ingestion import library  # noqa: E402
-from amstats.reports import dashboard, replay  # noqa: E402
+from amstats.ingestion import library, timestamps  # noqa: E402
+from amstats.reports import replay  # noqa: E402
 from amstats.storage import private_io  # noqa: E402
 
 SCHEMA_VERSION = 1
@@ -28,7 +31,7 @@ CATEGORIES = ("noncatalog", "ping", "stream", "other", "catalog")
 ITEM_CATEGORIES = {"AGGREGATE_NON_CATALOG_PLAY_TIME": "noncatalog", "TIMED_METADATA_PING": "ping", "STREAM": "stream", "ITUNES_STORE_CONTENT": "catalog"}
 DURATION_CATEGORIES = ("blank", "zero", "negative", "non_integer", "non_numeric", "non_finite")
 DAILY_DURATION_CATEGORIES = DURATION_CATEGORIES + ("overflow", "invalid")
-LOCAL_REASONS = dashboard.LOCAL_TIME_EXCLUSION_REASONS
+LOCAL_REASONS = timestamps.LOCAL_TIME_EXCLUSION_REASONS
 SCOPE_KEYS = ("playActivityMs", "dailyMs", "noncatalogMs", "pingMs", "streamMs", "otherMs", "catalogMs", "absentDailyMs", "zeroDailyMs", "dailyOnlyNegativeMs", "bothPositiveResidualMs")
 
 
@@ -143,7 +146,7 @@ def _stream_play(path: Path) -> dict[str, Any]:
                     excluded["invalidDuration"] += 1
                     continue
                 timestamp = row.get("Event Start Timestamp")
-                utc_date = dashboard.parse_utc_timestamp_date(timestamp)
+                utc_date = timestamps.parse_utc_timestamp_date(timestamp)
                 if utc_date is None:
                     text = "" if timestamp is None else str(timestamp).strip()
                     excluded["missingTimestamp" if not text else "invalidTimestamp"] += 1
@@ -154,7 +157,7 @@ def _stream_play(path: Path) -> dict[str, Any]:
                 utc_rows[utc_date] += 1
                 item = library.clean_display(row.get("Item Type"))
                 cat_ms[ITEM_CATEGORIES.get(item, "other")][utc_date] += millis
-                local_dt, status = dashboard.parse_local_event_start(timestamp, row.get("UTC Offset In Seconds"))
+                local_dt, status = timestamps.parse_local_event_start(timestamp, row.get("UTC Offset In Seconds"))
                 if local_dt is None:
                     reason = status if status in LOCAL_REASONS else "invalid_offset"
                     local_reasons[reason] += 1
@@ -301,12 +304,12 @@ def reconcile(input_path: str | Path) -> dict[str, Any]:
             "localDateSensitivity": {"retainedRows": stats["retainedRows"], "excludedRows": excluded_rows, "excludedMs": excluded_ms, "byReason": local_reason_payload, "outOfRange": local_out}},
         "definitions": {
             "dailyMs": "Retained non-radio AUDIO Daily Tracks rows with valid Date Played and non-negative integer Play Duration Milliseconds, keyed by Date Played local calendar date.",
-            "playActivityMs": "Positive integer AUDIO PLAY_END Play Activity rows with a valid timezone-aware Event Start Timestamp, keyed by its UTC calendar date.",
+            "playActivityMs": "Positive integer AUDIO PLAY_END Play Activity rows with a valid timezone-aware Event Start Timestamp, keyed by its UTC start calendar date (not UTC end).",
             "commonRange": "Inclusive intersection of each source's retained date bounds; outside rows are excluded and reported.",
             "decomposition": "Exact signed Play Activity minus Daily milliseconds: noncatalog, ping, stream, other, and catalog minus Daily split into absent Daily, zero Daily, Daily-only negative, and both-positive residual.",
             "localDateSensitivity": "Same comparison keyed by Play Activity local calendar date (UTC start plus recorded UTC offset); descriptive sensitivity only.",
             "trailingLag": "Differences between retained date bounds and trailing out-of-range exclusions."},
-        "limitations": ["Descriptive arithmetic over recorded durations only; differences are not causal claims, missing listening, or evidence of intent.", "Daily Tracks provides a local calendar date while Play Activity provides UTC timestamps; recorded offsets can shift dates.", "Daily Tracks radio exclusion uses Replay's explicit radio-station label rule only.", "Only aggregate counts, milliseconds, and calendar dates are emitted; no identifiers, metadata labels, or rows are present."]}
+        "limitations": ["Descriptive arithmetic over recorded durations only; differences are not causal claims, missing listening, or evidence of intent.", "Daily Tracks provides a local calendar date while Play Activity provides UTC timestamps; recorded offsets can shift dates.", "The main comparison keys Play Activity by UTC start date, not UTC end date; it is not the audited UTC-end clock check.", "Daily Tracks radio exclusion uses Replay's explicit radio-station label rule only.", "Only aggregate counts, milliseconds, and calendar dates are emitted; no identifiers, metadata labels, or rows are present."]}
 
 
 def format_summary(report: dict[str, Any]) -> str:

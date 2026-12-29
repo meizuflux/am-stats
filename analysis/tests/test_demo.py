@@ -122,6 +122,11 @@ class DemoFullExportTests(unittest.TestCase):
 
     def test_play_activity_schema_and_edge_cases(self) -> None:
         self.assertTrue(set(demo.PLAY_HEADER).issubset(self.play_header))
+        self.assertIn("Artist Name", self.play_header)
+        self.assertIn("Container Artist Name", self.play_header)
+        self.assertTrue(
+            any(row["Artist Name"] and row["Artist Name"] == row["Container Artist Name"] for row in self.play_rows)
+        )
         self.assertGreaterEqual(len(self.play_rows), 10_000)
         self.assertLessEqual(len(self.play_rows), 25_000)
         events = {row["Event Type"] for row in self.play_rows}
@@ -276,6 +281,14 @@ class DemoFullExportTests(unittest.TestCase):
         self.assertGreaterEqual(len(self.import_playlists), 1)
         self.assertGreaterEqual(len(self.albums), 30)
         self.assertGreaterEqual(len(self.artists), 25)
+        for album in self.albums:
+            for field in ("Album ID", "Title", "Artist Name", "Date Created In Library", "Catalog Identifiers - Album"):
+                self.assertIn(field, album)
+            self.assertIsInstance(album["Catalog Identifiers - Album"], list)
+        for artist in self.artists:
+            for field in ("Artist Identifier", "Artist Name", "Date Created In Library", "Catalog Identifiers - Artist"):
+                self.assertIn(field, artist)
+            self.assertIsInstance(artist["Catalog Identifiers - Artist"], list)
         self.assertGreaterEqual(len(self.library_activity), 20)
         activity_types = {tx["Transaction Type"] for tx in self.library_activity}
         self.assertIn("addItems", activity_types)
@@ -283,8 +296,16 @@ class DemoFullExportTests(unittest.TestCase):
         transaction_years = {tx["Transaction Date"][:4] for tx in self.library_activity}
         self.assertGreaterEqual(len(transaction_years), 3)
         self.assertGreater(len(self.favorite_rows), 0)
-        favorite_tracks = {row["Title"] for row in self.favorite_rows}
-        self.assertTrue(favorite_tracks.issubset({row["Title"] for row in self.tracks}))
+        self.assertEqual(list(self.favorite_rows[0].keys()), demo.FAVORITES_HEADER)
+        song_tracks = [row for row in self.tracks if row["Content Type"] == "Song"]
+        track_refs = {str(row["Apple Music Track Identifier"]) for row in song_tracks}
+        descriptions = {f"{row['Artist']} - {row['Title']}" for row in song_tracks if row["Artist"]}
+        for favorite in self.favorite_rows:
+            self.assertEqual(favorite["Favorite Type"], "Song")
+            self.assertTrue(favorite["Preference"])
+            self.assertTrue(favorite["Last Modified"])
+            self.assertIn(favorite["Item Reference"], track_refs)
+            self.assertIn(favorite["Item Description"], descriptions)
 
     def test_private_permissions_and_safety_guards(self) -> None:
         if os.name == "posix":
@@ -429,6 +450,68 @@ class DemoSmallPipelineTests(unittest.TestCase):
                 for path in data_dir.iterdir():
                     if path.is_file():
                         self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o600, path.name)
+
+    def test_small_export_ingests_into_v2_facts_without_unreadable_sources(self) -> None:
+        import duckdb
+        from amstats.storage import facts
+
+        with tempfile.TemporaryDirectory() as tmp:
+            export_dir = Path(tmp) / "export"
+            demo.generate_export(export_dir, seed=41, scale="small")
+            con = duckdb.connect()
+            try:
+                report = facts.build(con, export_dir, "demo-v2", resolve=True, utc_end=True)
+                self.assertFalse(
+                    [kind for kind, info in report["sources"].items() if info["availability"] == "unreadable"]
+                )
+                self.assertTrue(
+                    all(info["availability"] in ("available", "partial") for info in report["sources"].values())
+                )
+                self.assertGreater(con.execute("SELECT COUNT(*) FROM albums").fetchone()[0], 0)
+                self.assertGreater(con.execute("SELECT COUNT(*) FROM artists").fetchone()[0], 0)
+                self.assertGreater(con.execute("SELECT COUNT(*) FROM favorites").fetchone()[0], 0)
+                self.assertGreater(
+                    con.execute(
+                        "SELECT COUNT(*) FROM library_items WHERE item_kind='album' "
+                        "AND library_ref IS NOT NULL AND catalog_refs IS NOT NULL AND added_day IS NOT NULL"
+                    ).fetchone()[0],
+                    0,
+                )
+                self.assertGreater(
+                    con.execute(
+                        "SELECT COUNT(*) FROM library_items WHERE item_kind='artist' "
+                        "AND library_ref IS NOT NULL AND catalog_refs IS NOT NULL AND added_day IS NOT NULL"
+                    ).fetchone()[0],
+                    0,
+                )
+                favorite_total, linked_total = con.execute(
+                    "SELECT COUNT(*), COUNT(track_id) FROM favorites"
+                ).fetchone()
+                self.assertGreater(favorite_total, 0)
+                self.assertGreater(linked_total, 0)
+            finally:
+                con.close()
+
+    def test_summarize_outputs_reads_v2_database(self) -> None:
+        import duckdb
+        from amstats.storage import facts
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            export_dir = root / "export"
+            data_dir = root / "data"
+            data_dir.mkdir()
+            demo.generate_export(export_dir, seed=41, scale="small")
+            con = duckdb.connect(str(data_dir / "listening.duckdb"))
+            try:
+                facts.build(con, export_dir, "demo-v2", resolve=True, utc_end=True)
+            finally:
+                con.close()
+            summary = demo.summarize_outputs(data_dir)
+            self.assertGreater(summary["day_detail_rows"], 0)
+            self.assertGreater(summary["days"], 0)
+            self.assertGreater(summary["songs"], 0)
+            self.assertTrue(summary["dashboard_end_date"])
 
     def test_clean_replaces_only_target_directory(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

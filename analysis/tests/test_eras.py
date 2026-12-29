@@ -590,7 +590,7 @@ class ValidationAndExtractionTests(unittest.TestCase):
             with mock.patch.dict(os.environ, env, clear=False):
                 os.environ.pop("AM_STATS_EXPORT_CACHE_REFRESH", None)
                 with mock.patch.object(
-                    eras.events.dashboard, "locate_activity_dir", return_value=activity
+                    eras.events, "locate_activity_dir", return_value=activity
                 ), mock.patch.object(
                     eras.event_cache, "load_events", return_value=events
                 ):

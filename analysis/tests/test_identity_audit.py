@@ -9,6 +9,11 @@ from amstats.validation import identity_audit as audit
 
 
 class AuditTests(unittest.TestCase):
+    def test_default_report_is_private_local_destination(self):
+        self.assertEqual(audit.DEFAULT_REPORT.name, "identity-audit.json")
+        self.assertEqual(audit.DEFAULT_REPORT.parent.name, "local")
+        self.assertEqual(audit.DEFAULT_REPORT, audit.LOCAL / "identity-audit.json")
+
     def test_boundaries_and_nonunique_pairs(self):
         start = datetime(2025, 1, 1, 23, 59)
         end = datetime(2025, 1, 2, 0, 1)

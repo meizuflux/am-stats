@@ -84,6 +84,10 @@ _PRIVATE_OUTPUT_NAMES = {
     "overlay.json",
     "coverage.json",
     "cache.json",
+    "identity-audit.json",
+    "facts-audit.json",
+    "resolution-audit.json",
+    "song-audit.json",
 }
 _ALLOWED_JSON_PATHS = frozenset({
     "macos/Tests/ListeningHistoryTests/Fixtures/synthetic_snapshot.json",

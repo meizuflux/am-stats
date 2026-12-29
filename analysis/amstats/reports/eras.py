@@ -2468,15 +2468,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         from amstats.storage import export_cache
 
         try:
-            activity_dir = events.dashboard.locate_activity_dir(Path(args.input))
+            activity_dir = events.locate_activity_dir(Path(args.input))
             modules = [
                 sys.modules[__name__],
                 events,
-                events.dashboard,
+                events.timestamps,
                 events.history,
                 events.library,
                 events.segments,
-                events.dashboard.music_metadata,
                 sessions,
                 event_cache,
             ]
@@ -2553,7 +2552,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     "stdout": stdout_text.encode("utf-8"),
                 },
             )
-    except (ErasError, events.EventsError, events.dashboard.DashboardError) as exc:
+    except (ErasError, events.EventsError) as exc:
         print(f"eras: {exc}", file=sys.stderr)
         return 2
     except zipfile.BadZipFile:

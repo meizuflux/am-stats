@@ -8,12 +8,17 @@ Semantics are reused from the existing analysis modules:
 - qualifying rows are Media Type == AUDIO and Event Type == PLAY_END with a
   finite positive integer Play Duration Milliseconds (history/segments);
 - timing uses Event Start Timestamp (UTC) plus the recorded integer
-  UTC Offset In Seconds within +/-14 hours (dashboard/segments);
-- artist/genre attribution follows dashboard.py default enrich mode:
-  unique normalized (Song Name, Album Name) library matches, then
-  artist-consistent ambiguous-key recovery (genre only when genre is also
-  unique), then the Daily Tracks UTC-date + normalized-title artist fallback;
+  UTC Offset In Seconds within +/-14 hours (shared ingestion helpers);
+- artist/genre attribution uses the current Library Tracks snapshot only:
+  unique normalized (Song Name, Album Name) matches, then artist-consistent
+  ambiguous-key recovery (genre only when genre is also unique). The old
+  Daily Tracks UTC-date + normalized-title artist fallback was removed because
+  recovering an artist from Daily Tracks and then using it to attribute Play
+  Activity is circular. v2 consumers should use resolved ``v_activity`` rows;
 - crossfade is marked by segments.is_crossfade_marked.
+
+The ``Event`` dataclass contract is unchanged for ``sessions.py`` and
+``era_check.py``.
 
 Device and track identities are opaque SHA-256 keys of conservative exact
 inputs, never raw identifiers or titles. Unknown shuffle/autoplay flags stay
@@ -40,10 +45,10 @@ from typing import Any
 from amstats import common  # noqa: E402
 from amstats.common import EXPECTED_RECORDED_MS, EXPECTED_SEGMENTS  # noqa: E402
 from amstats.storage import private_io  # noqa: E402
-from amstats.reports import dashboard  # noqa: E402
 from amstats.metrics import history  # noqa: E402
 from amstats.ingestion import library  # noqa: E402
 from amstats.ingestion import segments  # noqa: E402
+from amstats.ingestion import timestamps  # noqa: E402
 
 DEFAULT_INPUT = "temp"
 DEFAULT_OUTPUT = "analysis/local/events.md"
@@ -78,7 +83,6 @@ DURATION_BUCKET_ORDER = (
 ARTIST_PROVENANCE = (
     "library_exact",
     "library_artist_consistent",
-    "daily_tracks_utc_date_title",
     "unresolved",
 )
 GENRE_PROVENANCE = (
@@ -170,12 +174,31 @@ def _add_event_ms(counter: dict[str, Any], key: str, ms: int) -> None:
     bucket["ms"] += ms
 
 
+def _display_or_none(
+    index: dict[str, Any], display_map: str, key: str
+) -> str | None:
+    if not key:
+        return None
+    display = library.clean_display(index[display_map].get(key))
+    return display or None
+
+
+def locate_activity_dir(root: str | os.PathLike[str]) -> Path:
+    return common.locate_activity_dir(
+        root,
+        (library.TRACKS_ZIP, library.PLAY_ACTIVITY_CSV),
+        error_cls=EventsError,
+        missing_message=(
+            "Could not locate an Apple Music Activity folder containing the "
+            "library tracks zip and play activity CSV"
+        ),
+    )
+
+
 def _resolve_enriched(
     song: str,
     album: str,
     index: dict[str, Any],
-    daily_index: dict[str, Any] | None,
-    utc_date: str | None,
     *,
     title_key: str | None = None,
     album_key: str | None = None,
@@ -198,12 +221,12 @@ def _resolve_enriched(
                 artist_key, genre_key = next(iter(metadata_pairs))
                 status = "unique"
     baseline_artist = (
-        dashboard._display_or_none(index, "artist_display", artist_key)
+        _display_or_none(index, "artist_display", artist_key)
         if status == "unique"
         else None
     )
     baseline_genre = (
-        dashboard._display_or_none(index, "genre_display", genre_key)
+        _display_or_none(index, "genre_display", genre_key)
         if status == "unique"
         else None
     )
@@ -219,7 +242,7 @@ def _resolve_enriched(
         if len(artist_keys) == 1:
             only_artist = next(iter(artist_keys))
             if only_artist:
-                artist = dashboard._display_or_none(
+                artist = _display_or_none(
                     index, "artist_display", only_artist
                 )
                 if artist is not None:
@@ -227,25 +250,11 @@ def _resolve_enriched(
                     if len(genre_keys) == 1:
                         only_genre = next(iter(genre_keys))
                         if only_genre:
-                            genre = dashboard._display_or_none(
+                            genre = _display_or_none(
                                 index, "genre_display", only_genre
                             )
                             if genre is not None:
                                 genre_prov = "library_artist_consistent"
-
-    if artist is None:
-        recovered_artist = None
-        if (
-            daily_index is not None
-            and daily_index.get("available")
-            and utc_date
-            and title_key
-        ):
-            lookup_key = (utc_date, title_key)
-            recovered_artist = daily_index.get("artists", {}).get(lookup_key)
-        if recovered_artist is not None:
-            artist = recovered_artist
-            artist_prov = "daily_tracks_utc_date_title"
 
     return (
         artist,
@@ -260,10 +269,7 @@ def _resolve_enriched(
 def load_events_with_report(
     root: str | os.PathLike[str] = DEFAULT_INPUT,
 ) -> tuple[list[Event], dict[str, Any]]:
-    try:
-        activity_dir = dashboard.locate_activity_dir(root)
-    except dashboard.DashboardError as exc:
-        raise EventsError(str(exc)) from None
+    activity_dir = locate_activity_dir(root)
 
     tracks_path = activity_dir / library.TRACKS_ZIP
     csv_path = activity_dir / library.PLAY_ACTIVITY_CSV
@@ -279,9 +285,6 @@ def load_events_with_report(
     if not isinstance(tracks, list):
         raise EventsError("Library Tracks archive did not contain a JSON list")
     index = library.build_track_index(tracks)
-    daily_index, daily_stats = dashboard.load_daily_tracks_index(
-        activity_dir / library.DAILY_TRACKS_CSV
-    )
 
     events: list[Event] = []
     rows_scanned = 0
@@ -388,7 +391,7 @@ def load_events_with_report(
 
                 timestamp_raw = cell(raw_row, "Event Start Timestamp")
                 offset_raw = cell(raw_row, "UTC Offset In Seconds")
-                local_dt, start_dt, time_status = dashboard._parse_event_start(
+                local_dt, start_dt, time_status = timestamps.parse_event_start(
                     timestamp_raw, offset_raw
                 )
                 if local_dt is None:
@@ -401,11 +404,10 @@ def load_events_with_report(
                     start_dt is None
                     or offset_status != "valid"
                     or offset_seconds is None
-                ):  # pragma: no cover - dashboard invariant
+                ):  # pragma: no cover - timestamp parser invariant
                     raise EventsError("Timing parser inconsistency")
                 start_ms = segments.utc_datetime_to_ms(start_dt)
                 end_ms = start_ms + duration_ms
-                utc_date = start_dt.date().isoformat()
                 local_date = local_dt.date().isoformat()
                 local_dates.add(local_date)
 
@@ -424,8 +426,6 @@ def load_events_with_report(
                     song,
                     album,
                     index,
-                    daily_index,
-                    utc_date,
                     title_key=title_key,
                     album_key=album_key,
                 )
@@ -638,7 +638,10 @@ def load_events_with_report(
             "enriched_unknown_genre": enriched_unknown_genre,
             "baseline_unknown_artist": baseline_unknown_artist,
             "baseline_unknown_genre": baseline_unknown_genre,
-            "daily_tracks": daily_stats,
+            "daily_tracks": {
+                "used": False,
+                "reason": "circular_daily_tracks_artist_fallback_removed",
+            },
         },
         "flags": {
             "shuffle_categories": {
@@ -707,7 +710,7 @@ def load_events_with_report(
             "context is the cleaned Container Type playback label (or None if blank); it is event-time playback context, not library/playlist membership or intent.",
             "item_type is the cleaned Item Type playback classification (or None if blank/column missing); structural values AGGREGATE_NON_CATALOG_PLAY_TIME, STREAM, and TIMED_METADATA_PING are preserved for downstream exclusion without changing segment eligibility.",
             "shuffle/autoplay are True only for SHUFFLE_ON/AUTO_ON and False only for SHUFFLE_OFF/AUTO_OFF; unknown, unsupported, blank, or other values stay None.",
-            "artist/genre follow dashboard enrich mode; unresolved values stay None and are never inferred from duration, membership, or other fields.",
+            "artist/genre use only the current Library Tracks snapshot (unique normalized title+album, then artist-consistent ambiguous recovery); Daily Tracks is never used as a circular artist fallback, and unresolved values stay None.",
             "No causal or preference claims are made; single-user observational data only.",
         ],
     }
@@ -777,7 +780,7 @@ def render_markdown(report: dict[str, Any]) -> str:
         "- Deviation note: any segment or millisecond deviation equals positive-duration "
         "rows excluded for missing/invalid timestamp or offset (see anomalies), since no "
         "deduplication or capping is applied. Attribution deviations would indicate a "
-        "difference from dashboard enrich-mode rules."
+        "difference from shared library-only attribution rules."
     )
     add("")
     add("## 2. Coverage")
@@ -865,13 +868,19 @@ def render_markdown(report: dict[str, Any]) -> str:
         add(f"| {key} | {common.fmt_int(item['events'])} | {common.fmt_int(item['ms'])} |")
     add("")
     daily = attr.get("daily_tracks", {})
-    add(
-        f"- Daily Tracks index: available **{bool(daily.get('available'))}**; "
-        f"parsed rows **{common.fmt_int(daily.get('parsedRows', 0))}**; "
-        f"unique keys **{common.fmt_int(daily.get('uniqueKeys', 0))}**; "
-        f"collision keys **{common.fmt_int(daily.get('collisionKeys', 0))}**; "
-        f"skipped rows **{common.fmt_int(daily.get('skippedRows', 0))}**."
-    )
+    if daily.get("used"):
+        add(
+            f"- Daily Tracks index: available **{bool(daily.get('available'))}**; "
+            f"parsed rows **{common.fmt_int(daily.get('parsedRows', 0))}**; "
+            f"unique keys **{common.fmt_int(daily.get('uniqueKeys', 0))}**; "
+            f"collision keys **{common.fmt_int(daily.get('collisionKeys', 0))}**; "
+            f"skipped rows **{common.fmt_int(daily.get('skippedRows', 0))}**."
+        )
+    else:
+        add(
+            "- Daily Tracks fallback: disabled (not used for artist/genre "
+            "attribution; circular recovery is excluded)."
+        )
     add("")
     add("## 4. Flag value audit and mode combinations")
     add("")

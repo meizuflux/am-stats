@@ -26,6 +26,7 @@ from amstats.storage import private_io
 
 norm = library.normalize_text
 LOCAL = Path(__file__).resolve().parents[2] / "local"
+DEFAULT_REPORT = Path(__file__).resolve().parents[2] / "local" / "identity-audit.json"
 MEASURES = ("plays", "skips", "ms")
 COUNTERS = ("Play Count", "Skip Count", "Play Duration Milliseconds")
 ACTIVITY = ("Event Type", "Media Type", "Event Start Timestamp", "Event End Timestamp",
@@ -461,7 +462,7 @@ def main():
             UUID(snapshot_id)
             database = LOCAL / "snapshots" / snapshot_id / "listening.duckdb"
         result = audit(args.input, database, args.compare)
-        private_io.write_json_atomic(LOCAL / "identity-audit.json", result)
+        private_io.write_json_atomic(DEFAULT_REPORT, result)
         print("Aggregate report saved to analysis/local/identity-audit.json")
     except Exception as exc:
         raise SystemExit(f"Audit failed ({type(exc).__name__})") from None

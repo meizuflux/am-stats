@@ -26,6 +26,7 @@ from amstats.reports import insights  # noqa: E402
 from amstats.reports import local_recovery  # noqa: E402
 from experiments import ml_benchmark  # noqa: E402
 from experiments import ml_lifecycle  # noqa: E402
+from amstats.validation import identity_audit  # noqa: E402
 from amstats.validation import noncatalog_audit  # noqa: E402
 from amstats.reports import replay  # noqa: E402
 from experiments import replication_audit  # noqa: E402
@@ -174,6 +175,20 @@ class PrivacyHelperTests(unittest.TestCase):
         self.assertEqual(counts.get("home_path"), 1)
         self.assertEqual(counts.get("secret_pattern"), 1)
         self.assertEqual(privacy_check.scan_text("plain documentation text"), {})
+
+    def test_audit_reports_are_registered_private_outputs(self) -> None:
+        self.assertEqual(identity_audit.DEFAULT_REPORT.name, "identity-audit.json")
+        self.assertEqual(identity_audit.DEFAULT_REPORT.parent.name, "local")
+        self.assertEqual(identity_audit.DEFAULT_REPORT, identity_audit.LOCAL / "identity-audit.json")
+        names = {
+            "identity-audit.json",
+            "facts-audit.json",
+            "resolution-audit.json",
+            "song-audit.json",
+        }
+        self.assertTrue(names <= privacy_check._PRIVATE_OUTPUT_NAMES)
+        findings = privacy_check.check_tracked_paths(Path("/nonexistent"), sorted(names))
+        self.assertEqual(findings, {"private_output_name": len(names)})
 
 
 class PrivacyWriterRootTests(unittest.TestCase):

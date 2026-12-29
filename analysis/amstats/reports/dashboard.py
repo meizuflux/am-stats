@@ -41,12 +41,18 @@ from amstats.eligibility import (  # noqa: E402
 )
 from amstats.ingestion import library  # noqa: E402
 from amstats.ingestion import music_metadata  # noqa: E402
+from amstats.ingestion.timestamps import (  # noqa: E402
+    LOCAL_TIME_EXCLUSION_REASONS,
+    MAX_ABS_OFFSET_SECONDS,
+    parse_event_start as _parse_event_start,
+    parse_local_event_start,
+    parse_utc_timestamp_date,
+)
 
 SCHEMA_VERSION = 1
 DEFAULT_INPUT = "temp"
 DEFAULT_OUTPUT = "analysis/local/dashboard.json"
 
-MAX_ABS_OFFSET_SECONDS = 14 * 3600
 DAY_MS = 86_400_000
 WEEK_MS = 604_800_000
 
@@ -83,14 +89,6 @@ DURATION_EXCLUSION_CATEGORIES = (
     "non_numeric",
     "non_finite",
     "blank",
-)
-
-LOCAL_TIME_EXCLUSION_REASONS = (
-    "missing_timestamp",
-    "invalid_timestamp",
-    "missing_offset",
-    "invalid_offset",
-    "out_of_range_offset",
 )
 
 STRATA = ("aggregate_non_catalog_play_time", "stream", "other")
@@ -195,10 +193,6 @@ def locate_activity_dir(input_path: str | os.PathLike[str]) -> Path:
                 "library tracks zip and play activity CSV"
             ),
         )
-
-
-_ZERO_TIMEDELTA = dt.timedelta(0)
-_UTC = dt.timezone.utc
 
 
 @lru_cache(maxsize=4096)
@@ -493,27 +487,6 @@ def lookup_daily_artist(
     return None, "no_match"
 
 
-@lru_cache(maxsize=4096)
-def _parse_utc_timestamp_date_text(text: str) -> str | None:
-    normalized = (
-        text[:-1] + "+00:00" if text.endswith(("Z", "z")) else text
-    )
-    try:
-        parsed = dt.datetime.fromisoformat(normalized)
-    except (TypeError, ValueError):
-        return None
-    if parsed.tzinfo is None:
-        return None
-    return parsed.astimezone(_UTC).date().isoformat()
-
-
-def parse_utc_timestamp_date(timestamp_raw: str | None) -> str | None:
-    text = "" if timestamp_raw is None else str(timestamp_raw).strip()
-    if not text:
-        return None
-    return _parse_utc_timestamp_date_text(text)
-
-
 def classify_item_stratum(item_type: str | None) -> str:
     value = library.clean_display(item_type)
     if value == "AGGREGATE_NON_CATALOG_PLAY_TIME":
@@ -637,80 +610,9 @@ def build_report_sidecar(report: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-@lru_cache(maxsize=16384)
-def _parse_iso_datetime_utc(normalized_timestamp: str) -> dt.datetime | None:
-    try:
-        parsed = dt.datetime.fromisoformat(normalized_timestamp)
-    except (TypeError, ValueError):
-        return None
-    if parsed.tzinfo is None:
-        return None
-    if parsed.utcoffset() == _ZERO_TIMEDELTA:
-        return parsed.replace(tzinfo=None)
-    return parsed.astimezone(_UTC).replace(tzinfo=None)
-
-
-@lru_cache(maxsize=1024)
-def _offset_timedelta(offset: int) -> dt.timedelta:
-    return dt.timedelta(seconds=offset)
-
-
 @lru_cache(maxsize=4096)
 def _iso_date(date_obj: dt.date) -> str:
     return date_obj.isoformat()
-
-
-def _parse_event_start(
-    timestamp_raw: str | None, offset_raw: str | None
-) -> tuple[dt.datetime | None, dt.datetime | None, str]:
-    timestamp_text = "" if timestamp_raw is None else str(timestamp_raw).strip()
-    if not timestamp_text:
-        return None, None, "missing_timestamp"
-
-    offset_text = "" if offset_raw is None else str(offset_raw).strip()
-    if not offset_text:
-        return None, None, "missing_offset"
-    offset = library.parse_utc_offset_seconds(offset_text)
-    if offset is None:
-        return None, None, "invalid_offset"
-    if abs(offset) > MAX_ABS_OFFSET_SECONDS:
-        return None, None, "out_of_range_offset"
-
-    if (
-        len(timestamp_text) >= 20
-        and timestamp_text.endswith(("Z", "z"))
-        and timestamp_text[10] in ("T", "t", " ")
-    ):
-        try:
-            fast_utc = dt.datetime.fromisoformat(timestamp_text[:-1])
-        except ValueError:
-            fast_utc = None
-        if fast_utc is not None and fast_utc.tzinfo is None:
-            return fast_utc + _offset_timedelta(offset), fast_utc, "ok"
-    normalized_timestamp = (
-        timestamp_text[:-1] + "+00:00"
-        if timestamp_text.endswith(("Z", "z"))
-        else timestamp_text
-    )
-    utc_dt = _parse_iso_datetime_utc(normalized_timestamp)
-    if utc_dt is None:
-        return None, None, "invalid_timestamp"
-
-    local_dt = utc_dt + _offset_timedelta(offset)
-    return local_dt, utc_dt, "ok"
-
-
-def parse_local_event_start(
-    timestamp_raw: str | None, offset_raw: str | None
-) -> tuple[dt.datetime | None, str]:
-    """Convert Event Start Timestamp (UTC) with recorded offset to local time.
-
-    Returns (naive_local_datetime_or_None, status). Status is "ok" or one of
-    LOCAL_TIME_EXCLUSION_REASONS. Timestamps must include a UTC designator or
-    explicit offset; offsets must be integral seconds within +/-14 hours.
-    """
-    local_dt, _utc_dt, status = _parse_event_start(timestamp_raw, offset_raw)
-    return local_dt, status
 
 
 def _display_or_none(index: dict[str, Any], display_map: str, key: str) -> str | None:
