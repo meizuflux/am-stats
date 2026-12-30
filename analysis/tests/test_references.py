@@ -1,4 +1,5 @@
 from amstats.ingestion import library
+from amstats.storage import facts
 from tests.test_resolution import MusicFixture
 
 
@@ -62,3 +63,40 @@ class ReferenceTests(MusicFixture):
             "Container iTunes Playlist ID": "pl.pub"}])
         self.resolve()
         self.assertEqual(self.query("SELECT playlist_id IS NOT NULL FROM activity_events"), [(True,)])
+
+    def _history(self, titles, nested):
+        """Two library songs, Apple's title list and catalog ids seen in library history."""
+        self.music(["Record", "Record"], [20000, 30000], titles=["Test", "Next"], ids=["100", "101"], codes=[None, None])
+        self.archive(facts.IDENTIFIER_TITLES_ZIP, [{"Identifier": k, "Title": v} for k, v in titles.items()])
+        self.archive(library.ACTIVITY_ZIP, [{
+            "Transaction Type": "updateTracks", "Transaction Date": "2026-01-01T00:00:00Z",
+            "Tracks": [{"Track Identifier": ref, "Apple Music Track Identifier": cid}]} for ref, cid in nested])
+        self.resolve()
+        return self.query("""SELECT i.external_id, l.library_ref FROM track_identifiers i
+            JOIN library_tracks l USING (row_id) WHERE i.namespace='apple_music' ORDER BY ALL""")
+
+    def test_older_catalog_id_joins_its_library_song(self):
+        self.assertEqual(self._history({"900": "Test"}, [("1", "900"), ("1", "900")]),
+                         [("100", "1"), ("101", "2"), ("900", "1")])
+
+    def test_older_catalog_id_needs_one_song_and_apples_matching_title(self):
+        known = [("100", "1"), ("101", "2")]
+        self.assertEqual(self._history(
+            {"901": "Other", "902": "Test", "101": "Test"},
+            [("1", "901"), ("1", "902"), ("2", "902"), ("1", "903"), ("1", "101")]), known)
+
+    def test_untitled_playlist_takes_apples_title_and_library_fields_are_kept(self):
+        self.archive(facts.IDENTIFIER_TITLES_ZIP, [{"Identifier": "pl.pub", "Title": "Apple Mix"}])
+        self._public_playlists([
+            {"Container Identifier": "11", "Public Playlist Identifier": "pl.pub"},
+            {"Container Identifier": "12", "Public Playlist Identifier": "pl.pub", "Title": "Mine"},
+            {"Container Identifier": "13", "Public Playlist Identifier": "pl.gone"}])
+        self.archive(library.TRACKS_ZIP, [{
+            "Title": "Test", "Track Identifier": "1", "Composer": "Writer",
+            "Date Added To iCloud Music Library": "2020-01-02T03:04:05Z",
+            "Date of Last Skip": "2021-01-02T03:04:05Z"}])
+        self.resolve()
+        self.assertEqual(self.query("SELECT title FROM playlists WHERE NOT imported ORDER BY playlist_id"),
+                         [("Apple Mix",), ("Mine",), (None,)])
+        self.assertEqual(self.query("SELECT composer, year(icloud_added_at), year(last_skipped_at) FROM library_tracks"),
+                         [("Writer", 2020, 2021)])

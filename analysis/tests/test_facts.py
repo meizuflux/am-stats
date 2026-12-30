@@ -757,6 +757,10 @@ class FactImportTests(FactFixture):
             "Transition Type": " ",
             "User's Transition Type": "CrossFade",
             "Repeat Play": "repeat_one",
+            "Start Position In Milliseconds": "0", "End Position In Milliseconds": "-5",
+            "Feature Name": "\u00a0library / songs\u00a0", "Container Origin Type": "N/A",
+            "Device OS Name": "iOS", "Device OS Version": "18.1", "Device App Name": "Music",
+            "Client Device Name": "Music/3.1 iOS/18.1 model/iPhone15,2 build/22B83 (6; dt:1)",
         }
         act_rows = [
             base,
@@ -765,6 +769,8 @@ class FactImportTests(FactFixture):
                           "Play Duration Milliseconds": "5000.0",
                           "Media Duration In Milliseconds": "999999999999999999999",
                           "Transition Type": "", "User's Transition Type": "",
+                          "Start Position In Milliseconds": "99999999999999999999",
+                          "End Position In Milliseconds": "", "Client Device Name": "model/Somebody's phone",
                           "Repeat Play": "REPEAT_UNKNOWN"}),
             dict(base, **{"Play Duration Milliseconds": "NaN"}),
             dict(base, **{"Play Duration Milliseconds": "1.5"}),
@@ -820,6 +826,11 @@ class FactImportTests(FactFixture):
             fast_rows = db_fast.execute(f"SELECT * FROM {table} ORDER BY ALL").fetchall()
             py_rows = db_py.execute(f"SELECT * FROM {table} ORDER BY ALL").fetchall()
             self.assertEqual(fast_rows, py_rows, f"Mismatch in {table}")
+        self.assertEqual(db_fast.execute("""SELECT start_position_ms, end_position_ms, feature_name,
+            container_origin_type, os_name, os_version, app_name, device_model
+            FROM activity_events ORDER BY event_id LIMIT 2""").fetchall(), [
+            (0, -5, "library / songs", None, "iOS", "18.1", "Music", "iPhone15,2"),
+            (None, None, "library / songs", None, "iOS", "18.1", "Music", None)])
 
     def test_csv_ordinals_follow_file_order_across_threads_and_row_groups(self):
         path = self.root / "order.csv"

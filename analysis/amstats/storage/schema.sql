@@ -81,7 +81,8 @@ CREATE TABLE library_tracks (
   release_year INTEGER, file_format VARCHAR, purchased BOOLEAN,
   playlist_only BOOLEAN, compilation BOOLEAN, checked_flag BOOLEAN, favorite BOOLEAN,
   metadata_plays BIGINT CHECK (metadata_plays >= 0),
-  metadata_skips BIGINT CHECK (metadata_skips >= 0)
+  metadata_skips BIGINT CHECK (metadata_skips >= 0),
+  icloud_added_at TIMESTAMP, last_skipped_at TIMESTAMP, composer VARCHAR
 );
 CREATE TABLE library_albums (
   item_id BIGINT PRIMARY KEY,
@@ -163,6 +164,10 @@ CREATE TABLE activity_events (
   library_match VARCHAR NOT NULL CHECK (library_match IN
     ('unique','shared','ambiguous','unmatched','unavailable')),
   match_reason VARCHAR NOT NULL,
+  -- As exported: a position may exceed the track length or run backwards.
+  start_position_ms BIGINT, end_position_ms BIGINT,
+  feature_name VARCHAR, container_origin_type VARCHAR,
+  os_name VARCHAR, os_version VARCHAR, app_name VARCHAR, device_model VARCHAR,
   CHECK (track_id IS NULL OR direct_recording_id IS NULL),
   CHECK ((library_match = 'unique') = (item_id IS NOT NULL)),
   CHECK ((end_utc IS NULL) = (local_end IS NULL))

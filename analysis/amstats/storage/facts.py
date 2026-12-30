@@ -21,6 +21,10 @@ _OFFSET_FAST_RE = r"^[+-]?[0-9]+$"
 _REF_VALUE_PATTERN = r"^(l|r|pl|p|ra)[.][A-Za-z0-9._-]{6,}$"
 _REF_VALUE_RE = re.compile(_REF_VALUE_PATTERN)
 _MAX_PLAYLIST_POSITION = 2**31 - 1
+_POSITION_RE = r"^-?[0-9]{1,18}$"
+# Only a hardware model like iPhone15,2; never other text from the client string.
+_DEVICE_MODEL_RE = r"\bmodel/([A-Za-z]+[0-9]+,[0-9]+)\b"
+IDENTIFIER_TITLES_ZIP = "Identifier Information.json.zip"
 
 
 def _emit(progress, phase, fraction, detail=""):
@@ -74,6 +78,10 @@ class Stage:
         self.child_counts = {}
         self.pending_positions = []
         self.imported_playlists = defaultdict(list)
+        self.catalog_titles = {}
+        self.library_titles = {}
+        self.library_catalog_ids = set()
+        self.older_catalog_ids = defaultdict(set)
         for table in TABLES:
             db.execute(f"CREATE TEMP TABLE st_{table} AS SELECT * FROM {table} LIMIT 0")
             self.columns[table] = [col[0] for col in db.execute(f"SELECT * FROM {table} LIMIT 0").description]
@@ -185,6 +193,17 @@ def duration(value):
     return library.parse_duration_ms(value)[0]
 
 
+def position(value):
+    """Raw playback position: negative and out-of-range values are kept as exported."""
+    value = text(value)
+    return int(value) if value and re.fullmatch(_POSITION_RE, value) else None
+
+
+def device_model(value):
+    found = re.search(_DEVICE_MODEL_RE, value or "", re.ASCII)
+    return found[1] if found else None
+
+
 def date_of(instant):
     return instant.date() if instant else None
 
@@ -259,6 +278,13 @@ def activity(stage, row):
               autoplay=events.parse_flag(get("Auto Play"), "AUTO_ON", "AUTO_OFF"),
               crossfade=segments.is_crossfade_marked(row) if transition else None,
               repeat_play=repeat_upper,
+              start_position_ms=position(get("Start Position In Milliseconds")),
+              end_position_ms=position(get("End Position In Milliseconds")),
+              feature_name=text(get("Feature Name")),
+              container_origin_type=text(get("Container Origin Type")),
+              os_name=text(get("Device OS Name")), os_version=text(get("Device OS Version")),
+              app_name=text(get("Device App Name")),
+              device_model=device_model(get("Client Device Name")),
               library_match="unmatched" if stage.has_library else "unavailable", match_reason="pending")
 
 
@@ -321,6 +347,9 @@ def _added(stage, row):
 def library_track(stage, rid, row):
     get = row.get
     track(stage, rid, row)
+    stage.library_titles[text(get("Track Identifier"))] = (rid, library.normalize_text(get("Title")))
+    stage.library_catalog_ids.update(
+        (text(get("Apple Music Track Identifier")), text(get("Purchased Track Identifier"))))
     stage.add("library_tracks", item_id=rid, row_id=rid, library_ref=text(get("Track Identifier")),
               catalog_refs=_catalog_refs(get("Catalog Identifiers - Track")) or None, **_added(stage, row),
               last_played_at=utc_naive(timestamps.parse_datetime(get("Last Played Date"))),
@@ -328,7 +357,10 @@ def library_track(stage, rid, row):
               purchased=flag(get("Is Purchased")), playlist_only=flag(get("Playlist Only Track")),
               compilation=flag(get("Is Part of Compilation")), checked_flag=flag(get("Is Checked")),
               favorite=flag(get("Favorite Status - Track")), metadata_plays=number(get("Track Play Count")),
-              metadata_skips=number(get("Skip Count")))
+              metadata_skips=number(get("Skip Count")),
+              icloud_added_at=utc_naive(timestamps.parse_datetime(get("Date Added To iCloud Music Library"))),
+              last_skipped_at=utc_naive(timestamps.parse_datetime(get("Date of Last Skip"))),
+              composer=text(get("Composer")))
 
 
 def library_entity(stage, rid, kind, row):
@@ -358,13 +390,15 @@ def playlist(stage, rid, row, imported):
     refs = get("Playlist Item Identifiers")
     added = utc_naive(timestamps.parse_datetime(get("Created Date" if imported else "Added Date")))
     stage.day(date_of(added))
+    public_ref = None if imported else text(get("Public Playlist Identifier"))
+    title = text(get("Playlist Name" if imported else "Title")) or stage.catalog_titles.get(public_ref)
     exported = text(get("Exported Playlist ID"))
     if imported and exported:
         stage.imported_playlists[exported].append((rid, isinstance(refs, list) and bool(refs)))
     stage.add("playlists", playlist_id=rid, row_id=rid, imported=imported,
               playlist_ref=text(get("Imported Playlist ID" if imported else "Container Identifier")),
               exported_ref=exported, parent_ref=text(get("Parent Folder Identifier")),
-              title=text(get("Playlist Name" if imported else "Title")), container_type=text(get("Container Type")),
+              title=title, container_type=text(get("Container Type")),
               added_at=added,
               modified_at=utc_naive(
                   timestamps.parse_datetime(get("Last Modified Date"))
@@ -377,7 +411,7 @@ def playlist(stage, rid, row, imported):
               last_played_at=utc_naive(timestamps.parse_datetime(get("Last Played Date"))), favorite=flag(get("Favorite Status - Playlist")),
               shared=flag(get("Playlist Is Shared")), collaboration_type=text(get("Collaboration Type")),
               items_available=isinstance(refs, list),
-              public_ref=None if imported else text(get("Public Playlist Identifier")))
+              public_ref=public_ref)
     if isinstance(refs, list):
         for pos, ref in enumerate(refs, 1):
             stage.add("playlist_items", row_id=stage.source_row(pos), playlist_id=rid,
@@ -430,6 +464,8 @@ def transaction(stage, rid, row):
                 ref = text(child.get(ref_field.get(operation, "Track Identifier")))
                 if operation == "track":
                     track(stage, cid, child, emit_identifiers=False)
+                    if catalog_id := text(child.get("Apple Music Track Identifier")):
+                        stage.older_catalog_ids[catalog_id].add(ref)
                 elif operation in ("playlist", "single_playlist"):
                     observe(stage, cid, child.get("Title"))
             stage.add("transaction_items", row_id=cid, transaction_id=rid, operation=operation,
@@ -615,11 +651,19 @@ def _ingest_activity_fast(stage, path):
         ("transition_raw", "Transition Type"),
         ("user_transition_raw", "User's Transition Type"),
         ("repeat_raw", "Repeat Play"),
+        ("start_pos_raw", "Start Position In Milliseconds"),
+        ("end_pos_raw", "End Position In Milliseconds"),
+        ("feature_raw", "Feature Name"),
+        ("origin_raw", "Container Origin Type"),
+        ("os_name_raw", "Device OS Name"),
+        ("os_version_raw", "Device OS Version"),
+        ("app_name_raw", "Device App Name"),
+        ("client_raw", "Client Device Name"),
     ]
     tmp = "_fast_act"
     temps = [tmp, f"{tmp}_dur", f"{tmp}_ts", f"{tmp}_norm", f"{tmp}_txt", f"{tmp}_out"]
     try:
-        untrimmed = {"song_raw", "artist_raw", "album_raw", "transition_raw", "user_transition_raw"}
+        untrimmed = {"song_raw", "artist_raw", "album_raw", "transition_raw", "user_transition_raw", "client_raw"}
         _load_csv_temp(db, tmp, path, header, col_index, wanted,
                        trimmed={alias for alias, _ in wanted} - untrimmed)
         # Check for non-ASCII strings in text-only columns to guarantee Python strip() parity.
@@ -627,7 +671,8 @@ def _ingest_activity_fast(stage, path):
             "event_type", "media_type", "item_type_raw", "end_reason_raw",
             "context_raw", "container_id_raw", "container_name_raw",
             "device_class_raw", "playlist_itunes_raw", "repeat_raw",
-            "shuffle_raw", "autoplay_raw",
+            "shuffle_raw", "autoplay_raw", "start_pos_raw", "end_pos_raw", "feature_raw",
+            "origin_raw", "os_name_raw", "os_version_raw", "app_name_raw",
         )
         nonascii_union = " UNION ".join(
             f"SELECT {c} AS v FROM temp.{tmp} WHERE {c} IS NOT NULL AND strlen({c}) <> length({c})"
@@ -712,6 +757,10 @@ def _ingest_activity_fast(stage, path):
                 f"WHEN strlen({col}) = length({col}) AND regexp_matches({t}, '{_NEG_INT_RE}') THEN NULL "
                 f"ELSE (SELECT d.ms FROM temp.{tmp}_dur d WHERE d.raw = {col}) END"
             )
+
+        def position_sql(col):
+            value = f"({clean_sql(col)})"
+            return f"CASE WHEN regexp_matches({value}, '{_POSITION_RE}') THEN CAST({value} AS BIGINT) END"
 
         def dur_reason_sql(col):
             t = f"{col}_t"
@@ -820,7 +869,15 @@ def _ingest_activity_fast(stage, path):
                          ELSE contains(lower(coalesce(r.transition_raw, '')), 'crossfade')
                            OR contains(lower(coalesce(r.user_transition_raw, '')), 'crossfade')
                     END AS crossfade,
-                    NULLIF(upper(({clean_sql('r.repeat_raw')})), 'REPEAT_UNKNOWN') AS repeat_play
+                    NULLIF(upper(({clean_sql('r.repeat_raw')})), 'REPEAT_UNKNOWN') AS repeat_play,
+                    {position_sql('r.start_pos_raw')} AS start_position_ms,
+                    {position_sql('r.end_pos_raw')} AS end_position_ms,
+                    ({clean_sql('r.feature_raw')}) AS feature_name,
+                    ({clean_sql('r.origin_raw')}) AS container_origin_type,
+                    ({clean_sql('r.os_name_raw')}) AS os_name,
+                    ({clean_sql('r.os_version_raw')}) AS os_version,
+                    ({clean_sql('r.app_name_raw')}) AS app_name,
+                    NULLIF(regexp_extract(r.client_raw, {sql_literal(_DEVICE_MODEL_RE)}, 1), '') AS device_model
                 FROM pre r
                 LEFT JOIN temp.{tmp}_ts sf
                   ON sf.ts_raw IS NOT DISTINCT FROM r.start_raw
@@ -890,7 +947,9 @@ def _ingest_activity_fast(stage, path):
                     playlist_title, device_class, shuffle, autoplay, crossfade,
                     repeat_play, artist_id, resolved_artist, resolved_genre,
                     track_id, direct_recording_id, playlist_id, item_id,
-                    library_match, match_reason
+                    library_match, match_reason,
+                    start_position_ms, end_position_ms, feature_name, container_origin_type,
+                    os_name, os_version, app_name, device_model
                 )
                 SELECT row_id, start_utc, end_utc, offset_s, local_start, local_end,
                        play_ms, 'PLAY_END', 'AUDIO', item_type, end_reason,
@@ -903,7 +962,9 @@ def _ingest_activity_fast(stage, path):
                        device_class, shuffle, autoplay, crossfade,
                        repeat_play, NULL, NULL, NULL,
                        NULL, NULL, NULL, NULL,
-                       {sql_literal(lib_match)}, 'pending'
+                       {sql_literal(lib_match)}, 'pending',
+                       start_position_ms, end_position_ms, feature_name, container_origin_type,
+                       os_name, os_version, app_name, device_model
                 FROM temp.{tmp}_out
                 WHERE disposition = 'included'
             """)
@@ -1372,6 +1433,29 @@ def supplemental_observation(stage, kind, row):
     observe(stage,rid,title,artist,description=desc,duration_ms=duration(row.get("Media duration in millis")))
 
 
+def _read_catalog_titles(root):
+    """Apple's id-to-title list. Optional: without it nothing below is inferred."""
+    try:
+        rows = library.load_json_zip(root / IDENTIFIER_TITLES_ZIP)
+    except (OSError, ValueError, zipfile.BadZipFile):
+        return {}
+    return {text(row.get("Identifier")): text(row.get("Title")) for row in rows if isinstance(row, dict)}
+
+
+def _add_older_catalog_ids(stage):
+    """Library history names catalog ids a saved song had before Apple replaced them.
+
+    Accept one only if no library song holds it now, history ties it to a single library
+    song, and Apple's own title for the id is that song's title.
+    """
+    for catalog_id, refs in stage.older_catalog_ids.items():
+        if catalog_id in stage.library_catalog_ids or len(refs) != 1:
+            continue
+        rid, title = stage.library_titles.get(next(iter(refs)), (None, None))
+        if title and library.normalize_text(stage.catalog_titles.get(catalog_id)) == title:
+            identifier(stage, rid, "apple_music", catalog_id)
+
+
 def _finalize_import_positions(stage):
     """Emit imported playlist_items only for unique exported playlists and positions."""
     if not stage.pending_positions:
@@ -1435,6 +1519,7 @@ def ingest(stage, root, supplements=None, progress=None):
             raise ValueError("Unsupported evidence source")
         files.update(EVIDENCE_FILES)
         files.update(supplements)
+    stage.catalog_titles = _read_catalog_titles(root)
     expected = {}
     total_sources = len(files)
     for source_id, (kind, filename) in enumerate(files.items(), 1):
@@ -1505,6 +1590,7 @@ def ingest(stage, root, supplements=None, progress=None):
         detail = f"{count} rows" if count is not None else state
         _emit(progress, f"ingest:{kind}", 0.50 * source_id / total_sources, detail)
     _finalize_import_positions(stage)
+    _add_older_catalog_ids(stage)
     return expected
 
 
