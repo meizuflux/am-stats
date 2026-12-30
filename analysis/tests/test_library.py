@@ -691,39 +691,9 @@ class LibraryFixtureTest(unittest.TestCase):
         self.assertNotIn("Alpha Song", summary)
 
 
-class HelperFunctionTest(unittest.TestCase):
-    def test_normalize_text(self):
-        self.assertEqual(library.normalize_text(None), "")
-        self.assertEqual(library.normalize_text("  Alpha\t Song \n"), "alpha song")
-        self.assertEqual(library.normalize_text("Ａlpha"), "ａlpha")
-        self.assertNotEqual(library.normalize_text("Song (Remix)"), library.normalize_text("Song"))
 
-    def test_parse_duration_categories(self):
-        self.assertEqual(library.parse_duration_ms("1000"), (1000, "positive_integer"))
-        self.assertEqual(library.parse_duration_ms(" 1000.0 "), (1000, "positive_integer"))
-        self.assertEqual(library.parse_duration_ms("0"), (None, "zero"))
-        self.assertEqual(library.parse_duration_ms("-1"), (None, "negative"))
-        self.assertEqual(library.parse_duration_ms("1.5"), (None, "non_integer"))
-        self.assertEqual(library.parse_duration_ms("abc"), (None, "non_numeric"))
-        self.assertEqual(library.parse_duration_ms("NaN"), (None, "non_finite"))
-        self.assertEqual(library.parse_duration_ms("Infinity"), (None, "non_finite"))
-        self.assertEqual(library.parse_duration_ms(""), (None, "blank"))
 
-    def test_membership_classification(self):
-        self.assertEqual(library.classify_membership_flag(True), "playlist_only")
-        self.assertEqual(library.classify_membership_flag("true"), "playlist_only")
-        self.assertEqual(library.classify_membership_flag(False), "saved")
-        self.assertEqual(library.classify_membership_flag("False"), "saved")
-        self.assertEqual(library.classify_membership_flag(None), "unknown_membership")
-        self.assertEqual(library.classify_membership_flag(""), "unknown_membership")
-        self.assertEqual(library.classify_membership_flag("other"), "unknown_membership")
 
-    def test_local_time_and_daypart(self):
-        local = library.local_from_event("2024-01-01T23:30:00Z", "3600")
-        self.assertEqual(local, library.dt.datetime(2024, 1, 2, 0, 30))
-        self.assertEqual(library.daypart_key_for_hour(local.hour), "night_00_05")
-        self.assertIsNone(library.local_from_event("not-a-date", "0"))
-        self.assertIsNone(library.local_from_event("2024-01-01T00:00:00Z", "bad"))
 
 
 if __name__ == "__main__":

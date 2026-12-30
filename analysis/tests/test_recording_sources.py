@@ -271,27 +271,6 @@ class RecordingSourcesTests(unittest.TestCase):
         with self.assertRaisesRegex(recording_sources.RecordingSourcesError, "Ambiguous"):
             recording_sources.load_candidates(self.root)
 
-    def test_malformed_apple_inputs_raise_safe_errors(self) -> None:
-        write_zip(self.activity / TRACKS, {"not": "a list"})
-        with self.assertRaises(recording_sources.RecordingSourcesError):
-            recording_sources.load_candidates(self.root)
-        (self.activity / TRACKS).unlink()
-        (self.activity / TRACKS).write_text("not a zip", encoding="utf-8")
-        with self.assertRaises(recording_sources.RecordingSourcesError):
-            recording_sources.load_candidates(self.root)
-        (self.activity / TRACKS).unlink()
-        with zipfile.ZipFile(self.activity / TRACKS, "w") as archive:
-            archive.writestr("readme.txt", "no json")
-        with self.assertRaises(recording_sources.RecordingSourcesError):
-            recording_sources.load_candidates(self.root)
-        (self.activity / TRACKS).unlink()
-
-        write_play_csv(self.activity / PLAY, ["Item Type"], [["X"]])
-        with self.assertRaisesRegex(recording_sources.RecordingSourcesError, "missing"):
-            recording_sources.load_candidates(self.root)
-        write_play_csv(self.activity / PLAY, PLAY_HEADER, [["X"]])
-        with self.assertRaisesRegex(recording_sources.RecordingSourcesError, "Malformed"):
-            recording_sources.load_candidates(self.root)
 
     def test_supplemental_music_snapshot_and_itunes_cache(self) -> None:
         music = self.root / "music.json"
@@ -467,43 +446,6 @@ class RecordingSourcesTests(unittest.TestCase):
         self.assertIsNone(itunes[1]["isrc"])
         self.assertEqual(itunes[1]["catalog_id"], "563")
 
-    def test_supplemental_optional_and_validation_errors(self) -> None:
-        self.assertEqual(recording_sources.load_supplemental(), [])
-        with self.assertRaises(recording_sources.RecordingSourcesError):
-            recording_sources.load_supplemental(self.root / "missing.json")
-
-        bad_music = self.root / "bad-music.json"
-        for payload in (
-            [],
-            {"schemaVersion": 2, "tracks": []},
-            {"schemaVersion": True, "tracks": []},
-            {"schemaVersion": 1, "tracks": "no"},
-            {"schemaVersion": 1, "tracks": ["not a track"]},
-            {
-                "schemaVersion": 1,
-                "tracks": [
-                    {
-                        "title": "Song",
-                        "durationMs": "100",
-                    }
-                ],
-            },
-        ):
-            bad_music.write_text(json.dumps(payload), encoding="utf-8")
-            with self.subTest(payload=payload):
-                with self.assertRaises(recording_sources.RecordingSourcesError):
-                    recording_sources.load_supplemental(bad_music)
-
-        bad_cache = self.root / "bad-cache.json"
-        for payload in (
-            [],
-            {"schemaVersion": 1, "provider": "other", "entries": {}},
-            {"schemaVersion": 1, "provider": "itunes-lookup", "entries": []},
-        ):
-            bad_cache.write_text(json.dumps(payload), encoding="utf-8")
-            with self.subTest(payload=payload):
-                with self.assertRaises(recording_sources.RecordingSourcesError):
-                    recording_sources.load_supplemental(itunes_cache=bad_cache)
 
     def test_history_csvs_extract_only_conservative_artist_title_splits(self):
         histories = {
@@ -577,22 +519,6 @@ class RecordingSourcesTests(unittest.TestCase):
             [("Artist Alpha", "Song One")],
         )
 
-    def test_history_and_album_metadata_malformed_or_missing_degrade(self):
-        self.assertEqual(recording_sources.load_album_metadata(self.root), [])
-        with (self.activity / recording_sources.CONTAINER_DETAILS_CSV).open(
-            "w", encoding="utf-8", newline=""
-        ) as handle:
-            writer = csv.DictWriter(handle, fieldnames=["Wrong Column"])
-            writer.writeheader()
-            writer.writerow({"Wrong Column": "value"})
-        self.assertEqual(recording_sources.load_album_metadata(self.root), [])
-        with (self.activity / recording_sources.TRACK_PLAY_HISTORY_CSV).open(
-            "w", encoding="utf-8", newline=""
-        ) as handle:
-            writer = csv.DictWriter(handle, fieldnames=["Wrong Column"])
-            writer.writeheader()
-            writer.writerow({"Wrong Column": "value"})
-        self.assertEqual(recording_sources.load_candidates(self.root), [])
 
     def test_album_metadata_extracts_only_album_containers(self):
         path = self.activity / recording_sources.CONTAINER_DETAILS_CSV

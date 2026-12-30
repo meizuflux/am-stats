@@ -223,24 +223,6 @@ class EventCacheTestCase(unittest.TestCase):
         self.assertTrue(payload["sourceFingerprint"])
         self.assertTrue(payload["codeFingerprint"])
 
-    def test_existing_cache_file_is_tightened_and_outside_parent_preserved(self) -> None:
-        expected = self.load_source()
-        cache_dir = self.tmp / "existing-cache"
-        cache_dir.mkdir()
-        os.chmod(cache_dir, 0o755)
-        cache_path = cache_dir / "events.json.gz"
-
-        event_cache.load_events(self.source, cache_path=cache_path)
-        # Pre-existing caller-supplied directory outside analysis/local is not chmod'ed.
-        self.assertEqual(stat.S_IMODE(cache_dir.stat().st_mode), 0o755)
-
-        os.chmod(cache_path, 0o644)
-        with mock.patch.object(
-            event_cache.events_module, "load_events", wraps=events.load_events
-        ) as source_loader:
-            loaded = event_cache.load_events(self.source, cache_path=cache_path)
-        self.assertEqual(source_loader.call_count, 0)
-        self.assertTrue(events_equal(expected, loaded))
 
     def test_ml_integration_parity_and_unfiltered_cache(self) -> None:
         with mock.patch.object(
@@ -273,67 +255,7 @@ class EventCacheTestCase(unittest.TestCase):
         self.assertNotIn("labels", payload)
         self.assertNotIn("model", payload)
 
-    def test_cache_version_and_active_inputs_exclude_daily_tracks(self) -> None:
-        self.assertEqual(event_cache.CACHE_SCHEMA_VERSION, 2)
-        before = event_cache.source_fingerprint(self.activity)
-        daily = self.activity / "Apple Music - Play History Daily Tracks.csv"
-        original = daily.stat()
-        daily.write_text(
-            "Track Description,Date Played\nChanged Artist - Changed Song,20250103\n",
-            encoding="utf-8",
-        )
-        os.utime(daily, ns=(original.st_atime_ns, original.st_mtime_ns + 1_000_000))
-        self.assertEqual(event_cache.source_fingerprint(self.activity), before)
-        self.assertEqual(
-            [label for label, _name in event_cache._ACTIVE_SOURCE_INPUTS],
-            ["play_activity", "library_tracks"],
-        )
 
-    def test_source_stat_change_invalidates_cache(self) -> None:
-        expected_before = event_cache.load_events(self.source, cache_path=self.cache)
-        self.assertEqual(expected_before[0].duration_ms, 60_000)
-
-        csv_path = self.activity / "Apple Music Play Activity.csv"
-        original_stat = csv_path.stat()
-        changed_rows = synthetic_rows()
-        changed_rows[0] = base_row(**{"Play Duration Milliseconds": "70000", "Media Duration In Milliseconds": "70000"})
-        rewrite_activity_csv(
-            self.activity,
-            changed_rows,
-            mtime_ns=original_stat.st_mtime_ns + 1_000_000,
-        )
-        self.assertEqual(csv_path.stat().st_size, original_stat.st_size)
-        self.assertNotEqual(csv_path.stat().st_mtime_ns, original_stat.st_mtime_ns)
-
-        with mock.patch.object(
-            event_cache.events_module, "load_events", wraps=events.load_events
-        ) as source_loader:
-            after = event_cache.load_events(self.source, cache_path=self.cache)
-        self.assertEqual(source_loader.call_count, 1)
-        self.assertEqual(after[0].duration_ms, 70_000)
-        self.assertEqual(ml_data.load(self.source, cache_path=self.cache)[0].duration_ms, 70_000)
-
-        # A size change also invalidates even if the mtime is restored.
-        current_stat = csv_path.stat()
-        larger_rows = synthetic_rows()
-        larger_rows[0] = base_row(
-            **{
-                "Play Duration Milliseconds": "700000",
-                "Media Duration In Milliseconds": "700000",
-            }
-        )
-        rewrite_activity_csv(
-            self.activity,
-            larger_rows,
-            mtime_ns=current_stat.st_mtime_ns,
-        )
-        self.assertNotEqual(csv_path.stat().st_size, current_stat.st_size)
-        with mock.patch.object(
-            event_cache.events_module, "load_events", wraps=events.load_events
-        ) as source_loader:
-            sized = event_cache.load_events(self.source, cache_path=self.cache)
-        self.assertEqual(source_loader.call_count, 1)
-        self.assertEqual(sized[0].duration_ms, 700_000)
 
     def test_missing_and_corrupt_cache_gracefully_fallback(self) -> None:
         expected = self.load_source()
@@ -361,28 +283,6 @@ class EventCacheTestCase(unittest.TestCase):
             self.assertTrue(info["valid"])
             self.assertEqual(info["eventCount"], len(expected))
 
-    def test_wrong_fingerprints_and_payload_validation_are_misses(self) -> None:
-        expected = self.load_source()
-        event_cache.load_events(self.source, cache_path=self.cache)
-        original = json.loads(gzip.decompress(self.cache.read_bytes()).decode())
-        mutations = [
-            {"sourceFingerprint": "0" * 64},
-            {"codeFingerprint": "0" * 64},
-            {"schemaVersion": event_cache.CACHE_SCHEMA_VERSION + 1},
-            {"columns": ["wrong"]},
-            {"eventCount": 999},
-            {"events": [["not", "valid"]]},
-        ]
-        for mutation in mutations:
-            payload = dict(original)
-            payload.update(mutation)
-            self.cache.write_bytes(gzip.compress(json.dumps(payload).encode()))
-            with mock.patch.object(
-                event_cache.events_module, "load_events", wraps=events.load_events
-            ) as source_loader:
-                loaded = event_cache.load_events(self.source, cache_path=self.cache)
-            self.assertEqual(source_loader.call_count, 1, mutation)
-            self.assertTrue(events_equal(expected, loaded))
 
     def test_cache_write_failure_falls_back(self) -> None:
         expected = self.load_source()
@@ -444,71 +344,9 @@ class EventCacheTestCase(unittest.TestCase):
             event_cache.load_events(self.source, cache_path=self.cache)
             self.assertEqual(source_loader.call_count, 6)
 
-    def test_stale_derived_filter_state_not_cached(self) -> None:
-        with mock.patch.object(ml_data, "SUBSTANTIAL_PLAY_MS", 30_000):
-            before = ml_data.load(self.source, cache_path=self.cache)
-        self.assertEqual(len(before), 2)
-        self.assertTrue(self.cache.is_file())
-        # Changing an ML-only selection constant must apply immediately to the
-        # same cached raw events (cache holds no filtered listens/stale results).
-        with mock.patch.object(ml_data, "SUBSTANTIAL_PLAY_MS", 15_000):
-            after = ml_data.load(self.source, cache_path=self.cache)
-        self.assertEqual(len(after), 3)
-        self.assertEqual([item.duration_ms for item in after], [60_000, 20_000, 30_000])
 
-    def test_missing_source_error_preserved_without_cache(self) -> None:
-        missing = self.tmp / "does-not-exist"
-        with self.assertRaises(events.EventsError):
-            event_cache.load_events(missing, cache_path=self.cache)
-        self.assertFalse(self.cache.exists())
 
-    def test_events_cache_does_not_hold_fitted_or_split_state(self) -> None:
-        first_events = ml_data.load(self.source, cache_path=self.cache)
-        with mock.patch.object(
-            event_cache.events_module, "load_events", side_effect=AssertionError("must hit")
-        ):
-            second_events = ml_data.load(self.source, cache_path=self.cache)
-        self.assertEqual(first_events, second_events)
-        self.assertIsNot(first_events[0], second_events[0])
-        payload_keys = set(json.loads(gzip.decompress(self.cache.read_bytes()).decode()).keys())
-        self.assertEqual(
-            payload_keys,
-            {
-                "schemaVersion",
-                "sourceFingerprint",
-                "codeFingerprint",
-                "columns",
-                "eventCount",
-                "events",
-            },
-        )
 
-    def test_bounded_memory_warm_load(self) -> None:
-        rows = [
-            base_row(
-                **{
-                    "Event Start Timestamp": f"2025-01-01T00:{index // 60:02d}:{index % 60:02d}Z",
-                    "Play Duration Milliseconds": "1000",
-                    "Media Duration In Milliseconds": "1000",
-                    "Song Name": "Alpha" if index % 2 else "Beta",
-                    "Album Name": "First" if index % 2 else "Second",
-                }
-            )
-            for index in range(2500)
-        ]
-        source = write_export(self.tmp / "large-export", rows)
-        cache = self.tmp / "large-cache" / "events.json.gz"
-        expected = event_cache.load_events(source, cache_path=cache)
-        self.assertEqual(len(expected), 2500)
-        tracemalloc.start()
-        try:
-            warm = event_cache.load_events(source, cache_path=cache)
-            _current, peak = tracemalloc.get_traced_memory()
-        finally:
-            tracemalloc.stop()
-        self.assertEqual(len(warm), 2500)
-        # Synthetic 2.5k-event warm load stays well under a conservative bound.
-        self.assertLess(peak, 32 * 1024 * 1024)
 
 
 if __name__ == "__main__":

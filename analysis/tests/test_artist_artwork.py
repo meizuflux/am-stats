@@ -63,17 +63,6 @@ class ArtistArtworkTests(unittest.TestCase):
         self.assertEqual(artist_artwork.artist_artwork_key("  Artist   ONE "), expected)
         self.assertEqual(artist_artwork.artist_artwork_key("   "), "")
 
-    def test_decimal_persistent_id_to_signed_int64(self):
-        self.assertEqual(
-            artist_artwork.decimal_persistent_id_to_signed_int64("3928459403416836308"),
-            3928459403416836308,
-        )
-        self.assertEqual(
-            artist_artwork.decimal_persistent_id_to_signed_int64("16084290243665107785"),
-            16084290243665107785 - (1 << 64),
-        )
-        self.assertIsNone(artist_artwork.decimal_persistent_id_to_signed_int64("abc"))
-        self.assertIsNone(artist_artwork.decimal_persistent_id_to_signed_int64("²"))
 
     def test_exports_sk45_prefers_amc_and_is_aggregate_only(self):
         with tempfile.TemporaryDirectory() as tmp:

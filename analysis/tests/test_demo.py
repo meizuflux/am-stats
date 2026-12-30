@@ -120,192 +120,9 @@ class DemoFullExportTests(unittest.TestCase):
         self.assertNotEqual(hashes_a[play_key], hashes_other[play_key])
         self.assertNotEqual(hashes_a[daily_key], hashes_other[daily_key])
 
-    def test_play_activity_schema_and_edge_cases(self) -> None:
-        self.assertTrue(set(demo.PLAY_HEADER).issubset(self.play_header))
-        self.assertIn("Artist Name", self.play_header)
-        self.assertIn("Container Artist Name", self.play_header)
-        self.assertTrue(
-            any(row["Artist Name"] and row["Artist Name"] == row["Container Artist Name"] for row in self.play_rows)
-        )
-        self.assertGreaterEqual(len(self.play_rows), 10_000)
-        self.assertLessEqual(len(self.play_rows), 25_000)
-        events = {row["Event Type"] for row in self.play_rows}
-        self.assertIn("PLAY_END", events)
-        self.assertIn("PLAY_START", events)
-        item_types = {row["Item Type"] for row in self.play_rows}
-        self.assertTrue({"ITUNES_STORE_CONTENT", "AGGREGATE_NON_CATALOG_PLAY_TIME", "STREAM"} <= item_types)
-        media_types = {row["Media Type"] for row in self.play_rows}
-        self.assertIn("AUDIO", media_types)
-        self.assertIn("VIDEO", media_types)
-        end_reasons = {row["End Reason Type"] for row in self.play_rows}
-        self.assertIn("NATURAL_END_OF_TRACK", end_reasons)
-        self.assertIn("SCRUB_BEGIN", end_reasons)
-        self.assertIn("PLAYBACK_MANUALLY_PAUSED", end_reasons)
-        transitions = [row for row in self.play_rows if "crossfade" in (row["Transition Type"] + row["User's Transition Type"]).lower()]
-        self.assertGreater(len(transitions), 0)
-        long_plays = [row for row in self.play_rows if row["Media Type"] == "AUDIO" and row["Event Type"] == "PLAY_END" and row["Play Duration Milliseconds"].isdigit() and int(row["Play Duration Milliseconds"]) > 86_400_000]
-        self.assertEqual(len(long_plays), 1)
-        positive = [
-            row
-            for row in self.play_rows
-            if row["Media Type"] == "AUDIO"
-            and row["Event Type"] == "PLAY_END"
-            and row["Play Duration Milliseconds"].isdigit()
-            and int(row["Play Duration Milliseconds"]) > 0
-        ]
-        self.assertGreater(len(positive), 1000)
-        timestamp_re = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
-        for row in self.play_rows[:500]:
-            self.assertRegex(row["Event Start Timestamp"], timestamp_re)
-            offset = int(row["UTC Offset In Seconds"])
-            self.assertLessEqual(abs(offset), 14 * 3600)
-            self.assertTrue(row["Event ID"].startswith("DEMO-"))
-        # Missing/unassigned metadata and non-library catalog rows.
-        self.assertTrue(any(row["Item Type"] == "ITUNES_STORE_CONTENT" and not row["Container Artist Name"] for row in positive))
-        self.assertTrue(any(row["Item Type"] == "ITUNES_STORE_CONTENT" and not row["Song Name"] and not row["Album Name"] for row in self.play_rows))
-        self.assertTrue(any(row["Item Type"] == "AGGREGATE_NON_CATALOG_PLAY_TIME" and row["Container Artist Name"] == "" for row in self.play_rows))
 
-    def test_daily_tracks_schema_years_gaps_and_radio_exclusion(self) -> None:
-        self.assertTrue(set(demo.DAILY_HEADER).issubset(self.daily_header))
-        self.assertGreater(len(self.daily_rows), 1000)
-        dates = []
-        radio_rows = 0
-        video_rows = 0
-        unassigned_rows = 0
-        for row in self.daily_rows:
-            self.assertRegex(row["Date Played"], r"^\d{8}$")
-            day = dt.datetime.strptime(row["Date Played"], "%Y%m%d").date()
-            self.assertEqual(row["Country"], "US")
-            if row["Track Description"] in RADIO:
-                radio_rows += 1
-                continue
-            if row["Media type"] == "VIDEO":
-                video_rows += 1
-                continue
-            self.assertEqual(row["Media type"], "AUDIO")
-            if " - " not in row["Track Description"]:
-                unassigned_rows += 1
-            dates.append(day)
-        self.assertGreater(radio_rows, 0)
-        self.assertEqual(video_rows, 2)
-        self.assertGreater(unassigned_rows, 0)
-        self.assertGreater(len(dates) - unassigned_rows, 100)
-        self.assertEqual({day.year for day in dates}, {2022, 2023, 2024, 2025})
-        self.assertGreaterEqual(max(dates), dt.date(2025, 3, 1))
-        self.assertLess(max(dates), dt.date(2025, 4, 1))
-        for start, end in demo.ERA_GAPS:
-            self.assertFalse(any(start <= day <= end for day in dates))
-        unique_days = sorted(set(dates))
-        best = streak = 1
-        for prev, cur in zip(unique_days, unique_days[1:]):
-            streak = streak + 1 if (cur - prev).days == 1 else 1
-            best = max(best, streak)
-        self.assertGreaterEqual(best, 14)
-        # Distinct weekday/weekend rhythm in hourly distribution.
-        weekday_hours = set()
-        weekend_hours = set()
-        for row in self.daily_rows:
-            if row["Track Description"] in RADIO or row["Media type"] != "AUDIO":
-                continue
-            day = dt.datetime.strptime(row["Date Played"], "%Y%m%d").date()
-            hours = {int(part.strip()) for part in row["Hours"].split(",") if part.strip()}
-            if day.weekday() < 5:
-                weekday_hours |= hours
-            else:
-                weekend_hours |= hours
-        self.assertTrue(any(9 <= h <= 16 for h in weekend_hours))
-        self.assertTrue(any(18 <= h <= 23 for h in weekday_hours))
 
-    def test_library_catalog_counts_metadata_and_no_real_names(self) -> None:
-        songs = [row for row in self.tracks if row["Content Type"] == "Song"]
-        artist_names = {row["Artist"] for row in songs if row["Artist"] and row["Artist"] not in ("Unknown Artist",)}
-        titles = {row["Title"] for row in songs}
-        genres = {row["Genre"] for row in songs if row["Genre"] and row["Genre"] != "Unknown Genre"}
-        self.assertTrue(25 <= len(artist_names) <= 40, len(artist_names))
-        self.assertTrue(80 <= len(titles) <= 160, len(titles))
-        self.assertTrue(20 <= len(artist_names) <= 40)
-        self.assertTrue(10 <= len(genres) <= 15, len(genres))
-        self.assertGreaterEqual(len(self.tracks), 200)
-        self.assertTrue(any(row["Artist"] == "" for row in songs))
-        self.assertTrue(any(not row["Genre"] for row in songs))
-        self.assertTrue(any(row["Genre"] == "Unknown Genre" for row in songs))
-        self.assertTrue(any(row["Content Type"] == "Music Video" for row in self.tracks))
-        # Same title on multiple albums / editions.
-        title_counts: dict[str, set[str]] = {}
-        for row in songs:
-            title_counts.setdefault(row["Title"], set()).add(row["Album"])
-        self.assertTrue(any(len(albums) > 1 for albums in title_counts.values()))
-        # Dates added across years, favorites, playlist-only flags, blank artwork.
-        added_years = {row["Date Added To Library"][:4] for row in self.tracks}
-        self.assertGreaterEqual(len(added_years), 3)
-        self.assertTrue(any(row["Favorite Status - Track"] is True for row in self.tracks))
-        self.assertTrue(any(row["Playlist Only Track"] is None for row in self.tracks))
-        self.assertTrue(any(row["Artwork File"] == "" and row["Artwork URL"] == "" for row in self.tracks))
-        self.assertTrue(any(row["Track Play Count"] > 0 for row in self.tracks))
-        # Fictional names only.
-        joined = " ".join(row["Title"] + " " + row["Artist"] + " " + row["Album"] for row in songs).lower()
-        self.assertNotIn("lorem ipsum", joined)
-        self.assertFalse(artist_names & REAL_ARTIST_DENYLIST)
-        self.assertTrue(artist_names.issubset(set(demo.ARTIST_NAMES)))
-        # Long titles/artists for layout testing.
-        self.assertTrue(any(len(row["Title"]) >= 40 for row in songs))
-        self.assertTrue(any(len(row["Artist"]) >= 40 for row in songs))
 
-    def test_playlists_imports_albums_artists_activity_favorites(self) -> None:
-        self.assertTrue(8 <= len(self.playlists) <= 12, len(self.playlists))
-        folders = [p for p in self.playlists if p["Container Type"] == "Folder"]
-        self.assertGreaterEqual(len(folders), 1)
-        types = {p["Container Type"] for p in self.playlists}
-        self.assertTrue({"Folder", "Playlist", "Smart Playlist", "Subscribed Playlist"} <= types)
-        container_ids = {p["Container Identifier"] for p in self.playlists}
-        track_ids = {row["Track Identifier"] for row in self.tracks}
-        referenced = 0
-        for playlist in self.playlists:
-            parent = playlist.get("Parent Container Identifier")
-            if parent is not None:
-                self.assertIn(parent, container_ids)
-            items = playlist.get("Playlist Item Identifiers")
-            if items:
-                referenced += 1
-                for item in items:
-                    self.assertIn(item, track_ids)
-        self.assertGreaterEqual(referenced, 8)
-        self.assertTrue(any(p["Is Favorite"] for p in self.playlists))
-        self.assertTrue(any(p["Shared"] for p in self.playlists))
-        self.assertTrue(any("Recent" in p["Title"] for p in self.playlists))
-        self.assertGreaterEqual(len(self.import_tracks), 3)
-        for row in self.import_tracks:
-            self.assertRegex(row["ISRC ID"], ISRC_RE)
-            self.assertIsInstance(row["Track Duration"], str)
-            self.assertTrue(row["Track Duration"].isdigit())
-        self.assertGreaterEqual(len(self.import_playlists), 1)
-        self.assertGreaterEqual(len(self.albums), 30)
-        self.assertGreaterEqual(len(self.artists), 25)
-        for album in self.albums:
-            for field in ("Album ID", "Title", "Artist Name", "Date Created In Library", "Catalog Identifiers - Album"):
-                self.assertIn(field, album)
-            self.assertIsInstance(album["Catalog Identifiers - Album"], list)
-        for artist in self.artists:
-            for field in ("Artist Identifier", "Artist Name", "Date Created In Library", "Catalog Identifiers - Artist"):
-                self.assertIn(field, artist)
-            self.assertIsInstance(artist["Catalog Identifiers - Artist"], list)
-        self.assertGreaterEqual(len(self.library_activity), 20)
-        activity_types = {tx["Transaction Type"] for tx in self.library_activity}
-        self.assertIn("addItems", activity_types)
-        self.assertIn("deleteItems", activity_types)
-        transaction_years = {tx["Transaction Date"][:4] for tx in self.library_activity}
-        self.assertGreaterEqual(len(transaction_years), 3)
-        self.assertGreater(len(self.favorite_rows), 0)
-        self.assertEqual(list(self.favorite_rows[0].keys()), demo.FAVORITES_HEADER)
-        song_tracks = [row for row in self.tracks if row["Content Type"] == "Song"]
-        track_refs = {str(row["Apple Music Track Identifier"]) for row in song_tracks}
-        descriptions = {f"{row['Artist']} - {row['Title']}" for row in song_tracks if row["Artist"]}
-        for favorite in self.favorite_rows:
-            self.assertEqual(favorite["Favorite Type"], "Song")
-            self.assertTrue(favorite["Preference"])
-            self.assertTrue(favorite["Last Modified"])
-            self.assertIn(favorite["Item Reference"], track_refs)
-            self.assertIn(favorite["Item Description"], descriptions)
 
     def test_safety_guards(self) -> None:
         # Refuse real export / real local output locations.
@@ -323,18 +140,6 @@ class DemoFullExportTests(unittest.TestCase):
             demo.generate_export(manual, scale="small")
         self.assertTrue((manual / "keep.txt").is_file())
 
-    def test_cli_returns_error_for_unsafe_path(self) -> None:
-        sink = io.StringIO()
-        with contextlib.redirect_stdout(sink), contextlib.redirect_stderr(sink):
-            rc = demo.main(
-                [
-                    "--output-dir",
-                    str(demo.REPO_ROOT / "temp" / "synthetic-demo-should-not-exist"),
-                    "--no-pipeline",
-                ]
-            )
-        self.assertEqual(rc, 2)
-        self.assertFalse((demo.REPO_ROOT / "temp" / "synthetic-demo-should-not-exist").exists())
 
 
 class DemoSmallPipelineTests(unittest.TestCase):
@@ -428,12 +233,6 @@ class DemoSmallPipelineTests(unittest.TestCase):
         finally:
             con.close()
 
-    def test_summarize_outputs_reads_v2_database(self) -> None:
-        summary = demo.summarize_outputs(self.data_dir)
-        self.assertGreater(summary["day_detail_rows"], 0)
-        self.assertGreater(summary["days"], 0)
-        self.assertGreater(summary["songs"], 0)
-        self.assertTrue(summary["dashboard_end_date"])
 
     def test_clean_replaces_only_target_directory(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

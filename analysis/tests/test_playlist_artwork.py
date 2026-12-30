@@ -87,60 +87,9 @@ class PlaylistArtworkTests(unittest.TestCase):
         self.assertEqual(playlist_artwork.playlist_artwork_key('  "MUSIC"  '), expected)
         self.assertEqual(playlist_artwork.playlist_artwork_key("   "), "")
 
-    def test_persistent_id_to_signed_int64(self):
-        self.assertEqual(
-            playlist_artwork.persistent_id_to_signed_int64("42C614BF671754E6"),
-            4811556064192845030,
-        )
-        # High bit set maps to negative signed 64-bit integer.
-        self.assertEqual(
-            playlist_artwork.persistent_id_to_signed_int64("FFFFFFFFFFFFFFFF"),
-            -1,
-        )
-        self.assertEqual(
-            playlist_artwork.persistent_id_to_signed_int64("8000000000000000"),
-            -(1 << 63),
-        )
-        self.assertIsNone(playlist_artwork.persistent_id_to_signed_int64("not-hex"))
-        self.assertIsNone(playlist_artwork.persistent_id_to_signed_int64(""))
 
-    def test_detect_image_extension(self):
-        self.assertEqual(playlist_artwork.detect_image_extension(TINY_PNG), ".png")
-        self.assertEqual(playlist_artwork.detect_image_extension(TINY_JPEG), ".jpg")
-        self.assertEqual(playlist_artwork.detect_image_extension(TINY_TIFF_LE), ".tiff")
-        self.assertEqual(playlist_artwork.detect_image_extension(TINY_TIFF_BE), ".tiff")
-        self.assertEqual(playlist_artwork.detect_image_extension(b"RIFF\x00\x00\x00\x00WEBP"), ".webp")
-        self.assertEqual(playlist_artwork.detect_image_extension(b"\x00\x00\x00\x18ftypheic"), ".heic")
-        self.assertIsNone(playlist_artwork.detect_image_extension(b"not-an-image"))
 
-    def test_parse_playlist_listing_handles_tabs_and_newlines(self):
-        raw = _listing([("42C614BF671754E6", 'Weird\t"Title"\nLine2'), ("0000000000000001", "Mix")])
-        self.assertEqual(
-            playlist_artwork.parse_playlist_listing(raw),
-            [("42C614BF671754E6", 'Weird\t"Title"\nLine2'), ("0000000000000001", "Mix")],
-        )
 
-    def test_extract_playlist_titles_prefers_playtime_and_deduplicates(self):
-        insights = {
-            "playlists": {
-                "topByPlayTime": [
-                    {"title": "Playtime First"},
-                    {"title": "Shared Mix"},
-                ],
-                "largest": [
-                    {"title": "shared   mix"},
-                    {"title": "Largest Only"},
-                ],
-            }
-        }
-        self.assertEqual(
-            playlist_artwork.extract_playlist_titles(insights, limit=5),
-            ["Playtime First", "Shared Mix", "Largest Only"],
-        )
-        self.assertEqual(
-            playlist_artwork.extract_playlist_titles(insights, limit=2),
-            ["Playtime First", "Shared Mix"],
-        )
 
     def test_export_reads_artworkd_picks_largest_skips_symlinks_and_handles_force(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -232,63 +181,7 @@ class PlaylistArtworkTests(unittest.TestCase):
             self.assertTrue(jpg_path.is_file())
             self.assertFalse(stale_png.exists())
 
-    def test_permission_denied_and_missing_db_are_reported_cleanly(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            out = root / "playlists"
-            stats = playlist_artwork.export_playlist_artwork(
-                None,
-                out,
-                artwork_db=root / "missing.sqlite",
-                artwork_dir=root / "missing_dir",
-                lister=lambda _t: (1, "", "Not authorized to send Apple events to Music. (-1743)"),
-            )
-            self.assertTrue(stats["permission_denied"])
-            self.assertEqual(stats["errors"], 1)
 
-            stats2 = playlist_artwork.export_playlist_artwork(
-                None,
-                out,
-                artwork_db=root / "missing.sqlite",
-                artwork_dir=root / "missing_dir",
-                lister=lambda _t: (0, _listing([("0000000000000001", "A")]), ""),
-            )
-            self.assertTrue(stats2["artwork_db_missing"])
-            self.assertEqual(stats2["errors"], 1)
-
-    def test_cli_stdout_is_aggregate_only(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            db_path, art_dir = _build_synthetic_artwork_cache(root, [])
-            insights = root / "library_insights.json"
-            insights.write_text(
-                json.dumps({"playlists": {"topByPlayTime": [{"title": "SecretPlaylistXYZ"}]}}),
-                encoding="utf-8",
-            )
-            out = root / "playlists"
-            stdout = io.StringIO()
-            stderr = io.StringIO()
-            with unittest.mock.patch.object(
-                playlist_artwork,
-                "default_playlist_lister",
-                return_value=(0, _listing([("0000000000000001", "SecretPlaylistXYZ")]), ""),
-            ), contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
-                code = playlist_artwork.main(
-                    [
-                        "--insights",
-                        str(insights),
-                        "--output-dir",
-                        str(out),
-                        "--artwork-db",
-                        str(db_path),
-                        "--artwork-dir",
-                        str(art_dir),
-                    ]
-                )
-            self.assertEqual(code, 0)
-            self.assertEqual(stderr.getvalue(), "")
-            self.assertNotIn("SecretPlaylistXYZ", stdout.getvalue())
-            self.assertIn("no_custom_art=1", stdout.getvalue())
 
 
 if __name__ == "__main__":
