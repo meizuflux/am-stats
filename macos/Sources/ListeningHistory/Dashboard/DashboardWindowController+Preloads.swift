@@ -15,7 +15,16 @@ extension DashboardWindowController {
         switch update {
         case .catalog(let catalog):
             artworkCatalog = catalog
-            if catalog != nil { render(store.snapshot) }
+            guard catalog != nil else { return }
+            let s = store.snapshot
+            let scope = currentHomeSongScope(for: s, effectivePeriod: effectiveHomePeriod(for: s))
+            homeRankings.configure(
+                scope: scope,
+                snapshot: s,
+                catalog: artworkCatalog,
+                covers: covers,
+                alwaysShow: true
+            )
         case .archiveSongCount(let count):
             navigation.updateArchiveSongCount(count)
         case .rankings(let archive):
