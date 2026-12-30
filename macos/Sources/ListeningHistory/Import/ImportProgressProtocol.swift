@@ -104,9 +104,25 @@ struct ImportStageSpec: Codable, Equatable, Sendable {
     let id: String
     let phase: ImportPhase
     let title: String
-    let tier: String
+    let tier: String?
     let optional: Bool
     let enabled: Bool
+
+    init(
+        id: String,
+        phase: ImportPhase,
+        title: String,
+        tier: String? = nil,
+        optional: Bool,
+        enabled: Bool
+    ) {
+        self.id = id
+        self.phase = phase
+        self.title = title
+        self.tier = tier
+        self.optional = optional
+        self.enabled = enabled
+    }
 }
 
 struct ImportMetric: Codable, Equatable, Sendable {

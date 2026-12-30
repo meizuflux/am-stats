@@ -27,31 +27,6 @@ struct SnapshotGeneration {
         catch { throw ImportFailure.validationFailed(error.message) }
     }
 
-    private func inspect(_ name: String) throws -> Report {
-        let url = directory.appendingPathComponent("\(name).json")
-        let data = try Data(contentsOf: url, options: .mappedIfSafe)
-        let expectedVersion = SnapshotFormat.expectedReportSchemaVersion(for: name)
-        guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-              (json["schemaVersion"] as? Int) == expectedVersion else {
-            throw ImportFailure.validationFailed("Invalid \(name) schema.")
-        }
-        let arrays = ["dashboard": "rows", "songs": "songs"]
-        let objects = ["days": "days", "library_insights": "summary"]
-        if let key = arrays[name], !(json[key] is [Any]) {
-            throw ImportFailure.validationFailed("Expected \(key) array in \(name).")
-        }
-        if let key = objects[name], !(json[key] is [String: Any]) {
-            throw ImportFailure.validationFailed("Expected \(key) object in \(name).")
-        }
-        let through = (json["through"] ?? json["throughDate"] ?? json["endDate"]) as? String
-        if ["songs"].contains(name) {
-            guard let date = json["through"] as? String, CivilDate.parseISO(date) != nil else {
-                throw ImportFailure.validationFailed("Missing or invalid coverage in \(name).")
-            }
-        }
-        return Report(schemaVersion: expectedVersion, bytes: data.count, through: through)
-    }
-
     private func inspectDatabase(in directory: URL) throws -> Report? {
         let url = directory.appendingPathComponent(ListeningDatabaseLocation.fileName)
         guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path) else {
@@ -64,30 +39,12 @@ struct SnapshotGeneration {
         return Report(schemaVersion: ListeningDatabase.schemaVersion, bytes: size, through: nil)
     }
 
-    func publish(successful: Set<String>, cancelled: () -> Bool) throws -> URL {
+    func publish(alreadyValidated: Bool = false, cancelled: () -> Bool) throws -> URL {
         let databaseURL = directory.appendingPathComponent(ListeningDatabaseLocation.fileName)
-        try SnapshotValidator.validate(databaseURL, expectedSnapshotID: id.uuidString)
-        if cancelled() { throw ImportFailure.cancelled }
-        let fm = FileManager.default
-        // Core data lives only in listening.duckdb.
-        var reports: [String: Report] = [:]
-        for name in SnapshotFormat.optionalReports {
-            if cancelled() { throw ImportFailure.cancelled }
-            let file = directory.appendingPathComponent("\(name).json")
-            if !successful.contains(name) {
-                // A failed optional command may have written a partial file before exiting.
-                if fm.fileExists(atPath: file.path) {
-                    try fm.removeItem(at: file)
-                }
-                continue
-            }
-            let report = try? autoreleasepool { try inspect(name) }
-            if let report {
-                reports[name] = report
-            } else if fm.fileExists(atPath: file.path) {
-                try fm.removeItem(at: file)
-            }
+        if !alreadyValidated {
+            try SnapshotValidator.validate(databaseURL, expectedSnapshotID: id.uuidString)
         }
+        if cancelled() { throw ImportFailure.cancelled }
         let database = try inspectDatabase(in: directory)
         guard database != nil else {
             throw ImportFailure.validationFailed("Missing listening database.")
@@ -97,7 +54,7 @@ struct SnapshotGeneration {
             id: id,
             generatedAt: Date(),
             source: source,
-            reports: reports,
+            reports: [:],
             database: database
         )
         let encoder = JSONEncoder()

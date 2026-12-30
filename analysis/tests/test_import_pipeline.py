@@ -685,12 +685,13 @@ class FailsafeTests(unittest.TestCase):
         self.assertEqual(rc, 0)
         events = read_events(progress)
         self.assertNotIn("error", {event["type"] for event in events})
-        lib_statuses = [
-            event["status"]
+        lib_events = [
+            event
             for event in events
             if event.get("type") == "stage" and event.get("stage") == "library_insights"
         ]
-        self.assertEqual(lib_statuses, ["started", "skipped"])
+        self.assertEqual([event["status"] for event in lib_events], ["started", "skipped"])
+        self.assertEqual(lib_events[-1].get("reasonCode"), "error")
         complete = [event for event in events if event["type"] == "complete"][-1]
         self.assertEqual(complete["summary"]["skippedStages"], ["library_insights"])
         with duckdb.connect(str(out_dir / "listening.duckdb"), read_only=True) as con:
@@ -1004,6 +1005,68 @@ class FailsafeTests(unittest.TestCase):
         self.assertEqual(overalls, sorted(overalls))
         self.assertEqual(events[-1]["type"], "complete")
         self.assertTrue((out_dir / "listening.duckdb").is_file())
+
+    def test_staged_db_uses_single_connection_before_compaction(self) -> None:
+        export = test_events.write_export(
+            self.root / "export-single-conn",
+            [test_events.make_row()],
+        )
+        out_dir = self.root / "out-single-conn"
+        progress = self.root / "single-conn.jsonl"
+        opened_targets: list[str] = []
+        real_connect = duckdb.connect
+
+        def tracking_connect(database=":memory:", *args, **kwargs):
+            opened_targets.append(str(database))
+            return real_connect(database, *args, **kwargs)
+
+        with mock.patch.object(duckdb, "connect", side_effect=tracking_connect):
+            rc = import_pipeline.run_pipeline(
+                input_path=export,
+                output_dir=out_dir,
+                progress_jsonl=str(progress),
+            )
+        self.assertEqual(rc, 0)
+        staged_opens = [
+            path
+            for path in opened_targets
+            if ".listening-" in Path(path).name and ".compact." not in Path(path).name
+        ]
+        self.assertEqual(len(staged_opens), 1)
+
+    def test_python_and_swift_v2_schema_constants_stay_in_sync(self) -> None:
+        import re
+
+        repo_root = Path(__file__).resolve().parents[2]
+        swift_validator = (
+            repo_root
+            / "macos/Sources/ListeningHistory/Core/SnapshotValidator.swift"
+        )
+        if not swift_validator.is_file():
+            self.skipTest("SnapshotValidator.swift not present")
+        source = swift_validator.read_text(encoding="utf-8")
+
+        def extract_swift_array(name: str) -> tuple[str, ...]:
+            match = re.search(
+                rf"static let {name}:\s*\[String\]\s*=\s*\[(.*?)\]",
+                source,
+                re.S,
+            )
+            self.assertIsNotNone(match, f"Missing {name} in SnapshotValidator.swift")
+            return tuple(re.findall(r'"([^"]+)"', match.group(1)))
+
+        self.assertEqual(
+            extract_swift_array("requiredV2Tables"),
+            import_pipeline.REQUIRED_V2_TABLES,
+        )
+        self.assertEqual(
+            extract_swift_array("requiredV2Views"),
+            import_pipeline.REQUIRED_V2_VIEWS,
+        )
+        self.assertEqual(
+            extract_swift_array("forbiddenV1Objects"),
+            import_pipeline.FORBIDDEN_V1_TABLES,
+        )
 
 
 if __name__ == "__main__":

@@ -159,6 +159,7 @@ private func writeCoreDatabase(
             INSERT INTO library_listening_summary VALUES (1);
             CREATE TABLE library_limitations (position INTEGER PRIMARY KEY, limitation VARCHAR NOT NULL);
             CREATE TABLE library_stream_months (position INTEGER, month VARCHAR);
+            INSERT OR REPLACE INTO metadata (key, value) VALUES ('library_playback_available', '1');
             """)
     }
     try con.execute("CHECKPOINT")
@@ -202,10 +203,10 @@ private func emitCoreEvents(
     songsFailed: Bool = false
 ) {
     let planStages: [[String: Any]] = [
-        ["id": "preflight", "phase": "prepare", "title": "Checking export files", "tier": "core", "optional": false, "enabled": true],
-        ["id": "reconcile", "phase": "read", "title": "Reconciling listening history", "tier": "core", "optional": false, "enabled": true],
-        ["id": "songs", "phase": "read", "title": "Songs", "tier": "core", "optional": false, "enabled": true],
-        ["id": "library_insights", "phase": "merge", "title": "Library insights (optional)", "tier": "core", "optional": true, "enabled": true]
+        ["id": "preflight", "phase": "prepare", "title": "Checking export files", "optional": false, "enabled": true],
+        ["id": "reconcile", "phase": "read", "title": "Reconciling listening history", "optional": false, "enabled": true],
+        ["id": "songs", "phase": "read", "title": "Songs", "optional": false, "enabled": true],
+        ["id": "library_insights", "phase": "merge", "title": "Library insights (optional)", "optional": true, "enabled": true]
     ]
     emitJSON(["v": 1, "type": "plan", "tsMs": 0, "mode": "core",
               "phases": ["prepare", "read", "merge", "build"], "stages": planStages], onOutput: onOutput)
@@ -676,6 +677,13 @@ final class ImportResolutionTests: XCTestCase {
         let error = try XCTUnwrap(events[6].structuredError)
         XCTAssertEqual(error.code, "missing_play_activity")
         XCTAssertTrue(error.recoverable)
+        // Live plan_stages() frames omit optional tier and cacheHits fields.
+        let livePlan = #"{"v":1,"type":"plan","tsMs":0,"mode":"core","phases":["prepare","read","merge","build"],"stages":[{"id":"preflight","phase":"prepare","title":"Checking export files","optional":false,"enabled":true}]}"#
+        let decodedLivePlan = try decoder.decode(ImportProgressEvent.self, from: Data(livePlan.utf8))
+        XCTAssertEqual(decodedLivePlan.type, .plan)
+        XCTAssertEqual(decodedLivePlan.stages?.first?.id, "preflight")
+        XCTAssertNil(decodedLivePlan.stages?.first?.tier)
+
         // Encoding round-tripped events stays decodable and preserves the type.
         let encoded = try JSONEncoder().encode(events[2])
         let decoded = try decoder.decode(ImportProgressEvent.self, from: encoded)

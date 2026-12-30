@@ -19,8 +19,9 @@ enum SnapshotFormat {
         let database: Report?
     }
 
-    static let optionalReports = ["library_insights"]
-    static let allReports = optionalReports
+    /// Legacy JSON reports accepted when validating historical v3 manifests on disk.
+    /// Current imports store all data in `listening.duckdb` and write `reports: {}`.
+    static let allReports = ["library_insights"]
     static let version = 3
 
     static func expectedReportSchemaVersion(for name: String) -> Int {

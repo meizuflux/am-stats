@@ -176,9 +176,21 @@ enum SnapshotValidator {
                     }
                 }
                 let rows = try connection.query("SELECT CAST(tracks AS BIGINT) FROM library_summary")
+                let expectedTracksRows = try connection.query(
+                    "SELECT CAST(COUNT(*) AS BIGINT) FROM library_items WHERE item_kind = 'track'"
+                )
+                let playbackRows = try connection.query(
+                    "SELECT value FROM metadata WHERE key = 'library_playback_available'"
+                )
                 guard try count("library_summary") == 1,
                       rows.rowCount == 1,
-                      rows[0].cast(to: Int64.self)[0] != nil else {
+                      let summaryTracks = rows[0].cast(to: Int64.self)[0],
+                      expectedTracksRows.rowCount == 1,
+                      let expectedTracks = expectedTracksRows[0].cast(to: Int64.self)[0],
+                      summaryTracks == expectedTracks,
+                      playbackRows.rowCount == 1,
+                      let playbackFlag = playbackRows[0].cast(to: String.self)[0],
+                      playbackFlag == "0" || playbackFlag == "1" else {
                     throw ImportFailure.validationFailed("Invalid staged Library tables.")
                 }
             }

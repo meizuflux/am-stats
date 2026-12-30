@@ -31,10 +31,7 @@ final class SnapshotDataControlsTests: XCTestCase {
         try Data(#"{"schema_version":1,"primary":{}}"#.utf8).write(to: dir.appendingPathComponent("eras.json"))
         try writeControlsDatabase(to: dir.appendingPathComponent("listening.duckdb"), snapshotID: generation.id.uuidString)
         try companions?(dir)
-        return try generation.publish(
-            successful: ["replay", "insights", "statistics", "song_behavior", "eras"],
-            cancelled: { false }
-        )
+        return try generation.publish(cancelled: { false })
     }
 
     func testRollbackAndActiveRemovalPreserveEarlierImport() throws {
@@ -239,7 +236,7 @@ final class SnapshotDataControlsTests: XCTestCase {
         let generation = try SnapshotGeneration(root: root, input: repo)
         let dir = generation.directory
         try writeControlsDatabase(to: dir.appendingPathComponent("listening.duckdb"), snapshotID: generation.id.uuidString)
-        let dashboard = try generation.publish(successful: [], cancelled: { false })
+        let dashboard = try generation.publish(cancelled: { false })
         let manifest = try XCTUnwrap(
             JSONSerialization.jsonObject(with: Data(contentsOf: dir.appendingPathComponent("manifest.json"))) as? [String: Any]
         )
