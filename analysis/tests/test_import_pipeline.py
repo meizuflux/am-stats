@@ -152,6 +152,16 @@ class UnifiedPipelineTests(unittest.TestCase):
         )
         return rc, output, read_events(progress), progress
 
+    def test_export_mirror_links_play_activity_to_events(self) -> None:
+        _, output, _, _ = self.shared_cold()
+        with duckdb.connect(str(output / "listening.duckdb"), read_only=True) as db:
+            linked, mirrored, total = db.execute("""
+                SELECT count(*), sum(e.play_duration_milliseconds), sum(a.duration_ms)
+                FROM activity_events a JOIN export_play_activity e ON e.row_id = a.event_id""").fetchone()
+            self.assertEqual((linked, mirrored),
+                             db.execute("SELECT count(*), sum(duration_ms) FROM activity_events").fetchone())
+            self.assertEqual(mirrored, total)
+
     def test_core_pipeline_emits_v1_jsonl_and_bulk_stages_duckdb(self) -> None:
         rc, output, events, progress_path = self.shared_cold()
         self.assertEqual(rc, 0)

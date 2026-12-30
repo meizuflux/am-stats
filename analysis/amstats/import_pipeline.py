@@ -953,6 +953,9 @@ def _run_reconcile_stage(ctx: _StageContext) -> str:
         supplements=supplements,
         progress=on_facts_progress,
     )
+    from amstats.storage import export_tables
+
+    export_tables.load(connection, ctx.resolved_input)
     total_records = sum(
         int(info.get("rows") or 0)
         for info in (facts_report.get("sources") or {}).values()
