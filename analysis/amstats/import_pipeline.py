@@ -916,8 +916,8 @@ def _completion_stats_from_v2(connection: Any) -> dict[str, Any]:
     ).fetchone()
     return {
         "totalMilliseconds": total_ms,
-        "distinctArtists": distinct_artists,
-        "distinctSongs": distinct_songs,
+        "distinctArtists": int(distinct_artists or 0),
+        "distinctSongs": int(distinct_songs or 0),
         "distinctDays": distinct_days,
         "startDate": start_day.isoformat() if start_day is not None else "",
         "endDate": end_day.isoformat() if end_day is not None else "",

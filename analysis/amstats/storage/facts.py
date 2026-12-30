@@ -1,7 +1,6 @@
-"""Isolated v2 import. Run with -m amstats.storage.facts from the repo root."""
+"""Isolated v2 import."""
 import csv
 import datetime as dt
-import json
 import re
 import zipfile
 from collections import Counter, defaultdict
@@ -10,15 +9,14 @@ from pathlib import Path
 from amstats import common
 from amstats.ingestion import recording_sources as rs
 from amstats.ingestion import daily_tracks, events, library, segments, timestamps
-from amstats.reports import library_insights as lib
 from amstats.storage import file_io
 from amstats.storage.duckdb_bulk import insert_rows
 
 FILES = {
-    "tracks": library.TRACKS_ZIP, "imports": lib.IMPORT_TRACKS_ZIP,
-    "albums": lib.ALBUMS_ZIP, "artists": lib.ARTISTS_ZIP,
-    "playlists": library.PLAYLISTS_ZIP, "import_playlists": lib.IMPORT_PLAYLISTS_ZIP,
-    "favorites": lib.FAVORITES_CSV, "transactions": lib.ACTIVITY_ZIP,
+    "tracks": library.TRACKS_ZIP, "imports": library.IMPORT_TRACKS_ZIP,
+    "albums": library.ALBUMS_ZIP, "artists": library.ARTISTS_ZIP,
+    "playlists": library.PLAYLISTS_ZIP, "import_playlists": library.IMPORT_PLAYLISTS_ZIP,
+    "favorites": library.FAVORITES_CSV, "transactions": library.ACTIVITY_ZIP,
     "activity": library.PLAY_ACTIVITY_CSV, "daily": library.DAILY_TRACKS_CSV,
 }
 FACTS = {
@@ -46,7 +44,6 @@ class Stage:
         self.row_id = 0
         self.expected = Counter()
         self.child_counts = {}
-        self.itunes_explicit = {}
         for table in TABLES:
             db.execute(f"CREATE TEMP TABLE st_{table} AS SELECT * FROM {table} LIMIT 0")
             self.columns[table] = [col[0] for col in db.execute(f"SELECT * FROM {table} LIMIT 0").description]
@@ -216,7 +213,7 @@ def track(stage, rid, row, imported=False, emit_identifiers=True):
             genre=text(get("Genre")), isrc=text(get("ISRC ID")),
             duration_ms=duration(get("Track Duration")), disc_no=number(get("Disc Number Of Album"), 32),
             track_no=number(get("Track Number On Album"), 32),
-            release_date=date_of(lib.parse_datetime(get("Release Date"))))
+            release_date=date_of(timestamps.parse_datetime(get("Release Date"))))
     if not emit_identifiers:
         return
     if imported:
@@ -249,7 +246,7 @@ def library_item(stage, rid, kind, row):
         observe(stage, rid, artist=get("Artist Name"), album=get("Title"))
     else:
         track(stage, rid, row, kind == "imports")
-    added = utc_naive(lib.parse_datetime(get("Date Added To Library") or get("Date Created In Library")))
+    added = utc_naive(timestamps.parse_datetime(get("Date Added To Library") or get("Date Created In Library")))
     stage.day(date_of(added))
     raw = get("Catalog Identifiers - " + item.title())
     refs = list(dict.fromkeys(filter(None, map(text, raw if isinstance(raw, list) else [raw]))))
@@ -258,7 +255,7 @@ def library_item(stage, rid, kind, row):
               matched_id_count=len(get("Matched IDs")) if isinstance(get("Matched IDs"), list) else None,
               match_state=text(get("Match State")), library_state=text(get("Library State")),
               added_at=added, added_day=date_of(added),
-              last_played_at=utc_naive(lib.parse_datetime(get("Last Played Date"))),
+              last_played_at=utc_naive(timestamps.parse_datetime(get("Last Played Date"))),
               release_year=number(get("Track Year"), 32), file_format=text(get("Audio File Extension")),
               purchased=flag(get("Is Purchased")), playlist_only=flag(get("Playlist Only Track")),
               compilation=flag(get("Is Part of Compilation")), checked_flag=flag(get("Is Checked")),
@@ -269,7 +266,7 @@ def library_item(stage, rid, kind, row):
 def playlist(stage, rid, row, imported):
     get = row.get
     refs = get("Playlist Item Identifiers")
-    added = utc_naive(lib.parse_datetime(get("Created Date" if imported else "Added Date")))
+    added = utc_naive(timestamps.parse_datetime(get("Created Date" if imported else "Added Date")))
     stage.day(date_of(added))
     stage.add("playlists", playlist_id=rid, row_id=rid, imported=imported,
               playlist_ref=text(get("Imported Playlist ID" if imported else "Container Identifier")),
@@ -277,14 +274,14 @@ def playlist(stage, rid, row, imported):
               title=text(get("Playlist Name" if imported else "Title")), container_type=text(get("Container Type")),
               added_at=added,
               modified_at=utc_naive(
-                  lib.parse_datetime(get("Last Modified Date"))
+                  timestamps.parse_datetime(get("Last Modified Date"))
                   if imported
                   else (
-                      lib.parse_datetime(get("Playlist Items Modified Date"))
-                      or lib.parse_datetime(get("Name or Description Modified Date"))
+                      timestamps.parse_datetime(get("Playlist Items Modified Date"))
+                      or timestamps.parse_datetime(get("Name or Description Modified Date"))
                   )
               ),
-              last_played_at=utc_naive(lib.parse_datetime(get("Last Played Date"))), favorite=flag(get("Favorite Status - Playlist")),
+              last_played_at=utc_naive(timestamps.parse_datetime(get("Last Played Date"))), favorite=flag(get("Favorite Status - Playlist")),
               shared=flag(get("Playlist Is Shared")), collaboration_type=text(get("Collaboration Type")),
               items_available=isinstance(refs, list))
     if isinstance(refs, list):
@@ -302,7 +299,7 @@ OPERATIONS = {
 
 
 def transaction(stage, rid, row):
-    instant = utc_naive(lib.parse_datetime(row.get("Transaction Date")))
+    instant = utc_naive(timestamps.parse_datetime(row.get("Transaction Date")))
     stage.day(date_of(instant))
     # Never fall back to a raw user-agent token for unknown devices.
     agent = text(row.get("UserAgent")) or ""
@@ -389,7 +386,7 @@ def consume(stage, kind, row):
         elif kind == "transactions":
             transaction(stage, rid, row)
         elif kind == "favorites":
-            instant = utc_naive(lib.parse_datetime(row.get("Last Modified")))
+            instant = utc_naive(timestamps.parse_datetime(row.get("Last Modified")))
             stage.day(date_of(instant))
             observe(stage, rid, description=text(row.get("Item Description")))
             stage.add("favorites", row_id=rid, target_ref=text(row.get("Item Reference")),
@@ -433,16 +430,84 @@ class UnsupportedHeaderError(ValueError):
     pass
 
 
-def _load_itunes_explicitness(path):
-    """Map US iTunes catalog IDs to unambiguous explicit booleans (offline cache)."""
-    payload = json.loads(path.read_text(encoding="utf-8"))
-    if (not isinstance(payload, dict)
-            or isinstance(payload.get("schemaVersion"), bool)
+def _parse_release_date(value):
+    if not isinstance(value, str):
+        return None
+    return date_of(timestamps.parse_datetime(value))
+
+
+def _music_file_provenance(raw):
+    is_cloud = raw.get("isCloud")
+    has_local = raw.get("hasLocalFile")
+    cloud = is_cloud if isinstance(is_cloud, bool) else None
+    local = has_local if isinstance(has_local, bool) else None
+    if cloud is True and local is True:
+        return "local_and_cloud"
+    if local is True:
+        return "local_file"
+    if cloud is True:
+        return "cloud_only"
+    return None
+
+
+def _load_music_snapshot_v2(path):
+    """Single-pass Music snapshot loader retaining local/cloud provenance."""
+    payload = rs._load_json_file(path)
+    if not isinstance(payload, dict):
+        raise rs.RecordingSourcesError("Music snapshot must be a JSON object")
+    if (isinstance(payload.get("schemaVersion"), bool)
+            or payload.get("schemaVersion") != rs.MUSIC_SNAPSHOT_VERSION):
+        raise rs.RecordingSourcesError("Unsupported Music snapshot schemaVersion")
+    tracks = payload.get("tracks")
+    if not isinstance(tracks, list):
+        raise rs.RecordingSourcesError("Music snapshot tracks must be a list")
+    rows = []
+    for raw in tracks:
+        if not isinstance(raw, dict):
+            raise rs.RecordingSourcesError("Music snapshot tracks must be objects")
+        title = raw.get("title")
+        if title is not None and not isinstance(title, str):
+            raise rs.RecordingSourcesError("Invalid Music snapshot track field")
+        clean_title = rs._clean_text(title)
+        if clean_title is None:
+            continue
+        for field in ("artist", "album", "genre"):
+            value = raw.get(field)
+            if value is not None and not isinstance(value, str):
+                raise rs.RecordingSourcesError("Invalid Music snapshot track field")
+        dur = raw.get("durationMs")
+        if dur is not None and (isinstance(dur, bool) or not isinstance(dur, int) or dur < 0):
+            raise rs.RecordingSourcesError("Invalid Music snapshot track field")
+        rows.append({
+            "title": clean_title,
+            "artist": rs._clean_text(raw.get("artist")),
+            "album": rs._clean_text(raw.get("album")),
+            "genre": rs._trusted_genre(raw.get("genre")),
+            "duration_ms": rs._nonnegative_int(dur),
+            "isrc": None,
+            "catalog_id": None,
+            "explicit_flag": None,
+            "disc_no": None,
+            "track_no": None,
+            "release_date": None,
+            "file_provenance": _music_file_provenance(raw),
+            "source": rs.SOURCE_MUSIC_LIBRARY,
+        })
+    return rows
+
+
+def _load_itunes_cache_v2(path):
+    """Single-pass US iTunes cache loader keeping explicitness, positions, and release dates."""
+    payload = rs._load_json_file(path)
+    if not isinstance(payload, dict):
+        raise rs.RecordingSourcesError("iTunes cache must be a JSON object")
+    if (isinstance(payload.get("schemaVersion"), bool)
             or payload.get("schemaVersion") != rs.ITUNES_CACHE_VERSION
             or payload.get("provider") != rs.ITUNES_PROVIDER
             or not isinstance(payload.get("entries"), dict)):
-        return {}
-    mapping = {}
+        raise rs.RecordingSourcesError("Unsupported iTunes cache schema or payload")
+    rows = []
+    explicit_by_id = {}
     conflicts = set()
     for key, raw in payload["entries"].items():
         if not isinstance(key, str) or not isinstance(raw, dict):
@@ -461,28 +526,48 @@ def _load_itunes_explicitness(path):
                 or attrs.get("kind") != "song"
                 or attrs.get("country") != "USA"):
             continue
-        raw_exp = attrs.get("trackExplicitness")
-        if raw_exp == "explicit":
-            value = True
-        elif raw_exp in ("notExplicit", "cleaned"):
-            value = False
-        else:
+        clean_title = rs._clean_text(attrs.get("trackName"))
+        clean_artist = rs._clean_text(attrs.get("artistName"))
+        if clean_title is None or clean_artist is None:
             continue
-        if cid in mapping and mapping[cid] != value:
-            conflicts.add(cid)
-        else:
-            mapping[cid] = value
-    for cid in conflicts:
-        mapping.pop(cid, None)
-    return mapping
+        dur = attrs.get("trackTimeMillis")
+        if isinstance(dur, bool) or not isinstance(dur, int) or dur <= 0:
+            continue
+        raw_exp = attrs.get("trackExplicitness")
+        exp = True if raw_exp == "explicit" else (False if raw_exp in ("notExplicit", "cleaned") else None)
+        if exp is not None:
+            if cid in explicit_by_id and explicit_by_id[cid] != exp:
+                conflicts.add(cid)
+            else:
+                explicit_by_id[cid] = exp
+        rows.append({
+            "title": clean_title,
+            "artist": clean_artist,
+            "album": rs._clean_text(attrs.get("collectionName")),
+            "genre": rs._trusted_genre(attrs.get("primaryGenreName")),
+            "duration_ms": rs._nonnegative_int(dur),
+            "isrc": rs._canonical_isrc(attrs.get("isrc")),
+            "catalog_id": cid,
+            "explicit_flag": exp,
+            "disc_no": rs._positive_int(attrs.get("discNumber")),
+            "track_no": rs._positive_int(attrs.get("trackNumber")),
+            "release_date": _parse_release_date(attrs.get("releaseDate")),
+            "file_provenance": None,
+            "source": rs.SOURCE_ITUNES_LOOKUP_US,
+        })
+    if conflicts:
+        for row in rows:
+            if row["catalog_id"] in conflicts:
+                row["explicit_flag"] = None
+    return rows
 
 
 def supplemental_rows(path, kind):
     # JSON ordinals refer to validated adapter outputs, before candidate deduplication.
     if kind == "music_library":
-        yield from rs._load_music_snapshot(path)
+        yield from _load_music_snapshot_v2(path)
     elif kind == "itunes_lookup_us":
-        yield from rs._load_itunes_cache(path)
+        yield from _load_itunes_cache_v2(path)
     else:
         with path.open(encoding="utf-8-sig", newline="") as handle:
             reader = csv.DictReader(handle)
@@ -540,7 +625,7 @@ def ingest(stage, root, supplements=None):
             path = root / filename
         state = "available" if path and path.is_file() else "missing"
         if state == "available":
-            rows = supplemental_rows(path,kind) if kind in EVIDENCE_FILES else read_rows(path, kind)
+            rows = supplemental_rows(path, kind) if kind in EVIDENCE_FILES else read_rows(path, kind)
             with closing(rows):
                 while True:
                     try:
@@ -562,14 +647,9 @@ def ingest(stage, root, supplements=None):
                             stage.child_counts[source_id, stage.ordinal] = children
                             stage.children += children
                     if kind in EVIDENCE_FILES:
-                        supplemental_observation(stage,kind,row)
+                        supplemental_observation(stage, kind, row)
                     else:
                         consume(stage, kind, row)
-            if kind == "itunes_lookup_us" and state == "available":
-                try:
-                    stage.itunes_explicit = _load_itunes_explicitness(path)
-                except (OSError, ValueError):
-                    stage.itunes_explicit = {}
         if kind == "tracks":
             stage.has_library = state in ("available", "partial")
         rule = {"activity": "local_start", "daily": "source_day_unallocated"}.get(kind, "utc")

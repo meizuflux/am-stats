@@ -420,6 +420,28 @@ class ResolutionTests(MusicFixture):
         self.assertEqual(self.query("SELECT track_id, explicit_flag, recording_id FROM tracks ORDER BY track_id"),
                          [(1, True, None), (2, False, None)])
 
+    def test_exact_recordings_does_not_merge_known_explicit_with_unknown(self):
+        import json
+        self.music(["Album One", "Album Two"], [20000, 20000], ids=["100", "101"], codes=[None, None])
+        cache = self.root / "itunes.json"
+        cache.write_text(json.dumps({
+            "schemaVersion": 1, "provider": "itunes-lookup",
+            "entries": {
+                "itunes-lookup:us:100": {
+                    "provider": "itunes-lookup", "scope": "us", "catalogId": "100", "status": "ok",
+                    "attributes": {"trackId": 100, "kind": "song", "country": "USA",
+                                   "trackName": "Test", "artistName": "Credit", "collectionName": "Album One",
+                                   "trackTimeMillis": 20000, "trackExplicitness": "explicit"},
+                },
+            },
+        }))
+        facts.build(self.db, self.root, "test", resolve=True, utc_end=True,
+                    supplements={"itunes_lookup_us": cache})
+        self.assertEqual(
+            self.query("SELECT track_id, explicit_flag, recording_id FROM tracks ORDER BY track_id"),
+            [(1, True, None), (2, None, None)],
+        )
+
     def test_multiple_distinct_matched_ids_preserve_individual_evidence(self):
         self.music(["Record", "Other"], [20000, 20000], ids=["100", "101"])
         self.archive(lib.IMPORT_TRACKS_ZIP, [{

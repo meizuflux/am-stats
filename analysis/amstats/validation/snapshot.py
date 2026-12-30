@@ -37,6 +37,31 @@ def validate(db):
         OR count(t.duration_ms)<>count(*)
         OR count(DISTINCT t.explicit_flag)>1""").fetchone():
         raise ValueError("Incompatible recording members")
+    if db.execute("""SELECT 1 FROM tracks t JOIN recordings r USING(recording_id)
+        JOIN observations o ON o.row_id=t.source_row
+        WHERE r.isrc IS NULL GROUP BY t.recording_id
+        HAVING count(DISTINCT t.recording_reason)<>1
+            OR (min(t.recording_reason)<>'shared_release_position'
+                AND (count(DISTINCT o.album_key)<>count(*) OR count(DISTINCT t.duration_ms)<>1))
+            OR (min(t.recording_reason)='shared_release_position'
+                AND (count(DISTINCT o.album_key)=count(*)
+                     OR (count(DISTINCT o.album_key)>1 AND count(DISTINCT t.duration_ms)>1)
+                     OR count(t.explicit_flag) NOT IN (0,count(*))))""").fetchone():
+        raise ValueError("Unverified metadata group")
+    from amstats.identity.groups import _same_release_positions, rows
+    positions = {}
+    for row in rows(db, """SELECT t.recording_id, t.track_no, t.disc_no, o.album_key, o.album_artist
+            FROM tracks t JOIN observations o ON o.row_id=t.source_row
+            WHERE t.recording_reason='shared_release_position'"""):
+        positions.setdefault(row.recording_id, []).append(row)
+    if any(not _same_release_positions(group) for group in positions.values()):
+        raise ValueError("Conflicting release positions")
+    if db.execute("""SELECT 1 FROM tracks t JOIN recordings r USING(recording_id)
+        WHERE r.isrc IS NOT NULL AND (t.recording_reason<>'corroborated_isrc'
+          OR NOT EXISTS (SELECT 1 FROM field_evidence e WHERE e.row_id=t.track_id
+              AND e.field_name='recording_id' AND e.rule_code='isrc_release_check'
+              AND e.selected AND e.origin='imports'))""").fetchone():
+        raise ValueError("Uncorroborated recording identifier")
     artist_rows = db.execute("""
         SELECT t.recording_id, ta.credited_as, o.artist_key
         FROM tracks t
@@ -67,9 +92,22 @@ def validate(db):
     if db.execute("""SELECT 1 FROM field_evidence e
         JOIN source_rows r ON r.row_id=e.evidence_row
         JOIN sources s ON s.source_id=r.source_id
+        LEFT JOIN tracks t ON t.track_id=e.row_id
+        LEFT JOIN tracks peer ON peer.track_id=e.evidence_row
         WHERE s.source_kind IS DISTINCT FROM e.origin
           OR (e.selected AND e.field_name='recording_id'
-              AND (e.origin<>'imports' OR e.row_id=e.evidence_row))""").fetchone():
+              AND (e.row_id=e.evidence_row OR NOT (
+                  (e.origin='imports' AND e.rule_code='isrc_release_check')
+                  OR (e.origin IN ('tracks','itunes_lookup_us','music_library')
+                      AND e.rule_code=t.recording_reason
+                      AND t.recording_id IS NOT NULL AND t.recording_id=peer.recording_id
+                      AND peer.recording_id IS NOT NULL
+                      AND (e.rule_code='shared_release_position'
+                        OR (e.rule_code='exact_credit_duration' AND t.duration_ms=peer.duration_ms)
+                        OR (e.rule_code='aligned_album_editions'
+                            AND t.duration_ms=peer.duration_ms
+                            AND t.track_no IS NOT NULL AND t.disc_no IS NOT NULL
+                            AND t.track_no=peer.track_no AND t.disc_no=peer.disc_no))))))""").fetchone():
         raise ValueError("Incorrect evidence origin")
     if db.execute("""SELECT 1 FROM field_evidence
         WHERE NOT selected AND direction='supports' LIMIT 1""").fetchone():

@@ -2,25 +2,32 @@
 
 > **Historical note:** this roadmap records the v2 migration. Legacy standalone modules/CLIs referenced below (`dashboard`, `reconcile`, `replay`, `eras`, `insights`, `statistics_export`, `song_explorer`, `song_behavior`, `topography`, `discovery`, `weekly_profile`, `identity_audit`, `song_audit`, etc.) have been removed. The current Python entrypoints are `amstats.import_pipeline`, the artwork helpers, `amstats.storage.demo`, and `experiments/`.
 
-**Next Python task — verify identity quality independently.** The v2 audit now compares an existing snapshot with an isolated rebuild. Review accepted and unlinked pairs separately before changing the resolver. Keep the published generation unchanged.
+**Next Python task — review newly promoted recording groups and publish snapshot.** Spot-check the cross-release groups created by pre-grouping supplement promotion alongside playlist-context and duration-drift recoveries before relaxing any further matching thresholds.
 
-## Python roadmap · 2026-12-29
+## Python roadmap · 2026-12-30
 
 | Area | Progress | Next evidence |
 | --- | --- | --- |
 | 1. Source audit | Migrated to v2. Synthetic parity and drift tests pass. | Compare equivalent private inputs when available. Record supplement differences before interpreting attribution changes. |
 | 2. Fact ingestion | Implemented locally | Maintain exact milliseconds, UTC instants, recorded local times and missing counters through reimports. |
-| 3. Identity | Rules tightened in local commit `296d630e` (#17, #13). Independent accuracy unknown. | Review accepted and unlinked pairs separately. Record denominators and undecided cases before changing thresholds. |
+| 3. Identity | Automatic grouping, source credit recovery and purchase reconciliation implemented. Precision remains unmeasured. | Review accepted and unlinked pairs separately. Record denominators and undecided cases before changing thresholds. |
 | 4. Reports | Song queries, coverage, report views and behavior implemented locally | Ingest Repeat Play before treating repeat segment counts as measured. Verify the seven extended Library chart families. |
 | 5. Python cutover | Core pipeline and demo use v2. Legacy standalone callers remain. | Migrate callers and tests before deleting writers. Keep the Library Extended pair. |
-| 6. Corrections | All five prototype findings addressed in the Python decision model. | Build the index from verified staged placements and integrate replay with import, preview and publication. See the [review](#phase-6-prototype-review). |
+| 6. Automatic reconciliation | Album-edition detection and recording safeguards are active. | Measure residual errors by rule. Keep the import deterministic and free of per-user overrides. |
+
+### Automatic grouping and reconciliation
+
+- Each release keeps its own `tracks` row, album and playlist positions. Multiple tracks can point to one `recordings` row. The Songs view counts that recording once and includes standalone tracks separately.
+- The isolated rebuild preserved the full play, skip, reported time and activity balances, plus every playlist position. The high-play regular and deluxe example now has a single recording and both release tracks. The published snapshot remains unchanged.
+- The v2 audit reports `played_credit_gaps`. The new pass recovered every played Daily ID with a nonblank description in this export. The remaining blank row shares a playback hour with many titles. Keep its play in the totals without guessing a credit.
+- Repeated playback restored the two disputed purchase links and the masked-title link. Source-only credits remain eligible for later review. Independent precision and recall remain unknown.
+- The private edition rebuild grouped all five reviewed examples. The follow-up rebuild recovered every playback event lost to the strict same-album rule. The release totals and playlist positions stayed identical. Spotify import codes are supplemental evidence. Compare the prior and current reports by rule before changing thresholds.
 
 ### Integration review
 
 - Cleanup commit `5d0dc166` and the preceding local changes were synchronized with GitHub at `5ad76667`. #21 merged at `734bd9dc`. #19, #20, #22 and #23 closed as superseded.
 - After the v2 audit migration, `just test-python` ran 885 tests with 884 passing and one skipped. An isolated synthetic run of `identity_audit --compare` followed by `song_audit --compare --utc-end` passed. The prototype tests ran separately.
 - The pipeline now uses shared ingestion columns and Library Insights uses the shared timestamp parser. Removed unused staging wrappers, candidate state and unused command arguments. The active transaction and connection validation remain in the import path.
-- Previous private smoke checks predate the latest identity changes. They established conservation for the tested build. Independent precision and recall remain unknown.
 
 The first end-to-end question is “For one song, how much did I listen, how many plays did Apple report, which releases did I hear and which playlists contain it?” Every screen should use the same facts and accepted relationships. Grouping recordings must preserve original tracks, releases, playlist occurrences and totals.
 
@@ -106,7 +113,7 @@ The phase 2 control checks fact conservation. With resolution enabled, `Stage.fi
 
 - [x] Resolve local identifier namespaces, artists, release tracks and credits. Resolve recording groups separately. Link facts and library membership, evaluate day candidates and persist effective links and reasons.
 - [x] Finalize accepted relationships in staging. Insert the resolved rows once into the constrained tables in dependency order. Reconcile staging against the final tables by source reference before discarding staging.
-- [x] Validate group-wide compatibility, conflict handling and source independence. Keep field-level provenance and unresolved observations available for inspection. Retain the current conservative automatic grouping threshold until reviewed evidence supports a change.
+- [x] Validate group-wide compatibility, conflict handling and source independence. Keep field-level provenance and unresolved observations available for inspection. Require independently supported examples before broadening album, duration or explicitness rules.
 
 **Gate** — each accepted link has evidence. Changing a recording group leaves source quantities and release membership unchanged. Alternative matches cannot multiply a fact.
 
@@ -121,15 +128,17 @@ Use the UTC end option only for the export convention verified in phase 1. Omitt
 | Decision | Implemented rule and remaining uncertainty |
 | --- | --- |
 | Placement | Connect library aliases within typed namespaces. Check the entire component for consistent release metadata before collapsing aliases. Preserve original observations. Quarantine disputed identifiers. Assign the unique library artist matching an intact credit. A library album requires a unique exact title and consistent credit across its tracks, except compilation albums (`compilation=True` across all member tracks) retain `album_id` even when `album_artist` is blank. `albums.(release_year, release_date, compilation)` populate from the album item row, else unique non-null consensus across linked member tracks, leaving conflicts `NULL`. These local assignments still need independent review for namesakes. |
-| Recording | A valid ISRC (plus single `ADDED`/`MATCHED_BY_SERVICE` match, `matched_id_count == 1`, exact artist/title/release corroboration) is required for **recording grouping** (`recordings()` setting `tracks.recording_id`), **not** for release-track placement (`release_groups()` never reads `isrc`). Unmatched or blank-duration imports do not enter ISRC buckets; Spotify formatting-equivalent `ADDED`/`MATCHED_BY_SERVICE` rows emit non-corroborating `field_evidence` (`import_formatting_equivalent`, `direction='missing'`, `selected=false`, `origin='imports'`) instead of `import_conflict` while intentionally remaining in `observations[code]` to block cross-track ISRC collisions (matching `song_catalog.py`). Check all contributing lengths, including secondary aliases, against the full one-second range. Block conflicting versions and ISRC collisions. Different editions retain their release tracks. |
+| Recording | The ISRC path requires a valid ISRC (plus single `ADDED`/`MATCHED_BY_SERVICE` match, `matched_id_count == 1`, exact artist/title/release corroboration). Release placement is independent of ISRC. Unmatched or blank-duration imports do not enter ISRC buckets; Spotify formatting-equivalent `ADDED`/`MATCHED_BY_SERVICE` rows emit non-corroborating `field_evidence` (`import_formatting_equivalent`, `direction='missing'`, `selected=false`, `origin='imports'`) instead of `import_conflict` while intentionally remaining in `observations[code]` to block cross-track ISRC collisions (matching `song_catalog.py`). Check all contributing lengths, including secondary aliases, against the full one-second range. Block conflicting versions and ISRC collisions. Different editions retain their release tracks. |
+| Automatic library grouping | Require exact normalized title and intact artist credit. Repeated releases require a consistent album artist and matching disc and track numbers within each release. Allow a duration spread up to 1,000 ms within a single matching slot only. Block disputed IDs, inconsistent explicitness and version conflicts. A code on just one member stays with the source release and does not block a metadata match or become the group ISRC. |
+| Album editions | Compare related titles for the same album artist. Require at least three distinct matching disc/track positions and 80% agreement among shared slots. Duplicate slots cannot vote. Require every pair in a group to align before allowing a missing explicitness value opposite a known one or a self-referential album version suffix. Known clean/explicit conflicts still veto. Keep both release tracks. |
 | Duplicate review | Show same-credit title candidates even when only Daily Tracks identifies one side. Edition words explain possible deluxe, single, reissue and anniversary pairs. They never authorize a merge. Label-only pairs stay ambiguous. Report pair counts separately from recording groups and listening quantities. |
 | Activity | Match title and album to library rows with compatible observed artist and media duration. Multiple possible tracks may support a shared recording or credit. A library item match alone does not prove saved status. Preserve playlist-only and missing flags. Keep historical playlist positions separate from current membership. |
-| Daily Tracks | Require a typed ID with independent artist and title agreement. Normalized descriptions (`normalize_text`) govern conflict detection, and `daily_only` picks a non-blank description anchor first. An intact full description can corroborate a split failure. Purchased shadows require compatible credit, title and duration. Masked activity requires compatible known durations and no exact candidate. Offline US catalog flags can veto incompatible versions when both flags are known. Missing flags leave version identity uncertain. Keep disputed IDs unresolved and unknown IDs source-only. |
+| Daily Tracks | Require a typed ID with independent artist and title agreement. Normalized descriptions (`normalize_text`) govern conflict detection, and `daily_only` picks a non-blank description anchor first. An intact full description can corroborate a split failure. Purchased shadows require compatible credit, title and duration. Masked activity requires compatible known durations and no exact candidate. Offline US catalog flags can veto incompatible versions when both flags are known. Missing flags leave version identity uncertain. When Track Play History agrees with a disputed description, preserve the credit as source-only. A unique purchase can resolve a dispute with matching titles and compatible durations on at least two dates covering at least 90% of reported UTC end hours. Require one activity album and veto competing targets. Masked titles require the same album and artist. Changed artist credits require activity linked to the purchase. For multi-separator descriptions require a consistent unique split across every hour and preserve qualifiers. |
 | Local day | Require a resolved placement on every reported UTC end hour, excluding inverted activity ends (`end_utc < start_utc`). Alternative compatible events can veto a unique day. Allocate the entire source row once or retain it in the unallocated balance. This stricter rule yields less coverage than the exploratory label-based estimate. |
 | Curation links | `favorites` matches song targets across `apple_music`/`purchased`, filters playlists to `NOT imported` with `normalize_text` titles, and unnests `library_items.catalog_refs` (array) for unique album/artist hits. `playlist_items` and `transaction_items` resolve across `library_ref`, `catalog_ref`, and `purchased_ref` (requiring agreement across all matching paths; `playlist_items` allows direct `track_id` with `item_id=NULL` on shared aliases, and `field_evidence.rule_code` records the matched ref reason). |
 | Integrity | Compare each constrained copy with staging. Validate selected evidence (including `daily_track_counts.direct_recording_id`), multi-part evidence origins, unselected `direction <> 'supports'`, `recording_id` member compatibility (`duration_ms`, `title_key`, `explicit_flag`, non-empty primary artist), pair consistency, namespace conflicts and playlist paths. Regression tests vary ISRC support while holding release placements and listening quantities constant. |
 
-The isolated comparison conserved the phase 1 quantities. All current playlist positions linked on this export. Most plausible edition pairs lacked independent evidence for automatic grouping. The private report measures linkage coverage. Precision and recall still require independent review. Keep the thresholds unchanged pending human review.
+The isolated comparison conserved the phase 1 quantities. All current playlist positions linked on this export. The earlier ISRC-only resolver left most edition pairs ungrouped. The private report measures linkage coverage. Precision and recall still require independent review. Keep the thresholds unchanged pending human review.
 
 **Conflict policy.** Evaluate the full ISRC bucket with every placement alias and eligible import observation before assigning any group. A placement with multiple corroborated ISRCs invalidates every touching bucket. Incompatible titles, credits, versions or a duration range above 1,000 ms leave the bucket standalone and ambiguous. Compare all within-bucket pairs for review. Never accept a greedy prefix. `edition_reason` and `recordings.(title, title_key, duration_ms)` are order-independent; remaining generation-key exceptions are `recordings.recording_id = first.row_id`, `tracks.track_id`/`source_row = min(row_id)`, `daily_keys.anchor = min(count_id)`, and `album_credits` `setdefault` casing/`evidence_row` tie-breaks on `row_id`-ordered tracks.
 
@@ -163,28 +172,15 @@ The real run covered seven pair categories, including deluxe, single and anniver
 
 **Gate** — Python v2 pipeline (see current suite results above), bridge tests, and `400/401` Swift tests pass with zero v1 fallbacks. Reversible UX defaults for morning review: Home/Calendar rank songs by `source_day` plays when Daily Tracks covers the range (falling back to `local_day` duration), artists rank by `local_day` duration, `HomeMetricsBuilder` appends `" · gaps"` and uses `observed_days`, `SongsArchive` allows activity-only months past `daily_through_day` when `plays == 0 && skips == 0`, and `DashboardSectionLoader.unattributedSummary()` maps v2 buckets into existing labels. `ImportRevealTests.testReadyWindowGrowsToDashboardWithoutResizingCharts` remains environment-blocked under `IOConsoleLocked: true` (re-verify on an unlocked display). Lazy SQL rewrite for `MusicDetailLoader`/`MusicDetailIndex` and legacy v1 module retirement remain follow-ups.
 
-### 6. Add manual corrections after measuring residual errors
+### 6. Automatic reconciliation
 
-- [ ] Prioritize remaining confirmed mistakes and high-impact ambiguous groups. Offer a comparison of source fields, conflicts, versions, releases, affected members and projected totals. Support group, separate, split, skip and undo. Preserve original releases.
-- [x] Designed the [decision storage and replay contract](docs/phase6-decision-contract.md) (`#3`, `22f709bb`): edits scoped to an explicit `library-identity.json` sidecar (never export path or snapshot ID alone), namespaced durable anchors, structured `expected_evidence` (no SHA-256 layer), and non-durable activity-only rows marked review-only. The Python model is implemented. Publication and UI integration remain open.
-- [ ] Keep revisions outside immutable snapshots. Apply decisions separately from machine confidence. Replay all members together, defer missing or contradictory anchors, and enforce separation across transitive groups. Make retries idempotent. Undo recomputes remaining constraints. Include correction removal in local data controls.
-- [ ] Preview against the current generation and decision revision. Rebuild through the same staging and Swift publication path. Show pending or failed edits without mixing generations. Never write to Apple Music.
+- [x] Detect album editions before final recording assignment. Retain the per-pair rule and supporting source rows. Validate shared release positions and independent group ISRC evidence during the build.
+- [x] Materialize a unified read-only staging evidence index (`identity/evidence.py`) from lossless single-pass supplement ingestion (`itunes_lookup_us` explicitness/positions/release dates and `music_library` cloud/local provenance). Enrich saved library placements from verified `ev_itunes_by_id` metadata before edition detection.
+- [x] Promote unique non-library supplement tracks in `identity/supplements.py` before recording reconciliation (`groups.prepare_catalog` / `groups.reconcile_recordings`), so catalog tracks participate in automatic recording groups, duplicate review, unified `activity_links`, and `daily_links` without adding `library_items`. Track true source origins (`tracks`, `itunes_lookup_us`, `music_library`) in `field_evidence` and `snapshot.validate()`.
+- [x] Recover uniquely corroborated playlist-context plays (`playlist_context_match`, `playlist_tie_break`) and exact-album 1–5s duration drift on unique library tracks (`release_match_duration_drift`), plus shared `artist_id` on `supplement_credit_only` when all conflicting saved copies agree on one non-null `artist_id`.
+- [ ] Review accepted cross-release supplement groups and playlist/drift recoveries by rule; publish a fresh snapshot generation so the app reflects the updated attribution.
 
-**Gate** — a reviewed merge and split survive reordered reimports. Stale anchors cannot silently apply to another item. Undo and interrupted publication preserve original facts. No second database or review UI is required for phases 1–5.
-
-#### Phase 6 prototype review
-
-The archived prototype remains unchanged. The active [decision model](analysis/amstats/identity/decisions.py) validates the [event contract](docs/phase6-decision-contract.md) in memory. Python reads a pinned decision document once and never writes user intent. [Synthetic tests](analysis/tests/test_decisions.py) cover the five review findings.
-
-| Finding | Implemented behavior |
-| --- | --- |
-| Library binding | Loading and replay require the matching library UUID. |
-| Duplicate identities | One event UUID identifies an operation and its retries. Reject conflicting reuse and duplicate history entries. |
-| Store recreation | Pin both store UUID and revision. Preserve ordered events and retractions through serialization. |
-| Durable anchors | Prefer confirmed catalog and purchase references over library IDs. Reject import-only references and require explicit eligibility for weak daily-only anchors. Playlist occurrences include position and item reference. |
-| Evidence compatibility | Require normalization version and explicitness fields on track evidence. Allow compatible enrichment and duration changes through 1,000 ms. Defer the whole decision on conflicting evidence. |
-
-**Remaining integration work.** Derive eligibility and current evidence from staged data, pass the pinned revision through the import pipeline, and verify effective recording groups and conserved measures before publication. The Python model currently has no effect on live imports.
+The current release and recording tables support this work. Consider an edition evidence table only if consumers need shared-position counts or provenance beyond the existing pair reasons and field evidence. The manual corrections prototype was removed as outside the deterministic import roadmap.
 
 ## Legacy identity paths to check during migration
 
@@ -447,7 +443,7 @@ Keep four decisions separate.
 | Release identity | Require release-specific evidence. A recording appearing on two releases preserves both tracks. |
 | Artist identity | Require supported credits or artist IDs. Preserve unresolved display credits independently of entity counts. |
 
-Only confirmed recording links group automatically in the initial implementation. Keep the current 1,000 ms tolerance for known media lengths. A missing ISRC cannot be manufactured from similar labels. Preserve alternate editions and qualifiers. Check every member before joining groups, including conflicts between members connected indirectly. Pair status explains a proposal. The track foreign key alone controls effective recording membership.
+Only confirmed recording links group automatically in the initial implementation. Use exact media lengths across editions. The 1,000 ms compatibility limit applies to independently corroborated ISRC groups and matching positions within one release. A missing ISRC cannot be manufactured from similar labels. Preserve alternate editions and qualifiers. Check every member before joining groups, including conflicts between members connected indirectly. Pair status explains a proposal. The track foreign key alone controls effective recording membership.
 
 ### Coverage and reader queries
 
@@ -514,7 +510,7 @@ Paths are relative to `analysis/amstats/`. Each current module appears once. Kee
 | `__init__.py`, `_lazy.py`, `common.py`, `eligibility.py` | Package helpers and eligibility rules. Update exports once retired modules disappear. |
 | `ingestion/__init__.py`, `ingestion/catalog_metadata.py`, `ingestion/itunes_metadata.py`, `ingestion/music_metadata.py`, `ingestion/segments.py`, `ingestion/timestamps.py` | Keep local metadata parsing, segment algorithms, and shared timestamp parsing (`timestamps.py`). |
 | `identity/__init__.py`, `identity/enrichment.py`, `identity/itunes_lookup.py` | Retain optional enrichment tools. No external requests in the import path. |
-| `storage/__init__.py`, `storage/duckdb_bulk.py`, `storage/private_io.py`, `storage/event_cache.py` | Reuse bulk loading, private writes and source caches. Invalidate changed formats. Never cache effective links independently of decision revision. |
+| `storage/__init__.py`, `storage/duckdb_bulk.py`, `storage/private_io.py`, `storage/event_cache.py` | Reuse bulk loading, private writes and source caches. Invalidate changed formats. Recompute recording links when source evidence or resolver rules change. |
 | `storage/duckdb_eras.py`, `storage/duckdb_replay.py` | Preserve optional extension writers. |
 | `metrics/__init__.py`, `metrics/history.py`, `metrics/inference.py`, `metrics/statistics_export.py`, `metrics/listening_cycles.py`, `metrics/sessions.py` | Preserve parsing, standalone tools and statistical methods. Do not let them define core attribution. |
 | `metrics/cooccurrence.py`, `metrics/diurnal.py`, `metrics/topography.py`, `metrics/weekly_profile.py` | Leave optional analytics outside the core migration. Use shared inputs when connected to app readers. |
@@ -571,7 +567,7 @@ Before deleting any module, remove its imports, lazy exports, cache dependencies
 | 2 | `storage/schema.sql`, `storage/facts.py`, `ingestion/daily_tracks.py` | Packaged core DDL, batched facts and one Daily Tracks parser. |
 | 3 | `identity/groups.py`, `identity/attribution.py`, `validation/snapshot.py` | Recording groups, effective foreign keys, field evidence, day allocation and build checks. |
 | 4 | `storage/views.sql`, `storage/songs.py`, `validation/song_audit.py` | Shared projections, song detail, completeness, private reconciliation and timings. |
-| 6 | `identity/decisions.py` | Decision replay and constraints once the review needs are measured. |
+| 6 | `identity/groups.py`, `identity/attribution.py`, `validation/snapshot.py` | Automatic edition matching, independent attribution and build-time safeguards. |
 
 ## Publication and integration
 

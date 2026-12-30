@@ -18,7 +18,7 @@ import os
 from pathlib import Path
 
 from amstats import common
-from amstats.storage import private_io
+from amstats.storage import file_io
 import re
 import unicodedata
 import zipfile
@@ -29,6 +29,12 @@ from pathlib import Path
 
 TRACKS_ZIP = "Apple Music Library Tracks.json.zip"
 PLAYLISTS_ZIP = "Apple Music Library Playlists.json.zip"
+ALBUMS_ZIP = "Apple Music Library Albums.json.zip"
+ARTISTS_ZIP = "Apple Music Library Artists.json.zip"
+IMPORT_TRACKS_ZIP = "Apple Music Library Import Tracks.json.zip"
+IMPORT_PLAYLISTS_ZIP = "Apple Music Library Import Playlists.json.zip"
+ACTIVITY_ZIP = "Apple Music Library Activity.json.zip"
+FAVORITES_CSV = "Apple Music - Favorites.csv"
 PLAY_ACTIVITY_CSV = "Apple Music Play Activity.csv"
 DAILY_TRACKS_CSV = "Apple Music - Play History Daily Tracks.csv"
 PLAY_ACTIVITY_REQUIRED_COLUMNS = (
@@ -189,6 +195,16 @@ def is_explicit_true(value):
     if isinstance(value, str) and value.strip().casefold() == "true":
         return True
     return False
+
+def normalize_bool(value):
+    if value is True:
+        return True
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return value == 1
+    if isinstance(value, str):
+        return value.strip().casefold() in {"true", "1", "yes", "y"}
+    return False
+
 
 
 def locate_activity_dir(input_path):
@@ -2233,8 +2249,8 @@ def write_outputs(result, output_dir):
     output_path = Path(output_dir)
     json_path = output_path / "library.json"
     report_path = output_path / "library.md"
-    private_io.write_json_atomic(json_path, result)
-    private_io.write_text_atomic(report_path, render_report(result))
+    file_io.write_json_atomic(json_path, result)
+    file_io.write_text_atomic(report_path, render_report(result))
     return report_path, json_path
 
 

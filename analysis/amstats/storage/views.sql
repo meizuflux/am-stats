@@ -906,8 +906,8 @@ track_isrcs AS (
     SELECT e.row_id AS track_id, o.isrc
     FROM field_evidence e
     JOIN observations o ON o.row_id = e.evidence_row
-    WHERE e.rule_code = 'import_formatting_equivalent'
-      AND e.field_name = 'recording_id'
+    WHERE ((e.rule_code = 'import_formatting_equivalent' AND e.field_name = 'recording_id')
+        OR (e.rule_code = 'supplement_metadata' AND e.field_name = 'isrc' AND e.selected))
       AND o.isrc IS NOT NULL
   )
   GROUP BY track_id
@@ -935,7 +935,8 @@ SELECT pt.recording_id,
        coalesce(ar.name, pt.obs_artist) AS artist,
        coalesce(al.title, pt.obs_album) AS album,
        coalesce(pt.genre, pt.obs_genre) AS genre,
-       coalesce(r.isrc, pt.obs_isrc, ti.import_isrc) AS isrc,
+       CASE WHEN rc.release_count > 1 THEN r.isrc
+            ELSE coalesce(r.isrc, pt.obs_isrc, ti.import_isrc) END AS isrc,
        rc.release_count,
        coalesce(pc.playlist_position_count, 0) AS playlist_position_count,
        st.plays, st.skips, st.reported_ms, st.activity_ms,

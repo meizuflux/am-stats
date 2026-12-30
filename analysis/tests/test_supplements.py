@@ -1,0 +1,283 @@
+import json
+
+from amstats.ingestion import library
+from amstats.reports import library_insights as lib
+from amstats.storage import facts
+from tests.test_resolution import MusicFixture
+
+
+class SupplementTests(MusicFixture):
+    def build_stream(self, ids=(), artists=("Credit",), saved=False):
+        self.music(["Album"], [20000])
+        if saved:
+            self.archive(library.TRACKS_ZIP, [{"Title": "Test", "Artist": "Credit",
+                "Album": "Earlier name", "Track Duration": 20000, "Track Identifier": "1",
+                "Apple Music Track Identifier": "100"}])
+        else:
+            self.archive(library.TRACKS_ZIP, [])
+        bridge = self.root / "bridge.json"
+        bridge.write_text(json.dumps({"schemaVersion": 1, "tracks": [
+            dict(title="Test", artist=a, album="Album", durationMs=20000,
+                 genre="Rock", isCloud=True, hasLocalFile=False) for a in artists
+        ]}))
+        cache = self.root / "cache.json"
+        cache.write_text(json.dumps(dict(schemaVersion=1, provider="itunes-lookup", entries={
+            f"itunes-lookup:us:{i}": dict(provider="itunes-lookup", scope="us",
+                catalogId=str(i), status="ok", attributes=dict(trackId=i, kind="song",
+                    country="USA", trackName="Test", artistName="Credit", collectionName="Album",
+                    trackTimeMillis=20500, primaryGenreName="Rock")) for i in ids
+        })))
+        facts.build(self.db, self.root, "test", resolve=True, utc_end=True,
+                    supplements={"music_library": bridge, "itunes_lookup_us": cache})
+        return self.query("""SELECT a.track_id IS NOT NULL, a.track_id=d.track_id,
+            resolved_artist, resolved_genre, day_status, a.item_id
+            FROM activity_events a CROSS JOIN daily_track_counts d""")
+
+    def test_catalog_connects_day_without_membership(self):
+        self.assertEqual(self.build_stream([100]),
+                         [(True, True, "Credit", "Rock", "unique", None)])
+        self.assertEqual(self.query("""SELECT a.title, t.duration_ms, t.genre
+            FROM tracks t JOIN albums a USING(album_id)"""), [("Album", 20500, "Rock")])
+
+    def test_bridge_does_not_infer_daily_id(self):
+        self.assertEqual(self.build_stream(), [(True, False, "Credit", "Rock", "unmatched", None)])
+
+    def test_catalog_id_reuses_track_after_album_rename(self):
+        self.assertEqual(self.build_stream([100], saved=True),
+                         [(True, True, "Credit", "Rock", "unique", None)])
+        self.assertEqual(self.query("SELECT count(*) FROM tracks"), [(1,)])
+
+    def test_daily_does_not_break_catalog_tie(self):
+        self.assertEqual(self.build_stream([100, 101]),
+                         [(False, None, "Credit", "Rock", "unmatched", None)])
+
+    def test_conflicting_artist_vetoes_link(self):
+        self.assertEqual(self.build_stream([100], ["Other"]),
+                         [(False, None, None, None, "unmatched", None)])
+
+    def test_lossless_supplement_ingestion_enriches_library_and_provenance(self):
+        self.music(["Album"], [20000])
+        self.archive(lib.ARTISTS_ZIP, [{"Artist Identifier": "a1", "Artist Name": "Credit"}])
+        self.archive(lib.ALBUMS_ZIP, [{"Album ID": "al1", "Title": "Album"}])
+        self.archive(library.TRACKS_ZIP, [{
+            "Title": "Test", "Artist": "Credit", "Album": "Album",
+            "Album Artist": "Credit", "Track Duration": 20000,
+            "Track Identifier": "1", "Apple Music Track Identifier": "100",
+        }])
+        bridge = self.root / "bridge.json"
+        bridge.write_text(json.dumps({"schemaVersion": 1, "tracks": [
+            dict(title="Test", artist="Credit", album="Album", durationMs=20000,
+                 genre="Rock", isCloud=True, hasLocalFile=False),
+            dict(title="Local", artist="Credit", album="Album", durationMs=20000,
+                 genre="Rock", isCloud=False, hasLocalFile=True),
+            dict(title="Both", artist="Credit", album="Album", durationMs=20000,
+                 genre="Rock", isCloud=True, hasLocalFile=True),
+        ]}))
+        cache = self.root / "cache.json"
+        cache.write_text(json.dumps(dict(schemaVersion=1, provider="itunes-lookup", entries={
+            "itunes-lookup:us:100": dict(provider="itunes-lookup", scope="us",
+                catalogId="100", status="ok", attributes=dict(trackId=100, kind="song",
+                    country="USA", trackName="Test", artistName="Credit", collectionName="Album",
+                    trackTimeMillis=20000, primaryGenreName="Rock",
+                    trackExplicitness="explicit", discNumber=2, trackNumber=7,
+                    releaseDate="2020-05-01T07:00:00Z"))
+        })))
+        facts.build(self.db, self.root, "test", resolve=True, utc_end=True,
+                    supplements={"music_library": bridge, "itunes_lookup_us": cache})
+        self.assertEqual(self.query(
+            "SELECT explicit_flag, disc_no, track_no FROM tracks"
+        ), [(True, 2, 7)])
+        self.assertEqual(set(self.query("""
+            SELECT field_name, origin, rule_code FROM field_evidence
+            WHERE rule_code='catalog_enrichment' AND selected
+        """)), {
+            ("explicit_flag", "itunes_lookup_us", "catalog_enrichment"),
+            ("disc_no", "itunes_lookup_us", "catalog_enrichment"),
+            ("track_no", "itunes_lookup_us", "catalog_enrichment"),
+            ("release_date", "itunes_lookup_us", "catalog_enrichment"),
+        })
+        self.assertEqual(set(self.query("""
+            SELECT o.title, r.reason FROM source_rows r
+            JOIN sources s USING(source_id) JOIN observations o USING(row_id)
+            WHERE s.source_kind='music_library'
+        """)), {("Test", "cloud_only"), ("Local", "local_file"), ("Both", "local_and_cloud")})
+
+    def test_supplement_credit_only_recovers_shared_artist_id(self):
+        self.music(["Stream Album"], [20000])
+        self.archive(lib.ARTISTS_ZIP, [{"Artist Identifier": "a1", "Artist Name": "Credit"}])
+        self.archive(library.TRACKS_ZIP, [
+            {"Title": "Test", "Artist": "Credit", "Album": "First", "Track Duration": 20000,
+             "Track Identifier": "1", "Apple Music Track Identifier": "100"},
+            {"Title": "Test", "Artist": "Credit", "Album": "Second", "Track Duration": 20000,
+             "Track Identifier": "2", "Apple Music Track Identifier": "100"},
+        ])
+        cache = self.root / "cache.json"
+        cache.write_text(json.dumps(dict(schemaVersion=1, provider="itunes-lookup", entries={
+            "itunes-lookup:us:100": dict(provider="itunes-lookup", scope="us",
+                catalogId="100", status="ok", attributes=dict(trackId=100, kind="song",
+                    country="USA", trackName="Test", artistName="Credit",
+                    collectionName="Stream Album", trackTimeMillis=20000,
+                    primaryGenreName="Rock"))
+        })))
+        facts.build(self.db, self.root, "test", resolve=True, utc_end=True,
+                    supplements={"itunes_lookup_us": cache})
+        self.assertEqual(self.query("""
+            SELECT a.match_reason, a.track_id, a.artist_id IS NOT NULL, a.resolved_artist, a.resolved_genre
+            FROM activity_events a
+        """), [("supplement_credit_only", None, True, "Credit", "Rock")])
+
+    def test_promoted_supplement_groups_with_saved_library_track(self):
+        self.music(["Test - Single"], [20000])
+        self.archive(lib.IMPORT_TRACKS_ZIP, [])
+        self.archive(lib.ARTISTS_ZIP, [{"Artist Identifier": "a1", "Artist Name": "Credit"}])
+        self.archive(library.TRACKS_ZIP, [{
+            "Title": "Test", "Artist": "Credit", "Album": "Main Album",
+            "Track Duration": 20000, "Track Identifier": "1",
+            "Apple Music Track Identifier": "100",
+        }])
+        cache = self.root / "cache.json"
+        cache.write_text(json.dumps(dict(schemaVersion=1, provider="itunes-lookup", entries={
+            "itunes-lookup:us:200": dict(provider="itunes-lookup", scope="us",
+                catalogId="200", status="ok", attributes=dict(trackId=200, kind="song",
+                    country="USA", trackName="Test", artistName="Credit",
+                    collectionName="Test - Single", trackTimeMillis=20000,
+                    primaryGenreName="Rock"))
+        })))
+        facts.build(self.db, self.root, "test", resolve=True, utc_end=True,
+                    supplements={"itunes_lookup_us": cache})
+        # Two tracks (1 saved library, 1 non-library supplement), zero extra library_items,
+        # grouped automatically into ONE shared recording_id!
+        self.assertEqual(self.query("SELECT count(*) FROM library_items WHERE item_kind='track'"), [(1,)])
+        self.assertEqual(self.query("""
+            SELECT count(*), count(DISTINCT recording_id),
+                   count(*) FILTER (WHERE recording_id IS NOT NULL)
+            FROM tracks
+        """), [(2, 1, 2)])
+        self.assertEqual(self.query("""
+            SELECT status, reason FROM duplicate_candidates
+        """), [("confirmed", "exact_credit_duration:single")])
+        self.assertEqual(self.query("""
+            SELECT a.match_reason, a.library_match, a.item_id, t.recording_id IS NOT NULL
+            FROM activity_events a JOIN tracks t USING(track_id)
+        """), [("itunes_lookup_us", "unmatched", None, True)])
+
+    def test_playlist_context_match_recovers_album_rename(self):
+        self.archive(lib.ARTISTS_ZIP, [{"Artist Identifier": "a1", "Artist Name": "Credit"}])
+        self.archive(library.TRACKS_ZIP, [{
+            "Title": "Test", "Artist": "Credit", "Album": "Library Album",
+            "Track Duration": 20000, "Genre": "Rock",
+            "Track Identifier": "lib1", "Apple Music Track Identifier": "100",
+        }])
+        self.archive(library.PLAYLISTS_ZIP, [{
+            "Container Identifier": "pl1", "Title": "My Mix", "Container Type": "PLAYLIST",
+            "Playlist Item Identifiers": ["lib1"],
+        }])
+        self.archive(lib.IMPORT_TRACKS_ZIP, [])
+        self.csv(library.PLAY_ACTIVITY_CSV, [{
+            "Event Type": "PLAY_END", "Media Type": "AUDIO", "Item Type": "ITUNES_STORE_CONTENT",
+            "Event Start Timestamp": "2026-01-01T12:00:00Z",
+            "Event End Timestamp": "2026-01-01T12:00:20Z",
+            "UTC Offset In Seconds": "0", "Play Duration Milliseconds": "20000",
+            "Song Name": "Test", "Artist Name": "Credit", "Album Name": "Renamed Album",
+            "Media Duration In Milliseconds": "20000",
+            "Container Type": "PLAYLIST", "Container iTunes Playlist ID": "pl1",
+        }])
+        facts.build(self.db, self.root, "test", resolve=True, utc_end=True)
+        self.assertEqual(self.query("""
+            SELECT match_reason, track_id IS NOT NULL, artist_id IS NOT NULL,
+                   resolved_artist, resolved_genre, item_id
+            FROM activity_events
+        """), [("playlist_context_match", True, True, "Credit", "Rock", None)])
+
+    def test_playlist_tie_break_resolves_multiple_placements(self):
+        self.archive(lib.ARTISTS_ZIP, [{"Artist Identifier": "a1", "Artist Name": "Credit"}])
+        self.archive(library.TRACKS_ZIP, [
+            {"Title": "Test", "Artist": "Credit", "Album": "Album",
+             "Track Duration": 20000, "Genre": "Rock",
+             "Track Identifier": "lib1", "Apple Music Track Identifier": "100"},
+            {"Title": "Test", "Artist": "Credit", "Album": "Album",
+             "Track Duration": 20000, "Genre": "Rock",
+             "Track Identifier": "lib2", "Apple Music Track Identifier": "101"},
+        ])
+        self.archive(library.PLAYLISTS_ZIP, [{
+            "Container Identifier": "pl1", "Title": "My Mix", "Container Type": "PLAYLIST",
+            "Playlist Item Identifiers": ["lib2"],
+        }])
+        self.archive(lib.IMPORT_TRACKS_ZIP, [])
+        self.csv(library.PLAY_ACTIVITY_CSV, [{
+            "Event Type": "PLAY_END", "Media Type": "AUDIO", "Item Type": "ITUNES_STORE_CONTENT",
+            "Event Start Timestamp": "2026-01-01T12:00:00Z",
+            "Event End Timestamp": "2026-01-01T12:00:20Z",
+            "UTC Offset In Seconds": "0", "Play Duration Milliseconds": "20000",
+            "Song Name": "Test", "Artist Name": "Credit", "Album Name": "Album",
+            "Media Duration In Milliseconds": "20000",
+            "Container Type": "PLAYLIST", "Container iTunes Playlist ID": "pl1",
+        }])
+        facts.build(self.db, self.root, "test", resolve=True, utc_end=True)
+        self.assertEqual(self.query("""
+            SELECT a.match_reason, li.library_ref
+            FROM activity_events a JOIN library_items li ON li.track_id=a.track_id
+        """), [("playlist_tie_break", "lib2")])
+
+    def test_playlist_context_ambiguity_leaves_unlinked(self):
+        self.archive(lib.ARTISTS_ZIP, [{"Artist Identifier": "a1", "Artist Name": "Credit"}])
+        self.archive(library.TRACKS_ZIP, [
+            {"Title": "Test", "Artist": "Credit", "Album": "First",
+             "Track Duration": 20000, "Genre": "Rock",
+             "Track Identifier": "lib1", "Apple Music Track Identifier": "100"},
+            {"Title": "Test", "Artist": "Credit", "Album": "Second",
+             "Track Duration": 20000, "Genre": "Rock",
+             "Track Identifier": "lib2", "Apple Music Track Identifier": "101"},
+        ])
+        self.archive(library.PLAYLISTS_ZIP, [{
+            "Container Identifier": "pl1", "Title": "My Mix", "Container Type": "PLAYLIST",
+            "Playlist Item Identifiers": ["lib1", "lib2"],
+        }])
+        self.archive(lib.IMPORT_TRACKS_ZIP, [])
+        self.csv(library.PLAY_ACTIVITY_CSV, [{
+            "Event Type": "PLAY_END", "Media Type": "AUDIO", "Item Type": "ITUNES_STORE_CONTENT",
+            "Event Start Timestamp": "2026-01-01T12:00:00Z",
+            "Event End Timestamp": "2026-01-01T12:00:20Z",
+            "UTC Offset In Seconds": "0", "Play Duration Milliseconds": "20000",
+            "Song Name": "Test", "Artist Name": "Credit", "Album Name": "Third",
+            "Media Duration In Milliseconds": "20000",
+            "Container Type": "PLAYLIST", "Container iTunes Playlist ID": "pl1",
+        }])
+        facts.build(self.db, self.root, "test", resolve=True, utc_end=True)
+        self.assertEqual(self.query("SELECT match_reason, track_id FROM activity_events"),
+                         [("no_release_match", None)])
+
+    def test_exact_album_duration_drift_within_5s_only(self):
+        self.archive(lib.ARTISTS_ZIP, [{"Artist Identifier": "a1", "Artist Name": "Credit"}])
+        self.archive(library.TRACKS_ZIP, [{
+            "Title": "Test", "Artist": "Credit", "Album": "Album",
+            "Track Duration": 200000, "Genre": "Rock",
+            "Track Identifier": "lib1", "Apple Music Track Identifier": "100",
+        }])
+        self.archive(lib.IMPORT_TRACKS_ZIP, [])
+        self.csv(library.PLAY_ACTIVITY_CSV, [
+            {
+                "Event Type": "PLAY_END", "Media Type": "AUDIO", "Item Type": "ITUNES_STORE_CONTENT",
+                "Event Start Timestamp": "2026-01-01T12:00:00Z",
+                "Event End Timestamp": "2026-01-01T12:03:21Z",
+                "UTC Offset In Seconds": "0", "Play Duration Milliseconds": "200000",
+                "Song Name": "Test", "Artist Name": "Credit", "Album Name": "Album",
+                "Media Duration In Milliseconds": "201800",
+            },
+            {
+                "Event Type": "PLAY_END", "Media Type": "AUDIO", "Item Type": "ITUNES_STORE_CONTENT",
+                "Event Start Timestamp": "2026-01-01T13:00:00Z",
+                "Event End Timestamp": "2026-01-01T13:03:26Z",
+                "UTC Offset In Seconds": "0", "Play Duration Milliseconds": "200000",
+                "Song Name": "Test", "Artist Name": "Credit", "Album Name": "Album",
+                "Media Duration In Milliseconds": "206000",
+            },
+        ])
+        facts.build(self.db, self.root, "test", resolve=True, utc_end=True)
+        self.assertEqual(self.query("""
+            SELECT match_reason, track_id IS NOT NULL, artist_id IS NOT NULL, resolved_genre
+            FROM activity_events ORDER BY start_utc
+        """), [
+            ("release_match_duration_drift", True, True, "Rock"),
+            ("metadata_conflict", False, False, None),
+        ])

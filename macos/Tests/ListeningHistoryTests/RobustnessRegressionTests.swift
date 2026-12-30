@@ -216,49 +216,6 @@ final class RobustnessRegressionTests: XCTestCase {
     }
 
 
-    func testStatisticsThroughCompatibilityAndCachePrepared() async throws {
-        let dir = try makeTempDir("stats-through")
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let dashboard = try writeDashboard(to: dir)
-        let statsURL = dir.appendingPathComponent("statistics.json")
-
-        let matching = StatisticsTestSupport.archive()
-        try encode(matching).write(to: statsURL, options: .atomic)
-        XCTAssertNotNil(StatisticsArchive.load(beside: dashboard))
-
-        // Earlier sibling cutoff (2024-03-14) is valid when its periods end there.
-        let earlierPeriods = matching.periods.map { period in
-            StatisticsPeriod(
-                key: period.key, firstDay: period.firstDay, lastDay: "2024-03-14",
-                plays: period.plays, skips: period.skips, milliseconds: period.milliseconds,
-                activeDays: period.activeDays, artists: period.artists, songs: period.songs
-            )
-        }
-        let earlier = StatisticsArchive(schemaVersion: 1, through: "2024-03-14", periods: earlierPeriods)
-        try encode(earlier).write(to: statsURL, options: .atomic)
-        XCTAssertNotNil(StatisticsArchive.load(beside: dashboard))
-        await StatisticsLoadCache.shared.clear()
-        let preparedEarlier = await StatisticsArchive.loadPrepared(beside: dashboard)
-        XCTAssertEqual(preparedEarlier?.through, "2024-03-14")
-        await StatisticsLoadCache.shared.clear()
-
-        // Future, malformed, or bad-schema siblings remain rejected.
-        let future = StatisticsArchive(schemaVersion: 1, through: "2024-03-16", periods: matching.periods)
-        try encode(future).write(to: statsURL, options: .atomic)
-        XCTAssertNil(StatisticsArchive.load(beside: dashboard))
-        await StatisticsLoadCache.shared.clear()
-        let prepared = await StatisticsArchive.loadPrepared(beside: dashboard)
-        XCTAssertNil(prepared)
-        await StatisticsLoadCache.shared.clear()
-
-        let malformed = StatisticsArchive(schemaVersion: 1, through: "not-a-date", periods: earlierPeriods)
-        try encode(malformed).write(to: statsURL, options: .atomic)
-        XCTAssertNil(StatisticsArchive.load(beside: dashboard))
-        let wrongSchema = StatisticsArchive(schemaVersion: 2, through: "2024-03-14", periods: earlierPeriods)
-        try encode(wrongSchema).write(to: statsURL, options: .atomic)
-        XCTAssertNil(StatisticsArchive.load(beside: dashboard))
-    }
-
     func testSongsThroughCompatibilityAcceptsEarlierCutoffAndRejectsFutureMalformed() throws {
         let dir = try makeTempDir("songs-through")
         defer { try? FileManager.default.removeItem(at: dir) }

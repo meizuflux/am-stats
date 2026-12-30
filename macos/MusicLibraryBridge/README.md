@@ -2,6 +2,10 @@
 
 Opt-in, read-only snapshot bridge from the local macOS Music library to the shared handoff file `analysis/local/music-library.json`. It is a standalone Swift 6 package using the installed `iTunesLibrary` framework and writes only descriptive metadata. It never requests playback, audio, identifiers, downloads, or artwork unless `--export-artwork` is passed, and it makes no network requests.
 
+## Use in the v2 import
+
+The app passes a temporary snapshot to the [Python importer](../../analysis/README.md). For a manual build pass the standalone export with `--music-library analysis/local/music-library.json`. The resolver compares title, album, artist and media duration. The bridge supplies no catalog identifier, listening counts or saved-item links. Cloud availability alone cannot distinguish an upload from a matched or subscription track.
+
 ## Build and run
 
 From the repository root (uses the local full Xcode toolchain; add `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer` if the active developer directory is Command Line Tools):

@@ -285,9 +285,184 @@ def edition_reason(a, b):
     return match[0].lower() if match else "different_release"
 
 
-def recordings(stage, tracks, corroboration, observations, placements):
-    """An import must independently corroborate each placement, including its album."""
+_ALTERNATE_AUDIO = re.compile(
+    r"\b(?:live|remix(?:es)?|edit|remaster(?:ed)?|acoustic|instrumental|demo|clean|explicit|"
+    r"mono|stereo|version|karaoke|unplugged|sped up|slowed|re-recorded|mix)\b", re.I)
+
+
+_EDITION_VERSION = re.compile(
+    r"\b(?:deluxe|expanded|anniversary|bonus|special|standard|digital|international|platinum)"
+    r" (?:edition |album )?version\b", re.I)
+
+def _version_marker(row):
+    return (_ALTERNATE_AUDIO.search(_EDITION_VERSION.sub("", row.album_key or ""))
+            or _ALTERNATE_AUDIO.search(row.title_key or ""))
+
+
+def _edition_label(album):
+    # Permit an album's own branding in a trailing "(… Version)" only.
+    # A different artist's version or an audio qualifier remains a veto.
+    label = _EDITION_VERSION.sub("", album)
+    suffix = re.fullmatch(r"(.+) \(([\w ]+) version\)", label)
+    if suffix and set(suffix[2].split()) <= set(re.findall(r"\w+", suffix[1])):
+        label = suffix[1]
+    return not _ALTERNATE_AUDIO.search(label)
+
+
+def _related_albums(left, right):
+    short, long = sorted((left, right), key=len)
+    base = _album_base(short)
+    return bool(base) and (_album_base(long) == base or
+                           long.startswith(tuple(short + sep for sep in (" - ", " – ", " — ", ": "))))
+
+
+def _edition_pairs(tracks):
+    """Compare releases by album artist and shared positions, without transitive links."""
+    releases = defaultdict(dict)
+    by_signature = defaultdict(list)
+    for tid, row in tracks.items():
+        artist = normalize_text(row.album_artist)
+        if not (artist and row.album_key and row.disc_no and row.track_no
+                and _edition_label(row.album_key)) or row.compilation:
+            continue
+        release = artist, row.album_key
+        slot = row.disc_no, row.track_no
+        positions = releases[release]
+        # Two distinct catalog placements at one position cannot vote twice.
+        positions[slot] = None if slot in positions else tid
+
+    for (artist, album), positions in releases.items():
+        for slot, tid in positions.items():
+            if tid is None:
+                continue
+            row = tracks[tid]
+            if (row.artist_key and row.title_key and row.duration_ms and row.duration_ms > 0
+                    and not _ALTERNATE_AUDIO.search(row.title_key)):
+                by_signature[artist, slot, row.artist_key, row.title_key, row.duration_ms].append(
+                    (album, tid))
+
+    matches = defaultdict(list)
+    for (artist, *_), copies in by_signature.items():
+        for (left, a), (right, b) in combinations(sorted(copies), 2):
+            if tracks[a].explicit_flag is not None and tracks[b].explicit_flag is not None:
+                if tracks[a].explicit_flag != tracks[b].explicit_flag:
+                    continue
+            matches[artist, left, right].append((min(a, b), max(a, b)))
+
+    accepted = set()
+    for (artist, left, right), pairs in matches.items():
+        if len(pairs) < 3 or not _related_albums(left, right):
+            continue
+        shared = releases[artist, left].keys() & releases[artist, right].keys()
+        if len(pairs) * 5 >= len(shared) * 4:
+            accepted.update(pairs)
+    return accepted
+
+
+def _review_reason(a, b, delta, excluded, confirmed):
+    if a.album_key and a.album_key == b.album_key:
+        return "same_album_unverified"
+    if a.row_id in confirmed or b.row_id in confirmed:
+        return "separate_isrc_evidence"
+    if a.explicit_flag != b.explicit_flag:
+        return "incomplete_explicit_flag"
+    if not a.album_key or not b.album_key:
+        return "missing_album"
+    if _version_marker(a) or _version_marker(b):
+        return "version_marker"
+    if a.row_id in excluded or b.row_id in excluded:
+        return "disputed_identifier"
+    if delta:
+        return "duration_difference"
+    return "group_evidence"
+
+
+def _same_release_positions(rows):
+    """Require one complete disc/track position per release and one album artist."""
+    positions = {}
+    artists = set()
+    for row in rows:
+        if not row.disc_no or not row.track_no or not row.album_key:
+            return False
+        slot = row.disc_no, row.track_no
+        if positions.setdefault(row.album_key, slot) != slot:
+            return False
+        artists.add(normalize_text(row.album_artist))
+    return len(artists) == 1 and "" not in artists
+
+
+def _credit_groups(tracks, placements, excluded):
+    editions = _edition_pairs(tracks)
+    buckets = defaultdict(list)
+    slots = defaultdict(list)
+    for tid, row in tracks.items():
+        if tid in excluded or not (row.artist_key and row.title_key and row.album_key
+                                   and row.duration_ms and row.duration_ms > 0):
+            continue
+        buckets[row.artist_key, row.title_key, row.duration_ms].append(tid)
+        slots[row.artist_key, row.title_key, row.album_key, row.disc_no, row.track_no].append(tid)
+
+    assigned = set()
+    for members in buckets.values():
+        if len(members) < 2:
+            continue
+        repeated = len({tracks[k].album_key for k in members}) != len(members)
+        aliases = [x for tid in members for x in placements[tid]]
+        if (not compatible(aliases, release=False)
+                or any(x.duration_ms != tracks[tid].duration_ms or x.isrc
+                       for tid in members for x in placements[tid])):
+            continue
+        aligned = all(pair in editions for pair in combinations(sorted(members), 2))
+        if aligned:
+            rule = "aligned_album_editions"
+        elif (not any(_version_marker(x) for x in aliases)
+              and len({x.explicit_flag for x in aliases}) == 1):
+            if repeated and not _same_release_positions(aliases):
+                continue
+            rule = "shared_release_position" if repeated else "exact_credit_duration"
+        else:
+            continue
+        assigned.update(members)
+        yield members, rule
+
+    # Allow encoding differences within one release only. Never chain a
+    # near match onto an exact group or pick one of its placements for playback.
+    for members in slots.values():
+        if len(members) < 2 or not assigned.isdisjoint(members):
+            continue
+        aliases = [x for tid in members for x in placements[tid]]
+        if (_same_release_positions(aliases) and compatible(aliases, release=False)
+                and len({x.explicit_flag for x in aliases}) == 1
+                and all(x.duration_ms and x.duration_ms > 0 and not x.isrc
+                        and not _version_marker(x) for x in aliases)):
+            yield members, "shared_release_position"
+
+
+def _library_recordings(stage, tracks, placements, excluded, confirmed, service_codes, origins=None):
+    automatic = {}
+    # Only independently corroborated multi-track groups are already assigned.
+    for members, rule in _credit_groups(tracks, placements, excluded | confirmed.keys()):
+        if len({code for tid in members for code in service_codes[tid]}) > 1:
+            continue
+        key = min(members)
+        first = tracks[key]
+        stage.add("recordings", recording_id=key, title=min(tracks[k].title for k in members),
+                  title_key=first.title_key, duration_ms=min(tracks[k].duration_ms for k in members),
+                  isrc=None)
+        for tid in members:
+            confirmed[tid] = key
+            automatic[tid] = rule
+            for peer in members:
+                if peer != tid:
+                    origin = origins.get(peer, "tracks") if origins else "tracks"
+                    evidence(stage, tid, "recording_id", peer, rule, origin)
+    return automatic
+
+
+def recordings(stage, tracks, corroboration, observations, placements, excluded, service_codes, origins=None):
+    """A code observed on only one release cannot decide a metadata match."""
     codes = defaultdict(set)
+    singletons = {}
     confirmed = {}
     collision = set()
     for tid, refs in corroboration.items():
@@ -304,17 +479,33 @@ def recordings(stage, tracks, corroboration, observations, placements):
             collision.update(members)
             continue
         first = group[0]
+        if len(group) == 1:
+            singletons[first.row_id] = code
+            continue
         display = min(group, key=lambda x: (x.title or "", x.duration_ms, x.album_key or "", x.row_id))
         stage.add("recordings", recording_id=first.row_id, title=display.title, title_key=display.title_key,
                   isrc=code, duration_ms=display.duration_ms)
         for k in members:
             confirmed[k] = first.row_id
+    automatic = _library_recordings(stage, tracks, placements, excluded | collision,
+                                    confirmed, service_codes, origins)
+    for tid, code in singletons.items():
+        if tid in automatic:
+            continue
+        row = tracks[tid]
+        stage.add("recordings", recording_id=tid, title=row.title, title_key=row.title_key,
+                  isrc=code, duration_ms=row.duration_ms)
+        confirmed[tid] = tid
     for tid, refs in corroboration.items():
         for ref in refs:
             if normalize_isrc(ref.isrc):
+                if tid in automatic:
+                    evidence(stage, tid, "isrc", ref.row_id, "import_release_isrc", "imports")
+                    continue
                 evidence(stage, tid, "recording_id", ref.row_id, "isrc_release_check",
                          "imports", tid in confirmed)
 
+    isrc_members = confirmed.keys() - automatic.keys()
     buckets = defaultdict(set)
     for tid, row in tracks.items():
         if row.title_key and row.artist_key:
@@ -327,15 +518,16 @@ def recordings(stage, tracks, corroboration, observations, placements):
         a, b = tracks[left], tracks[right]
         delta = abs(a.duration_ms - b.duration_ms) if a.duration_ms and b.duration_ms else None
         if left in confirmed and confirmed[left] == confirmed.get(right):
-            status, reason = "confirmed", "corroborated_isrc"
+            status = "confirmed"
+            reason = automatic.get(left) or automatic.get(right) or "corroborated_isrc"
         elif not compatible([a,b], release=False):
             status, reason = "rejected", "metadata_conflict"
         elif left in collision or right in collision:
             status, reason = "ambiguous", "group_conflict"
-        elif left in confirmed and right in confirmed:
+        elif left in confirmed and right in confirmed and left not in automatic and right not in automatic:
             status, reason = "rejected", "different_isrc"
         elif delta is not None:
-            status, reason = "probable", "labels_duration"
+            status, reason = "probable", _review_reason(a, b, delta, excluded, isrc_members)
             probable.update((left,right))
         else:
             status, reason = "ambiguous", "missing_duration"
@@ -344,7 +536,8 @@ def recordings(stage, tracks, corroboration, observations, placements):
     for tid, row in tracks.items():
         status, reason = "unresolved", "insufficient_evidence"
         if tid in confirmed:
-            status, reason = "confirmed", "corroborated_isrc"
+            status = "confirmed"
+            reason = automatic.get(tid, "corroborated_isrc")
         elif tid in collision:
             status, reason = "ambiguous", "group_conflict"
         elif tid in probable:
@@ -356,7 +549,7 @@ def recordings(stage, tracks, corroboration, observations, placements):
                   track_no=row.track_no, duration_ms=row.duration_ms, explicit_flag=row.explicit_flag,
                   recording_status=status, recording_reason=reason)
 
-def resolve_catalog(stage):
+def prepare_catalog(stage):
     db = stage.db
     items = rows(db, """SELECT o.*, i.item_kind, i.library_ref, i.catalog_ref, i.match_state,
         i.library_state, i.matched_id_count, i.release_year, i.compilation FROM st_library_items i
@@ -364,6 +557,7 @@ def resolve_catalog(stage):
     library = {x.row_id:x for x in items if x.item_kind == "track"}
     ids = defaultdict(set)
     matched = {}
+    service_refs = defaultdict(set)
     for rid, namespace, ref in db.execute("""
             SELECT row_id, namespace, external_id FROM st_track_identifiers
             JOIN st_library_items USING(row_id)""").fetchall():
@@ -371,26 +565,82 @@ def resolve_catalog(stage):
             ids[namespace,ref].add(rid)
         if namespace == "service_matched":
             matched[rid] = ref
+            service_refs[ref].add(rid)
     targets = release_groups(library, ids)
     tracks = {k:library[k] for k in sorted(set(targets.values()))}
     aliases = {key:{targets[r] for r in values} for key,values in ids.items()}
+    excluded = {tid for tids in aliases.values() if len(tids) > 1 for tid in tids}
+    service = defaultdict(set)
+    service_codes = defaultdict(set)
+    for (namespace, ref), tids in aliases.items():
+        if namespace in ("apple_music", "purchased") and ref in service_refs:
+            for tid in tids:
+                service[tid].update(service_refs[ref])
+    checked = defaultdict(set)
     placements = defaultdict(list)
     for rid, tid in targets.items():
         placements[tid].append(library[rid])
         evidence(stage, rid, "track_id", tid, "library_placement", "tracks")
-    itunes_explicit = getattr(stage, "itunes_explicit", None) or {}
-    if itunes_explicit:
-        # Populate tracks.explicit_flag from offline US iTunes cache only when
-        # all catalog/purchased IDs for the track agree on one boolean.
+    itunes_by_id = {
+        row.catalog_id: row
+        for row in rows(db, "SELECT * FROM ev_itunes_by_id")
+    }
+    if itunes_by_id:
+        # Enrich saved library placements from unambiguous offline US iTunes entries
+        # in the unified evidence index. Explicitness conflicts veto grouping;
+        # release-specific fields require title, artist, and album agreement.
         track_flags = defaultdict(set)
+        track_flag_evidence = defaultdict(list)
+        track_release_fields = defaultdict(lambda: defaultdict(set))
+        track_release_evidence = defaultdict(lambda: defaultdict(list))
         for (namespace, ref), tids in aliases.items():
-            if namespace not in ("apple_music", "purchased") or ref not in itunes_explicit:
+            if namespace not in ("apple_music", "purchased") or ref not in itunes_by_id:
                 continue
+            info = itunes_by_id[ref]
             for tid in tids:
-                track_flags[tid].add(itunes_explicit[ref])
+                if info.explicit_conflict:
+                    excluded.add(tid)
+                elif info.explicit_flag is not None:
+                    track_flags[tid].add(info.explicit_flag)
+                    track_flag_evidence[tid].append(info.evidence_row)
+                tr = tracks[tid]
+                if (info.title_key == tr.title_key
+                        and info.artist_key == tr.artist_key
+                        and info.album_key is not None
+                        and info.album_key == tr.album_key):
+                    for field in ("disc_no", "track_no", "release_date"):
+                        val = getattr(info, field)
+                        if val is not None:
+                            track_release_fields[tid][field].add(val)
+                            track_release_evidence[tid][field].append(info.evidence_row)
         for tid, flags in track_flags.items():
-            if tracks[tid].explicit_flag is None and len(flags) == 1:
-                tracks[tid].explicit_flag = next(iter(flags))
+            if len(flags) > 1 or (tracks[tid].explicit_flag is not None
+                                  and tracks[tid].explicit_flag not in flags):
+                excluded.add(tid)
+            elif len(flags) == 1:
+                flag = next(iter(flags))
+                if any(x.explicit_flag not in (None, flag) for x in placements[tid]):
+                    excluded.add(tid)
+                    continue
+                had_value = tracks[tid].explicit_flag is not None
+                for x in placements[tid]:
+                    x.explicit_flag = flag
+                if not had_value:
+                    for ev_row in dict.fromkeys(track_flag_evidence[tid]):
+                        evidence(stage, tid, "explicit_flag", ev_row,
+                                 "catalog_enrichment", "itunes_lookup_us")
+        for tid, field_vals in track_release_fields.items():
+            for field, vals in field_vals.items():
+                if len(vals) != 1 or getattr(tracks[tid], field) is not None:
+                    continue
+                value = next(iter(vals))
+                if any(getattr(x, field) not in (None, value) for x in placements[tid]):
+                    continue
+                for x in placements[tid]:
+                    setattr(x, field, value)
+                for ev_row in dict.fromkeys(track_release_evidence[tid][field]):
+                    evidence(stage, tid, field, ev_row,
+                             "catalog_enrichment", "itunes_lookup_us")
     entities(stage, items, tracks)
     corroboration, observations = defaultdict(list), defaultdict(list)
     for row in items:
@@ -432,8 +682,13 @@ def resolve_catalog(stage):
         if (row.library_ref and local != {tid}) or not row.album_key or not row.artist_key or not row.title_key or not tracks[tid].album_key or not tracks[tid].artist_key or not tracks[tid].title_key:
             evidence(stage, rid, "track_id", tid, "import_conflict", "tracks", False)
             continue
-        if not compatible([row, tracks[tid]], release=True):
-            if import_formatting_equivalent(row, tracks[tid]):
+        exact = compatible([row, tracks[tid]], release=True)
+        formatting = not exact and import_formatting_equivalent(row, tracks[tid])
+        if code and row.duration_ms and (exact or formatting):
+            checked[tid].add(rid)
+            service_codes[tid].add(code)
+        if not exact:
+            if formatting:
                 # Keep the formatting-equivalent import in observations[code]
                 # only for global ISRC collision checks; never let it confirm
                 # a recording key or masquerade as an exact import_conflict.
@@ -445,7 +700,7 @@ def resolve_catalog(stage):
         targets[rid] = tid
         corroboration[tid].append(row)
         evidence(stage, rid, "track_id", tid, "service_release", "tracks")
-    recordings(stage, tracks, corroboration, observations, placements)
+    excluded.update(tid for tid, refs in service.items() if refs != checked[tid])
     for table in list(stage.batches):
         stage.flush(table)
     db.execute("""
@@ -469,3 +724,34 @@ def resolve_catalog(stage):
           FROM conflicting_ids c WHERE i.namespace=c.namespace AND i.external_id=c.external_id;
         UPDATE st_track_identifiers SET reason='no_verified_alias' WHERE reason='pending';
     """)
+    origins = {tid: "tracks" for tid in tracks}
+    return SimpleNamespace(
+        tracks=tracks,
+        corroboration=corroboration,
+        observations=observations,
+        placements=placements,
+        excluded=excluded,
+        service_codes=service_codes,
+        origins=origins,
+    )
+
+
+def reconcile_recordings(stage, state):
+    recordings(
+        stage,
+        state.tracks,
+        state.corroboration,
+        state.observations,
+        state.placements,
+        state.excluded,
+        state.service_codes,
+        state.origins,
+    )
+    for table in list(stage.batches):
+        stage.flush(table)
+
+
+def resolve_catalog(stage):
+    state = prepare_catalog(stage)
+    reconcile_recordings(stage, state)
+    return state

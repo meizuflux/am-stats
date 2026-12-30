@@ -320,7 +320,7 @@ final class SessionStateTests: XCTestCase {
         defer { settingsDefaults.removePersistentDomain(forName: settingsSuite) }
 
         sessionStore.save(SessionState(
-            section: HistorySection.replay.rawValue,
+            section: 4,
             sidebarCollapsed: true,
             overviewRange: TimeRange.days7.rawValue
         ))
