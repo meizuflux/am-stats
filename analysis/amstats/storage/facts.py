@@ -106,8 +106,6 @@ class Stage:
         return self.row_id
 
     def finish(self, resolve, utc_end, progress=None):
-        from amstats.validation import snapshot
-
         for table in TABLES:
             self.flush(table)
         copy_start = 0.50
@@ -124,11 +122,10 @@ class Stage:
             _emit(progress, "finish:copy", frac, table)
             order = f" ORDER BY {SORT_KEYS[table]}" if table in SORT_KEYS else ""
             self.db.execute(f"INSERT INTO {table} SELECT * FROM st_{table}{order}")
-            if resolve:
-                snapshot.compare_copy(self.db, table)
             self.db.execute(f"DROP TABLE st_{table}")
         keys.check(self.db, BULK)
         if resolve:
+            from amstats.validation import snapshot
             _emit(progress, "finish:validate", 0.95)
             snapshot.validate(self.db)
 

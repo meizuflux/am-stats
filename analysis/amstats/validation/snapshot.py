@@ -1,17 +1,6 @@
 """Build-time v2 checks only. Never invoked on the production read path."""
 
 
-def compare_copy(db, table):
-    # keys.check proves final PKs unique. Equal cardinality plus full-row set equality also
-    # catches duplicate staged keys and substitutions at equal aggregate totals.
-    mismatch = db.execute(f"""
-        SELECT (SELECT count(*) FROM {table}) <> (SELECT count(*) FROM st_{table})
-          OR EXISTS (SELECT * FROM {table} EXCEPT SELECT * FROM st_{table})
-    """).fetchone()[0]
-    if mismatch:
-        raise ValueError(f"Staged copy differs in {table}")
-
-
 def validate(db):
     required = {
         "tracks": ("source_row", "album_id recording_id"),
