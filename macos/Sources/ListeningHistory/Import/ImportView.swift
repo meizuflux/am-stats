@@ -1057,8 +1057,7 @@ final class ImportView: NSView {
                 // Keep Ready presentation intact if a trailing progress event arrives.
             } else {
                 syncPresentationLayout()
-                let stageProgress = Float(min(max(event.fraction ?? clamped, 0), 1))
-                heroView.setPhase(phase, progress: stageProgress, running: !heroView.isHidden, failed: false)
+                heroView.setPhase(phase, progress: Float(clamped), running: !heroView.isHidden, failed: false)
                 progressIndicator.isHidden = false
                 progressIndicator.startAnimation(nil)
             }

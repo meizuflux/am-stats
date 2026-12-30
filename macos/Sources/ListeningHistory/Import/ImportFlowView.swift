@@ -8,6 +8,7 @@ import MetalKit
 private final class ImportFlowFallbackView: NSView {
     var phase: ImportPhase = .select
     var isFailed = false
+    var progress: CGFloat = 0
 
     override var isOpaque: Bool { false }
 
@@ -35,20 +36,10 @@ private final class ImportFlowFallbackView: NSView {
         ctx.translateBy(x: bounds.midX, y: bounds.midY)
         ctx.scaleBy(x: scale, y: -scale)
 
-        let core = isFailed ? Theme.onboardingFailureText : Theme.raspberry
-        let soft = isFailed ? (Theme.onboardingFailureText.blended(withFraction: 0.25, of: .white) ?? Theme.onboardingFailureText) : Theme.raspberrySoft
-        let peak = isFailed ? (Theme.onboardingFailureText.blended(withFraction: 0.45, of: .white) ?? Theme.onboardingFailureText) : Theme.raspberryDeep
-
         if phase == .select {
-            drawIdleWave(in: ctx, core: core)
+            drawIdleWave(in: ctx, core: Theme.raspberry)
         } else {
-            drawTimelineGrid(
-                in: ctx,
-                showFailedBadge: isFailed,
-                core: core,
-                soft: soft,
-                peak: peak
-            )
+            drawTimelineGrid(in: ctx)
         }
 
         ctx.restoreGState()
@@ -81,58 +72,51 @@ private final class ImportFlowFallbackView: NSView {
     }
 
     // Match the resting curve of the Metal particles when no device is available.
-    private func drawIdleWave(in ctx: CGContext, core: NSColor) {
+    private func drawIdleWave(in ctx: CGContext, core: NSColor, samples: ClosedRange<Int> = -144...144) {
         ctx.saveGState()
         ctx.scaleBy(x: 0.78, y: 0.78)
         ctx.setStrokeColor(core.cgColor)
         ctx.setLineWidth(0.045)
         ctx.setLineCap(.round)
         ctx.beginPath()
-        for i in -144...144 {
+        for i in samples {
             let x = CGFloat(i) / 144
             let y = sin(x * 10.4) * exp(-4.3 * x * x) * 0.41
             let point = CGPoint(x: x * 1.12, y: y)
-            if i == -144 { ctx.move(to: point) } else { ctx.addLine(to: point) }
+            if i == samples.lowerBound { ctx.move(to: point) } else { ctx.addLine(to: point) }
         }
         ctx.strokePath()
         ctx.restoreGState()
     }
 
-    private func drawTimelineGrid(
-        in ctx: CGContext, showFailedBadge: Bool, core: NSColor, soft: NSColor, peak: NSColor
-    ) {
+    /// Matches the Metal import state: filled tiles and the spent end of the wave show overall progress.
+    private func drawTimelineGrid(in ctx: CGContext) {
+        func tone(_ color: NSColor) -> NSColor {
+            guard isFailed else { return color }
+            return color.blended(withFraction: 0.80, of: NSColor(white: 0.34, alpha: 1)) ?? color
+        }
+        let wave = tone(Theme.raspberry)
+        let edge = 144 - Int((288 * min(1, max(0, progress))).rounded())
         ctx.saveGState()
         ctx.translateBy(x: -5.65, y: 0)
         ctx.scaleBy(x: 2.92, y: 5.16)
-        drawIdleWave(in: ctx, core: core)
+        if edge < 144 { drawIdleWave(in: ctx, core: wave.withAlphaComponent(0.16), samples: edge...144) }
+        if edge > -144 { drawIdleWave(in: ctx, core: wave, samples: -144...edge) }
         ctx.restoreGState()
-        for row in 0..<6 {
-            for col in 0..<8 {
-                let seed = deterministicSeed(col + 5, row + 11)
-                let fill = heatNSColor(0.32 + 0.66 * seed, core: core, soft: soft, peak: peak)
-                let rect = CGRect(x: CGFloat(col) + 0.3, y: CGFloat(row) - 2.9, width: 0.8, height: 0.8)
-                drawRoundedRect(in: ctx, rect: rect, radius: 0.1, fill: fill)
-            }
-        }
 
-        if showFailedBadge {
-            let badgeCenter = CGPoint(x: 8, y: 2.8)
-            let r: CGFloat = 0.6
-            let accent = Theme.onboardingFailureText
-            ctx.setFillColor(Theme.canvas.cgColor)
-            ctx.fillEllipse(in: CGRect(x: badgeCenter.x - r - 0.05, y: badgeCenter.y - r - 0.05, width: (r + 0.05) * 2, height: (r + 0.05) * 2))
-            ctx.setFillColor(accent.cgColor)
-            ctx.fillEllipse(in: CGRect(x: badgeCenter.x - r, y: badgeCenter.y - r, width: r * 2, height: r * 2))
-
-            ctx.setStrokeColor(NSColor.white.cgColor)
-            ctx.setLineWidth(0.062)
-            ctx.setLineCap(.round)
-            ctx.setLineJoin(.round)
-            ctx.move(to: CGPoint(x: badgeCenter.x - 0.078, y: badgeCenter.y - 0.078))
-            ctx.addLine(to: CGPoint(x: badgeCenter.x + 0.078, y: badgeCenter.y + 0.078))
-            ctx.move(to: CGPoint(x: badgeCenter.x - 0.078, y: badgeCenter.y + 0.078))
-            ctx.addLine(to: CGPoint(x: badgeCenter.x + 0.078, y: badgeCenter.y - 0.078))
-            ctx.strokePath()
+        let filled = min(1, max(0, progress)) * 48
+        let empty = NSColor(hex: 0x201E22)
+        for tile in 0..<48 {
+            let (row, col) = (tile / 8, tile % 8)
+            let seed = deterministicSeed(col + 5, row + 11)
+            let heat = tone(heatNSColor(0.32 + 0.66 * seed, core: Theme.raspberry,
+                                        soft: Theme.raspberrySoft, peak: Theme.raspberryDeep))
+            let amount = min(1, max(0, filled - CGFloat(tile)))
+            var fill = empty.blended(withFraction: amount, of: heat) ?? heat
+            // Mark where a failed import stopped.
+            if isFailed, tile == min(47, Int(filled)) { fill = Theme.raspberrySoft }
+            let rect = CGRect(x: CGFloat(col) + 0.3, y: CGFloat(row) - 2.9, width: 0.8, height: 0.8)
+            drawRoundedRect(in: ctx, rect: rect, radius: 0.1, fill: fill)
         }
     }
 }
@@ -260,7 +244,7 @@ final class ImportFlowView: NSView, MTKViewDelegate {
             viewportSize: SIMD2<Float>(Float(max(bounds.width, 1)), Float(max(bounds.height, 1))),
             time: animationTime(elapsedTime),
             phase: displayPhase,
-            stageProgress: displayProgress,
+            progress: displayProgress,
             failed: isFailed ? 1.0 : 0.0,
             intensity: intensity,
             reducedMotion: effectiveReduceMotion ? 1.0 : 0.0,
@@ -368,6 +352,7 @@ final class ImportFlowView: NSView, MTKViewDelegate {
     @objc private func syncPlayback() {
         fallbackView.phase = currentPhase
         fallbackView.isFailed = isFailed
+        fallbackView.progress = CGFloat(targetProgress)
 
         let onScreen = !isHiddenOrHasHiddenAncestor && window?.occlusionState.contains(.visible) == true
         guard onScreen,
@@ -426,7 +411,7 @@ final class ImportFlowView: NSView, MTKViewDelegate {
 
 
     private func drawHero(_ encoder: MTLRenderCommandEncoder, phase: Float) {
-        let extras = phase >= 0.5 ? 2 * 8 * 6 + Self.particleCount : 0
+        let extras = phase >= 0.5 ? 8 * 6 + Self.particleCount : 0
         encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4,
                                instanceCount: extras + Self.particleCount)
     }
@@ -463,7 +448,7 @@ final class ImportFlowView: NSView, MTKViewDelegate {
             viewportSize: SIMD2<Float>(Float(bounds.width), Float(bounds.height)),
             time: animate ? animationTime(Float(max(0, CACurrentMediaTime() - start))) : 0,
             phase: displayPhase,
-            stageProgress: displayProgress,
+            progress: displayProgress,
             failed: isFailed ? 1.0 : 0.0,
             intensity: isFailed ? 0.58 : (animate ? 1.0 : 0.88),
             reducedMotion: (effectiveReduceMotion || !animate) ? 1.0 : 0.0,
