@@ -1,62 +1,6 @@
 import AppKit
 
 
-final class BrandBadgeView: NSView {
-    override init(frame frameRect: NSRect) {
-        super.init(frame: frameRect)
-        wantsLayer = true
-        layer?.cornerRadius = 7
-        layer?.cornerCurve = .continuous
-    }
-
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
-    }
-
-    override var intrinsicContentSize: NSSize {
-        NSSize(width: 24, height: 24)
-    }
-
-    override func draw(_ dirtyRect: NSRect) {
-        guard let ctx = NSGraphicsContext.current?.cgContext else { return }
-        let rect = bounds
-        let path = CGPath(roundedRect: rect, cornerWidth: 7, cornerHeight: 7, transform: nil)
-        ctx.saveGState()
-        ctx.addPath(path)
-        ctx.clip()
-
-        let colors = [resolvedCGColor(Theme.raspberry), resolvedCGColor(Theme.raspberryDeepFill)] as CFArray
-        if let gradient = CGGradient(
-            colorsSpace: CGColorSpaceCreateDeviceRGB(),
-            colors: colors,
-            locations: [0.0, 1.0]
-        ) {
-            ctx.drawLinearGradient(
-                gradient,
-                start: CGPoint(x: 0, y: rect.height),
-                end: CGPoint(x: rect.width, y: 0),
-                options: []
-            )
-        }
-
-        ctx.setStrokeColor(NSColor.white.cgColor)
-        ctx.setLineWidth(1.8)
-        ctx.setLineCap(.round)
-
-        let heights: [CGFloat] = [5, 11, 14, 8, 12]
-        let spacing: CGFloat = 3.2
-        let startX = rect.midX - (CGFloat(heights.count - 1) * spacing) * 0.5
-        for (i, h) in heights.enumerated() {
-            let x = startX + CGFloat(i) * spacing
-            ctx.move(to: CGPoint(x: x, y: rect.midY - h * 0.5))
-            ctx.addLine(to: CGPoint(x: x, y: rect.midY + h * 0.5))
-        }
-        ctx.strokePath()
-        ctx.restoreGState()
-    }
-}
-
-
 final class FilterChipButton: NSButton {
     private var isHovered = false
     private var isPressed = false

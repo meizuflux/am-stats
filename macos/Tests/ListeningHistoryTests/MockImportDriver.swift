@@ -1,4 +1,5 @@
 import Foundation
+@testable import ListeningHistory
 
 /// Deterministic scenarios replaying realistic v1 `ImportProgressEvent` streams
 /// for unit tests and live UI previews.

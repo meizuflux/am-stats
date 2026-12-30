@@ -449,8 +449,4 @@ final class LibraryInsightsView: NSView {
             host.topAnchor.constraint(equalTo: document.topAnchor), bottomPin, bottomMatch
         ])
     }
-    func selectActivityRange(_ range: LibraryGrowthRange) { store.setActivityChartRange(range) }
-    func selectGrowth(metric: LibraryGrowthMetric, range: LibraryGrowthRange) {
-        store.setGrowth(metric: metric, range: range)
-    }
 }

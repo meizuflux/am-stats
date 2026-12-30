@@ -304,11 +304,6 @@ final class CalendarJournalMetalView: NSView, MTKViewDelegate {
         overlayView.needsDisplay = true
     }
 
-    func redrawNow() {
-        mtkView.draw()
-        overlayView.needsDisplay = true
-    }
-
 
     private func triggerShimmerPulse() {
         guard !isMotionReduced else { return }
@@ -487,16 +482,6 @@ final class CalendarJournalMetalView: NSView, MTKViewDelegate {
             commandBuffer.present(drawable)
             commandBuffer.commit()
         }
-    }
-
-    func buildVisibleInstancesForCurrentViewport() -> (gaps: Int, days: [CalendarDayInstance]) {
-        let range = layoutModel.visibleMonthIndices(
-            scrollY: scrollOffsetY,
-            viewportHeight: max(1, bounds.height),
-            overscan: 140
-        )
-        buildVisibleInstances(for: range)
-        return (gapInstances.count, dayInstances)
     }
 
     private func buildVisibleInstances(for range: Range<Int>) {

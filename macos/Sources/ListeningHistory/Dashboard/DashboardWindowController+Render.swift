@@ -386,11 +386,6 @@ extension DashboardWindowController {
         return menu
     }
 
-    func presentGenreArtistsPopover(for genre: GenreStat, from anchor: NSView) {
-        let menu = makeGenreArtistsMenu(for: genre)
-        menu.popUp(positioning: nil, at: NSPoint(x: 8, y: anchor.bounds.height + 2), in: anchor)
-    }
-
     @objc func openGenreArtistFromMenu(_ sender: NSMenuItem) {
         guard let name = sender.representedObject as? String else { return }
         openArtistDetail(name)

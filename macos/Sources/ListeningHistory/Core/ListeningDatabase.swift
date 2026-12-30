@@ -492,28 +492,4 @@ enum ListeningDatabase {
         return day >= start && day <= end
     }
 
-    static func orderedSongRanks(_ items: [ListeningRankItem]) -> [ListeningRankItem] {
-        items.sorted { lhs, rhs in
-            let lPlays = lhs.plays ?? Int64.min
-            let rPlays = rhs.plays ?? Int64.min
-            if lPlays != rPlays { return lPlays > rPlays }
-            let lMs = lhs.milliseconds ?? Int64.min
-            let rMs = rhs.milliseconds ?? Int64.min
-            if lMs != rMs { return lMs > rMs }
-            if lhs.title != rhs.title { return lhs.title < rhs.title }
-            return (lhs.artist ?? "") < (rhs.artist ?? "")
-        }
-    }
-
-    static func orderedArtistRanks(_ items: [ListeningRankItem]) -> [ListeningRankItem] {
-        items.sorted { lhs, rhs in
-            let lMs = lhs.milliseconds ?? Int64.min
-            let rMs = rhs.milliseconds ?? Int64.min
-            if lMs != rMs { return lMs > rMs }
-            let lPlays = lhs.plays ?? Int64.min
-            let rPlays = rhs.plays ?? Int64.min
-            if lPlays != rPlays { return lPlays > rPlays }
-            return lhs.title < rhs.title
-        }
-    }
 }

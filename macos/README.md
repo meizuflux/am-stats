@@ -32,7 +32,7 @@ macos/run.command --input temp --import-only   # headless import, no window
 
 When `--input` is supplied, the app records a source identity from the export folder's canonical path in the generation manifest. A verified current generation matching that path reopens immediately unless `--generate` or `--import-only` is set. A mismatched current generation or flat database cannot prove its source and is regenerated. `--generate` always runs the pipeline into a new generation; with no `--input` and no explicit snapshot it uses `<repo>/temp`. `--no-generate` never runs the pipeline: with `--input` it requires a matching current generation, otherwise it resolves `current.json` or the flat database.
 
-GUI imports resolve the export folder (relative paths check the working directory, then the repository root), show step-by-step progress and an aggregate-only streaming log, run the offline pipeline into a new generation under `<data-dir>`, validate `listening.duckdb`, update `current.json`, and transition into the dashboard. Core data comes from `listening.duckdb`; legacy standalone WIP sibling JSON reports are no longer produced or published.
+GUI imports resolve the export folder (relative paths check the working directory, then the repository root), show step-by-step progress and an aggregate-only streaming log, run the offline pipeline into a new generation under `<data-dir>`, validate `listening.duckdb`, update `current.json`, and transition into the dashboard. Core data comes from `listening.duckdb`; no standalone JSON reports are produced or published.
 
 `just run` invokes the launcher unchanged. Bare `just run` resolves `current.json` or the flat database; explicit paths and flags pass through literally. `just dev` runs the debug watcher (`macos/dev.py`) and rebuilds/relaunches on Swift/Metal edits; `just dev "/path/to/listening.duckdb"` uses that path literally. Standalone analysis modules remain available via `uv run --project analysis python -m <module>` (see `analysis/README.md`).
 
@@ -112,11 +112,9 @@ Core app data is read from `listening.duckdb`; explicit paths open the supplied 
 
 ## Navigation, shortcuts and sections
 
-The native sidebar has History (Overview, Calendar, Timeline), Library (Songs, Artists, Albums, Playlists), and Explore (Discovery, Insights, Replay). It collapses from 192 pt to 56 pt with the header button, View → Toggle Sidebar, `⌘\`, or `Ctrl-⌘-S`. Timeline, Discovery, Insights, Replay, and Statistics are disabled WIP entries for now; Calendar is disabled when no dated records exist.
+The native sidebar has History (Overview, Calendar) and Library (Songs, Artists, Albums, Playlists). It collapses from 192 pt to 56 pt with the header button, View → Toggle Sidebar, `⌘\`, or `Ctrl-⌘-S`. Calendar is disabled when no dated records exist.
 
-Global shortcuts: `⌘1`/`⌘2`/`⌘3`/`⌘4` select 7/30/90 days/All Time; `⌘0` resets range/filter/day or returns to Overview; `⌘F` focuses the artist finder; `⇧⌘1`–`⇧⌘9` navigate sections where available. `Esc` returns from Explore sections or clears the selected day, then the artist filter.
-
-> **Status:** Navigation enables Overview, Calendar, Songs, Artists, Albums, and Playlists. Timeline, Discovery, Insights, Replay, and Statistics remain WIP entries disabled in the sidebar/Go menu.
+Global shortcuts: `⌘1`/`⌘2`/`⌘3`/`⌘4` select 7/30/90 days/All Time; `⌘0` resets range/filter/day or returns to Overview; `⌘F` focuses the artist finder; `⇧⌘1`–`⇧⌘9` navigate sections. `Esc` clears the selected day, then the artist filter.
 
 ### Overview
 
@@ -130,24 +128,17 @@ Global shortcuts: `⌘1`/`⌘2`/`⌘3`/`⌘4` select 7/30/90 days/All Time; `⌘
 
 The Playlists section loads the staged `library_*` tables from `listening.duckdb`, computed from v2 facts during import (including extended growth data when present): totals, playlist history/overlap, growth by month/year, genre/composition breakdowns, favorites/activity, and listening attribution, with honest empty/unavailable states.
 
-### Calendar and Timeline
+### Calendar
 
-Calendar is a reverse-chronological, infinite-scroll virtualized Metal journal across active listening years, with a sticky month header, year/month pills, hover readout, day selection, and a right-hand day inspector. Timeline (`eras`) shows modeled eras from `eras.json` when its validation total matches the snapshot, with `←`/`→`, `Home`/`End`, and `Return` navigation; coverage gaps are hatched as unobserved. Boundaries are exploratory.
+Calendar is a reverse-chronological, infinite-scroll virtualized Metal journal across active listening years, with a sticky month header, year/month pills, hover readout, day selection, and a right-hand day inspector.
 
-### Insights, Replay, and Statistics
+### Songs
 
-- **Insights** reads `replay.json` plus optional matching `insights.json`: period coverage, ranked insight cards with evidence/comparison, Open Replay actions, period navigation, and kind filters.
-- **Replay** is a chaptered story deck built from `replay.json` with year/month chips, chapter navigation, and Reduce Motion-aware reveals.
-- **Statistics** shows period-scoped top 100 artists/songs from `statistics.json`, with period controls, sort/search within the top 100, expandable rank cards, and summary plays/skips/time/active days.
-
-### Songs and Discovery
-
-- **Songs** is an all-time Song Explorer backed by `listening.duckdb` `songs_*` tables: search, sort by Plays/Time/Skips/Title, song totals/highlights, optional behavior view (repeat/skip/completion, year×month heatmap, patterns), and month table. Missing/invalid `song_behavior.json` states are distinct; missing Songs tables show an empty state.
-- **Discovery** explores `discovery.json` by cosine similarity between listening-history embeddings (not audio analysis): search by title/artist/album, grouped by normalized known artist + title, capped at 12 groups, ranked neighbors with scores, seed pivoting, and back-stack navigation.
+- **Songs** is an all-time Song Explorer backed by `listening.duckdb` `songs_*` tables: search, sort by Plays/Time/Skips/Title, song totals/highlights, and month table. Missing Songs tables show an empty state.
 
 ## Caching and performance
 
-- Heavy database/JSON work runs off the main actor: day detail uses `DayDetailLoadCache.shared` keyed by database snapshot identity with generation tokens; Statistics and Songs preload in the background and reuse `StatisticsLoadCache`/`SongExplorerLoadCache` by path and file stamp.
+- Heavy database work runs off the main actor: day detail uses `DayDetailLoadCache.shared` keyed by database snapshot identity with generation tokens; Songs preload in the background and reuse `SongExplorerLoadCache` by path and file stamp.
 - Views and caches are reused across section switches; row views and pre-folded/pre-sorted song indexes avoid repeated work; rankings caches are keyed by period/sort; Metal charts render on demand with a shared device/command queue/shader library and buffer rings.
 - Dashboard window session state (clamped frame, active section, Overview range/period bounds, sidebar collapsed flag) is stored in UserDefaults under `amstats.sessionState` (structural values only; no artist names or searches).
 - Analysis stays offline and no background tracker is used; imports run with `UV_OFFLINE=1`. An optional **Fetch missing artwork from Apple** switch (default on, adjustable in Settings → Privacy) sends only validated numeric Apple Music catalog IDs to `https://itunes.apple.com/lookup` and downloads images from `https://*.mzstatic.com` (rate-limited, deduplicated, cached under `artwork/remote/`). No titles, artists, albums, or bulk lists are sent; network fetching is disabled during imports, tests, headless checks, and captures. Tests use synthetic fixtures only; private `analysis/local/` data is never bundled.

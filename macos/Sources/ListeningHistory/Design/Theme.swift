@@ -161,16 +161,6 @@ enum Theme {
         return genreColor(for: name)
     }
 
-    static func genreSIMD(
-        forKey key: String,
-        name: String,
-        appearance: NSAppearance? = nil,
-        alpha: Float = 1.0
-    ) -> SIMD4<Float> {
-        let color = genreColor(forKey: key, name: name)
-        return simdColor(color, appearance: appearance, alpha: alpha)
-    }
-
     static func simdColor(hex: UInt32, alpha: Float = 1.0) -> SIMD4<Float> {
         let r = Float((hex >> 16) & 0xFF) / 255.0
         let g = Float((hex >> 8) & 0xFF) / 255.0
@@ -265,16 +255,6 @@ enum Theme {
         let span = max(0.0001, upper.0 - lower.0)
         let local = CGFloat((clamped - lower.0) / span)
         return interpolateColor(lower.1, upper.1, local)
-    }
-
-    static func relativeLuminance(of color: NSColor) -> CGFloat {
-        let srgb = color.usingColorSpace(.sRGB) ?? color
-        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
-        srgb.getRed(&r, green: &g, blue: &b, alpha: &a)
-        func linearize(_ c: CGFloat) -> CGFloat {
-            c <= 0.04045 ? (c / 12.92) : pow((c + 0.055) / 1.055, 2.4)
-        }
-        return 0.2126 * linearize(r) + 0.7152 * linearize(g) + 0.0722 * linearize(b)
     }
 
     private static func interpolateColor(_ a: NSColor, _ b: NSColor, _ t: CGFloat) -> NSColor {

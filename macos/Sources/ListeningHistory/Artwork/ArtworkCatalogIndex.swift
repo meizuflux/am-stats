@@ -227,21 +227,6 @@ struct ArtworkCatalogIndex: Sendable {
         return ids
     }
 
-    func withFallbackIDs(_ fallback: [PairKey: String]) -> ArtworkCatalogIndex {
-        guard !fallback.isEmpty else { return self }
-        var merged = fallbackIDsByPair
-        for (k, v) in fallback where merged[k] == nil { merged[k] = v }
-        return ArtworkCatalogIndex(
-            songsByArtist: songsByArtist,
-            songsByPair: songsByPair,
-            uniqueByTitle: uniqueByTitle,
-            catalogIDsByPair: catalogIDsByPair,
-            catalogIDsByArtist: catalogIDsByArtist,
-            uniqueCatalogIDsByTitle: uniqueCatalogIDsByTitle,
-            fallbackIDsByPair: merged
-        )
-    }
-
     static func itunesCacheURL(beside songsURL: URL) -> URL? {
         let dir = songsURL.deletingLastPathComponent()
         let candidates = [

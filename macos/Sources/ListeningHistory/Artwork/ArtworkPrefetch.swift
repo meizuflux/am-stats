@@ -170,13 +170,6 @@ enum ArtworkPrefetchPlanner {
     }
 
 
-    private static func pureYear(fromPeriodKey key: String) -> Int? {
-        let bytes = Array(key.utf8)
-        guard bytes.count == 4, bytes.allSatisfy({ $0 >= 0x30 && $0 <= 0x39 }),
-              let year = Int(key), year > 0 else { return nil }
-        return year
-    }
-
     private static func year(fromMonthKey key: String) -> Int? {
         let bytes = Array(key.utf8)
         guard bytes.count == 7, bytes[4] == 0x2D,

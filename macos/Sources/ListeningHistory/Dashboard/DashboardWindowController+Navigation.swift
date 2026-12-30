@@ -317,16 +317,6 @@ extension DashboardWindowController {
         }
     }
 
-    @discardableResult
-    func stepBackFromDrilledPeriod() -> Bool {
-        let previous = currentDateDestination
-        guard let destination = navigationRouter.resolveDrilledPeriodBack(currentDate: previous) else {
-            return false
-        }
-        applyDrilledPeriodDestination(destination)
-        return true
-    }
-
     private func applyDrilledPeriodDestination(_ destination: PeriodNavigationState.BackDestination) {
         switch destination {
         case .parent(let parent):

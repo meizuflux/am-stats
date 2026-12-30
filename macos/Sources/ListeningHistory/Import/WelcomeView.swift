@@ -2,17 +2,6 @@ import AppKit
 import SwiftUI
 
 
-/// Compatibility aliases for tests; production code uses `Theme` tokens directly.
-enum OnboardingPalette {
-    static let errorBackground = Theme.onboardingErrorBackground
-    static let errorBorder = Theme.onboardingErrorBorder
-    static let errorText = Theme.onboardingErrorText
-    static let errorDetailText = Theme.onboardingErrorDetailText
-    static let successText = Theme.onboardingSuccessText
-    static let failureText = Theme.onboardingFailureText
-}
-
-
 enum ExportHelpCopy {
     static let buttonLabel = "How to get your export"
     static let summary = "Request your Apple Music Activity from Apple’s Privacy Portal."

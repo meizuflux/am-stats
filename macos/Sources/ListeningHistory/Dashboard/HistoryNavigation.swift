@@ -795,11 +795,6 @@ final class HistoryNavigation: NSView {
         groupRecords.filter { !$0.stack.isHidden }.compactMap(\.title)
     }
 
-    func isSectionVisible(_ section: HistorySection) -> Bool {
-        guard let button = sectionButtons.first(where: { $0.section == section }) else { return false }
-        return !button.isHidden
-    }
-
 
     private func applyWorkInProgressVisibility() {
         for record in groupRecords {
@@ -959,11 +954,6 @@ final class HistoryNavigation: NSView {
 
     /// Test seam: synchronously settles an in-flight sidebar width transition
     /// so assertions do not depend on RunLoop/MainActor timer delivery.
-    func settleSidebarAnimationForTesting() {
-        sidebarSettler.settle()
-        superview?.layoutSubtreeIfNeeded()
-    }
-
     private func syncSelectionHighlight() {
         let highlighted = currentSection
         for button in sectionButtons {

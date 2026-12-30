@@ -63,63 +63,6 @@ struct GlassSurfaceBackground: View {
     }
 }
 
-/// Groups nearby SwiftUI glass surfaces so macOS 26 can batch and morph them.
-struct GlassSurfaceGroup<Content: View>: View {
-    var spacing: CGFloat
-    private let content: Content
-
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    @Environment(\.colorSchemeContrast) private var contrast
-
-    init(spacing: CGFloat = 12, @ViewBuilder content: () -> Content) {
-        self.spacing = spacing
-        self.content = content()
-    }
-
-    private var kind: LiquidGlassSurfaceKind {
-        LiquidGlassPolicy.surfaceKind(
-            reduceTransparency: reduceTransparency,
-            increaseContrast: contrast == .increased,
-            forceFallback: LiquidGlassPolicy.environmentForcesFallback()
-        )
-    }
-
-    var body: some View {
-        if kind == .glass {
-            GlassEffectContainer(spacing: spacing) {
-                content
-            }
-        } else {
-            content
-        }
-    }
-}
-
-extension View {
-    func amGlassSurface(
-        cornerRadius: CGFloat,
-        tint: Color? = nil,
-        style: LiquidGlassSurfaceView.Style = .regular,
-        interactive: Bool = false,
-        fallbackFill: Color = Color(nsColor: Theme.surfaceRaised),
-        fallbackBorder: Color? = Color.white.opacity(0.12),
-        fallbackBorderWidth: CGFloat = 0.75
-    ) -> some View {
-        background {
-            GlassSurfaceBackground(
-                cornerRadius: cornerRadius,
-                tint: tint,
-                style: style,
-                interactive: interactive,
-                fallbackFill: fallbackFill,
-                fallbackBorder: fallbackBorder,
-                fallbackBorderWidth: fallbackBorderWidth
-            )
-        }
-    }
-}
-
-
 enum GlassButtonVariant {
     case neutral
     case prominent

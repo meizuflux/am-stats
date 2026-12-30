@@ -216,42 +216,7 @@ final class ImportFlowView: NSView, MTKViewDelegate {
         layer.add(move, forKey: "import.waveHandoff")
     }
 
-    /// Backward-compatible wrapper mapping step/total progress onto phases `.prepare`...`.build`.
-    func setProgress(step: Int, total: Int, running: Bool) {
-        let clampedTotal = max(1, total)
-        let fraction = min(1, max(0, Float(step) / Float(clampedTotal)))
-
-        if !running && step == 0 {
-            setPhase(.select, progress: 0, running: false, failed: false)
-            return
-        }
-
-        if fraction >= 1.0 && !running {
-            setPhase(.ready, progress: 1.0, running: false, failed: false)
-            return
-        }
-
-        let mappedPhase: ImportPhase
-        let subProgress: Float
-        if fraction >= 1.0 {
-            mappedPhase = .build
-            subProgress = 1.0
-        } else {
-            let scaled = fraction * 4.0
-            let bucket = min(3, max(0, Int(scaled)))
-            switch bucket {
-            case 0: mappedPhase = .prepare
-            case 1: mappedPhase = .read
-            case 2: mappedPhase = .merge
-            default: mappedPhase = .build
-            }
-            subProgress = min(1, max(0, scaled - Float(bucket)))
-        }
-
-        setPhase(mappedPhase, progress: subProgress, running: running, failed: false)
-    }
-
-    /// Sets the active import phase, sub-phase progress (`0...1`), playback state, and failure tint.
+    /// Sets the active import phase, overall import progress (`0...1`), playback state, and failure tint.
     func setPhase(_ phase: ImportPhase, progress: Float = 0, running: Bool = true, failed: Bool = false) {
         let clampedProgress = min(1, max(0, progress))
         let wasRunning = self.running
@@ -380,10 +345,6 @@ final class ImportFlowView: NSView, MTKViewDelegate {
             shouldInterpolate: true,
             intent: .defaultIntent
         )
-    }
-
-    func renderOffscreen(size: CGSize) -> Bool {
-        renderOffscreenCGImage(size: size) != nil
     }
 
     override func viewDidMoveToWindow() {

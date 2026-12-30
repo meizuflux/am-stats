@@ -502,10 +502,6 @@ final class HomeMetricsRow: NSView {
         model.showCoveragePopover()
     }
 
-    func dismissCoverageBreakdown() {
-        model.dismissCoveragePopover()
-    }
-
     func update(data: HomeMetricsData, coverageScope: HomeListeningCoverageScope? = nil) {
         model.updateCoverageScope(coverageScope)
         model.data = data

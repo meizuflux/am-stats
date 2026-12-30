@@ -47,10 +47,6 @@ final class DashboardSectionLoader {
         return unassignedBreakdownSummary
     }
 
-    func recordPreloadedSongsData(_ songsData: SongExplorerPreparedData?) {
-        preloadedSongsData = songsData
-    }
-
     private var artistsLoadTask: Task<Void, Never>?
     private var albumsLoadTask: Task<Void, Never>?
     private var artistsLoadGeneration = 0

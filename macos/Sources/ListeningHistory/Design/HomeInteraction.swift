@@ -99,32 +99,6 @@ enum Interaction {
     }
 
     /// Scales only artwork; hover enters over 180ms and returns with a soft spring, never changing layout.
-    static func setArtworkScale(_ view: NSView, hovered: Bool, environment: InteractionEnvironment, key: String = "home.artworkScale") {
-        guard let layer = view.layer else { return }
-        let center = CGPoint(x: view.bounds.midX, y: view.bounds.midY)
-        let target = hovered && !environment.reduceMotion ? scaleTransform(InteractionMetrics.rankingScale, around: center) : CATransform3DIdentity
-        CATransaction.begin(); CATransaction.setDisableActions(true)
-        layer.removeAnimation(forKey: key)
-        let from = layer.presentation()?.transform ?? layer.transform
-        layer.transform = target
-        if !environment.reduceMotion, view.window?.isVisible == true {
-            if hovered {
-                let animation = CABasicAnimation(keyPath: "transform")
-                animation.fromValue = NSValue(caTransform3D: from); animation.toValue = NSValue(caTransform3D: target)
-                animation.duration = InteractionMetrics.rankingScaleDuration
-                animation.timingFunction = Motion.timingFunction(.enter)
-                layer.add(animation, forKey: key)
-            } else if from.m11 != 1 || from.m22 != 1 || from.m12 != 0 || from.m21 != 0 {
-                let spring = CASpringAnimation(keyPath: "transform")
-                spring.fromValue = NSValue(caTransform3D: from); spring.toValue = NSValue(caTransform3D: CATransform3DIdentity)
-                spring.mass = 1; spring.stiffness = 170; spring.damping = 14; spring.initialVelocity = 0
-                spring.duration = min(0.5, spring.settlingDuration)
-                layer.add(spring, forKey: key)
-            }
-        }
-        CATransaction.commit()
-    }
-
     static func contrastingRim(for color: NSColor) -> NSColor {
         guard let rgb = color.usingColorSpace(.sRGB) else { return Theme.textPrimary }
         let luminance = 0.2126 * rgb.redComponent + 0.7152 * rgb.greenComponent + 0.0722 * rgb.blueComponent
@@ -243,46 +217,3 @@ final class HomeGlassTooltipView: NSView {
     func hide() { isHidden = true }
 }
 
-@MainActor
-final class HomeArtworkSheenView: NSView {
-    private var cornerStyle: AlbumArtView.CornerStyle = .rounded(radius: 6)
-
-    override init(frame frameRect: NSRect) {
-        super.init(frame: frameRect)
-        wantsLayer = true; translatesAutoresizingMaskIntoConstraints = false; setAccessibilityElement(false)
-        layer?.opacity = 0
-        if let shape = layer as? CAShapeLayer {
-            shape.fillColor = NSColor.clear.cgColor
-            shape.lineWidth = 1
-            shape.strokeColor = NSColor.white.withAlphaComponent(InteractionMetrics.artworkEdgeGlintWhite).cgColor
-        }
-    }
-
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-    override var isFlipped: Bool { true }
-    override func hitTest(_ point: NSPoint) -> NSView? { nil }
-
-    override func makeBackingLayer() -> CALayer { CAShapeLayer() }
-    func configure(cornerStyle: AlbumArtView.CornerStyle) { self.cornerStyle = cornerStyle; needsLayout = true }
-
-    override func layout() {
-        super.layout()
-        guard let shape = layer as? CAShapeLayer else { return }
-        let rect = bounds.insetBy(dx: 0.5, dy: 0.5)
-        switch cornerStyle {
-        case .circular: shape.path = CGPath(ellipseIn: rect, transform: nil)
-        case .square: shape.path = CGPath(rect: rect, transform: nil)
-        case .rounded(let radius):
-            let r = max(0, min(radius, min(rect.width, rect.height) * 0.5))
-            shape.path = CGPath(roundedRect: rect, cornerWidth: r, cornerHeight: r, transform: nil)
-        }
-        shape.strokeColor = resolvedCGColor(NSColor.white.withAlphaComponent(InteractionMetrics.artworkEdgeGlintWhite))
-    }
-
-    func setVisible(_ visible: Bool, environment: InteractionEnvironment) {
-        guard let layer else { return }
-        Interaction.setOpacity(layer, to: visible && !environment.reduceTransparency ? 1 : 0,
-            inDuration: 0.16, outDuration: 0.20, curve: .enter, key: "home.sheen",
-            environment: environment, windowVisible: window?.isVisible == true)
-    }
-}

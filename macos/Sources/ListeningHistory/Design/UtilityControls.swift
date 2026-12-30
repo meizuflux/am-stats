@@ -55,16 +55,6 @@ final class UtilityRangeControl: NSSegmentedControl {
         return labels[index]
     }
 
-    func setDisplayLabel(_ label: String?, forSegment index: Int) {
-        guard labels.indices.contains(index) else { return }
-        var labelsForDisplay = segmentDisplayLabels ?? [String?](repeating: nil, count: labels.count)
-        while labelsForDisplay.count < labels.count { labelsForDisplay.append(nil) }
-        guard labelsForDisplay[index] != label else { return }
-        labelsForDisplay[index] = label
-        segmentDisplayLabels = labelsForDisplay
-        needsDisplay = true
-    }
-
     func setAccessibilityLabel(_ label: String, forSegment index: Int) {
         guard segmentAccessibilityLabels.indices.contains(index) else { return }
         if segmentAccessibilityLabels[index] != label {

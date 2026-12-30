@@ -37,13 +37,6 @@ enum Motion {
         return min(max(elapsed / duration, 0), 1)
     }
 
-    static func interpolate(_ from: Double, _ to: Double, progress: Double) -> Double {
-        let clamped = min(max(progress, 0), 1)
-        if clamped >= 1 { return to }
-        if clamped <= 0 { return from }
-        return from + (to - from) * clamped
-    }
-
     static func easeOutCubic(_ value: Double) -> Double {
         let inverse = 1 - min(max(value, 0), 1)
         return 1 - inverse * inverse * inverse

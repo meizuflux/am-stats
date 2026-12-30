@@ -238,17 +238,8 @@ final class HomeActivityChartView: NSView {
     var loadingViewForTesting: ObsidianLoadingWellView { loadingWell }
     var hoveredIndexForTesting: Int? { hoveredIndex }
     var tooltipViewForTesting: HomeGlassTooltipView { tooltip }
-    func plotRectForTesting() -> NSRect { plotRect() }
-
     fileprivate var openingProgress: CGFloat = 1 {
         didSet { needsDisplay = true }
-    }
-
-    func bucketPointForTesting(_ index: Int) -> NSPoint? {
-        guard series.buckets.indices.contains(index),
-              let layout = presentation.layout(for: index), layout.isVisible else { return nil }
-        let plot = plotRect(), bucket = series.buckets[index]
-        return NSPoint(x: xPosition(for: index, in: plot), y: bucket.isGap ? plot.maxY : yPosition(for: bucket.minutes, in: plot))
     }
 
     func clearHover() {
@@ -1028,15 +1019,10 @@ final class HomeHeatmapView: NSView {
     var loadingViewForTesting: ObsidianLoadingWellView { loadingWell }
     var hoveredCellForTesting: (day: Int, hour: Int)? { hoveredCell }
     var tooltipViewForTesting: HomeGlassTooltipView { tooltip }
-    func gridRectForTesting() -> NSRect { gridRect() }
     func cellRectForTesting(day: Int, hour: Int) -> NSRect? {
         guard (0..<7).contains(day), (0..<24).contains(hour) else { return nil }
         return cellFrame(day: day, hour: hour, in: gridRect())
     }
-    func cellCenterForTesting(day: Int, hour: Int) -> NSPoint? {
-        cellRectForTesting(day: day, hour: hour).map { NSPoint(x: $0.midX, y: $0.midY) }
-    }
-
     func clearHover() {
         if hoveredCell != nil || hoverPointer != nil { hoveredCell = nil; hoverPointer = nil; updateAccessibilityValue(); needsDisplay = true }
         tooltip.hide()

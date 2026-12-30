@@ -50,10 +50,6 @@ extension DashboardWindowController {
         musicDetailCoordinator.openArtist(name)
     }
 
-    func openSongDetail(id: String?, title: String?, artist: String?) {
-        musicDetailCoordinator.openSong(id: id, title: title, artist: artist)
-    }
-
     func dismissMusicDetail(restoreFocus: Bool = true) {
         musicDetailCoordinator.dismiss(restoreFocus: restoreFocus)
     }

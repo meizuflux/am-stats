@@ -91,13 +91,6 @@ enum DayDetailDatabaseReader {
         }
     }
 
-    static func readCoverage(at url: URL) throws -> DayPlayCoverage? {
-        try withConnection(at: url) { connection in
-            guard try hasViews(in: connection) else { return nil }
-            return try loadCoverage(connection: connection)
-        }
-    }
-
     private static func withConnection<T>(
         at url: URL,
         _ body: (Connection) throws -> T

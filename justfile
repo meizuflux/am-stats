@@ -92,7 +92,7 @@ test-swift:
 # Fast core Swift tests for tight iteration: parallel, skipping UI-heavy classes and slow async cache/cancellation tests (full gate: `just test-swift`; set SWIFT_TEST_WORKERS to cap).
 [group('tests')]
 test-swift-core:
-    {{swift}} test --package-path macos --disable-index-store --parallel {{ if env("SWIFT_TEST_WORKERS", "") != "" { "--num-workers " + env("SWIFT_TEST_WORKERS", "") } else { "" } }} --skip '(YearPeriodNavigationTests|MusicDetailNavigationTests|WelcomeImportViewTests|SongExplorerViewTests|HomeInteractionTests|HomeRankingTests|DayDetailTests|ImportRevealTests|MusicDetailIndexTests/testLoaderCoalescesConcurrentLoadsAndHonorsCancellation|MusicDetailIndexTests/testCancellingOneSharedLoadWaiterDoesNotAbortOtherWaiters|MusicDetailIndexTests/testCacheClearPreventsInFlightBuildFromRepopulatingCache|StatisticsSongCacheTests/testSongCancellationDoesNotPoisonCacheAndStaleEntryIsReplaced|StatisticsSongCacheTests/testStatisticsCancellationAndStaleCacheInvalidation)'
+    {{swift}} test --package-path macos --disable-index-store --parallel {{ if env("SWIFT_TEST_WORKERS", "") != "" { "--num-workers " + env("SWIFT_TEST_WORKERS", "") } else { "" } }} --skip '(YearPeriodNavigationTests|MusicDetailNavigationTests|WelcomeImportViewTests|SongExplorerViewTests|HomeInteractionTests|HomeRankingTests|DayDetailTests|ImportRevealTests|MusicDetailIndexTests/testLoaderCoalescesConcurrentLoadsAndHonorsCancellation|MusicDetailIndexTests/testCancellingOneSharedLoadWaiterDoesNotAbortOtherWaiters|MusicDetailIndexTests/testCacheClearPreventsInFlightBuildFromRepopulatingCache)'
 
 # Run the MusicLibraryBridge Swift package tests.
 [group('tests')]

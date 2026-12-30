@@ -245,11 +245,6 @@ final class MusicDetailCoordinator {
         open(route)
     }
 
-    func openAlbum(title: String?, artist: String?) {
-        guard let route = MusicRoute.creditedAlbum(title: title, artist: artist) else { return }
-        open(route)
-    }
-
     func openSong(id: String?, title: String?, artist: String?) {
         guard let route = MusicRoute.songLink(id: id, title: title, artist: artist) else { return }
         open(route)

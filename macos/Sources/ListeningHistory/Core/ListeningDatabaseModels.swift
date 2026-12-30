@@ -50,14 +50,6 @@ struct ListeningQuery: Equatable, Sendable {
     }
 }
 
-/// One aggregated `(genre, artist_name)` bucket for the Home genre breakdown.
-/// Rows are returned in the dashboard scan order so genre indexes match.
-struct ListeningGenreArtistTotal: Equatable, Sendable {
-    let genre: String?
-    let artistName: String?
-    let milliseconds: Int64
-}
-
 enum ListeningMetricCoverage: String, Equatable, Sendable {
     case full
     case partial
