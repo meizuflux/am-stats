@@ -55,7 +55,8 @@ class MusicMetadataTests(unittest.TestCase):
             self.assertEqual(relaxed.resolve("Song", "Album", media_duration_ms=ms, **fields)[2], "matched")
         for ms in (178999, 181001):
             self.assertEqual(relaxed.resolve("Song", "Album", media_duration_ms=ms, **fields)[2], "duration_conflict")
-        self.assertEqual(relaxed.resolve("Song", "Album", play_duration_ms=179999, **fields)[2], "duration_conflict")
+        self.assertEqual(relaxed.resolve("Song", "Album", play_duration_ms=179999, **fields)[2], "matched")
+        self.assertEqual(relaxed.resolve("Song", "Album", play_duration_ms=180001, **fields)[2], "duration_conflict")
         self.assertEqual(relaxed.resolve("Song", "Album", media_duration_ms=179999,
                                          known_artist="Other", known_genre=None)[2], "artist_conflict")
         for invalid in (-1, 1001):
@@ -121,7 +122,23 @@ class MusicMetadataTests(unittest.TestCase):
                 "Song", "Album", known_artist=None, known_genre=None,
                 play_duration_ms=999,
             )[2],
+            "matched",
+        )
+        self.assertEqual(
+            index.resolve(
+                "Song", "Album", known_artist=None, known_genre=None,
+                play_duration_ms=1501,
+            )[2],
             "duration_conflict",
+        )
+        # durationMs=0 is treated as unknown length, never as a 0 ms recording.
+        zero_index = music_metadata.load(self.write_snapshot([track(durationMs=0)]))
+        self.assertEqual(
+            zero_index.resolve(
+                "Song", "Album", known_artist=None, known_genre=None,
+                media_duration_ms=180000,
+            )[2],
+            "matched",
         )
 
     def test_duration_never_guesses_without_title_album(self) -> None:

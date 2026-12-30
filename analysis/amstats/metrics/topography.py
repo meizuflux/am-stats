@@ -212,6 +212,17 @@ def build_export(csv_path: Path) -> dict:
 
     with csv_path.open("r", encoding="utf-8-sig", errors="replace", newline="") as handle:
         reader = csv.DictReader(handle)
+        required_columns = {
+            "Event Type",
+            "Media Type",
+            "Event Start Timestamp",
+            "UTC Offset In Seconds",
+            "Play Duration Milliseconds",
+        }
+        fieldnames = set(reader.fieldnames or ())
+        missing_columns = required_columns - fieldnames
+        if missing_columns:
+            raise ValueError("Play Activity CSV is missing required columns")
         for row in reader:
             total_rows_read += 1
             if not is_audio_play_end(

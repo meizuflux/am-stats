@@ -81,7 +81,7 @@ def artist_artwork_key(name: str) -> str:
 def decimal_persistent_id_to_signed_int64(persistent_id: str) -> int | None:
     """Convert ITLibArtist.persistentID decimal string to SQLite signed int64."""
     raw = persistent_id.strip()
-    if not raw or not raw.isdigit():
+    if not raw or not raw.isascii() or not raw.isdigit():
         return None
     value = int(raw, 10)
     if value < 0 or value >= (1 << 64):

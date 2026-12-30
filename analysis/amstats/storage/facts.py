@@ -501,8 +501,7 @@ def supplemental_observation(stage, kind, row):
         observe(stage,rid,text(row.get("title")),text(row.get("artist")),text(row.get("album")),
                 genre=text(row.get("genre")),duration_ms=duration(row.get("duration_ms")),
                 isrc=text(row.get("isrc")))
-        if kind != "itunes_lookup_us":
-            identifier(stage,rid,kind,row.get("catalog_id"))
+        identifier(stage,rid,kind,row.get("catalog_id"))
         return
     if kind == "container_details_album":
         if (text(row.get("Container Type")) or "").upper() != "ALBUM":

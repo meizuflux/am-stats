@@ -73,6 +73,7 @@ class ArtistArtworkTests(unittest.TestCase):
             16084290243665107785 - (1 << 64),
         )
         self.assertIsNone(artist_artwork.decimal_persistent_id_to_signed_int64("abc"))
+        self.assertIsNone(artist_artwork.decimal_persistent_id_to_signed_int64("²"))
 
     def test_exports_sk45_prefers_amc_and_is_aggregate_only(self):
         with tempfile.TemporaryDirectory() as tmp:

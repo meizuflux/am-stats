@@ -191,6 +191,13 @@ class SyntheticParityTests(unittest.TestCase):
         self.assertEqual(payload["schemaVersion"], 1)
         self.assertEqual(payload["totalMs"], 1000)
 
+    def test_missing_required_headers_raises(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            csv_path = Path(tmp) / "bad.csv"
+            csv_path.write_text("WrongColumn\nfoo\n", encoding="utf-8")
+            with self.assertRaises(ValueError):
+                topography.build_export(csv_path)
+
 
 if __name__ == "__main__":
     unittest.main()

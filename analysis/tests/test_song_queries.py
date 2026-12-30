@@ -676,3 +676,24 @@ class SongTests(fixtures.MusicFixture):
         self.assertEqual(sum(r["activity_ms"] for r in native["rows"]) + unattr_by_basis["local"]["activity_ms"], raw_ms)
         self.assertEqual(sum(r["plays"] for r in local_r["rows"]) + unalloc, raw_plays)
         self.assertEqual(local_r["unallocated"]["plays"], unalloc)
+
+    def test_certified_day_with_all_null_measure_row_is_partial_not_zero(self):
+        self.music(["Record"], [20000])
+        self.csv(library.DAILY_TRACKS_CSV, [{
+            "Media type": "AUDIO", "Date Played": "20250101", "Hours": "2",
+            "Track Description": "Credit - Test", "Track Identifier": "100",
+            "Play Count": "", "Skip Count": "2",
+        }])
+        self.resolve(verified=True)
+        songs.install(self.db)
+        self._certify(1, "source", "plays", "2025-01-01", "2025-01-01")
+        self._set_coverage("2025-01-01", "source", "plays", "complete", "certified", 1)
+        expected = [(None, "partial", "missing_values")]
+        self.assertEqual(self.query("""
+            SELECT amount, state, reason FROM v_day_measures
+            WHERE day='2025-01-01' AND basis='source' AND measure='plays'
+        """), expected)
+        self.assertEqual(self.query("""
+            SELECT amount, state, reason FROM day_measures('2025-01-01'::DATE, '2025-01-01'::DATE)
+            WHERE basis='source' AND measure='plays'
+        """), expected)

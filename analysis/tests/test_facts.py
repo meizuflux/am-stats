@@ -211,9 +211,10 @@ class FactImportTests(FactFixture):
         self.assertEqual(result["sources"]["recently_played_tracks"]["included"], 1)
         self.assertEqual(result["sources"]["itunes_lookup_us"]["included"], 1)
         self.assertEqual(self.query("SELECT count(*) FROM observations WHERE title='Synthetic'"), [(2,)])
-        self.assertEqual(self.query("""SELECT count(*) FROM track_identifiers i
+        self.assertEqual(self.query("""SELECT i.namespace, i.external_id FROM track_identifiers i
             JOIN source_rows r USING(row_id) JOIN sources s USING(source_id)
-            WHERE s.source_kind IN ('recently_played_tracks','itunes_lookup_us')"""), [(0,)])
+            WHERE s.source_kind IN ('recently_played_tracks','itunes_lookup_us')"""),
+            [("itunes_lookup_us", "42")])
         self.assertEqual(self.query("""SELECT count(*) FROM field_evidence
             WHERE origin IN ('recently_played_tracks','itunes_lookup_us')"""), [(0,)])
 
@@ -463,6 +464,37 @@ class FactImportTests(FactFixture):
             WHERE date_rule='evidence_only' ORDER BY namespace"""), [
             ("track_play_history_reference", "ref1"),
         ])
+        self.assertEqual(self.query("""SELECT count(*) FROM field_evidence e
+            JOIN source_rows r ON r.row_id=e.row_id
+            JOIN sources s ON s.source_id=r.source_id
+            WHERE s.date_rule='evidence_only' AND e.field_name LIKE 'identifier.%'"""), [(0,)])
+        # Verify itunes_lookup_us catalog_id is retained in track_identifiers without field_evidence noise.
+        itunes_path = self.root / "itunes.json"
+        itunes_path.write_text(json.dumps({
+            "schemaVersion": 1,
+            "provider": "itunes-lookup",
+            "entries": {
+                "itunes-lookup:us:12345": {
+                    "provider": "itunes-lookup", "scope": "us", "status": "ok",
+                    "catalogId": "12345",
+                    "attributes": {
+                        "trackId": 12345, "trackName": "Song", "artistName": "Artist",
+                        "collectionName": "Album", "kind": "song", "country": "USA",
+                        "trackTimeMillis": 200000, "trackExplicitness": "explicit",
+                    },
+                },
+            },
+        }), encoding="utf-8")
+        self.db = duckdb.connect()
+        self.addCleanup(self.db.close)
+        facts.build(self.db, self.root, "test_itunes", resolve=True,
+                    supplements={"itunes_lookup_us": itunes_path})
+        self.assertEqual(self.query("""SELECT namespace, external_id FROM track_identifiers
+            WHERE namespace='itunes_lookup_us'"""), [("itunes_lookup_us", "12345")])
+        self.assertEqual(self.query("""SELECT count(*) FROM field_evidence e
+            JOIN source_rows r ON r.row_id=e.row_id
+            JOIN sources s ON s.source_id=r.source_id
+            WHERE s.source_kind='itunes_lookup_us' AND e.field_name LIKE 'identifier.%'"""), [(0,)])
         # Also verify malformed track_play_history header becomes unsupported (not NULL observations).
         self.db = duckdb.connect()
         self.addCleanup(self.db.close)

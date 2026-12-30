@@ -21,7 +21,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, Callable
 
-from amstats.ingestion import library
+from amstats.ingestion import library, timestamps
 
 TOP_GENRES_STREAMGRAPH = 7
 TOP_CHORD_PLAYLISTS = 12
@@ -52,7 +52,7 @@ def _int_or_zero(value: Any) -> int:
         return max(0, int(value))
     if isinstance(value, str):
         text = value.strip()
-        if text.isdigit():
+        if text.isascii() and text.isdigit():
             return int(text)
     return 0
 
@@ -120,19 +120,20 @@ def _build_play_activity_engagement(
     normalize_text = library.normalize_text
     clean_display = library.clean_display
 
-    def norm(value: Any) -> str:
-        cached = norm_cache.get(value, missing)
+    def _cache_get(cache: dict[Any, str], value: Any, fn: Callable[[Any], str]) -> str:
+        if type(value) not in (str, type(None), int, float, bool):
+            return fn(value)
+        cached = cache.get(value, missing)
         if cached is missing:
-            cached = normalize_text(value)
-            norm_cache[value] = cached
+            cached = fn(value)
+            cache[value] = cached
         return cached
 
+    def norm(value: Any) -> str:
+        return _cache_get(norm_cache, value, normalize_text)
+
     def clean(value: Any) -> str:
-        cached = clean_cache.get(value, missing)
-        if cached is missing:
-            cached = clean_display(value)
-            clean_cache[value] = cached
-        return cached
+        return _cache_get(clean_cache, value, clean_display)
 
     key_to_indices: dict[tuple[str, str], list[int]] = defaultdict(list)
     track_genres: list[str] = []
@@ -194,14 +195,15 @@ def _build_play_activity_engagement(
                         "Song Name",
                         "Album Name",
                         "Event Start Timestamp",
+                        "UTC Offset In Seconds",
                     )
                     indices = [column_index.get(name) for name in needed]
                     all_present = all(index is not None for index in indices)
                     if all_present:
-                        i0, i1, i2, i3, i4, i5 = indices  # type: ignore[misc]
-                        max_index = max(i0, i1, i2, i3, i4, i5)
+                        i0, i1, i2, i3, i4, i5, i6 = indices  # type: ignore[misc]
+                        max_index = max(i0, i1, i2, i3, i4, i5, i6)
                     else:
-                        i0 = i1 = i2 = i3 = i4 = i5 = None
+                        i0 = i1 = i2 = i3 = i4 = i5 = i6 = None
                         max_index = -1
                     for raw in reader:
                         if not raw:
@@ -215,6 +217,7 @@ def _build_play_activity_engagement(
                             song_raw = raw[i3]
                             album_raw = raw[i4]
                             timestamp_raw = raw[i5]
+                            offset_raw = raw[i6]
                         else:
                             length = len(raw)
                             event_raw = (
@@ -247,14 +250,17 @@ def _build_play_activity_engagement(
                                 if i5 is not None and i5 < length
                                 else ""
                             )
+                            offset_raw = (
+                                raw[i6]
+                                if i6 is not None and i6 < length
+                                else ""
+                            )
                         if event_raw.strip() != "PLAY_END":
                             continue
                         if media_raw.strip() != "AUDIO":
                             continue
                         dur_text = duration_raw.strip()
-                        if not dur_text:
-                            continue
-                        if not dur_text.isdigit():
+                        if not dur_text or not dur_text.isascii() or not dur_text.isdigit():
                             continue
                         ms = int(dur_text)
                         if ms <= 0:
@@ -266,7 +272,10 @@ def _build_play_activity_engagement(
                         matches = key_to_indices.get((title, album))
                         if not matches:
                             continue
-                        date_str = timestamp_raw.strip()[:10]
+                        local_dt, _ = timestamps.parse_local_event_start(
+                            timestamp_raw, offset_raw
+                        )
+                        date_str = local_dt.date().isoformat() if local_dt is not None else ""
                         if len(matches) == 1:
                             ti = matches[0]
                             play_counts[ti] += 1
@@ -281,10 +290,9 @@ def _build_play_activity_engagement(
                             genres = {track_genres[ti] for ti in matches}
                             if len(genres) == 1:
                                 genre_listen_ms[next(iter(genres))] += ms
-                            share = ms // len(matches)
-                            for ti in matches:
-                                play_counts[ti] += 1
-                                play_ms[ti] += share
+                            share, rem = divmod(ms, len(matches))
+                            for offset, ti in enumerate(matches):
+                                play_ms[ti] += share + (1 if offset < rem else 0)
                                 if date_str and (
                                     last_played[ti] is None
                                     or date_str > last_played[ti]
@@ -397,8 +405,12 @@ def _build_playlist_ecosystem(
     dormant_over_year = 0
     dormant_before_2025 = 0
 
-    for p in non_folders:
-        pid = library.canonical_id(p.get("Container Identifier")) or ""
+    active_year = through_date.year if through_date is not None else None
+    dormant_before_year = (active_year - 1) if active_year is not None else None
+    for idx, p in enumerate(non_folders):
+        raw_pid = library.canonical_id(p.get("Container Identifier"))
+        pid = raw_pid or ""
+        map_key = raw_pid or f"__missing_{idx}"
         title = library.clean_display(p.get("Title")) or "Untitled"
         ctype = library.clean_display(p.get("Container Type")) or "Playlist"
         raw_items = p.get("Playlist Item Identifiers") or []
@@ -406,7 +418,7 @@ def _build_playlist_ecosystem(
             cid for item in (raw_items if isinstance(raw_items, list) else [])
             if (cid := library.canonical_id(item))
         }
-        pl_item_sets[pid] = item_ids
+        pl_item_sets[map_key] = item_ids
         for tid in item_ids:
             membership[tid] += 1
         added_dt = parse_dt(p.get("Added Date"))
@@ -416,9 +428,9 @@ def _build_playlist_ecosystem(
         if mod_dt is not None:
             yr = str(mod_dt.year)
             mod_by_year[yr] += 1
-            if mod_dt.year >= 2026:
+            if active_year is not None and mod_dt.year >= active_year:
                 mod_2026 += 1
-            if mod_dt.year < 2025:
+            if dormant_before_year is not None and mod_dt.year < dormant_before_year:
                 dormant_before_2025 += 1
             if through_date is not None:
                 age = (through_date - mod_dt.date()).days
@@ -428,7 +440,7 @@ def _build_playlist_ecosystem(
                     mod_365 += 1
                 else:
                     dormant_over_year += 1
-        pid_to_meta[pid] = {
+        pid_to_meta[map_key] = {
             "id": pid,
             "title": title,
             "type": ctype,
@@ -436,7 +448,7 @@ def _build_playlist_ecosystem(
             "addedDate": _date_of(added_dt),
             "lastModifiedDate": _date_of(mod_dt),
             "isFavorite": _truthy(p.get("Favorite Status - Playlist")),
-            "isShared": _truthy(p.get("Shared Status")) or _truthy(p.get("Is Shared")),
+            "isShared": _truthy(p.get("Playlist Is Shared")),
         }
 
     unique_in_pl = len(membership)
@@ -508,9 +520,11 @@ def _build_playlist_ecosystem(
             gm["containersDeleted"] += 1
 
     curves: list[dict[str, Any]] = []
-    for pid, meta in pid_to_meta.items():
-        evs = pl_events.get(pid) or []
-        st = pl_stats.get(pid)
+    curve_keys: list[str] = []
+    active_year_prefix = f"{active_year:04d}" if active_year is not None else None
+    for map_key, meta in pid_to_meta.items():
+        evs = pl_events.get(map_key) or []
+        st = pl_stats.get(map_key)
         if not evs and meta["currentCount"] == 0:
             continue
         # Walk chronological events maintaining running track count per month.
@@ -552,23 +566,32 @@ def _build_playlist_ecosystem(
                 "firstActivityDate": st["first"] if st else meta["addedDate"],
                 "lastActivityDate": st["last"] if st else meta["lastModifiedDate"],
                 "isActive2026": bool(
-                    meta["lastModifiedDate"] and meta["lastModifiedDate"].startswith("2026")
+                    active_year_prefix
+                    and meta["lastModifiedDate"]
+                    and meta["lastModifiedDate"].startswith(active_year_prefix)
                 ),
                 "monthlyPoints": monthly_points,
             }
         )
-    curves.sort(key=lambda c: (-c["currentCount"], -c["editCount"], c["title"]))
+        curve_keys.append(map_key)
+    order = sorted(
+        range(len(curves)),
+        key=lambda i: (-curves[i]["currentCount"], -curves[i]["editCount"], curves[i]["title"]),
+    )
+    curves = [curves[i] for i in order]
+    curve_keys = [curve_keys[i] for i in order]
 
-    chord_targets = [c for c in curves if c["currentCount"] > 0][:TOP_CHORD_PLAYLISTS]
+    chord_indices = [i for i, c in enumerate(curves) if c["currentCount"] > 0][:TOP_CHORD_PLAYLISTS]
+    chord_targets = [curves[i] for i in chord_indices]
+    chord_sets = [pl_item_sets.get(curve_keys[i], set()) for i in chord_indices]
     matrix: list[list[int]] = []
-    for a in chord_targets:
-        set_a = pl_item_sets.get(a["id"], set())
+    for set_a in chord_sets:
         row_vals = []
-        for b in chord_targets:
-            if a["id"] == b["id"]:
+        for set_b in chord_sets:
+            if set_a is set_b:
                 row_vals.append(len(set_a))
             else:
-                row_vals.append(len(set_a & pl_item_sets.get(b["id"], set())))
+                row_vals.append(len(set_a & set_b))
         matrix.append(row_vals)
 
     return {
@@ -639,6 +662,8 @@ def build_extended_insights(
     clean_cache: dict[Any, str] = {}
 
     def clean(value: Any) -> str:
+        if type(value) not in (str, type(None), int, float, bool):
+            return library.clean_display(value)
         cached = clean_cache.get(value, clean_missing)
         if cached is clean_missing:
             cached = library.clean_display(value)
@@ -696,7 +721,15 @@ def build_extended_insights(
             genre_month_adds[genre][month] += 1
 
         yr = t.get("Track Year")
-        yr_int = yr if isinstance(yr, int) and not isinstance(yr, bool) and 1900 <= yr <= 2030 else None
+        yr_raw: int | None = None
+        if isinstance(yr, int) and not isinstance(yr, bool):
+            yr_raw = yr
+        elif isinstance(yr, str):
+            yr_text = yr.strip()
+            if yr_text.isascii() and yr_text.isdigit():
+                yr_raw = int(yr_text)
+        max_year = (through_date.year + 1) if through_date is not None else 2100
+        yr_int = yr_raw if yr_raw is not None and 1 <= yr_raw <= max_year else None
         if yr_int is not None:
             decade_counts[_decade_label(yr_int)] += 1
             year_counts[str(yr_int)] += 1
@@ -777,15 +810,26 @@ def build_extended_insights(
         if month:
             if ttype == "addItems":
                 tr = row.get("Tracks")
-                added_tx_by_month[month] += len(tr) if isinstance(tr, list) else 1
+                ti = row.get("Track Identifiers")
+                added_tx_by_month[month] += (
+                    (len(tr) if isinstance(tr, list) else 0)
+                    + (len(ti) if isinstance(ti, list) else 0)
+                )
             elif ttype == "deleteItems":
-                tr = row.get("Track Identifiers") or row.get("Tracks")
-                purged_by_month[month] += len(tr) if isinstance(tr, list) else 1
+                ti = row.get("Track Identifiers")
+                tr = row.get("Tracks")
+                purged_by_month[month] += (
+                    (len(ti) if isinstance(ti, list) else 0)
+                    + (len(tr) if isinstance(tr, list) else 0)
+                )
         ua_raw = row.get("UserAgent")
-        parsed_ua = ua_cache.get(ua_raw, ua_missing)
-        if parsed_ua is ua_missing:
+        if type(ua_raw) not in (str, type(None), int, float, bool):
             parsed_ua = _parse_user_agent(ua_raw)
-            ua_cache[ua_raw] = parsed_ua
+        else:
+            parsed_ua = ua_cache.get(ua_raw, ua_missing)
+            if parsed_ua is ua_missing:
+                parsed_ua = _parse_user_agent(ua_raw)
+                ua_cache[ua_raw] = parsed_ua
         model, os_label = parsed_ua
         device_counts[model] += 1
         os_counts[os_label] += 1

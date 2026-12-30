@@ -284,7 +284,7 @@ bounds AS (
 totals AS (
   SELECT day, basis, measure, CAST(sum(amount) AS BIGINT) AS subtotal,
          count(*) - count(amount) AS missing
-  FROM v_observed GROUP BY day, basis, measure HAVING count(amount) > 0
+  FROM v_observed GROUP BY day, basis, measure
 ),
 joined AS (
   SELECT d.day, p.basis, p.measure,
@@ -315,14 +315,16 @@ joined AS (
 )
 SELECT day, basis, measure,
        CASE WHEN subtotal IS NOT NULL THEN CAST(subtotal AS BIGINT)
+            WHEN coalesce(missing, 0) > 0 THEN NULL::BIGINT
             WHEN cov_state = 'complete' AND ev_valid AND src_ok
                  AND NOT unalloc_unbounded AND NOT unalloc_bounded THEN CAST(0 AS BIGINT)
             ELSE NULL::BIGINT END AS amount,
-       CASE WHEN missing > 0 THEN 'partial'
+       CASE WHEN subtotal IS NOT NULL AND missing > 0 THEN 'partial'
             WHEN subtotal IS NOT NULL THEN
               CASE WHEN cov_state = 'complete' AND ev_valid AND src_ok
                         AND NOT unalloc_unbounded AND NOT unalloc_bounded
                    THEN 'complete' ELSE 'partial' END
+            WHEN coalesce(missing, 0) > 0 AND cov_state = 'complete' THEN 'partial'
             WHEN unalloc_unbounded OR unalloc_bounded THEN 'partial'
             WHEN cov_state = 'complete' THEN
               CASE WHEN ev_valid AND src_ok THEN 'complete'
@@ -336,6 +338,10 @@ SELECT day, basis, measure,
             WHEN subtotal IS NOT NULL AND cov_state = 'complete' AND NOT src_ok
             THEN 'incomplete_required_sources'
             WHEN subtotal IS NOT NULL THEN coalesce(cov_reason, 'observed_subtotal')
+            WHEN coalesce(missing, 0) > 0 AND cov_state = 'complete'
+            THEN CASE WHEN unalloc_unbounded OR unalloc_bounded
+                      THEN 'observed_subtotal_with_unallocated'
+                      ELSE 'missing_values' END
             WHEN unalloc_unbounded THEN 'unallocated_unbounded'
             WHEN unalloc_bounded THEN 'unallocated_local_day'
             WHEN cov_state = 'complete' AND NOT ev_valid THEN 'invalid_coverage_evidence'

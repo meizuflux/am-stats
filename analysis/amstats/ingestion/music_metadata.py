@@ -123,14 +123,11 @@ class MusicLibraryIndex:
             return artist, genre, "genre_conflict"
 
         if candidate.duration_ms is not None:
-            event_duration = (
-                media_duration_ms
-                if media_duration_ms is not None
-                else play_duration_ms
-            )
-            # A partial play is not evidence of the recording's full length.
-            tolerance = self.duration_tolerance_ms if media_duration_ms else 0
-            if event_duration is not None and abs(event_duration - candidate.duration_ms) > tolerance:
+            if media_duration_ms is not None:
+                if abs(media_duration_ms - candidate.duration_ms) > self.duration_tolerance_ms:
+                    return artist, genre, "duration_conflict"
+            elif play_duration_ms is not None and play_duration_ms > candidate.duration_ms:
+                # A partial play is not evidence of the recording's full length.
                 return artist, genre, "duration_conflict"
 
         filled = False
@@ -186,7 +183,7 @@ def _validate_duration(value: Any) -> int | None:
         raise MusicMetadataError(
             "Snapshot field durationMs must be a non-negative integer or null"
         )
-    return value
+    return value or None
 
 
 def load(path: str | Path, *, duration_tolerance_ms: int = 0) -> MusicLibraryIndex:

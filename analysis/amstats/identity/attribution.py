@@ -341,8 +341,12 @@ def daily_links(db):
                   WHEN i.match_status='ambiguous' THEN 'conflicts'
                   ELSE 'missing' END,
              i.track_id IS NOT NULL,s.source_kind,i.external_id
-          FROM st_track_identifiers i JOIN st_source_rows r ON r.row_id=coalesce(i.track_id,i.row_id)
-          JOIN st_sources s USING(source_id);
+          FROM st_track_identifiers i
+          JOIN st_source_rows ir ON ir.row_id=i.row_id
+          JOIN st_sources isrc ON isrc.source_id=ir.source_id
+          JOIN st_source_rows r ON r.row_id=coalesce(i.track_id,i.row_id)
+          JOIN st_sources s ON s.source_id=r.source_id
+          WHERE isrc.date_rule <> 'evidence_only';
     """)
     if shadows:
         db.execute("CREATE TEMP TABLE shadow_conflicts(raw_track_id VARCHAR, shadow_row BIGINT)")

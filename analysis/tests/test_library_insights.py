@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import csv
+import datetime as dt
 import io
 import json
 import stat
@@ -240,6 +241,108 @@ class PlaylistTimelineTests(unittest.TestCase):
             {"month": "2024-03", "count": 3, "edits": 2, "delta": 0, "hasSnapshot": True},
             {"month": "2024-07", "count": 4, "edits": 1, "delta": 1, "hasSnapshot": True},
         ])
+
+    def test_extended_playlist_shared_missing_ids_and_dynamic_years(self):
+        playlists = [
+            {
+                "Container Identifier": "",
+                "Title": "Shared One",
+                "Playlist Is Shared": True,
+                "Playlist Items Modified Date": "2027-02-01",
+                "Playlist Item Identifiers": ["t1"],
+            },
+            {
+                "Container Identifier": "",
+                "Title": "Unshared Two",
+                "Playlist Is Shared": False,
+                "Shared Status": True,  # ignored legacy/wrong key
+                "Playlist Items Modified Date": "2025-06-01",
+                "Playlist Item Identifiers": ["t2"],
+            },
+        ]
+        result = library_extended._build_playlist_ecosystem(
+            playlists, [], library_insights.parse_datetime, dt.date(2027, 3, 1)
+        )
+        by_title = {p["title"]: p for p in result["growth"]["playlists"]}
+        self.assertEqual(len(by_title), 2)
+        self.assertTrue(by_title["Shared One"]["isShared"])
+        self.assertTrue(by_title["Shared One"]["isActive2026"])
+        self.assertFalse(by_title["Unshared Two"]["isShared"])
+        self.assertFalse(by_title["Unshared Two"]["isActive2026"])
+        self.assertEqual(result["freshness"]["modifiedIn2026"], 1)
+        self.assertEqual(result["freshness"]["dormantBefore2025"], 1)
+
+    def test_extended_engagement_conservation_ascii_digits_and_local_date(self):
+        tracks = [
+            {"Title": "Dup", "Album": "Alb", "Genre": "Rock", "Track Duration": 1000},
+            {"Title": "Dup", "Album": "Alb", "Genre": "Rock", "Track Duration": 1000},
+            {"Title": "Dup", "Album": "Alb", "Genre": "Rock", "Track Duration": 1000},
+            {"Title": "Solo", "Album": "Alb", "Genre": "Pop", "Track Duration": 1000},
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            csv_path = Path(tmp) / "activity.csv"
+            with csv_path.open("w", encoding="utf-8", newline="") as handle:
+                writer = csv.writer(handle)
+                writer.writerow([
+                    "Event Type", "Media Type", "Play Duration Milliseconds",
+                    "Song Name", "Album Name", "Event Start Timestamp", "UTC Offset In Seconds",
+                ])
+                # 100 ms matching 3 duplicate rows must conserve all 100 ms without inflating playedTracks.
+                writer.writerow(["PLAY_END", "AUDIO", "100", "Dup", "Alb", "2024-01-02T01:00:00Z", "-18000"])
+                # Non-ASCII digit must be skipped without crashing.
+                writer.writerow(["PLAY_END", "AUDIO", "²", "Solo", "Alb", "2024-01-02T01:00:00Z", "0"])
+                # Local date 2024-01-01 (UTC 2024-01-02T01:00Z - 5h) is 180 days before 2024-06-29.
+                writer.writerow(["PLAY_END", "AUDIO", "50", "Solo", "Alb", "2024-01-02T01:00:00Z", "-18000"])
+            eng, genre_ms = library_extended._build_play_activity_engagement(
+                csv_path, tracks, dt.date(2024, 6, 29)
+            )
+        self.assertEqual(eng["totalMatchedListenMs"], 150)
+        self.assertEqual(eng["playedTracks"], 1)
+        self.assertEqual(eng["playedNotTouched180Days"], 1)
+        self.assertEqual(genre_ms["Rock"], 100)
+        self.assertEqual(genre_ms["Pop"], 50)
+
+    def test_extended_tx_deltas_track_year_and_unhashable_json(self):
+        tracks = [
+            {
+                "Title": "Old", "Album": "A", "Genre": ["ListGenre"],
+                "Track Year": "1899", "Date Added To Library": "2024-01-01",
+            },
+            {
+                "Title": "New", "Album": "B", "Genre": "Pop",
+                "Track Year": "2024", "Date Added To Library": "2024-01-01",
+            },
+        ]
+        activity_rows = [
+            {
+                "Transaction Type": "addItems", "Transaction Date": "2024-01-01",
+                "Tracks": [{"a": 1}], "Track Identifiers": ["1", "2"],
+                "UserAgent": ["unhashable"],
+            },
+            {
+                "Transaction Type": "deleteItems", "Transaction Date": "2024-01-01",
+                "Track Identifiers": ["1"], "Tracks": [{"b": 2}, {"c": 3}],
+                "UserAgent": {"bad": True},
+            },
+            {
+                "Transaction Type": "addItems", "Transaction Date": "2024-01-01",
+                "Tracks": "not-a-list",
+            },
+            {
+                "Transaction Type": "deleteItems", "Transaction Date": "2024-01-01",
+            },
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            ext = library_extended.build_extended_insights(
+                tracks=tracks, playlists=[], activity_rows=activity_rows,
+                favorites_section={}, play_activity_path=Path(tmp) / "missing.csv",
+                parse_dt=library_insights.parse_datetime, through_date_str="2024-06-01",
+            )
+        jan = ext["growth"]["cumulativeByMonth"][0]
+        self.assertEqual(jan["txAdded"], 3)
+        self.assertEqual(jan["purged"], 3)
+        years = {item["year"] for item in ext["composition"]["releaseYears"]}
+        self.assertEqual(years, {"1899", "2024"})
 
 
 class DateParsingTests(unittest.TestCase):
