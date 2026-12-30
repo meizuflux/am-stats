@@ -516,7 +516,13 @@ def _validate_csv_header(path, kind):
     return header, col_index
 
 
-def _load_csv_temp(db, table_name, path, header, col_index, wanted_cols):
+def _load_csv_temp(db, table_name, path, header, col_index, wanted_cols, trimmed=()):
+    """Load the wanted columns as raw text, in file order: a row's ordinal is ``rowid + 1``.
+
+    Columns in ``trimmed`` also get an ASCII-trimmed ``<alias>_t``. The CSV scan uses every
+    core; numbering rows with a window function here would make it single-threaded, and later
+    passes over the table get only one thread per 122,880 rows.
+    """
     columns_sql = ", ".join(f"'c{i}': 'VARCHAR'" for i in range(len(header)))
     select_parts = []
     for alias, col_name in wanted_cols:
@@ -525,10 +531,13 @@ def _load_csv_temp(db, table_name, path, header, col_index, wanted_cols):
             select_parts.append(f"CAST(NULL AS VARCHAR) AS {alias}")
         else:
             select_parts.append(f"coalesce(c{idx}, '') AS {alias}")
+        if alias in trimmed:
+            raw = "CAST(NULL AS VARCHAR)" if idx is None else f"coalesce(c{idx}, '')"
+            select_parts.append(f"trim({raw}, {_ASCII_WS_SQL}) AS {alias}_t")
     db.execute(f"DROP TABLE IF EXISTS temp.{table_name}")
     db.execute(f"""
         CREATE TEMP TABLE {table_name} AS
-        SELECT row_number() OVER () AS ordinal, {", ".join(select_parts)}
+        SELECT {", ".join(select_parts)}
         FROM read_csv({sql_literal(str(path))},
             columns={{{columns_sql}}},
             header=false, skip=1, delim=',', quote='"', escape='"',
@@ -609,7 +618,9 @@ def _ingest_activity_fast(stage, path):
     tmp = "_fast_act"
     temps = [tmp, f"{tmp}_dur", f"{tmp}_ts", f"{tmp}_norm", f"{tmp}_txt", f"{tmp}_out"]
     try:
-        _load_csv_temp(db, tmp, path, header, col_index, wanted)
+        untrimmed = {"song_raw", "artist_raw", "album_raw", "transition_raw", "user_transition_raw"}
+        _load_csv_temp(db, tmp, path, header, col_index, wanted,
+                       trimmed={alias for alias, _ in wanted} - untrimmed)
         # Check for non-ASCII strings in text-only columns to guarantee Python strip() parity.
         txt_cols = (
             "event_type", "media_type", "item_type_raw", "end_reason_raw",
@@ -632,7 +643,7 @@ def _ingest_activity_fast(stage, path):
             )
 
         def clean_sql(col):
-            fast = f"NULLIF(NULLIF(trim({col}, {_ASCII_WS_SQL}), ''), 'N/A')"
+            fast = f"NULLIF(NULLIF({col}_t, ''), 'N/A')"
             if not nonascii_vals:
                 return fast
             return (
@@ -641,7 +652,7 @@ def _ingest_activity_fast(stage, path):
             )
 
         def flag_sql(col, on_val, off_val):
-            upper_fast = f"upper(trim({col}, {_ASCII_WS_SQL}))"
+            upper_fast = f"upper({col}_t)"
             if not nonascii_vals:
                 return (
                     f"CASE {upper_fast} "
@@ -660,18 +671,18 @@ def _ingest_activity_fast(stage, path):
         # Fallback lookup for any non-standard duration string (decimals, NaN, overflow, non-ASCII).
         dur_fb_vals = [r[0] for r in db.execute(f"""
             SELECT DISTINCT v FROM (
-                SELECT play_ms_raw AS v FROM temp.{tmp}
+                SELECT play_ms_raw AS v, play_ms_raw_t AS t FROM temp.{tmp}
                 UNION ALL
-                SELECT media_ms_raw AS v FROM temp.{tmp}
+                SELECT media_ms_raw, media_ms_raw_t FROM temp.{tmp}
             )
             WHERE v IS NOT NULL AND v <> ''
               AND NOT (
                 strlen(v) = length(v)
                 AND (
-                    trim(v, {_ASCII_WS_SQL}) = ''
-                    OR (regexp_matches(trim(v, {_ASCII_WS_SQL}), '{_INT_FAST_RE}')
-                        AND length(trim(v, {_ASCII_WS_SQL})) <= 18)
-                    OR regexp_matches(trim(v, {_ASCII_WS_SQL}), '{_NEG_INT_RE}')
+                    t = ''
+                    OR (regexp_matches(t, '{_INT_FAST_RE}')
+                        AND length(t) <= 18)
+                    OR regexp_matches(t, '{_NEG_INT_RE}')
                 )
               )
         """).fetchall()]
@@ -685,7 +696,7 @@ def _ingest_activity_fast(stage, path):
             insert_rows(db, f"{tmp}_dur", dur_rows, threshold=64)
 
         def dur_ms_sql(col):
-            t = f"trim({col}, {_ASCII_WS_SQL})"
+            t = f"{col}_t"
             if not dur_fb_vals:
                 return (
                     f"CASE WHEN {col} IS NULL THEN NULL "
@@ -702,7 +713,7 @@ def _ingest_activity_fast(stage, path):
             )
 
         def dur_reason_sql(col):
-            t = f"trim({col}, {_ASCII_WS_SQL})"
+            t = f"{col}_t"
             if not dur_fb_vals:
                 return (
                     f"CASE WHEN {col} IS NULL OR {t} = '' THEN 'blank' "
@@ -722,8 +733,8 @@ def _ingest_activity_fast(stage, path):
 
         # Fallback lookup for any non-standard (timestamp, offset) pairs.
         def is_fast_ts(ts_col, off_col):
-            ts_t = f"trim({ts_col}, {_ASCII_WS_SQL})"
-            off_t = f"trim({off_col}, {_ASCII_WS_SQL})"
+            ts_t = f"{ts_col}_t"
+            off_t = f"{off_col}_t"
             return (
                 f"{ts_col} IS NOT NULL AND {off_col} IS NOT NULL "
                 f"AND strlen({ts_col}) = length({ts_col}) "
@@ -764,20 +775,17 @@ def _ingest_activity_fast(stage, path):
         mt_sql = clean_sql("media_type")
         start_fast = is_fast_ts("start_raw", "offset_raw")
         end_fast = is_fast_ts("end_raw", "offset_raw")
-        start_ts_t = f"trim(start_raw, {_ASCII_WS_SQL})"
-        end_ts_t = f"trim(end_raw, {_ASCII_WS_SQL})"
-        off_t = f"trim(offset_raw, {_ASCII_WS_SQL})"
 
         db.execute(f"DROP TABLE IF EXISTS temp.{tmp}_out")
         db.execute(f"""
             CREATE TEMP TABLE {tmp}_out AS
             WITH pre AS (
-                SELECT *,
+                SELECT *, rowid + 1 AS ordinal,
                     ({start_fast}) AS s_fast,
                     ({end_fast}) AS e_fast,
-                    TRY_CAST(substr({start_ts_t}, 1, length({start_ts_t}) - 1) AS TIMESTAMP) AS s_ts,
-                    TRY_CAST(substr({end_ts_t}, 1, length({end_ts_t}) - 1) AS TIMESTAMP) AS e_ts,
-                    TRY_CAST({off_t} AS BIGINT) AS off_b
+                    TRY_CAST(substr(start_raw_t, 1, length(start_raw_t) - 1) AS TIMESTAMP) AS s_ts,
+                    TRY_CAST(substr(end_raw_t, 1, length(end_raw_t) - 1) AS TIMESTAMP) AS e_ts,
+                    TRY_CAST(offset_raw_t AS BIGINT) AS off_b
                 FROM temp.{tmp}
             ),
             parsed AS (
@@ -1029,8 +1037,8 @@ def _ingest_daily_fast(stage, path):
             CREATE TEMP TABLE {tmp}_out AS
             WITH parsed AS (
                 SELECT
-                    r.ordinal,
-                    {base_row_id} + r.ordinal AS row_id,
+                    r.rowid + 1 AS ordinal,
+                    {base_row_id} + r.rowid + 1 AS row_id,
                     ({non_audio_sql}) OR r.media_raw IS NULL AS is_non_audio,
                     coalesce(d.is_radio, FALSE) AS is_radio,
                     ({parsed_day_sql}) AS source_day,

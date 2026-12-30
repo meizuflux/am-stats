@@ -821,6 +821,21 @@ class FactImportTests(FactFixture):
             py_rows = db_py.execute(f"SELECT * FROM {table} ORDER BY ALL").fetchall()
             self.assertEqual(fast_rows, py_rows, f"Mismatch in {table}")
 
+    def test_csv_ordinals_follow_file_order_across_threads_and_row_groups(self):
+        path = self.root / "order.csv"
+        # Bigger than one scan buffer and one 122,880-row group.
+        with path.open("w", newline="", encoding="utf-8") as out:
+            writer = csv.writer(out)
+            writer.writerow(["n", "pad"])
+            writer.writerows((f"\t{i} ", "x" * 300) for i in range(1, 150_001))
+        db = duckdb.connect()
+        self.addCleanup(db.close)
+        facts._load_csv_temp(db, "t", path, ["n", "pad"], {"n": 0, "pad": 1},
+                             [("n", "n"), ("pad", "pad"), ("gone", "Missing")], trimmed={"n", "gone"})
+        self.assertEqual(db.execute("""SELECT count(*), count(*) FILTER (WHERE n_t::BIGINT = rowid + 1),
+            count(*) FILTER (WHERE n = chr(9) || n_t || ' '), count(gone_t) FROM t""").fetchone(),
+            (150_000, 150_000, 150_000, 0))
+
     def test_fast_ingest_duplicate_headers_and_empty_csv(self):
         act_path = self.root / library.PLAY_ACTIVITY_CSV
         with act_path.open("w", newline="", encoding="utf-8-sig") as out:
