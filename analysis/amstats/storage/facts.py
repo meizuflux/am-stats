@@ -20,6 +20,9 @@ _TS_FAST_RE = r"^[0-9]{4}-[0-9]{2}-[0-9]{2}[Tt ][0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-
 _INT_FAST_RE = r"^[0-9]+$"
 _NEG_INT_RE = r"^-[0-9]+$"
 _OFFSET_FAST_RE = r"^[+-]?[0-9]+$"
+_REF_VALUE_PATTERN = r"^(l|r|pl|p|ra)[.][A-Za-z0-9._-]{6,}$"
+_REF_VALUE_RE = re.compile(_REF_VALUE_PATTERN)
+_MAX_PLAYLIST_POSITION = 2**31 - 1
 
 
 def _emit(progress, phase, fraction, detail=""):
@@ -40,7 +43,7 @@ FACTS = {
     "activity": "activity_events", "daily": "daily_track_counts",
 }
 CHILDREN = {"transactions": "transaction_items", "playlists": "playlist_items",
-            "import_playlists": "playlist_items"}
+            "import_playlists": "playlist_items", "imports": "playlist_items"}
 TABLES = ("sources", "source_rows", "observations", "artists", "albums", "recordings",
           "tracks", "track_artists", "album_artists", "track_identifiers",
           "library_items", "playlists", "playlist_items", "favorites",
@@ -58,6 +61,8 @@ class Stage:
         self.row_id = 0
         self.expected = Counter()
         self.child_counts = {}
+        self.pending_positions = []
+        self.imported_playlists = defaultdict(list)
         for table in TABLES:
             db.execute(f"CREATE TEMP TABLE st_{table} AS SELECT * FROM {table} LIMIT 0")
             self.columns[table] = [col[0] for col in db.execute(f"SELECT * FROM {table} LIMIT 0").description]
@@ -80,9 +85,13 @@ class Stage:
         insert_rows(self.db, "st_" + table, self.batches.pop(table, []), threshold=1)
 
     def source_row(self, subrow=0, disposition="included", reason=None):
+        return self.source_row_at(self.source_id, self.ordinal, subrow,
+                                  disposition=disposition, reason=reason)
+
+    def source_row_at(self, source_id, ordinal, subrow, disposition="included", reason=None):
         self.row_id += 1
-        self.add("source_rows", row_id=self.row_id, source_id=self.source_id,
-                 ordinal=self.ordinal, subrow=subrow, disposition=disposition, reason=reason)
+        self.add("source_rows", row_id=self.row_id, source_id=source_id,
+                 ordinal=ordinal, subrow=subrow, disposition=disposition, reason=reason)
         return self.row_id
 
     def finish(self, resolve, utc_end, progress=None):
@@ -123,6 +132,36 @@ def flag(value):
     if key in {"true", "yes", "1", "favorite", "favorited"}:
         return True
     if key in {"false", "no", "0", "not favorited"}:
+        return False
+    return None
+
+
+def _is_ref_value(value):
+    return bool(value and _REF_VALUE_RE.fullmatch(value))
+
+
+def _catalog_refs(value):
+    entries = value if isinstance(value, (list, tuple)) else [value]
+    refs = []
+    for entry in entries:
+        cleaned = text(entry)
+        if cleaned is None:
+            continue
+        for part in cleaned.split(","):
+            ref = text(part)
+            if ref is not None:
+                refs.append(ref)
+    return list(dict.fromkeys(refs))
+
+
+def _import_explicit_flag(value):
+    key = text(value)
+    if key is None:
+        return None
+    key = key.casefold()
+    if key == "explicit":
+        return True
+    if key in ("not explicit", "notexplicit"):
         return False
     return None
 
@@ -193,14 +232,19 @@ def activity(stage, row):
     repeat_upper = repeat_raw.upper() if repeat_raw else None
     if repeat_upper == "REPEAT_UNKNOWN":
         repeat_upper = None
+    container_ref = text(get("Container ID"))
+    container_name = text(get("Container Name"))
+    if _is_ref_value(container_name):
+        container_ref = container_ref or container_name
+        container_name = None
     stage.add("activity_events", event_id=rid, start_utc=start, end_utc=end,
               offset_s=library.parse_utc_offset_seconds(offset), local_start=local,
               local_end=finish, duration_ms=ms, event_type="PLAY_END", media_type="AUDIO",
               item_type=text(get("Item Type")), end_reason=text(get("End Reason Type")),
-              context_type=context, container_ref=text(get("Container ID")),
-              container_title=text(get("Container Name")), device_class=text(get("Device Type")),
-              playlist_ref=text(get("Container iTunes Playlist ID")) or (text(get("Container ID")) if playlist else None),
-              playlist_title=text(get("Container Name")) if playlist else None,
+              context_type=context, container_ref=container_ref,
+              container_title=container_name, device_class=text(get("Device Type")),
+              playlist_ref=text(get("Container iTunes Playlist ID")) or (container_ref if playlist else None),
+              playlist_title=container_name if playlist else None,
               shuffle=events.parse_flag(get("Shuffle Play"), "SHUFFLE_ON", "SHUFFLE_OFF"),
               autoplay=events.parse_flag(get("Auto Play"), "AUTO_ON", "AUTO_OFF"),
               crossfade=segments.is_crossfade_marked(row) if transition else None,
@@ -236,7 +280,8 @@ def track(stage, rid, row, imported=False, emit_identifiers=True):
             genre=text(get("Genre")), isrc=text(get("ISRC ID")),
             duration_ms=duration(get("Track Duration")), disc_no=number(get("Disc Number Of Album"), 32),
             track_no=number(get("Track Number On Album"), 32),
-            release_date=date_of(timestamps.parse_datetime(get("Release Date"))))
+            release_date=date_of(timestamps.parse_datetime(get("Release Date"))),
+            explicit_flag=_import_explicit_flag(get("Track Rating")) if imported else None)
     if not emit_identifiers:
         return
     if imported:
@@ -271,8 +316,7 @@ def library_item(stage, rid, kind, row):
         track(stage, rid, row, kind == "imports")
     added = utc_naive(timestamps.parse_datetime(get("Date Added To Library") or get("Date Created In Library")))
     stage.day(date_of(added))
-    raw = get("Catalog Identifiers - " + item.title())
-    refs = list(dict.fromkeys(filter(None, map(text, raw if isinstance(raw, list) else [raw]))))
+    refs = _catalog_refs(get("Catalog Identifiers - " + item.title()))
     stage.add("library_items", item_id=rid, row_id=rid, item_kind=item, library_ref=text(get(ref)),
               catalog_ref=refs[0] if len(refs)==1 else None, catalog_refs=refs or None,
               matched_id_count=len(get("Matched IDs")) if isinstance(get("Matched IDs"), list) else None,
@@ -291,9 +335,12 @@ def playlist(stage, rid, row, imported):
     refs = get("Playlist Item Identifiers")
     added = utc_naive(timestamps.parse_datetime(get("Created Date" if imported else "Added Date")))
     stage.day(date_of(added))
+    exported = text(get("Exported Playlist ID"))
+    if imported and exported:
+        stage.imported_playlists[exported].append((rid, isinstance(refs, list) and bool(refs)))
     stage.add("playlists", playlist_id=rid, row_id=rid, imported=imported,
               playlist_ref=text(get("Imported Playlist ID" if imported else "Container Identifier")),
-              exported_ref=text(get("Exported Playlist ID")), parent_ref=text(get("Parent Folder Identifier")),
+              exported_ref=exported, parent_ref=text(get("Parent Folder Identifier")),
               title=text(get("Playlist Name" if imported else "Title")), container_type=text(get("Container Type")),
               added_at=added,
               modified_at=utc_naive(
@@ -381,6 +428,9 @@ def count_children(kind, row):
     if kind in ("playlists", "import_playlists"):
         refs = row.get("Playlist Item Identifiers")
         return len(refs) if isinstance(refs, list) else 0
+    if kind == "imports":
+        positions = row.get("Track Positions")
+        return len(positions) if isinstance(positions, list) else 0
     count = 0
     for key in OPERATIONS:
         value = row.get(key)
@@ -404,6 +454,14 @@ def consume(stage, kind, row):
         rid = stage.source_row()
         if kind in ITEM_FIELDS:
             library_item(stage, rid, kind, row)
+            if kind == "imports":
+                positions = row.get("Track Positions")
+                if isinstance(positions, list):
+                    imported_ref = text(row.get("Imported Library Track ID"))
+                    for subrow, entry in enumerate(positions, 1):
+                        stage.pending_positions.append((
+                            stage.source_id, stage.ordinal, subrow, rid, imported_ref, entry
+                        ))
         elif kind in ("playlists", "import_playlists"):
             playlist(stage, rid, row, kind == "import_playlists")
         elif kind == "transactions":
@@ -715,8 +773,8 @@ def _ingest_activity_fast(stage, path):
                     ({clean_sql('r.item_type_raw')}) AS item_type,
                     ({clean_sql('r.end_reason_raw')}) AS end_reason,
                     ({clean_sql('r.context_raw')}) AS context_type,
-                    ({clean_sql('r.container_id_raw')}) AS container_ref,
-                    ({clean_sql('r.container_name_raw')}) AS container_title,
+                    ({clean_sql('r.container_id_raw')}) AS container_ref_raw,
+                    ({clean_sql('r.container_name_raw')}) AS container_title_raw,
                     ({clean_sql('r.device_class_raw')}) AS device_class,
                     ({clean_sql('r.playlist_itunes_raw')}) AS playlist_itunes,
                     ({flag_sql('r.shuffle_raw', 'SHUFFLE_ON', 'SHUFFLE_OFF')}) AS shuffle,
@@ -734,6 +792,17 @@ def _ingest_activity_fast(stage, path):
                 LEFT JOIN temp.{tmp}_ts ef
                   ON ef.ts_raw IS NOT DISTINCT FROM r.end_raw
                  AND ef.off_raw IS NOT DISTINCT FROM r.offset_raw
+            ),
+            titled AS (
+                SELECT *,
+                    CASE WHEN container_title_raw IS NOT NULL
+                              AND regexp_matches(container_title_raw, {sql_literal(_REF_VALUE_PATTERN)})
+                         THEN NULL ELSE container_title_raw END AS container_title,
+                    CASE WHEN container_title_raw IS NOT NULL
+                              AND regexp_matches(container_title_raw, {sql_literal(_REF_VALUE_PATTERN)})
+                         THEN coalesce(container_ref_raw, container_title_raw)
+                         ELSE container_ref_raw END AS container_ref
+                FROM parsed
             )
             SELECT *,
                 CASE
@@ -752,7 +821,7 @@ def _ingest_activity_fast(stage, path):
                     WHEN end_utc < start_utc THEN 'end_before_start'
                     ELSE NULL
                 END AS row_reason
-            FROM parsed
+            FROM titled
         """)
 
         db.begin()
@@ -1265,8 +1334,61 @@ def supplemental_observation(stage, kind, row):
     artist, title = daily_tracks.split_description(desc) or (None,None)
     rid = stage.source_row()
     observe(stage,rid,title,artist,description=desc,duration_ms=duration(row.get("Media duration in millis")))
-    if kind == "track_play_history":
-        identifier(stage,rid,"track_play_history_reference",row.get("Track Reference"))
+
+
+def _finalize_import_positions(stage):
+    """Emit imported playlist_items only for unique exported playlists and positions."""
+    if not stage.pending_positions:
+        return
+    plans = []
+    for source_id, ordinal, subrow, item_id, item_ref, entry in stage.pending_positions:
+        plan = {"source_id": source_id, "ordinal": ordinal, "subrow": subrow,
+                "item_id": item_id, "item_ref": item_ref, "status": None}
+        if not isinstance(entry, dict):
+            plan["status"] = "invalid_track_position"
+        else:
+            exported = text(entry.get("playlistId"))
+            pos = entry.get("position")
+            if (exported is None or isinstance(pos, bool) or not isinstance(pos, int)
+                    or pos < 0 or pos >= _MAX_PLAYLIST_POSITION):
+                plan["status"] = "invalid_track_position"
+            else:
+                matches = stage.imported_playlists.get(exported, [])
+                if not matches:
+                    plan["status"] = "missing_exported_playlist"
+                elif len(matches) > 1:
+                    plan["status"] = "ambiguous_exported_playlist"
+                else:
+                    playlist_id, explicit_items = matches[0]
+                    if explicit_items:
+                        plan["status"] = "explicit_playlist_items"
+                    else:
+                        plan["playlist_id"] = playlist_id
+                        plan["position"] = pos + 1
+        plans.append(plan)
+    position_counts = Counter(
+        (p["playlist_id"], p["position"]) for p in plans if p["status"] is None
+    )
+    accepted_playlists = set()
+    for plan in plans:
+        if plan["status"] is None and position_counts[(plan["playlist_id"], plan["position"])] > 1:
+            plan["status"] = "duplicate_position"
+        if plan["status"] is None:
+            accepted_playlists.add(plan["playlist_id"])
+            row_id = stage.source_row_at(plan["source_id"], plan["ordinal"], plan["subrow"])
+            stage.add("playlist_items", row_id=row_id, playlist_id=plan["playlist_id"],
+                      position=plan["position"], item_ref=plan["item_ref"],
+                      item_id=plan["item_id"], track_id=None, match_reason="pending")
+        else:
+            stage.source_row_at(plan["source_id"], plan["ordinal"], plan["subrow"],
+                                disposition="excluded", reason=plan["status"])
+    if accepted_playlists:
+        stage.flush("playlists")
+        stage.db.execute(
+            "UPDATE st_playlists SET items_available=TRUE "
+            "WHERE playlist_id IN (SELECT unnest(?))",
+            [sorted(accepted_playlists)],
+        )
 
 
 def ingest(stage, root, supplements=None, progress=None):
@@ -1346,6 +1468,7 @@ def ingest(stage, root, supplements=None, progress=None):
         expected[kind] = dict(rows=count, children=stage.children, availability=state)
         detail = f"{count} rows" if count is not None else state
         _emit(progress, f"ingest:{kind}", 0.50 * source_id / total_sources, detail)
+    _finalize_import_positions(stage)
     return expected
 
 

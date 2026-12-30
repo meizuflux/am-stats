@@ -53,7 +53,8 @@ def validate(db):
                 AND (count(DISTINCT o.album_key)=count(*)
                      OR (count(DISTINCT o.album_key)>1 AND count(DISTINCT t.duration_ms)>1)))""").fetchone():
         raise ValueError("Unverified metadata group")
-    from amstats.identity.groups import _artists_same_set, _same_release_positions, rows
+    from amstats.identity.groups import _same_release_positions, rows
+    from amstats.identity.match import artists_same_set
     if db.execute("""WITH rec_albums AS (
             SELECT t.recording_id, o.album_key, count(*) AS cnt,
                    bool_or(t.recording_reason='exact_credit_duration') AS has_exact,
@@ -98,7 +99,7 @@ def validate(db):
         if not norm:
             raise ValueError("Incompatible recording members")
         rec_artists.setdefault(rec_id, []).append(raw)
-    if any(any(not _artists_same_set(vals[0], other) for other in vals[1:])
+    if any(any(not artists_same_set(vals[0], other) for other in vals[1:])
            for vals in rec_artists.values()):
         raise ValueError("Incompatible recording members")
     if db.execute("""SELECT 1 FROM tracks a JOIN tracks b ON a.recording_id=b.recording_id

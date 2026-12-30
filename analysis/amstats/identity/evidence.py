@@ -6,77 +6,26 @@ Nothing in this module mutates facts, links membership, or reads Daily-recovered
 credits back into Play Activity matching.
 """
 
-from amstats.ingestion.library import normalize_text
+from amstats.identity.match import (
+    EDGE_PUNCT as _EDGE_PUNCT,
+    PROFANE_WORDS,
+    album_base,
+    artist_set_key,
+    has_audio_variant_risk,
+    masked_title_match,
+    normalize_text,
+    strip_trailing_qual,
+    trailing_qual,
+)
 from amstats.storage.duckdb_bulk import insert_rows
-
-PROFANE_WORDS = frozenset({
-    "fuck", "fucks", "fucked", "fucker", "fuckers", "fuckin", "fucking",
-    "motherfuck", "motherfucker", "motherfuckers", "motherfuckin", "motherfucking",
-    "shit", "shits", "shitty", "bullshit",
-    "bitch", "bitches", "bitchin", "bitching",
-    "asshole", "assholes", "bastard", "bastards",
-    "cunt", "cunts", "dick", "dicks", "cock", "cocks", "pussy", "pussies",
-    "nigga", "niggas", "nigger", "niggers", "fag", "fags", "faggot", "faggots",
-    "whore", "whores", "slut", "sluts", "piss", "pissed", "damn", "damned",
-    "dickhead", "dipshit", "dumbass", "jackass", "shithead",
-})
-_EDGE_PUNCT = "()[]{}.,!?;:\"'`’"
-
-
-def masked_title_match(left, right):
-    """True when one normalized title masks interior letters of a known profanity with '*'."""
-    if not left or not right or left == right or len(left) != len(right):
-        return False
-    if "*" not in left and "*" not in right:
-        return False
-
-    def fits(raw, masked):
-        if "*" not in masked:
-            return False
-        raw_tokens, masked_tokens = raw.split(" "), masked.split(" ")
-        if len(raw_tokens) != len(masked_tokens):
-            return False
-        stars = 0
-        for raw_tok, masked_tok in zip(raw_tokens, masked_tokens):
-            if len(raw_tok) != len(masked_tok):
-                return False
-            if "*" not in masked_tok:
-                if raw_tok != masked_tok:
-                    return False
-                continue
-            raw_parts = raw_tok.split("/")
-            masked_parts = masked_tok.split("/")
-            if len(raw_parts) != len(masked_parts):
-                return False
-            for raw_part, masked_part in zip(raw_parts, masked_parts):
-                if len(raw_part) != len(masked_part):
-                    return False
-                if "*" not in masked_part:
-                    if raw_part != masked_part:
-                        return False
-                    continue
-                core_raw = raw_part.strip(_EDGE_PUNCT)
-                core_masked = masked_part.strip(_EDGE_PUNCT)
-                if (len(core_raw) < 4
-                        or core_raw not in PROFANE_WORDS
-                        or len(core_raw) != len(core_masked)
-                        or core_masked[0] != core_raw[0]
-                        or core_masked[-1] != core_raw[-1]
-                        or any(ch != "*" for ch in core_masked[1:-1])):
-                    return False
-                # Surrounding punctuation must still match identically.
-                if raw_part.replace(core_raw, "") != masked_part.replace(core_masked, ""):
-                    return False
-                stars += len(core_masked) - 2
-        return stars >= 2
-
-    return fits(left, right) or fits(right, left)
 
 TABLES = (
     "ev_supplements",
     "ev_itunes_by_id",
     "ev_history_credits",
     "ev_album_containers",
+    "ev_obs_match_keys",
+    "ev_masked_title_pairs",
 )
 
 
@@ -160,6 +109,135 @@ def build(db):
                 for rid, origin, desc, dur in history_rows
             ),
         )
+
+    _build_obs_match_keys(db)
+    _build_masked_title_pairs(db)
+
+
+def _build_obs_match_keys(db):
+    db.execute("""
+        CREATE TEMP TABLE ev_obs_match_keys(
+            row_id BIGINT PRIMARY KEY,
+            artist_set_key VARCHAR,
+            album_base_key VARCHAR,
+            title_base_key VARCHAR,
+            album_audio_risk BOOLEAN NOT NULL,
+            qual_audio_risk BOOLEAN
+        )
+    """)
+    obs_rows = db.execute("""
+        WITH needed AS (
+            SELECT event_id AS row_id FROM st_activity_events
+            UNION
+            SELECT row_id FROM st_library_items WHERE item_kind='track'
+            UNION
+            SELECT row_id FROM ev_supplements
+        )
+        SELECT o.row_id, o.artist, o.artist_key, o.album_key, o.title_key
+        FROM needed n
+        JOIN st_observations o ON o.row_id=n.row_id
+    """).fetchall()
+    if not obs_rows:
+        return
+    artist_cache = {}
+    album_cache = {}
+    title_cache = {}
+    out = []
+    for row_id, artist, artist_key, album_key, title_key in obs_rows:
+        raw_artist = artist or artist_key
+        if raw_artist:
+            a_key = artist_cache.get(raw_artist)
+            if a_key is None and raw_artist not in artist_cache:
+                a_key = artist_set_key(raw_artist)
+                artist_cache[raw_artist] = a_key
+        else:
+            a_key = None
+        if album_key:
+            alb_entry = album_cache.get(album_key)
+            if alb_entry is None:
+                alb_entry = (album_base(album_key) or None, bool(has_audio_variant_risk(album_key)))
+                album_cache[album_key] = alb_entry
+            ab_key, alb_risk = alb_entry
+        else:
+            ab_key, alb_risk = None, False
+        if title_key:
+            t_entry = title_cache.get(title_key)
+            if t_entry is None:
+                q = trailing_qual(title_key)
+                t_entry = (
+                    strip_trailing_qual(title_key) or None,
+                    bool(has_audio_variant_risk(q)) if q is not None else None,
+                )
+                title_cache[title_key] = t_entry
+            tb_key, q_risk = t_entry
+        else:
+            tb_key, q_risk = None, None
+        out.append((row_id, a_key, ab_key, tb_key, alb_risk, q_risk))
+    insert_rows(db, "ev_obs_match_keys", out)
+
+
+def _build_masked_title_pairs(db):
+    db.execute("""
+        CREATE TEMP TABLE ev_masked_title_pairs(
+            album_key VARCHAR NOT NULL,
+            event_title_key VARCHAR NOT NULL,
+            cand_title_key VARCHAR NOT NULL,
+            PRIMARY KEY (album_key, event_title_key, cand_title_key)
+        )
+    """)
+    albums = [
+        row[0]
+        for row in db.execute("""
+            SELECT DISTINCT album_key
+            FROM (
+                SELECT o.album_key, o.title_key
+                FROM st_activity_events a JOIN st_observations o ON o.row_id=a.event_id
+                UNION ALL
+                SELECT o.album_key, o.title_key
+                FROM st_library_items i JOIN st_observations o USING(row_id)
+                WHERE i.item_kind='track'
+                UNION ALL
+                SELECT s.album_key, s.title_key
+                FROM ev_supplements s
+            )
+            WHERE album_key IS NOT NULL AND title_key LIKE '%*%'
+            ORDER BY album_key
+        """).fetchall()
+    ]
+    if not albums:
+        return
+    ev_titles = {}
+    for alb, title in db.execute("""
+        SELECT DISTINCT o.album_key, o.title_key
+        FROM st_activity_events a JOIN st_observations o ON o.row_id=a.event_id
+        WHERE o.album_key IN (SELECT unnest(?)) AND o.title_key IS NOT NULL
+    """, [albums]).fetchall():
+        ev_titles.setdefault(alb, set()).add(title)
+    cand_titles = {}
+    for alb, title in db.execute("""
+        SELECT DISTINCT o.album_key, o.title_key
+        FROM st_library_items i JOIN st_observations o USING(row_id)
+        WHERE i.item_kind='track'
+          AND o.album_key IN (SELECT unnest(?))
+          AND o.title_key IS NOT NULL
+        UNION
+        SELECT DISTINCT s.album_key, s.title_key
+        FROM ev_supplements s
+        WHERE s.album_key IN (SELECT unnest(?))
+          AND s.title_key IS NOT NULL
+    """, [albums, albums]).fetchall():
+        cand_titles.setdefault(alb, set()).add(title)
+    pairs = []
+    for alb in albums:
+        cands = cand_titles.get(alb, ())
+        if not cands:
+            continue
+        for ev_t in ev_titles.get(alb, ()):
+            for cand_t in cands:
+                if masked_title_match(ev_t, cand_t):
+                    pairs.append((alb, ev_t, cand_t))
+    if pairs:
+        insert_rows(db, "ev_masked_title_pairs", pairs, threshold=1)
 
 
 def drop(db):

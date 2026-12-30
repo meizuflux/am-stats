@@ -15,7 +15,7 @@ The [Python importer](analysis/README.md) builds a v2 DuckDB snapshot from your 
 - **Overview:** 7-day, 30-day, 90-day, and All Time stats with activity/rhythm charts, a day-by-hour listening heatmap, Top Songs and Top Artists rankings, playlist highlights, genre shares, artist filtering, scoped metric browsers, and day drilldowns.
 - **Calendar:** Scrollable year, month, and day view with an inline hourly day timeline.
 - **Songs, Artists, Albums, and Playlists:** Search and sort your full listening history, inspect per-song play/skip patterns, and browse saved library additions, favorites, and playlists.
-- **Simple imports:** Drag your Apple Music export `.zip` or folder onto the app (or press `⌘I`). Core listening data is stored locally in a DuckDB database (`listening.duckdb`); optional WIP reports remain JSON siblings.
+- **Simple imports:** Drag your Apple Music export `.zip` or folder onto the app (or press `⌘I`). The app validates a new local DuckDB snapshot (`listening.duckdb`) before switching to it. Your previous snapshot stays active if the import fails.
 - **Album, playlist & artist artwork:** Extracts local artwork from your Music library and the local AMPArtworkAgent cache during import, with an optional toggle in Settings to fetch missing covers from Apple using numeric catalog IDs.
 
 ## WIP

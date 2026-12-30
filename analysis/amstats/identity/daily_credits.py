@@ -2,8 +2,12 @@
 from collections import defaultdict
 import re
 
-from amstats.ingestion.library import normalize_text
-from amstats.identity.recording_identity import DURATION_TOLERANCE_MS
+from amstats.identity.match import (
+    DURATION_TOLERANCE_MS,
+    normalize_text,
+    purchase_masked_title_match,
+    strip_single_trailing_qual,
+)
 from amstats.storage.duckdb_bulk import insert_rows
 
 
@@ -27,8 +31,8 @@ def hour_credit(description, hours):
                 hits.add(("exact_title", artist, title))
             # Preserve the full qualifier. A shorter activity title can suggest
             # a boundary but cannot establish which version was played.
-            base = re.fullmatch(r"(.+) (?:\([^()]+\)|\[[^\[\]]+\])", key)
-            if base and base[1] in titles:
+            base = strip_single_trailing_qual(key)
+            if base and base in titles:
                 hits.add(("qualified_title", artist, title))
         if len(hits) != 1:
             return None
@@ -43,9 +47,7 @@ def _purchase_match(artist, title, purchase, events):
     if not tid or not album or not length or not credit or not name or not events:
         return None
     a, t = normalize_text(artist), normalize_text(title)
-    masked = ("**" in name and "*" not in t and len(name) == len(t)
-              and all(x == y or (x == "*" and y.isalpha()) for x, y in zip(name, t))
-              and any("*" not in word and word.isalpha() for word in name.split()))
+    masked = purchase_masked_title_match(name, t)
     if a == credit and t == name:
         rule = "purchase_repeated_credit"
     elif a == credit and masked:
@@ -144,7 +146,7 @@ def recover(db, utc_end):
             credit_rule, artist, title = split
             key = normalize_text(title)
             if credit_rule == "qualified_title":
-                key = re.sub(r" (?:\([^()]+\)|\[[^\[\]]+\])$", "", key)
+                key = strip_single_trailing_qual(key) or key
             evidence = [e[0] for rows in hours.values() for e in rows if e[1] == key]
         if rule != "daily_only":
             if not history_row:

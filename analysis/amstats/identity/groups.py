@@ -1,116 +1,29 @@
 """Build release tracks first. Recording equivalence never changes a release."""
-import re
 from collections import defaultdict
 from itertools import combinations
 from types import SimpleNamespace
 
-from amstats.identity.recording_identity import DURATION_TOLERANCE_MS, _album_base, normalize_album, normalize_isrc
-from amstats.ingestion.library import normalize_text
-
-_FEATURE_QUALIFIER_RE = re.compile(
-    r"\s*[\(\[]\s*(?:feat\.?|ft\.?|featuring|with)\b[^\)\]]*[\)\]]",
-    re.IGNORECASE,
+from amstats.identity.match import (
+    DURATION_TOLERANCE_MS,
+    albums_formatting_equivalent,
+    artist_set_tokens,
+    artists_formatting_equivalent,
+    artists_same_set,
+    extract_edition,
+    extract_version_label,
+    has_master_conflict,
+    has_version_album_marker,
+    is_compatible_shadow,
+    is_edition_album_label,
+    normalize_isrc,
+    normalize_text,
+    related_albums,
+    strip_version_suffix,
+    titles_formatting_equivalent,
 )
-_SINGLE_EP_SUFFIX_RE = re.compile(r"\s*-\s*(?:single|ep)\s*$", re.IGNORECASE)
-_ARTIST_SPLIT_RE = re.compile(
-    r"\s*(?:,|&|\band\b|\bx\b|\bfeat\.?\b|\bft\.?\b|\bwith\b)\s*",
-    re.IGNORECASE,
-)
-_MULTI_ARTIST_SEP_RE = re.compile(r"\s*(?:,|&|\band\b)\s*", re.IGNORECASE)
-
-
-def _multi_artist_canonical_tokens(value: str | None) -> tuple[str, ...] | None:
-    """Return sorted tokens only for unambiguous multi-artist credits (>=2 distinct tokens)."""
-    tokens = tuple(
-        token
-        for part in _MULTI_ARTIST_SEP_RE.split(value or "")
-        if (token := normalize_text(part))
-    )
-    if len(tokens) < 2 or len(set(tokens)) < 2:
-        return None
-    return tuple(sorted(tokens))
-
-
-def _artists_same_set(left: str | None, right: str | None) -> bool:
-    """Exact normalized match, or identical sorted multi-artist token set."""
-    nl, nr = normalize_text(left or ""), normalize_text(right or "")
-    if not nl or not nr:
-        return False
-    if nl == nr:
-        return True
-    tl = _multi_artist_canonical_tokens(left)
-    tr = _multi_artist_canonical_tokens(right)
-    return tl is not None and tl == tr
-
-
-def _strip_feature_qualifiers(value: str) -> str:
-    return normalize_text(_FEATURE_QUALIFIER_RE.sub("", value or ""))
-
-
-def _artist_credit_tokens(value: str) -> tuple[str, ...]:
-    return tuple(
-        token
-        for part in _ARTIST_SPLIT_RE.split(value or "")
-        if (token := normalize_text(part))
-    )
-
-
-def _titles_formatting_equivalent(
-    left: object, right: object
-) -> bool:
-    if not left.n_title or not right.n_title:
-        return True
-    if left.n_title == right.n_title:
-        return True
-    base_left = _strip_feature_qualifiers(left.title)
-    base_right = _strip_feature_qualifiers(right.title)
-    return bool(base_left) and base_left == base_right
-
-
-def _artists_formatting_equivalent(
-    left: object, right: object
-) -> bool:
-    if not left.n_artist or not right.n_artist:
-        return True
-    if left.n_artist == right.n_artist:
-        return True
-    left_tokens = _artist_credit_tokens(left.artist)
-    right_tokens = _artist_credit_tokens(right.artist)
-    if not left_tokens or not right_tokens:
-        return False
-    if left_tokens[0] != right_tokens[0]:
-        return False
-    left_set = set(left_tokens)
-    right_set = set(right_tokens)
-    return left_set <= right_set or right_set <= left_set
-
-
-def _albums_formatting_equivalent(
-    left: object, right: object
-) -> bool:
-    if not left.n_album or not right.n_album:
-        return True
-    if left.n_album == right.n_album:
-        return True
-    clean_left = normalize_album(
-        _FEATURE_QUALIFIER_RE.sub("", _SINGLE_EP_SUFFIX_RE.sub("", left.album))
-    )
-    clean_right = normalize_album(
-        _FEATURE_QUALIFIER_RE.sub("", _SINGLE_EP_SUFFIX_RE.sub("", right.album))
-    )
-    if clean_left and clean_left == clean_right:
-        return True
-    base_left = _album_base(left.album)
-    base_right = _album_base(right.album)
-    return bool(base_left) and base_left == base_right
-
-
 from amstats.storage.duckdb_bulk import insert_rows
 
-EDITION = re.compile(r"\b(deluxe|expanded|anniversary|reissue|remaster(?:ed)?|single|bonus|edition)\b", re.I)
-VERSION_ALBUM = re.compile(
-    r"\b(live|remix|edit|remaster(?:ed)?|acoustic|instrumental|demo|clean|explicit|mono|stereo)\b", re.I)
-VERSION = re.compile(r"\s*[(\[]([^()\[\]]*(?:live|remix|edit|remaster|acoustic|instrumental|version|demo)[^()\[\]]*)[)\]]$", re.I)
+_artists_same_set = artists_same_set
 
 
 def rows(db, sql):
@@ -128,7 +41,7 @@ def compatible(group, *, release, order_insensitive_artist=False):
     if not order_insensitive_artist:
         fields.append("artist_key")
     albums = {x.album_key for x in group if x.album_key}
-    if len(albums) > 1 and any(VERSION_ALBUM.search(album) for album in albums):
+    if len(albums) > 1 and any(has_version_album_marker(album) for album in albums):
         return False
     if release:
         fields.extend(("album_key", "disc_no", "track_no", "release_date"))
@@ -223,24 +136,14 @@ def import_formatting_equivalent(imp, track):
     if (imp.release_date is not None and track.release_date is not None
             and abs((imp.release_date - track.release_date).days) > 1):
         return False
-    imp_view = SimpleNamespace(
-        title=imp.title, artist=imp.artist, album=imp.album,
-        n_title=imp.title_key, n_artist=imp.artist_key, n_album=imp.album_key,
-    )
-    track_view = SimpleNamespace(
-        title=track.title, artist=track.artist, album=track.album,
-        n_title=track.title_key, n_artist=track.artist_key, n_album=track.album_key,
-    )
-    if not _titles_formatting_equivalent(track_view, imp_view):
+    if not titles_formatting_equivalent(track.title, imp.title):
         return False
-    if not _artists_formatting_equivalent(track_view, imp_view):
+    if not artists_formatting_equivalent(track.artist, imp.artist):
         return False
-    if not _albums_formatting_equivalent(track_view, imp_view):
+    if not albums_formatting_equivalent(track.album, imp.album):
         return False
     if imp.album_artist and track.album_artist:
-        imp_aa = SimpleNamespace(artist=imp.album_artist, n_artist=normalize_text(imp.album_artist))
-        track_aa = SimpleNamespace(artist=track.album_artist, n_artist=normalize_text(track.album_artist))
-        if not _artists_formatting_equivalent(track_aa, imp_aa):
+        if not artists_formatting_equivalent(track.album_artist, imp.album_artist):
             return False
     return True
 
@@ -290,9 +193,9 @@ def entities(stage, items, tracks):
             year = row.release_year if row.release_year is not None else only(years)
             rel_date = row.release_date if row.release_date is not None else only(dates)
             comp = row.compilation if row.compilation is not None else only(comps)
-            edition = EDITION.search(row.album)
+            edition = extract_edition(row.album)
             stage.add("albums", album_id=rid, source_row=rid, catalog_album_id=row.catalog_ref,
-                      title=row.album, title_key=row.album_key, edition=edition[0] if edition else None,
+                      title=row.album, title_key=row.album_key, edition=edition,
                       release_year=year, release_date=rel_date, compilation=comp)
             evidence(stage, rid, "album_id", rid, "library_album", "albums")
     album_credits = {}
@@ -312,39 +215,12 @@ def edition_reason(a, b):
     if a.album_key == b.album_key:
         return "same_release_label"
     left_album, right_album = sorted((a.album_key or "", b.album_key or ""))
-    match = EDITION.search(left_album + " " + right_album)
-    return match[0].lower() if match else "different_release"
+    edition = extract_edition(left_album + " " + right_album)
+    return edition.lower() if edition else "different_release"
 
-
-_ALTERNATE_AUDIO = re.compile(
-    r"\b(?:live|remix(?:es)?|edit|remaster(?:ed)?|acoustic|instrumental|demo|clean|explicit|"
-    r"mono|stereo|version|karaoke|unplugged|sped up|slowed|re-recorded|mix)\b", re.I)
-
-
-_EDITION_VERSION = re.compile(
-    r"\b(?:deluxe|expanded|extended|anniversary|bonus|special|standard|digital|international|platinum)"
-    r" (?:edition |album )?version\b", re.I)
 
 def _version_marker(row):
-    return (_ALTERNATE_AUDIO.search(_EDITION_VERSION.sub("", row.album_key or ""))
-            or _ALTERNATE_AUDIO.search(row.title_key or ""))
-
-
-def _edition_label(album):
-    # Permit an album's own branding in a trailing "(… Version)" only.
-    # A different artist's version or an audio qualifier remains a veto.
-    label = _EDITION_VERSION.sub("", album)
-    suffix = re.fullmatch(r"(.+) \(([\w ]+) version\)", label)
-    if suffix and set(suffix[2].split()) <= set(re.findall(r"\w+", suffix[1])):
-        label = suffix[1]
-    return not _ALTERNATE_AUDIO.search(label)
-
-
-def _related_albums(left, right):
-    short, long = sorted((left, right), key=len)
-    base = _album_base(short)
-    return bool(base) and (_album_base(long) == base or
-                           long.startswith(tuple(short + sep for sep in (" - ", " – ", " — ", ": "))))
+    return has_master_conflict(row.album_key, row.title_key)
 
 
 def _edition_pairs(tracks):
@@ -354,7 +230,7 @@ def _edition_pairs(tracks):
     for tid, row in tracks.items():
         artist = normalize_text(row.album_artist)
         if not (artist and row.album_key and row.disc_no and row.track_no
-                and _edition_label(row.album_key)) or row.compilation:
+                and is_edition_album_label(row.album_key)) or row.compilation:
             continue
         release = artist, row.album_key
         slot = row.disc_no, row.track_no
@@ -368,7 +244,7 @@ def _edition_pairs(tracks):
                 continue
             row = tracks[tid]
             if (row.artist_key and row.title_key and row.duration_ms and row.duration_ms > 0
-                    and not _ALTERNATE_AUDIO.search(row.title_key)):
+                    and not has_master_conflict(None, row.title_key)):
                 by_signature[artist, slot, row.artist_key, row.title_key, row.duration_ms].append(
                     (album, tid))
 
@@ -382,7 +258,7 @@ def _edition_pairs(tracks):
 
     accepted = set()
     for (artist, left, right), pairs in matches.items():
-        if len(pairs) < 3 or not _related_albums(left, right):
+        if len(pairs) < 3 or not related_albums(left, right):
             continue
         shared = releases[artist, left].keys() & releases[artist, right].keys()
         if len(pairs) * 5 >= len(shared) * 4:
@@ -434,7 +310,7 @@ def _credit_groups(tracks, placements, excluded):
                                    and row.duration_ms and row.duration_ms > 0):
             continue
         buckets[row.artist_key, row.title_key, row.duration_ms].append(tid)
-        canon_artist = _multi_artist_canonical_tokens(row.artist) or (row.artist_key,)
+        canon_artist = artist_set_tokens(row.artist) or (row.artist_key,)
         slots[canon_artist, row.title_key, row.album_key, row.disc_no, row.track_no].append(tid)
 
     assigned = set()
@@ -563,7 +439,7 @@ def recordings(stage, tracks, corroboration, observations, placements, excluded,
     buckets = defaultdict(set)
     for tid, row in tracks.items():
         if row.title_key and row.artist_key:
-            buckets["labels", row.artist_key, VERSION.sub("", row.title_key)].add(tid)
+            buckets["labels", row.artist_key, strip_version_suffix(row.title_key)].add(tid)
     for code, members in codes.items():
         buckets["isrc", code].update(members)
     for tid, rec_id in confirmed.items():
@@ -598,10 +474,10 @@ def recordings(stage, tracks, corroboration, observations, placements, excluded,
             status, reason = "ambiguous", "group_conflict"
         elif tid in probable:
             status, reason = "probable", "labels_duration"
-        version = VERSION.search(row.title or "")
+        version = extract_version_label(row.title)
         stage.add("tracks", track_id=tid, source_row=tid, album_id=row.album_id,
                   recording_id=confirmed.get(tid), title=row.title, title_key=row.title_key,
-                  version_label=version[1] if version else None, genre=row.genre, disc_no=row.disc_no,
+                  version_label=version, genre=row.genre, disc_no=row.disc_no,
                   track_no=row.track_no, duration_ms=row.duration_ms, explicit_flag=row.explicit_flag,
                   recording_status=status, recording_reason=reason)
 
@@ -725,10 +601,14 @@ def prepare_catalog(stage):
                 }
                 if shadow_rows and all(
                     sr.row_id not in purchased_rows
-                    and sr.duration_ms is not None
-                    and abs(sr.duration_ms - cand.duration_ms) <= DURATION_TOLERANCE_MS
-                    and (sr.artist_key is None or sr.artist_key == cand.artist_key)
-                    and (sr.title_key is None or sr.title_key == cand.title_key)
+                    and is_compatible_shadow(
+                        sr.duration_ms,
+                        cand.duration_ms,
+                        shadow_artist=sr.artist_key,
+                        target_artist=cand.artist_key,
+                        shadow_title=sr.title_key,
+                        target_title=cand.title_key,
+                    )
                     for sr in shadow_rows
                 ):
                     tid = cand_tid

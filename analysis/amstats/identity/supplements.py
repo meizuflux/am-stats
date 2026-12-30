@@ -1,32 +1,8 @@
 """Independent non-library evidence. No supplement supplies listening or membership."""
 from types import SimpleNamespace
 
-from amstats.identity.evidence import masked_title_match
-from amstats.identity.groups import _artists_same_set
+from amstats.identity.match import DURATION_TOLERANCE_MS, artists_same_set, masked_title_match
 from amstats.storage.duckdb_bulk import insert_rows
-
-
-def _masked_supplement_hits(db, lib_events_table):
-    """Find profanity-masked supplement title hits for unmatched Play Activity events."""
-    candidates = db.execute(f"""
-        SELECT a.event_id, o.title_key, s.row_id, s.title_key, s.origin,
-               s.artist, s.artist_key, s.genre, s.catalog_id
-        FROM st_activity_events a
-        JOIN st_observations o ON o.row_id=a.event_id
-        JOIN ev_supplements s ON s.album_key=o.album_key
-          AND s.duration_ms>0 AND o.duration_ms>0 AND abs(s.duration_ms-o.duration_ms)<=1000
-        WHERE a.event_id NOT IN (SELECT event_id FROM {lib_events_table})
-          AND a.event_id NOT IN (SELECT event_id FROM supplement_hits)
-          AND coalesce(a.item_type,'ITUNES_STORE_CONTENT')='ITUNES_STORE_CONTENT'
-          AND (o.explicit_flag IS NULL OR s.explicit_flag IS NULL OR o.explicit_flag=s.explicit_flag)
-          AND (o.artist_key IS NULL OR o.artist_key=s.artist_key)
-          AND (o.title_key LIKE '%*%' OR s.title_key LIKE '%*%')
-    """).fetchall()
-    return [
-        (eid, s_rid, origin, artist, artist_key, genre, catalog_id)
-        for eid, o_tk, s_rid, s_tk, origin, artist, artist_key, genre, catalog_id in candidates
-        if masked_title_match(o_tk, s_tk)
-    ]
 
 
 def discover_and_promote(stage, state, lib_events_table="lib_matched_events"):
@@ -43,18 +19,25 @@ def discover_and_promote(stage, state, lib_events_table="lib_matched_events"):
         FROM st_activity_events a
         JOIN st_observations o ON o.row_id=a.event_id
         JOIN ev_supplements s ON s.title_key=o.title_key AND s.album_key=o.album_key
-          AND s.duration_ms>0 AND o.duration_ms>0 AND abs(s.duration_ms-o.duration_ms)<=1000
+          AND s.duration_ms>0 AND o.duration_ms>0 AND abs(s.duration_ms-o.duration_ms)<={DURATION_TOLERANCE_MS}
         WHERE a.event_id NOT IN (SELECT event_id FROM {lib_events_table})
           AND coalesce(a.item_type,'ITUNES_STORE_CONTENT')='ITUNES_STORE_CONTENT'
           AND (o.explicit_flag IS NULL OR s.explicit_flag IS NULL OR o.explicit_flag=s.explicit_flag)
           AND (o.artist_key IS NULL OR o.artist_key=s.artist_key);
-    """)
-    masked_hits = _masked_supplement_hits(db, lib_events_table)
-    if masked_hits:
-        insert_rows(db, "supplement_hits", masked_hits, threshold=1)
-    db.execute("""
+        INSERT INTO supplement_hits
+        SELECT a.event_id, s.row_id, s.origin, s.artist, s.artist_key, s.genre, s.catalog_id
+        FROM st_activity_events a
+        JOIN st_observations o ON o.row_id=a.event_id
+        JOIN ev_masked_title_pairs m ON o.album_key=m.album_key AND o.title_key=m.event_title_key
+        JOIN ev_supplements s ON s.album_key=m.album_key AND s.title_key=m.cand_title_key
+          AND s.duration_ms>0 AND o.duration_ms>0 AND abs(s.duration_ms-o.duration_ms)<={DURATION_TOLERANCE_MS}
+        WHERE a.event_id NOT IN (SELECT event_id FROM {lib_events_table})
+          AND NOT EXISTS (SELECT 1 FROM supplement_hits h WHERE h.event_id=a.event_id)
+          AND coalesce(a.item_type,'ITUNES_STORE_CONTENT')='ITUNES_STORE_CONTENT'
+          AND (o.explicit_flag IS NULL OR s.explicit_flag IS NULL OR o.explicit_flag=s.explicit_flag)
+          AND (o.artist_key IS NULL OR o.artist_key=s.artist_key);
         CREATE TEMP TABLE supplement_choices AS
-        SELECT h.event_id, min(h.artist) AS artist,
+        SELECT h.event_id, min(h.artist) AS artist, min(h.artist_key) AS artist_key,
                CASE WHEN count(DISTINCT h.genre)=1 THEN min(h.genre) END AS genre,
                CASE WHEN count(h.catalog_id)=1 THEN min(h.row_id) FILTER (WHERE h.catalog_id IS NOT NULL)
                     WHEN count(*)=1 THEN min(h.row_id)
@@ -262,7 +245,7 @@ def enrich_daily(db):
         (s_rid, daily_id)
         for s_rid, daily_id, t_tk, s_tk, d_art, s_art, d_ak, s_ak in candidates
         if (t_tk == s_tk or masked_title_match(t_tk, s_tk))
-        and (d_ak == s_ak or _artists_same_set(d_art or d_ak, s_art or s_ak))
+        and (d_ak == s_ak or artists_same_set(d_art or d_ak, s_art or s_ak))
     ]
     db.execute("CREATE TEMP TABLE supplement_daily_matches(row_id BIGINT, daily_id BIGINT)")
     if matched_pairs:

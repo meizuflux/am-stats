@@ -899,6 +899,88 @@ class ResolutionTests(MusicFixture):
         ])
         self.assertEqual(self.query("SELECT count(item_id) FROM transaction_items"), [(0,)])
 
+    def test_imported_playlist_positions_link_to_import_items_and_keep_native_playlists(self):
+        self.music(["Record", "Other"], [20000, 20000])
+        imports = library.load_json_zip(self.root / library.IMPORT_TRACKS_ZIP)
+        for index, row in enumerate(imports):
+            row["Track Positions"] = [{"playlistId": "exp-1", "position": index}]
+        self.archive(library.IMPORT_TRACKS_ZIP, imports)
+        self.archive(library.IMPORT_PLAYLISTS_ZIP, [{
+            "Playlist Name": "Imported Mix", "Imported Playlist ID": "p.imp",
+            "Exported Playlist ID": "exp-1", "Session ID": "s1",
+        }])
+        report = self.resolve()
+        self.assertEqual(report["sources"]["imports"]["children"], 2)
+        self.assertEqual(self.query("""SELECT p.imported, pi.position, pi.item_ref,
+            pi.item_id IS NOT NULL, pi.track_id IS NOT NULL, pi.match_reason
+            FROM playlist_items pi JOIN playlists p USING(playlist_id)
+            ORDER BY p.imported, pi.position"""), [
+            (False, 1, "1", True, True, "library_ref"),
+            (False, 2, "1", True, True, "library_ref"),
+            (True, 1, "1", True, True, "library_ref"),
+            (True, 2, "2", True, True, "library_ref"),
+        ])
+        self.assertEqual(self.query("""SELECT pi.track_id = i.track_id
+            FROM playlist_items pi JOIN playlists p USING(playlist_id)
+            JOIN library_items i ON i.item_id=pi.item_id
+            WHERE p.imported ORDER BY pi.position"""), [(True,), (True,)])
+        self.assertEqual(self.query("""SELECT count(*)
+            FROM playlist_items pi JOIN source_rows sr ON sr.row_id=pi.row_id
+            JOIN sources s USING(source_id)
+            WHERE s.source_kind='imports' AND sr.subrow > 0"""), [(2,)])
+
+    def test_unlinked_import_playlist_item_keeps_item_provenance_and_distinct_reason(self):
+        self.music(["Record"], [20000])
+        imports = library.load_json_zip(self.root / library.IMPORT_TRACKS_ZIP)
+        imports[0]["Library State"] = "NOT_ADDABLE"
+        imports[0]["Track Positions"] = [{"playlistId": "exp-1", "position": 0}]
+        self.archive(library.IMPORT_TRACKS_ZIP, imports)
+        self.archive(library.IMPORT_PLAYLISTS_ZIP, [{
+            "Playlist Name": "Imported Mix", "Imported Playlist ID": "p.imp",
+            "Exported Playlist ID": "exp-1",
+        }])
+        self.resolve()
+        self.assertEqual(self.query("""SELECT pi.item_id IS NOT NULL, pi.track_id,
+            pi.match_reason FROM playlist_items pi JOIN playlists p USING(playlist_id)
+            WHERE p.imported"""), [(True, None, "unlinked_import_item")])
+        self.assertEqual(self.query("""SELECT e.field_name, e.rule_code, e.selected, e.origin
+            FROM field_evidence e JOIN playlist_items pi ON pi.row_id=e.row_id
+            JOIN playlists p USING(playlist_id)
+            WHERE p.imported ORDER BY e.field_name"""), [
+            ("item_id", "unlinked_import_item", True, "imports"),
+        ])
+        self.assertEqual(self.query("SELECT count(*) FROM field_evidence e JOIN playlist_items pi ON pi.row_id=e.row_id WHERE pi.track_id IS NULL AND e.field_name='track_id'"), [(0,)])
+
+    def test_import_rating_conflict_with_itunes_explicit_prevents_link(self):
+        self.music(["Record"], [20000])
+        imports = library.load_json_zip(self.root / library.IMPORT_TRACKS_ZIP)
+        imports[0]["Track Rating"] = "not explicit"
+        imports[0]["Track Positions"] = [{"playlistId": "exp-1", "position": 0}]
+        self.archive(library.IMPORT_TRACKS_ZIP, imports)
+        self.archive(library.IMPORT_PLAYLISTS_ZIP, [{
+            "Playlist Name": "Imported Mix", "Imported Playlist ID": "p.imp",
+            "Exported Playlist ID": "exp-1",
+        }])
+        cache = self.root / "itunes.json"
+        cache.write_text(__import__("json").dumps({
+            "schemaVersion": 1, "provider": "itunes-lookup",
+            "entries": {"itunes-lookup:us:100": {
+                "provider": "itunes-lookup", "scope": "us", "status": "ok",
+                "catalogId": "100", "attributes": {
+                    "trackId": 100, "kind": "song", "country": "USA",
+                    "trackName": "Test", "artistName": "Credit",
+                    "collectionName": "Record", "trackTimeMillis": 20000,
+                    "trackExplicitness": "explicit"}}}}))
+        facts.build(self.db, self.root, "test", resolve=True, utc_end=True,
+                    supplements={"itunes_lookup_us": cache})
+        self.assertEqual(self.query("SELECT explicit_flag FROM tracks"), [(True,)])
+        self.assertEqual(self.query("""SELECT o.explicit_flag
+            FROM library_items i JOIN observations o USING(row_id)
+            WHERE i.item_kind='import_track'"""), [(False,)])
+        self.assertEqual(self.query("""SELECT pi.item_id IS NOT NULL, pi.track_id,
+            pi.match_reason FROM playlist_items pi JOIN playlists p USING(playlist_id)
+            WHERE p.imported"""), [(True, None, "unlinked_import_item")])
+
     def test_inverted_activity_end_is_excluded_from_day_allocation(self):
         self.music(["Record"], [20000])
         inverted = dict(self.event, **{

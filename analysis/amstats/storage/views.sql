@@ -882,6 +882,7 @@ pos_counts AS (
   SELECT m.recording_id, m.standalone_track_id, count(pi.row_id) AS playlist_position_count
   FROM song_members m
   JOIN playlist_items pi ON pi.track_id = m.track_id
+  JOIN playlists p ON p.playlist_id = pi.playlist_id AND NOT p.imported
   GROUP BY m.recording_id, m.standalone_track_id
 ),
 dup_flags AS (

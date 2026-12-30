@@ -91,6 +91,220 @@ class FactImportTests(FactFixture):
         self.assertEqual(self.query("SELECT availability FROM sources WHERE source_kind='artists'"),
                          [("unreadable",)])
 
+    def test_comma_separated_catalog_identifiers_split_safely(self):
+        self.archive(library.ALBUMS_ZIP, [
+            {"Title": "Comma Album", "Album ID": "a1",
+             "Catalog Identifiers - Album": " 100, 200 ,100,, N/A "},
+            {"Title": "Single Album", "Album ID": "a2",
+             "Catalog Identifiers - Album": "300"},
+            {"Title": "List Album", "Album ID": "a3",
+             "Catalog Identifiers - Album": ["400, 500", " 500 ", ""]},
+        ])
+        self.archive(library.ARTISTS_ZIP, [
+            {"Artist Name": "Comma Artist", "Artist Identifier": "r1",
+             "Catalog Identifiers - Artist": "600,601"},
+            {"Artist Name": "Single Artist", "Artist Identifier": "r2",
+             "Catalog Identifiers - Artist": "700"},
+        ])
+        self.build()
+        self.assertEqual(self.query("""SELECT library_ref, catalog_ref, catalog_refs
+            FROM library_items WHERE item_kind='album' ORDER BY library_ref"""), [
+            ("a1", None, ["100", "200"]),
+            ("a2", "300", ["300"]),
+            ("a3", None, ["400", "500"]),
+        ])
+        self.assertEqual(self.query("""SELECT library_ref, catalog_ref, catalog_refs
+            FROM library_items WHERE item_kind='artist' ORDER BY library_ref"""), [
+            ("r1", None, ["600", "601"]),
+            ("r2", "700", ["700"]),
+        ])
+
+    def test_import_track_rating_maps_explicit_with_unknown_null(self):
+        self.archive(library.IMPORT_TRACKS_ZIP, [
+            {"Track Name": "Explicit", "Imported Library Track ID": "1",
+             "Track Rating": " explicit "},
+            {"Track Name": "Clean", "Imported Library Track ID": "2",
+             "Track Rating": "not explicit"},
+            {"Track Name": "Missing Rating", "Imported Library Track ID": "3",
+             "Track Rating": "N/A"},
+            {"Track Name": "Other Rating", "Imported Library Track ID": "4",
+             "Track Rating": "unknown-rating"},
+        ])
+        self.archive(library.TRACKS_ZIP, [{
+            "Title": "Library Track", "Track Identifier": "5",
+            "Track Rating": "explicit",
+        }])
+        self.build()
+        self.assertEqual(self.query("""SELECT i.library_ref, o.explicit_flag
+            FROM library_items i JOIN observations o USING(row_id)
+            WHERE i.item_kind='import_track' ORDER BY i.library_ref"""), [
+            ("1", True), ("2", False), ("3", None), ("4", None),
+        ])
+        self.assertEqual(self.query("""SELECT o.explicit_flag
+            FROM library_items i JOIN observations o USING(row_id)
+            WHERE i.item_kind='track'"""), [(None,)])
+
+    def test_import_track_positions_populate_imported_playlists_with_ambiguity_handling(self):
+        self.archive(library.IMPORT_PLAYLISTS_ZIP, [
+            {"Playlist Name": "Valid", "Imported Playlist ID": "p1",
+             "Exported Playlist ID": "exp-valid"},
+            {"Playlist Name": "Dup A", "Imported Playlist ID": "p2a",
+             "Exported Playlist ID": "exp-dup"},
+            {"Playlist Name": "Dup B", "Imported Playlist ID": "p2b",
+             "Exported Playlist ID": "exp-dup"},
+            {"Playlist Name": "Conflict", "Imported Playlist ID": "p3",
+             "Exported Playlist ID": "exp-conflict"},
+            {"Playlist Name": "Explicit", "Imported Playlist ID": "p4",
+             "Exported Playlist ID": "exp-explicit",
+             "Playlist Item Identifiers": ["7"]},
+        ])
+        self.archive(library.IMPORT_TRACKS_ZIP, [
+            {"Track Name": "A", "Imported Library Track ID": "101",
+             "Track Positions": [
+                 {"playlistId": "exp-valid", "position": 0},
+                 {"playlistId": "exp-conflict", "position": 0},
+                 {"playlistId": "exp-dup", "position": 0},
+                 {"playlistId": "exp-missing", "position": 0},
+                 {"playlistId": "exp-explicit", "position": 0},
+                 {"playlistId": "exp-valid", "position": -1},
+                 "bad",
+             ]},
+            {"Track Name": "B", "Imported Library Track ID": "102",
+             "Track Positions": [
+                 {"playlistId": "exp-valid", "position": 1},
+                 {"playlistId": "exp-conflict", "position": 0},
+             ]},
+        ])
+        report = self.build()
+        self.assertEqual(report["sources"]["imports"]["children"], 9)
+        self.assertEqual(self.query("""SELECT p.playlist_ref, pi.position, pi.item_ref,
+            pi.match_reason
+            FROM playlist_items pi JOIN playlists p USING(playlist_id)
+            WHERE p.imported ORDER BY p.playlist_ref, pi.position"""), [
+            ("p1", 1, "101", "pending"),
+            ("p1", 2, "102", "pending"),
+            ("p4", 1, "7", "pending"),
+        ])
+        self.assertEqual(self.query("""SELECT pi.item_id = i.item_id
+            FROM playlist_items pi JOIN playlists p USING(playlist_id)
+            JOIN library_items i ON i.item_kind='import_track'
+              AND i.library_ref=pi.item_ref
+            WHERE p.playlist_ref='p1' ORDER BY pi.position"""), [(True,), (True,)])
+        self.assertEqual(self.query("""SELECT sr.reason, count(*)
+            FROM source_rows sr JOIN sources s USING(source_id)
+            WHERE s.source_kind='imports' AND sr.subrow > 0
+              AND sr.disposition='excluded'
+            GROUP BY 1 ORDER BY 1"""), [
+            ("ambiguous_exported_playlist", 1),
+            ("duplicate_position", 2),
+            ("explicit_playlist_items", 1),
+            ("invalid_track_position", 2),
+            ("missing_exported_playlist", 1),
+        ])
+        self.assertEqual(self.query("""SELECT count(*)
+            FROM playlist_items pi JOIN source_rows sr ON sr.row_id=pi.row_id
+            JOIN sources s USING(source_id)
+            WHERE s.source_kind='imports' AND sr.subrow > 0"""), [(2,)])
+        self.assertEqual(self.query("""SELECT playlist_ref, items_available
+            FROM playlists ORDER BY playlist_ref"""), [
+            ("p1", True), ("p2a", False), ("p2b", False),
+            ("p3", False), ("p4", True),
+        ])
+
+    def test_track_positions_bounds_types_empty_refs_and_items_available(self):
+        self.archive(library.IMPORT_PLAYLISTS_ZIP, [
+            {"Playlist Name": "Valid", "Imported Playlist ID": "p1",
+             "Exported Playlist ID": "exp-valid"},
+            {"Playlist Name": "Empty Explicit", "Imported Playlist ID": "p2",
+             "Exported Playlist ID": "exp-empty", "Playlist Item Identifiers": []},
+        ])
+        self.archive(library.IMPORT_TRACKS_ZIP, [
+            {"Track Name": "A", "Imported Library Track ID": "201",
+             "Track Positions": [
+                 {"playlistId": "exp-valid", "position": 2**31 - 1},
+                 {"playlistId": "exp-valid", "position": 2**31 - 2},
+                 {"playlistId": "exp-valid", "position": True},
+                 {"playlistId": "exp-valid", "position": 1.5},
+                 {"playlistId": "exp-valid", "position": "0"},
+                 {"playlistId": "exp-empty", "position": 0},
+             ]},
+            {"Track Name": "Missing Ref",
+             "Track Positions": [{"playlistId": "exp-valid", "position": 0}]},
+        ])
+        report = self.build()
+        self.assertEqual(report["sources"]["imports"]["children"], 7)
+        self.assertEqual(self.query("""SELECT p.playlist_ref, pi.position, pi.item_ref,
+            pi.item_id IS NOT NULL
+            FROM playlist_items pi JOIN playlists p USING(playlist_id)
+            ORDER BY p.playlist_ref, pi.position"""), [
+            ("p1", 1, None, True),
+            ("p1", 2**31 - 1, "201", True),
+            ("p2", 1, "201", True),
+        ])
+        self.assertEqual(self.query("""SELECT reason, count(*)
+            FROM source_rows sr JOIN sources s USING(source_id)
+            WHERE s.source_kind='imports' AND sr.subrow > 0
+              AND sr.disposition='excluded'
+            GROUP BY 1"""), [("invalid_track_position", 4)])
+        self.assertEqual(self.query("""SELECT playlist_ref, items_available
+            FROM playlists ORDER BY playlist_ref"""), [("p1", True), ("p2", True)])
+
+    def test_container_refs_do_not_masquerade_as_titles_in_fast_and_fallback_paths(self):
+        base = {
+            "Event Type": "PLAY_END", "Media Type": "AUDIO",
+            "Event Start Timestamp": "2025-01-01T01:00:00Z",
+            "Event End Timestamp": "2025-01-01T01:00:05Z",
+            "UTC Offset In Seconds": "0", "Play Duration Milliseconds": "5000",
+            "Media Duration In Milliseconds": "10000",
+        }
+        self.csv(library.PLAY_ACTIVITY_CSV, [
+            dict(base, **{"Container Type": "ALBUM", "Container ID": "catalog-1",
+                          "Container Name": "l.albumRef"}),
+            dict(base, **{"Container Type": "ALBUM", "Container ID": "",
+                          "Container Name": "l.albumOnly"}),
+            dict(base, **{"Container Type": "PLAYLIST", "Container ID": "container-p",
+                          "Container Name": "pl.playlistRef"}),
+            dict(base, **{"Container Type": "PLAYLIST", "Container ID": "container-t",
+                          "Container Name": "Real Mix"}),
+            dict(base, **{"Container Type": "ALBUM", "Container ID": "",
+                          "Container Name": "p.m."}),
+            dict(base, **{"Container Type": "ALBUM", "Container ID": "",
+                          "Container Name": "l.a."}),
+            dict(base, **{"Container Type": "ALBUM", "Container ID": "",
+                          "Container Name": "r.e.m."}),
+            dict(base, **{"Container Type": "ALBUM", "Container ID": "",
+                          "Container Name": "p.s."}),
+        ])
+        expected = [
+            ("ALBUM", "catalog-1", None, None, None),
+            ("ALBUM", "l.albumOnly", None, None, None),
+            ("PLAYLIST", "container-p", None, "container-p", None),
+            ("PLAYLIST", "container-t", "Real Mix", "container-t", "Real Mix"),
+            ("ALBUM", None, "p.m.", None, None),
+            ("ALBUM", None, "l.a.", None, None),
+            ("ALBUM", None, "r.e.m.", None, None),
+            ("ALBUM", None, "p.s.", None, None),
+        ]
+        db_fast = duckdb.connect()
+        db_py = duckdb.connect()
+        self.addCleanup(db_fast.close)
+        self.addCleanup(db_py.close)
+        orig = facts._ingest_activity_fast
+        facts.build(db_fast, self.root, "refs-fast", resolve=False)
+
+        def force_fallback(*args, **kwargs):
+            raise ValueError("force fallback")
+
+        facts._ingest_activity_fast = force_fallback
+        try:
+            facts.build(db_py, self.root, "refs-py", resolve=False)
+        finally:
+            facts._ingest_activity_fast = orig
+        query = """SELECT context_type, container_ref, container_title,
+                   playlist_ref, playlist_title FROM activity_events ORDER BY event_id"""
+        self.assertEqual(db_fast.execute(query).fetchall(), expected)
+        self.assertEqual(db_py.execute(query).fetchall(), expected)
+
     def test_historical_playlists_are_separate_and_restart_positions(self):
         self.archive(library.ACTIVITY_ZIP, [
             {"Playlist": {"Container Identifier": "x", "Playlist Item Identifiers": [5, 5]},
@@ -460,9 +674,7 @@ class FactImportTests(FactFixture):
         self.assertIsNone(report["sources"]["container_details_album"]["rows"])
         self.assertEqual(self.query("""SELECT namespace, external_id FROM track_identifiers
             JOIN source_rows USING(row_id) JOIN sources USING(source_id)
-            WHERE date_rule='evidence_only' ORDER BY namespace"""), [
-            ("track_play_history_reference", "ref1"),
-        ])
+            WHERE date_rule='evidence_only' ORDER BY namespace"""), [])
         self.assertEqual(self.query("""SELECT count(*) FROM field_evidence e
             JOIN source_rows r ON r.row_id=e.row_id
             JOIN sources s ON s.source_id=r.source_id

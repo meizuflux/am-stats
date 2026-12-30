@@ -569,7 +569,10 @@ def _playlists(connection: Any) -> list[dict[str, Any]]:
     items: dict[int, list[Any]] = defaultdict(list)
     for row in _rows(
         connection,
-        "SELECT playlist_id, item_ref FROM playlist_items ORDER BY playlist_id, position",
+        """SELECT pi.playlist_id, pi.item_ref
+        FROM playlist_items pi JOIN playlists p USING(playlist_id)
+        WHERE NOT p.imported
+        ORDER BY pi.playlist_id, pi.position""",
     ):
         items[row["playlist_id"]].append(row["item_ref"])
     playlists: list[dict[str, Any]] = []

@@ -32,51 +32,12 @@ from collections import Counter
 from functools import lru_cache
 from typing import Any, Iterable
 
-# ISRC: 2-letter country, 3 alphanumeric registrant, 2-digit year, 5 digits.
-# Canonical form has no separators; hyphens/spaces are accepted on input.
-ISRC_RE = re.compile(r"^[A-Z]{2}[A-Z0-9]{3}\d{7}$")
-_ISRC_SEPARATORS_RE = re.compile(r"[\s\-]+")
-
-DURATION_TOLERANCE_MS = 1000
-
-# Album edition/finish markers. These stay distinct from a plain release.
-_EDITION_WORDS = (
-    "deluxe",
-    "remaster",
-    "remastered",
-    "expanded",
-    "anniversary",
-    "special",
-    "bonus",
-    "edition",
-    "version",
-    "explicit",
-    "clean",
-    "live",
-    "acoustic",
-    "instrumental",
-    "mono",
-    "stereo",
-    "collector",
-    "limited",
-    "reissue",
-    "complete",
-    "box",
-    "original",
-    "directors",
-    "director's",
-    "cut",
-    "video",
+from amstats.identity.match import (
+    DURATION_TOLERANCE_MS,
+    album_base as _album_base,
+    normalize_album,
+    normalize_isrc,
 )
-_EDITION_RE = re.compile(
-    r"\b(?:" + "|".join(_EDITION_WORDS) + r")\b",
-    re.IGNORECASE,
-)
-_TRAILING_COLON_EDITION_RE = re.compile(
-    r"\s*:\s*(?:director'?s\s+cut|deluxe(?:\s+edition)?|expanded(?:\s+edition)?|video\s+album|original)\s*$",
-    re.IGNORECASE,
-)
-_BRACKET_RE = re.compile(r"\s*[\(\[\{]\s*([^)\]\}]*)\s*[\)\]\}]\s*")
 
 _NONCATALOG_TYPES = {
     "noncatalog",
@@ -142,21 +103,6 @@ def _canonical_genre_pair(value: str) -> tuple[str, str]:
     return n, value
 
 
-@lru_cache(maxsize=16384)
-def _normalize_isrc_text(value: str) -> str | None:
-    collapsed = _ISRC_SEPARATORS_RE.sub("", value.strip()).upper()
-    if not collapsed or not ISRC_RE.fullmatch(collapsed):
-        return None
-    return collapsed
-
-
-def normalize_isrc(value: Any) -> str | None:
-    """Return a canonical uppercase ISRC, or None when missing/invalid."""
-    if not isinstance(value, str):
-        return None
-    return _normalize_isrc_text(value)
-
-
 @lru_cache(maxsize=65536)
 def _normalize_text_cached(value: str) -> str:
     if not value:
@@ -179,41 +125,7 @@ def normalize_text(value: Any) -> str:
     return _normalize_text_cached(value)
 
 
-def normalize_album(value: Any) -> str:
-    return normalize_text(value)
-
-
-@lru_cache(maxsize=65536)
-def _album_base_normalized(raw: str) -> str:
-    if not raw:
-        return ""
-
-    def _drop_edition(match: re.Match[str]) -> str:
-        inner = match.group(1)
-        if _EDITION_RE.search(inner):
-            return " "
-        return match.group(0)
-
-    without_brackets = _BRACKET_RE.sub(_drop_edition, raw)
-    without_brackets = _TRAILING_COLON_EDITION_RE.sub("", without_brackets)
-    # Also drop trailing bare edition phrases like "album deluxe edition".
-    words = without_brackets.split()
-    while words and _EDITION_RE.search(words[-1]):
-        words.pop()
-    base = " ".join(words).strip(" -:")
-    # Collapse punctuation-free comparison without dropping title words.
-    base = re.sub(r"[\s\-:]+", " ", base).strip()
-    return base or raw
-
-
-def _album_base(value: Any) -> str:
-    """Base album name with edition qualifiers removed for comparison only."""
-    raw = normalize_album(value)
-    if not raw:
-        return ""
-    return _album_base_normalized(raw)
-
-
+_BRACKET_RE = re.compile(r"\s*[\(\[\{]\s*([^)\]\}]*)\s*[\)\]\}]\s*")
 _TITLE_REMASTER_RE = re.compile(
     r"\b(?:remaster(?:ed)?|reissue|mono|stereo)\b",
     re.IGNORECASE,
@@ -312,9 +224,7 @@ class _Candidate:
         self.n_artist = normalize_text(self.artist)
         self.n_title = normalize_text(self.title)
         self.n_album = normalize_album(self.album)
-        self.album_base = (
-            _album_base_normalized(self.n_album) if self.n_album else ""
-        )
+        self.album_base = _album_base(self.n_album) if self.n_album else ""
 
 
 def _album_relation(

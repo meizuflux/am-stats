@@ -229,6 +229,35 @@ class ReportViewTests(fixtures.MusicFixture):
         self.assertIsNone(lib_sum["shared_activity_ms"])
         self.assertEqual(lib_sum["matched_activity_ms"], 35000)
 
+    def test_song_counts_and_positions_are_native_only_but_retain_imported_items(self):
+        self.music(["Record"], [20000])
+        imports = library.load_json_zip(self.root / library.IMPORT_TRACKS_ZIP)
+        imports[0]["Track Positions"] = [{"playlistId": "exp-1", "position": 0}]
+        self.archive(library.IMPORT_TRACKS_ZIP, imports)
+        self.archive(library.IMPORT_PLAYLISTS_ZIP, [{
+            "Playlist Name": "Imported Mix", "Imported Playlist ID": "p.imp",
+            "Exported Playlist ID": "exp-1",
+        }])
+        self.resolve()
+        songs.install(self.db)
+        self.assertEqual(self.query("""SELECT p.imported, count(*), count(pi.track_id)
+            FROM playlist_items pi JOIN playlists p USING(playlist_id)
+            GROUP BY p.imported ORDER BY p.imported"""), [
+            (False, 2, 2), (True, 1, 1),
+        ])
+        self.assertEqual(self.query("""SELECT playlist_position_count
+            FROM v_songs_catalog WHERE title='Test'"""), [(2,)])
+        song = songs.detail(self.db, 1)
+        self.assertEqual(len(song["positions"]), 2)
+        self.assertTrue(all(p["playlist_id"] != self.query(
+            "SELECT playlist_id FROM playlists WHERE imported")[0][0]
+            for p in song["positions"]))
+        from amstats.reports import library_insights
+        insights = library_insights.build_insights(self.db)
+        self.assertEqual(insights["summary"]["playlists"], 1)
+        self.assertEqual(insights["summary"]["playlistItemReferences"], 2)
+        self.assertEqual(insights["summary"]["playlistsWithItems"], 1)
+
     def test_song_artist_facts_and_fact_genres_are_honest(self):
         self.prepare_report_fixture()
         artist1 = self.query("SELECT artist_id FROM artists")[0][0]

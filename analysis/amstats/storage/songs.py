@@ -281,7 +281,8 @@ def detail(db, track_id):
             WHERE track_id IN ({members}) ORDER BY item_id""", args),
         "positions": query(db, f"""SELECT p.playlist_id,p.title,i.position,i.track_id
             FROM playlist_items i JOIN playlists p USING(playlist_id)
-            WHERE i.track_id IN ({members}) ORDER BY p.playlist_id,i.position""", args),
+            WHERE i.track_id IN ({members}) AND NOT p.imported
+            ORDER BY p.playlist_id,i.position""", args),
         "candidates": query(db, f"""WITH members AS ({members})
             SELECT * FROM duplicate_candidates
             WHERE left_track IN (FROM members) OR right_track IN (FROM members)

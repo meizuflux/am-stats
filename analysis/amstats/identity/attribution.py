@@ -1,11 +1,8 @@
 """Resolve only in private staging. Candidate joins never carry a measure."""
-import re
 
-from amstats.identity import daily_credits, evidence, supplements
-from amstats.identity.evidence import PROFANE_WORDS, _EDGE_PUNCT, masked_title_match
-from amstats.identity.groups import _artists_same_set, prepare_catalog, reconcile_recordings
-from amstats.identity.recording_identity import DURATION_TOLERANCE_MS, _album_base
-from amstats.ingestion.library import normalize_text
+from amstats.identity import activity, daily_credits, evidence, supplements
+from amstats.identity.groups import prepare_catalog, reconcile_recordings
+from amstats.identity.match import DURATION_TOLERANCE_MS, artists_same_set, masked_title_match, normalize_text
 from amstats.storage.duckdb_bulk import insert_rows
 
 
@@ -48,7 +45,7 @@ def _resolve_localized_daily_titles(db, utc_end):
     matching = [
         (raw_id, cand, lib_dur, lib_exp, lib_ak, d_ak)
         for raw_id, cand, d_ak, lib_ak, lib_art, _, lib_dur, lib_exp in pending
-        if d_ak == lib_ak or _artists_same_set(d_ak, lib_art or lib_ak)
+        if d_ak == lib_ak or artists_same_set(d_ak, lib_art or lib_ak)
     ]
     if not matching:
         return
@@ -257,7 +254,14 @@ def library_links(db):
           FROM per_ref
           WHERE unresolved_rows=0 AND track_count=1;
         UPDATE st_playlist_items p SET item_id=i.item_id, track_id=i.track_id,
-          match_reason=i.reason FROM item_refs i WHERE p.item_ref=i.ref;
+          match_reason=i.reason FROM item_refs i
+          WHERE p.item_ref=i.ref AND p.item_id IS NULL;
+        UPDATE st_playlist_items p SET track_id=i.track_id,
+          match_reason=CASE WHEN i.track_id IS NOT NULL THEN 'library_ref'
+                            ELSE 'unlinked_import_item' END
+          FROM st_library_items i
+          WHERE p.item_id=i.item_id AND i.item_kind='import_track'
+            AND p.match_reason='pending';
         UPDATE st_playlist_items SET match_reason='unknown_or_conflicting_ref' WHERE match_reason='pending';
         UPDATE st_transaction_items t SET item_id=i.item_id FROM item_refs i
           WHERE t.operation IN ('track','track_ref','append','playlist_item') AND t.item_ref=i.ref
@@ -272,10 +276,14 @@ def library_links(db):
         UPDATE st_activity_events a SET playlist_id=p.playlist_id FROM playlist_refs p
           WHERE a.playlist_ref=p.playlist_ref AND upper(a.context_type) LIKE '%PLAYLIST%';
         INSERT INTO st_field_evidence (row_id, field_name, evidence_row, rule_code, direction, selected, origin, external_id)
-          SELECT row_id,'item_id',item_id,match_reason,'supports',true,'tracks',''
-          FROM st_playlist_items WHERE item_id IS NOT NULL UNION ALL
-          SELECT row_id,'track_id',coalesce(item_id,track_id),match_reason,'supports',true,'tracks',''
-          FROM st_playlist_items WHERE track_id IS NOT NULL UNION ALL
+          SELECT p.row_id,'item_id',p.item_id,p.match_reason,'supports',true,
+                 CASE WHEN i.item_kind='import_track' THEN 'imports' ELSE 'tracks' END,''
+          FROM st_playlist_items p LEFT JOIN st_library_items i ON i.item_id=p.item_id
+          WHERE p.item_id IS NOT NULL UNION ALL
+          SELECT p.row_id,'track_id',coalesce(p.item_id,p.track_id),p.match_reason,'supports',true,
+                 CASE WHEN i.item_kind='import_track' THEN 'imports' ELSE 'tracks' END,''
+          FROM st_playlist_items p LEFT JOIN st_library_items i ON i.item_id=p.item_id
+          WHERE p.track_id IS NOT NULL UNION ALL
           SELECT t.row_id,'item_id',t.item_id,coalesce(i.reason,'library_ref'),'supports',true,'tracks',''
           FROM st_transaction_items t LEFT JOIN item_refs i ON t.item_ref=i.ref AND t.item_id=i.item_id
           WHERE t.item_id IS NOT NULL UNION ALL
@@ -356,7 +364,7 @@ def daily_links(db, utc_end):
                 continue
             target, d_tk, p_tk, d_art, p_art, p_ak = cands[0]
             if (d_tk == p_tk or masked_title_match(d_tk, p_tk)) and (
-                normalize_text(d_art) == p_ak or _artists_same_set(d_art, p_art or p_ak)
+                normalize_text(d_art) == p_ak or artists_same_set(d_art, p_art or p_ak)
             ):
                 link_updates.append(("itunes_lookup_us", target, raw_id))
         if link_updates:
@@ -442,515 +450,6 @@ def daily_links(db, utc_end):
         """)
 
 
-def _masked_activity_pairs(db):
-    albums = {
-        row[0] for row in db.execute("""
-            SELECT DISTINCT o.album_key FROM st_library_items i JOIN st_observations o USING(row_id)
-            WHERE i.item_kind='track' AND o.album_key IS NOT NULL AND o.title_key LIKE '%*%'
-            UNION
-            SELECT DISTINCT o.album_key FROM st_activity_events a JOIN st_observations o ON o.row_id=a.event_id
-            WHERE o.album_key IS NOT NULL AND o.title_key LIKE '%*%'
-        """).fetchall()
-    }
-    if not albums:
-        return []
-    album_list = sorted(albums)
-    lib_titles = {}
-    for alb, title in db.execute("""
-        SELECT DISTINCT o.album_key, o.title_key FROM st_library_items i JOIN st_observations o USING(row_id)
-        WHERE i.item_kind='track' AND o.album_key IN (SELECT unnest(?)) AND o.title_key IS NOT NULL
-    """, [album_list]).fetchall():
-        lib_titles.setdefault(alb, set()).add(title)
-    ev_titles = {}
-    for alb, title in db.execute("""
-        SELECT DISTINCT o.album_key, o.title_key FROM st_activity_events a JOIN st_observations o ON o.row_id=a.event_id
-        WHERE o.album_key IN (SELECT unnest(?)) AND o.title_key IS NOT NULL
-    """, [album_list]).fetchall():
-        ev_titles.setdefault(alb, set()).add(title)
-    pairs = []
-    for alb in album_list:
-        for ev_t in ev_titles.get(alb, ()):
-            for lib_t in lib_titles.get(alb, ()):
-                if masked_title_match(ev_t, lib_t):
-                    pairs.append((alb, ev_t, lib_t))
-    return pairs
-
-
-def _prepare_library_event_candidates(db, state):
-    """Build exact and masked library playback candidates before grouping."""
-    db.execute("CREATE TEMP TABLE lib_track_flags(track_id BIGINT, explicit_flag BOOLEAN)")
-    flag_rows = [(tid, tr.explicit_flag) for tid, tr in state.tracks.items() if tr.explicit_flag is not None]
-    if flag_rows:
-        insert_rows(db, "lib_track_flags", flag_rows, threshold=1)
-    db.execute("CREATE TEMP TABLE masked_activity_titles(album_key VARCHAR, event_title_key VARCHAR, lib_title_key VARCHAR)")
-    pairs = _masked_activity_pairs(db)
-    if pairs:
-        insert_rows(db, "masked_activity_titles", pairs, threshold=1)
-    db.execute("""
-        CREATE TEMP TABLE exact_event_candidates AS
-          SELECT a.event_id, i.item_id, i.track_id, c.artist_id,
-                 l.artist, l.artist_key, l.genre,
-                 coalesce(abs(o.duration_ms-l.duration_ms)<=1000,true)
-                   AND (o.artist_key IS NULL OR o.artist_key=l.artist_key)
-                   AND (o.explicit_flag IS NULL OR coalesce(l.explicit_flag, lf.explicit_flag) IS NULL
-                        OR o.explicit_flag=coalesce(l.explicit_flag, lf.explicit_flag))
-                   AS ok,
-                 false AS is_masked
-          FROM st_activity_events a JOIN st_observations o ON a.event_id=o.row_id
-          JOIN st_observations l ON o.title_key=l.title_key AND o.album_key=l.album_key
-          JOIN st_library_items i ON l.row_id=i.row_id AND i.item_kind='track'
-          LEFT JOIN lib_track_flags lf ON lf.track_id=i.track_id
-          LEFT JOIN st_track_artists c ON c.track_id=i.track_id AND c.credit_no=1;
-        CREATE TEMP TABLE lib_matched_events AS
-          SELECT DISTINCT event_id FROM exact_event_candidates
-          UNION
-          SELECT DISTINCT a.event_id
-          FROM st_activity_events a JOIN st_observations o ON a.event_id=o.row_id
-          JOIN masked_activity_titles m ON o.album_key=m.album_key AND o.title_key=m.event_title_key
-          JOIN st_observations l ON l.album_key=m.album_key AND l.title_key=m.lib_title_key
-          JOIN st_library_items i ON l.row_id=i.row_id AND i.item_kind='track'
-          LEFT JOIN lib_track_flags lf ON lf.track_id=i.track_id
-          WHERE NOT EXISTS (SELECT 1 FROM exact_event_candidates e WHERE e.event_id=a.event_id)
-            AND (o.artist_key IS NULL OR o.artist_key=l.artist_key)
-            AND o.duration_ms IS NOT NULL AND l.duration_ms IS NOT NULL
-            AND abs(o.duration_ms-l.duration_ms)<=1000
-            AND (o.explicit_flag IS NULL OR coalesce(l.explicit_flag, lf.explicit_flag) IS NULL
-                 OR o.explicit_flag=coalesce(l.explicit_flag, lf.explicit_flag));
-    """)
-
-
-def activity_links(db):
-    db.execute("""
-        CREATE TEMP TABLE event_candidates AS
-          SELECT e.event_id, e.item_id, e.track_id, t.recording_id, e.artist_id,
-                 e.artist, e.artist_key, e.genre, e.ok, e.is_masked
-          FROM exact_event_candidates e
-          JOIN st_tracks t ON t.track_id=e.track_id
-          UNION ALL
-          SELECT a.event_id, i.item_id, i.track_id, t.recording_id, c.artist_id,
-                 l.artist, l.artist_key, l.genre, true AS ok, true AS is_masked
-          FROM st_activity_events a JOIN st_observations o ON a.event_id=o.row_id
-          JOIN masked_activity_titles m ON o.album_key=m.album_key AND o.title_key=m.event_title_key
-          JOIN st_observations l ON l.album_key=m.album_key AND l.title_key=m.lib_title_key
-          JOIN st_library_items i ON l.row_id=i.row_id AND i.item_kind='track'
-          JOIN st_tracks t ON t.track_id=i.track_id
-          LEFT JOIN st_track_artists c ON c.track_id=t.track_id AND c.credit_no=1
-          WHERE NOT EXISTS (SELECT 1 FROM exact_event_candidates e WHERE e.event_id=a.event_id)
-            AND (o.artist_key IS NULL OR o.artist_key=l.artist_key)
-            AND o.duration_ms IS NOT NULL AND l.duration_ms IS NOT NULL
-            AND abs(o.duration_ms-l.duration_ms)<=1000
-            AND (o.explicit_flag IS NULL OR coalesce(l.explicit_flag, t.explicit_flag) IS NULL
-                 OR o.explicit_flag=coalesce(l.explicit_flag, t.explicit_flag));
-        CREATE TEMP TABLE event_choices AS
-          SELECT event_id, CASE WHEN count(*)=1 THEN min(item_id) END AS item_id,
-            CASE WHEN count(DISTINCT track_id)=1 THEN min(track_id) END AS track_id,
-            CASE WHEN count(DISTINCT track_id)>1 AND count(recording_id)=count(*)
-              AND count(DISTINCT recording_id)=1 THEN min(recording_id) END AS recording_id,
-            CASE WHEN count(artist_id)=count(*) AND count(DISTINCT artist_id)=1 THEN min(artist_id) END artist_id,
-            CASE WHEN count(artist_key)=count(*) AND count(DISTINCT artist_key)=1 THEN min(artist) END artist,
-            CASE WHEN count(genre)=count(*) AND count(DISTINCT genre)=1 THEN min(genre) END genre,
-            CASE WHEN count(*)=1 THEN 'unique' WHEN count(DISTINCT track_id)=1 THEN 'shared'
-              ELSE 'ambiguous' END membership,
-            bool_or(is_masked) AS used_masked
-          FROM event_candidates WHERE ok GROUP BY event_id;
-        UPDATE st_activity_events a SET track_id=c.track_id, direct_recording_id=c.recording_id,
-          artist_id=c.artist_id, resolved_artist=c.artist, resolved_genre=c.genre,
-          item_id=c.item_id, library_match=c.membership,
-          match_reason=CASE WHEN c.track_id IS NOT NULL AND c.used_masked THEN 'release_match_masked'
-            WHEN c.track_id IS NOT NULL THEN 'release_match'
-            WHEN c.recording_id IS NOT NULL THEN 'recording_only' ELSE 'multiple_placements' END
-          FROM event_choices c WHERE a.event_id=c.event_id;
-        UPDATE st_activity_events SET match_reason=CASE
-          WHEN event_id IN (SELECT event_id FROM event_candidates) THEN 'metadata_conflict'
-          WHEN library_match='unavailable' THEN 'no_library' ELSE 'no_release_match' END
-          WHERE match_reason='pending';
-        INSERT INTO st_field_evidence (row_id, field_name, evidence_row, rule_code, direction, selected, origin, external_id)
-          SELECT event_id, field_name, item_id, match_reason,
-            CASE WHEN selected THEN 'supports' ELSE 'conflicts' END,
-            selected, 'tracks', ''
-          FROM (
-            SELECT e.event_id, f.field_name, e.item_id,
-              CASE WHEN NOT e.ok AND NOT e.is_masked AND a.match_reason='release_match_masked'
-                   THEN 'metadata_conflict' ELSE a.match_reason END AS match_reason,
-              coalesce(e.ok AND CASE f.field_name
-                WHEN 'track_id' THEN a.track_id IS NOT NULL
-                WHEN 'direct_recording_id' THEN a.direct_recording_id IS NOT NULL
-                WHEN 'artist_id' THEN a.artist_id IS NOT NULL
-                WHEN 'resolved_artist' THEN a.resolved_artist IS NOT NULL
-                WHEN 'resolved_genre' THEN a.resolved_genre IS NOT NULL
-                WHEN 'item_id' THEN a.item_id IS NOT NULL
-                ELSE a.library_match IN ('unique','shared') END,false) AS selected
-            FROM event_candidates e JOIN st_activity_events a USING(event_id)
-            CROSS JOIN (VALUES ('track_id'),('direct_recording_id'),('artist_id'),('resolved_artist'),
-               ('resolved_genre'),('item_id'),('library_match')) f(field_name)
-            WHERE f.field_name IN ('track_id','library_match') OR
-              (f.field_name='direct_recording_id' AND a.direct_recording_id IS NOT NULL) OR
-              (f.field_name='artist_id' AND a.artist_id IS NOT NULL) OR
-              (f.field_name='resolved_artist' AND a.resolved_artist IS NOT NULL) OR
-              (f.field_name='resolved_genre' AND a.resolved_genre IS NOT NULL) OR
-              (f.field_name='item_id' AND a.item_id IS NOT NULL)
-          );
-        -- Apply independent supplement matches for events without library candidates
-        -- in the same pass, keeping library_match unmatched and item_id NULL.
-        UPDATE st_activity_events a SET track_id=s.target,
-          artist_id=coalesce(s.artist_ref, sa.artist_ref),
-          resolved_artist=c.artist, resolved_genre=c.genre,
-          match_reason=coalesce(s.origin,'supplement_credit_only')
-        FROM supplement_choices c
-        LEFT JOIN supplement_links s ON s.row_id=c.evidence_id
-        LEFT JOIN supplement_shared_artists sa ON sa.row_id=c.evidence_id AND s.row_id IS NULL
-        WHERE a.event_id=c.event_id;
-        INSERT INTO st_field_evidence
-          SELECT h.event_id, field_name, h.row_id, a.match_reason,'supports',true,h.origin,''
-          FROM supplement_hits h JOIN supplement_choices c USING(event_id)
-          JOIN st_activity_events a USING(event_id)
-          CROSS JOIN LATERAL (VALUES
-            ('resolved_artist',true), ('resolved_genre',h.genre=a.resolved_genre),
-            ('artist_id',a.artist_id IS NOT NULL AND a.track_id IS NOT NULL AND h.row_id=c.evidence_id),
-            ('track_id',a.track_id IS NOT NULL AND h.row_id=c.evidence_id)
-          ) f(field_name,present) WHERE present
-          UNION ALL
-          SELECT c.event_id,'artist_id',sa.artist_ref,'supplement_credit_only','supports',true,'artists',''
-          FROM supplement_choices c
-          JOIN supplement_shared_artists sa ON sa.row_id=c.evidence_id
-          JOIN st_activity_events a ON a.event_id=c.event_id
-          WHERE a.track_id IS NULL AND a.artist_id=sa.artist_ref;
-        INSERT INTO event_candidates(event_id,track_id,ok,is_masked)
-          SELECT event_id,track_id,true,false
-          FROM st_activity_events JOIN supplement_choices USING(event_id)
-          WHERE track_id IS NOT NULL;
-    """)
-
-def resolve_playlist_and_drift_links(db):
-    """Recover uniquely corroborated playlist plays and small exact-album duration drift."""
-    db.execute("""
-        CREATE TEMP TABLE pl_event_tracks AS
-          SELECT DISTINCT pi.playlist_id, pi.track_id, t.source_row, s.source_kind AS origin,
-                 t.title_key, al.title_key AS album_key, t.duration_ms, t.explicit_flag,
-                 c.artist_id, coalesce(c.credited_as, o.artist) AS artist,
-                 o.artist_key, t.genre
-          FROM st_playlist_items pi
-          JOIN st_tracks t ON t.track_id=pi.track_id
-          JOIN st_source_rows sr ON sr.row_id=t.source_row
-          JOIN st_sources s ON s.source_id=sr.source_id
-          LEFT JOIN st_albums al ON al.album_id=t.album_id
-          LEFT JOIN st_observations o ON o.row_id=t.source_row
-          LEFT JOIN st_track_artists c ON c.track_id=t.track_id AND c.credit_no=1
-          WHERE pi.track_id IS NOT NULL AND t.title_key IS NOT NULL;
-
-        -- Rule A: unique track currently inside the played playlist.
-        CREATE TEMP TABLE pl_event_choices AS
-          SELECT a.event_id,
-                 min(pt.track_id) AS track_id,
-                 min(pt.source_row) AS source_row,
-                 min(pt.origin) AS origin,
-                 CASE WHEN count(pt.artist_id)=count(*) AND count(DISTINCT pt.artist_id)=1
-                      THEN min(pt.artist_id) END AS artist_id,
-                 CASE WHEN count(pt.artist)=count(*) AND count(DISTINCT pt.artist_key)=1
-                      THEN min(pt.artist) END AS artist,
-                 CASE WHEN count(pt.genre)=count(*) AND count(DISTINCT pt.genre)=1
-                      THEN min(pt.genre) END AS genre,
-                 CASE WHEN min(a.match_reason)='multiple_placements'
-                      THEN 'playlist_tie_break' ELSE 'playlist_context_match' END AS rule_code
-          FROM st_activity_events a
-          JOIN st_observations o ON o.row_id=a.event_id
-          JOIN pl_event_tracks pt ON pt.playlist_id=a.playlist_id AND pt.title_key=o.title_key
-            AND (o.artist_key IS NULL OR pt.artist_key IS NULL OR o.artist_key=pt.artist_key)
-            AND (o.explicit_flag IS NULL OR pt.explicit_flag IS NULL OR o.explicit_flag=pt.explicit_flag)
-            AND (
-              pt.album_key=o.album_key
-              OR (o.duration_ms>0 AND pt.duration_ms>0 AND abs(pt.duration_ms-o.duration_ms)<=1000)
-            )
-          WHERE a.track_id IS NULL
-            AND a.direct_recording_id IS NULL
-            AND a.playlist_id IS NOT NULL
-            AND a.match_reason IN ('no_release_match','metadata_conflict','multiple_placements','supplement_credit_only')
-            AND coalesce(a.item_type,'ITUNES_STORE_CONTENT')='ITUNES_STORE_CONTENT'
-          GROUP BY a.event_id
-          HAVING count(DISTINCT pt.track_id)=1;
-
-        UPDATE st_activity_events a SET
-          track_id=c.track_id,
-          artist_id=coalesce(a.artist_id, c.artist_id),
-          resolved_artist=coalesce(a.resolved_artist, c.artist),
-          resolved_genre=coalesce(a.resolved_genre, c.genre),
-          match_reason=c.rule_code
-        FROM pl_event_choices c
-        WHERE a.event_id=c.event_id;
-
-        INSERT INTO st_field_evidence (row_id, field_name, evidence_row, rule_code, direction, selected, origin, external_id)
-          SELECT c.event_id, f.field_name, c.source_row, c.rule_code, 'supports', true, c.origin, ''
-          FROM pl_event_choices c
-          JOIN st_activity_events a USING(event_id)
-          CROSS JOIN LATERAL (VALUES
-            ('track_id', true),
-            ('artist_id', a.artist_id IS NOT NULL AND a.artist_id=c.artist_id),
-            ('resolved_artist', a.resolved_artist IS NOT NULL AND a.resolved_artist=c.artist),
-            ('resolved_genre', a.resolved_genre IS NOT NULL AND a.resolved_genre=c.genre)
-          ) f(field_name, present)
-          WHERE present;
-
-        INSERT INTO event_candidates(event_id,track_id,ok,is_masked)
-          SELECT event_id,track_id,true,false FROM pl_event_choices;
-
-        -- Rule B: remaining metadata_conflict events with exact title+album,
-        -- one unique library track, zero artist/explicitness conflicts, and
-        -- 1..5s duration drift (matching supplement-verified Play Activity drift).
-        CREATE TEMP TABLE drift_event_choices AS
-          WITH cands AS (
-            SELECT a.event_id, i.item_id, i.track_id, t.source_row, s.source_kind AS origin,
-                   c.artist_id, l.artist, l.artist_key, l.genre,
-                   o.duration_ms AS o_dur, l.duration_ms AS l_dur,
-                   (o.artist_key IS NULL OR o.artist_key=l.artist_key) AS art_ok,
-                   (o.explicit_flag IS NULL OR coalesce(l.explicit_flag, t.explicit_flag) IS NULL
-                    OR o.explicit_flag=coalesce(l.explicit_flag, t.explicit_flag)) AS exp_ok
-            FROM st_activity_events a
-            JOIN st_observations o ON o.row_id=a.event_id
-            JOIN st_observations l ON o.title_key=l.title_key AND o.album_key=l.album_key
-            JOIN st_library_items i ON l.row_id=i.row_id AND i.item_kind='track'
-            JOIN st_tracks t ON t.track_id=i.track_id
-            JOIN st_source_rows sr ON sr.row_id=t.source_row
-            JOIN st_sources s ON s.source_id=sr.source_id
-            LEFT JOIN st_track_artists c ON c.track_id=t.track_id AND c.credit_no=1
-            WHERE a.track_id IS NULL
-              AND a.direct_recording_id IS NULL
-              AND a.match_reason='metadata_conflict'
-              AND coalesce(a.item_type,'ITUNES_STORE_CONTENT')='ITUNES_STORE_CONTENT'
-          )
-          SELECT event_id,
-                 min(track_id) AS track_id,
-                 min(source_row) AS source_row,
-                 min(origin) AS origin,
-                 CASE WHEN count(artist_id)=count(*) AND count(DISTINCT artist_id)=1
-                      THEN min(artist_id) END AS artist_id,
-                 CASE WHEN count(artist_key)=count(*) AND count(DISTINCT artist_key)=1
-                      THEN min(artist) END AS artist,
-                 CASE WHEN count(genre)=count(*) AND count(DISTINCT genre)=1
-                      THEN min(genre) END AS genre
-          FROM cands
-          GROUP BY event_id
-          HAVING count(DISTINCT track_id)=1
-             AND bool_and(art_ok AND exp_ok)
-             AND bool_and(o_dur>0 AND l_dur>0 AND abs(o_dur-l_dur)<=5000);
-
-        UPDATE st_activity_events a SET
-          track_id=c.track_id,
-          artist_id=c.artist_id,
-          resolved_artist=c.artist,
-          resolved_genre=c.genre,
-          match_reason='release_match_duration_drift'
-        FROM drift_event_choices c
-        WHERE a.event_id=c.event_id;
-
-        INSERT INTO st_field_evidence (row_id, field_name, evidence_row, rule_code, direction, selected, origin, external_id)
-          SELECT c.event_id, f.field_name, c.source_row, 'release_match_duration_drift', 'supports', true, c.origin, ''
-          FROM drift_event_choices c
-          JOIN st_activity_events a USING(event_id)
-          CROSS JOIN LATERAL (VALUES
-            ('track_id', true),
-            ('artist_id', a.artist_id IS NOT NULL),
-            ('resolved_artist', a.resolved_artist IS NOT NULL),
-            ('resolved_genre', a.resolved_genre IS NOT NULL)
-          ) f(field_name, present)
-          WHERE present;
-
-        INSERT INTO event_candidates(event_id,track_id,ok,is_masked)
-          SELECT event_id,track_id,true,false FROM drift_event_choices;
-    """)
-
-
-_TRAILING_QUAL_RE = re.compile(r"(?:\s*[\(\[][^)\]]*[\)\]])+\s*$")
-_AUDIO_VERSION_RISK_RE = re.compile(
-    r"\b(?:live|remix(?:es)?|edit|acoustic|instrumental|demo|karaoke|unplugged|sped up|slowed|re-recorded|mix)\b",
-    re.I,
-)
-
-
-def _strip_trailing_qual(title_key):
-    return _TRAILING_QUAL_RE.sub("", title_key or "").strip()
-
-
-def resolve_tail_links(db):
-    """Capture remaining high-precision album-base, exact-album qualifier, and artist_id fills.
-
-    - Rule C (`album_base_match`): exact title, compatible duration <= 1s, same
-      non-empty `_album_base`, no alternate-audio album marker, unique track.
-    - Rule D (`exact_album_qualifier_match`): exact album, compatible duration
-      <= 1s, matching stripped trailing qualifier base title when it is the
-      *only* track on that album sharing that base title (vetoing conflicting
-      audio-version qualifiers on both sides).
-    - Rule E (`supplement_artist_name`): populate `artist_id` on
-      `supplement_credit_only` events when `resolved_artist` uniquely matches
-      one row in `st_artists`.
-    """
-    candidates = db.execute("""
-        SELECT t.track_id, t.source_row, s.source_kind AS origin,
-               t.title_key, coalesce(al.title_key, o.album_key) AS album_key, t.duration_ms,
-               t.explicit_flag, c.artist_id,
-               coalesce(c.credited_as, o.artist) AS artist,
-               o.artist_key, t.genre
-        FROM st_tracks t
-        JOIN st_source_rows sr ON sr.row_id=t.source_row
-        JOIN st_sources s ON s.source_id=sr.source_id
-        LEFT JOIN st_albums al ON al.album_id=t.album_id
-        LEFT JOIN st_observations o ON o.row_id=t.source_row
-        LEFT JOIN st_track_artists c ON c.track_id=t.track_id AND c.credit_no=1
-        WHERE t.title_key IS NOT NULL
-          AND coalesce(al.title_key, o.album_key) IS NOT NULL
-          AND t.duration_ms IS NOT NULL
-          AND t.duration_ms > 0
-    """).fetchall()
-    pending = db.execute("""
-        SELECT a.event_id, o.title_key, o.album_key, o.duration_ms,
-               o.explicit_flag, o.artist_key
-        FROM st_activity_events a
-        JOIN st_observations o ON o.row_id=a.event_id
-        WHERE a.track_id IS NULL
-          AND a.direct_recording_id IS NULL
-          AND a.match_reason='no_release_match'
-          AND coalesce(a.item_type,'ITUNES_STORE_CONTENT')='ITUNES_STORE_CONTENT'
-          AND o.title_key IS NOT NULL
-          AND o.album_key IS NOT NULL
-          AND o.duration_ms IS NOT NULL
-          AND o.duration_ms > 0
-    """).fetchall()
-
-    tail_updates = []
-    tail_evidence = []
-    tail_candidates = []
-    if candidates and pending:
-        by_title_base = {}
-        by_album_base = {}
-        album_base_cache = {}
-
-        def album_base(key):
-            if key not in album_base_cache:
-                album_base_cache[key] = _album_base(key or "")
-            return album_base_cache[key]
-
-        for row in candidates:
-            tid, source_row, origin, t_key, al_key, dur, exp, aid, art, art_key, genre = row
-            ab = album_base(al_key)
-            if ab:
-                by_title_base.setdefault((t_key, ab), []).append(row)
-            bt = _strip_trailing_qual(t_key)
-            if bt:
-                by_album_base.setdefault((al_key, bt), []).append(row)
-
-        for eid, t_key, al_key, dur, exp, art_key in pending:
-            chosen = None
-            rule_code = None
-
-            # Rule C: exact title + same _album_base + no version-risk album label
-            ab = album_base(al_key)
-            if ab and not _AUDIO_VERSION_RISK_RE.search(al_key):
-                hits = [
-                    r for r in by_title_base.get((t_key, ab), ())
-                    if r[4] != al_key
-                    and not _AUDIO_VERSION_RISK_RE.search(r[4] or "")
-                    and abs(r[5] - dur) <= DURATION_TOLERANCE_MS
-                    and (exp is None or r[6] is None or exp == r[6])
-                    and (art_key is None or r[9] is None or art_key == r[9])
-                ]
-                if len({r[0] for r in hits}) == 1:
-                    chosen = hits[0]
-                    rule_code = "album_base_match"
-
-            # Rule D: exact album + stripped stacked trailing qualifiers + unique compatible duration
-            if chosen is None:
-                bt = _strip_trailing_qual(t_key)
-                all_base = by_album_base.get((al_key, bt), ()) if bt else ()
-                if bt and all_base:
-                    compat = [
-                        r for r in all_base
-                        if r[3] != t_key
-                        and abs(r[5] - dur) <= DURATION_TOLERANCE_MS
-                        and (exp is None or r[6] is None or exp == r[6])
-                        and (art_key is None or r[9] is None or art_key == r[9])
-                    ]
-                    if len({r[0] for r in compat}) == 1:
-                        cand = compat[0]
-                        ev_q = _TRAILING_QUAL_RE.search(t_key)
-                        cd_q = _TRAILING_QUAL_RE.search(cand[3])
-                        both_risk_diff = (
-                            ev_q is not None
-                            and cd_q is not None
-                            and bool(_AUDIO_VERSION_RISK_RE.search(ev_q.group(0)))
-                            != bool(_AUDIO_VERSION_RISK_RE.search(cd_q.group(0)))
-                        )
-                        if not both_risk_diff:
-                            chosen = cand
-                            rule_code = "exact_album_qualifier_match"
-
-            if chosen is None:
-                continue
-            tid, source_row, origin, _, _, _, _, aid, art, _, genre = chosen
-            tail_updates.append((tid, aid, art, genre, rule_code, eid))
-            tail_candidates.append((eid, tid, True, False))
-            tail_evidence.append((eid, "track_id", source_row, rule_code, "supports", True, origin, ""))
-            if aid is not None:
-                tail_evidence.append((eid, "artist_id", source_row, rule_code, "supports", True, origin, ""))
-            if art is not None:
-                tail_evidence.append((eid, "resolved_artist", source_row, rule_code, "supports", True, origin, ""))
-            if genre is not None:
-                tail_evidence.append((eid, "resolved_genre", source_row, rule_code, "supports", True, origin, ""))
-
-    if tail_updates:
-        db.executemany(
-            """
-            UPDATE st_activity_events SET
-              track_id=?, artist_id=?, resolved_artist=?, resolved_genre=?, match_reason=?
-            WHERE event_id=?
-            """,
-            tail_updates,
-        )
-        db.executemany(
-            "INSERT INTO event_candidates(event_id,track_id,ok,is_masked) VALUES (?,?,?,?)",
-            tail_candidates,
-        )
-        insert_rows(db, "st_field_evidence", tail_evidence, threshold=1)
-
-    # Rule E: populate artist_id on supplement_credit_only when resolved_artist
-    # uniquely matches one row in st_artists.
-    artist_lookup = {}
-    ambiguous_artists = set()
-    for artist_id, name_key, origin in db.execute("""
-        SELECT a.artist_id, a.name_key, s.source_kind
-        FROM st_artists a
-        JOIN st_source_rows sr ON sr.row_id=a.source_row
-        JOIN st_sources s ON s.source_id=sr.source_id
-        WHERE a.name_key IS NOT NULL
-    """).fetchall():
-        if name_key in artist_lookup:
-            ambiguous_artists.add(name_key)
-        else:
-            artist_lookup[name_key] = (artist_id, origin)
-    for key in ambiguous_artists:
-        artist_lookup.pop(key, None)
-
-    if artist_lookup:
-        credit_rows = db.execute("""
-            SELECT event_id, resolved_artist FROM st_activity_events
-            WHERE match_reason='supplement_credit_only'
-              AND artist_id IS NULL
-              AND resolved_artist IS NOT NULL
-        """).fetchall()
-        art_updates = []
-        art_evidence = []
-        for eid, resolved_artist in credit_rows:
-            match = artist_lookup.get(normalize_text(resolved_artist))
-            if match is not None:
-                aid, origin = match
-                art_updates.append((aid, eid))
-                art_evidence.append((eid, "artist_id", aid, "supplement_artist_name", "supports", True, origin, ""))
-        if art_updates:
-            db.executemany(
-                "UPDATE st_activity_events SET artist_id=? WHERE event_id=?",
-                art_updates,
-            )
-            insert_rows(db, "st_field_evidence", art_evidence, threshold=1)
-
-
 def allocate_days(db, utc_end):
     if not utc_end:
         db.execute("""UPDATE st_daily_track_counts SET day_reason='unverified_clock'
@@ -1002,7 +501,7 @@ def resolve(stage, utc_end, progress=None):
     evidence.build(stage.db)
     _emit(progress, "resolve:catalog", 0.08)
     state = prepare_catalog(stage)
-    _prepare_library_event_candidates(stage.db, state)
+    activity.prepare_library_candidates(stage.db, state)
     _emit(progress, "resolve:supplements", 0.20)
     supplements.discover_and_promote(stage, state)
     _emit(progress, "resolve:recordings", 0.35)
@@ -1012,11 +511,7 @@ def resolve(stage, utc_end, progress=None):
     _emit(progress, "resolve:library", 0.55)
     library_links(stage.db)
     _emit(progress, "resolve:activity", 0.63)
-    activity_links(stage.db)
-    _emit(progress, "resolve:playlist_drift", 0.74)
-    resolve_playlist_and_drift_links(stage.db)
-    _emit(progress, "resolve:tail", 0.78)
-    resolve_tail_links(stage.db)
+    activity.resolve_activity(stage.db)
     _emit(progress, "resolve:daily", 0.82)
     daily_links(stage.db, utc_end)
     _emit(progress, "resolve:enrich_daily", 0.90)
@@ -1025,11 +520,10 @@ def resolve(stage, utc_end, progress=None):
     allocate_days(stage.db, utc_end)
     _emit(progress, "resolve:cleanup", 0.98)
     supplements.cleanup(stage.db)
+    activity.cleanup(stage.db)
     for name in ("placements", "aliases", "conflicting_ids", "favorite_labels", "playlist_favorite_labels",
                  "item_refs", "playlist_refs", "daily_keys", "daily_norm_descriptions", "daily_map",
-                 "shadow_conflicts", "recovered_credits", "masked_activity_titles", "exact_event_candidates",
-                 "lib_matched_events", "lib_track_flags", "event_candidates", "event_choices",
-                 "pl_event_tracks", "pl_event_choices", "drift_event_choices", "day_candidates", "day_choices"):
+                 "shadow_conflicts", "recovered_credits", "day_candidates", "day_choices"):
         stage.db.execute(f"DROP TABLE IF EXISTS temp.{name}")
     evidence.drop(stage.db)
     _emit(progress, "resolve:cleanup", 1.0, "ok")
