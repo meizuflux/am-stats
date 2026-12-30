@@ -36,6 +36,76 @@ def discover_and_promote(stage, state, lib_events_table="lib_matched_events"):
           AND coalesce(a.item_type,'ITUNES_STORE_CONTENT')='ITUNES_STORE_CONTENT'
           AND (o.explicit_flag IS NULL OR s.explicit_flag IS NULL OR o.explicit_flag=s.explicit_flag)
           AND (o.artist_key IS NULL OR o.artist_key=s.artist_key);
+        -- Exact album + stripped stacked trailing qualifiers against supplements.
+        -- Enforce audio-variant risk compatibility (including never introducing a
+        -- risky qualifier such as live/remix/mix onto an unqualified event) and
+        -- uniqueness across ALL compatible candidates before inserting so vetoed
+        -- remixes never leak supplement_credit_only.
+        INSERT INTO supplement_hits
+        WITH qual_cands AS (
+          SELECT a.event_id, s.row_id, s.origin, s.title_key, s.artist, s.artist_key, s.genre, s.catalog_id,
+                 CASE
+                   WHEN om.qual_audio_risk IS NOT NULL AND sk.qual_audio_risk IS NOT NULL
+                     THEN om.qual_audio_risk=sk.qual_audio_risk
+                   WHEN om.qual_audio_risk IS NULL
+                     THEN NOT coalesce(sk.qual_audio_risk, false)
+                   ELSE NOT om.qual_audio_risk
+                 END AS risk_ok
+          FROM st_activity_events a
+          JOIN st_observations o ON o.row_id=a.event_id
+          JOIN ev_obs_match_keys om ON om.row_id=a.event_id
+          JOIN ev_supplements s ON s.album_key=o.album_key
+            AND s.title_key<>o.title_key
+            AND s.duration_ms>0 AND o.duration_ms>0
+            AND abs(s.duration_ms-o.duration_ms)<={DURATION_TOLERANCE_MS}
+          JOIN ev_obs_match_keys sk ON sk.row_id=s.row_id
+            AND sk.title_base_key=om.title_base_key
+          WHERE a.event_id NOT IN (SELECT event_id FROM {lib_events_table})
+            AND NOT EXISTS (SELECT 1 FROM supplement_hits h WHERE h.event_id=a.event_id)
+            AND coalesce(a.item_type,'ITUNES_STORE_CONTENT')='ITUNES_STORE_CONTENT'
+            AND o.title_key IS NOT NULL AND o.album_key IS NOT NULL
+            AND om.title_base_key IS NOT NULL AND om.title_base_key<>''
+            AND (o.explicit_flag IS NULL OR s.explicit_flag IS NULL OR o.explicit_flag=s.explicit_flag)
+            AND (o.artist_key IS NULL OR o.artist_key=s.artist_key)
+        ), qual_ok AS (
+          SELECT event_id
+          FROM qual_cands
+          GROUP BY event_id
+          HAVING bool_and(risk_ok)
+             AND count(DISTINCT artist_key)=1
+             AND count(DISTINCT title_key)=1
+        )
+        SELECT q.event_id, q.row_id, q.origin, q.artist, q.artist_key, q.genre, q.catalog_id
+        FROM qual_cands q JOIN qual_ok USING(event_id);
+        -- Exact title + same album_base without audio-variant risk on either album.
+        INSERT INTO supplement_hits
+        WITH base_cands AS (
+          SELECT a.event_id, s.row_id, s.origin, s.artist, s.artist_key, s.genre, s.catalog_id
+          FROM st_activity_events a
+          JOIN st_observations o ON o.row_id=a.event_id
+          JOIN ev_obs_match_keys om ON om.row_id=a.event_id
+          JOIN ev_supplements s ON s.title_key=o.title_key
+            AND s.album_key<>o.album_key
+            AND s.duration_ms>0 AND o.duration_ms>0
+            AND abs(s.duration_ms-o.duration_ms)<={DURATION_TOLERANCE_MS}
+          JOIN ev_obs_match_keys sk ON sk.row_id=s.row_id
+            AND sk.album_base_key=om.album_base_key
+            AND NOT sk.album_audio_risk
+          WHERE a.event_id NOT IN (SELECT event_id FROM {lib_events_table})
+            AND NOT EXISTS (SELECT 1 FROM supplement_hits h WHERE h.event_id=a.event_id)
+            AND coalesce(a.item_type,'ITUNES_STORE_CONTENT')='ITUNES_STORE_CONTENT'
+            AND o.title_key IS NOT NULL AND o.album_key IS NOT NULL
+            AND om.album_base_key IS NOT NULL AND om.album_base_key<>''
+            AND NOT om.album_audio_risk
+            AND (o.explicit_flag IS NULL OR s.explicit_flag IS NULL OR o.explicit_flag=s.explicit_flag)
+            AND (o.artist_key IS NULL OR o.artist_key=s.artist_key)
+        ), base_ok AS (
+          SELECT event_id FROM base_cands
+          GROUP BY event_id
+          HAVING count(DISTINCT artist_key)=1
+        )
+        SELECT b.event_id, b.row_id, b.origin, b.artist, b.artist_key, b.genre, b.catalog_id
+        FROM base_cands b JOIN base_ok USING(event_id);
         CREATE TEMP TABLE supplement_choices AS
         SELECT h.event_id, min(h.artist) AS artist, min(h.artist_key) AS artist_key,
                CASE WHEN count(DISTINCT h.genre)=1 THEN min(h.genre) END AS genre,

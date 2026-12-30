@@ -1,6 +1,8 @@
 CREATE OR REPLACE VIEW v_activity AS
 SELECT a.*, a.local_start::DATE AS local_day, t.album_id,
-       coalesce(t.recording_id, a.direct_recording_id) AS recording_id
+       coalesce(t.recording_id, a.direct_recording_id) AS recording_id,
+       t.recording_status,
+       t.recording_reason
 FROM activity_events a LEFT JOIN tracks t ON t.track_id = a.track_id;
 
 CREATE OR REPLACE VIEW v_counts AS
@@ -485,7 +487,9 @@ WITH scope AS (
   GROUP BY ALL
 ), unresolved AS (
   SELECT DISTINCT date_trunc('month', local_day)::DATE AS month_start
-  FROM v_activity WHERE recording_id IS NULL AND track_id IS NULL
+  FROM v_activity
+  WHERE (recording_id IS NULL AND track_id IS NULL)
+     OR recording_reason = 'activity_only'
 )
 SELECT m.*,
        coalesce(a.complete, false) AS activity_ms_complete,
@@ -539,7 +543,18 @@ SELECT basis, day, match_reason,
        CAST(sum(skips) AS BIGINT) AS skips,
        CAST(sum(reported_ms) AS BIGINT) AS reported_ms,
        CAST(sum(activity_ms) AS BIGINT) AS activity_ms
-FROM v_song_facts WHERE track_id IS NULL AND recording_id IS NULL GROUP BY ALL;
+FROM (
+  SELECT basis, day, match_reason, plays, skips, reported_ms, activity_ms
+  FROM v_song_facts
+  WHERE track_id IS NULL AND recording_id IS NULL
+  UNION ALL
+  SELECT 'local' AS basis, local_day AS day, match_reason,
+         NULL::BIGINT AS plays, NULL::BIGINT AS skips, NULL::BIGINT AS reported_ms,
+         duration_ms AS activity_ms
+  FROM v_activity
+  WHERE recording_reason = 'activity_only'
+)
+GROUP BY ALL;
 
 -- Report-parity v2 views (no v1 table aliases, no capability flag shims, BIGINT sums).
 
@@ -693,7 +708,8 @@ WITH unattr AS (
          duration_ms AS activity_ms,
          NULL::BIGINT AS plays, NULL::BIGINT AS skips, NULL::BIGINT AS reported_ms
   FROM v_activity
-  WHERE track_id IS NULL AND recording_id IS NULL
+  WHERE (track_id IS NULL AND recording_id IS NULL)
+     OR recording_reason = 'activity_only'
   UNION ALL
   SELECT 'source' AS basis, match_reason, NULL::VARCHAR AS item_type,
          NULL::BIGINT AS activity_ms, plays, skips, reported_ms
@@ -851,6 +867,8 @@ WITH song_members AS (
          t.album_id,
          t.title,
          t.genre,
+         t.recording_status,
+         t.recording_reason,
          o.title AS obs_title,
          coalesce(o.artist, credit.credited_as) AS obs_artist,
          o.album AS obs_album,
@@ -863,6 +881,7 @@ WITH song_members AS (
 primary_track AS (
   SELECT m.recording_id, m.standalone_track_id,
          m.track_id, m.album_id, m.title, m.genre,
+         m.recording_status, m.recording_reason,
          m.obs_title, m.obs_artist, m.obs_album, m.obs_genre, m.obs_isrc
   FROM song_members m
   QUALIFY row_number() OVER (
@@ -920,6 +939,16 @@ multi AS (
   WHERE recording_id IS NOT NULL OR standalone_track_id IS NOT NULL
   GROUP BY recording_id, standalone_track_id
 ),
+inferred_activity AS (
+  SELECT recording_id, standalone_track_id,
+         true AS has_inferred_activity,
+         CAST(sum(activity_ms) AS BIGINT) AS inferred_activity_ms
+  FROM v_song_facts
+  WHERE basis = 'local'
+    AND match_reason = 'local_duration_inferred'
+    AND (recording_id IS NOT NULL OR standalone_track_id IS NOT NULL)
+  GROUP BY recording_id, standalone_track_id
+),
 states AS (
   SELECT basis, measure,
          CASE WHEN count(*) > 0 AND count(*) FILTER (WHERE state = 'complete') = count(*)
@@ -947,11 +976,19 @@ SELECT pt.recording_id,
        coalesce((SELECT state FROM states WHERE basis = 'local' AND measure = 'activity_ms'), 'unknown') AS activity_ms_state,
        coalesce(mu.non_additive_across_artists, false) AS non_additive_across_artists,
        coalesce(df.has_probable_duplicates, false) AS has_probable_duplicates,
-       coalesce(df.has_review_candidates, false) AS has_review_candidates
+       coalesce(df.has_review_candidates, false) AS has_review_candidates,
+       coalesce(pt.recording_status, CASE WHEN pt.recording_id IS NOT NULL THEN 'confirmed' ELSE 'unresolved' END) AS recording_status,
+       pt.recording_reason,
+       coalesce(pt.recording_reason IN ('activity_only', 'daily_only'), false) AS is_source_only,
+       coalesce(inf.has_inferred_activity, false) AS has_inferred_activity,
+       inf.inferred_activity_ms
 FROM primary_track pt
 LEFT JOIN v_song_totals st
   ON st.recording_id IS NOT DISTINCT FROM pt.recording_id
  AND st.standalone_track_id IS NOT DISTINCT FROM pt.standalone_track_id
+LEFT JOIN inferred_activity inf
+  ON inf.recording_id IS NOT DISTINCT FROM pt.recording_id
+ AND inf.standalone_track_id IS NOT DISTINCT FROM pt.standalone_track_id
 LEFT JOIN release_counts rc
   ON rc.recording_id IS NOT DISTINCT FROM pt.recording_id
  AND rc.standalone_track_id IS NOT DISTINCT FROM pt.standalone_track_id

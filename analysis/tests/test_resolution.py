@@ -228,7 +228,12 @@ class ResolutionTests(MusicFixture):
         self.resolve()
         self.assertEqual(self.query("SELECT raw_track_id, match_reason FROM daily_track_counts ORDER BY raw_track_id"),
                          [("100", "credit_conflict"), ("101", "credit_conflict")])
-        self.assertEqual(self.query("SELECT count(track_id) FROM activity_events"), [(0,)])
+        self.assertEqual(
+            self.query("""SELECT count(*) FROM activity_events a
+                LEFT JOIN tracks t ON t.track_id=a.track_id
+                WHERE a.track_id IS NOT NULL AND coalesce(t.recording_reason,'')<>'activity_only'"""),
+            [(0,)],
+        )
 
         # Exact-title duration conflict on same album must NOT be overridden by a masked track.
         self.db = duckdb.connect()
@@ -239,8 +244,9 @@ class ResolutionTests(MusicFixture):
                                 "Media Duration In Milliseconds":"20000"}),
         ])
         self.resolve()
-        self.assertEqual(self.query("SELECT track_id, match_reason FROM activity_events"),
-                         [(None, "metadata_conflict")])
+        self.assertEqual(self.query("""SELECT t.recording_reason, a.match_reason
+            FROM activity_events a LEFT JOIN tracks t ON t.track_id=a.track_id"""),
+                         [("activity_only", "metadata_conflict")])
         self.assertEqual(self.query("""SELECT count(*) FROM field_evidence
             WHERE rule_code='release_match_masked'"""), [(0,)])
 
@@ -267,7 +273,12 @@ class ResolutionTests(MusicFixture):
         self.assertEqual(self.query("""SELECT raw_track_id, match_reason FROM daily_track_counts
             ORDER BY raw_track_id"""),
             [("100", "credit_conflict"), ("101", "credit_conflict"), ("999", "daily_only")])
-        self.assertEqual(self.query("SELECT count(track_id) FROM activity_events"), [(0,)])
+        self.assertEqual(
+            self.query("""SELECT count(*) FROM activity_events a
+                LEFT JOIN tracks t ON t.track_id=a.track_id
+                WHERE a.track_id IS NOT NULL AND coalesce(t.recording_reason,'')<>'activity_only'"""),
+            [(0,)],
+        )
 
     def test_full_description_fallback_for_dash_in_title(self):
         self.music(["Record"], [20000], titles=["Part 1 - Part 2"])

@@ -28,9 +28,12 @@ class SupplementTests(MusicFixture):
         })))
         facts.build(self.db, self.root, "test", resolve=True, utc_end=True,
                     supplements={"music_library": bridge, "itunes_lookup_us": cache})
-        return self.query("""SELECT a.track_id IS NOT NULL, a.track_id=d.track_id,
+        return self.query("""SELECT
+            (a.track_id IS NOT NULL AND coalesce(t.recording_reason,'')<>'activity_only'),
+            CASE WHEN t.recording_reason='activity_only' THEN NULL ELSE a.track_id=d.track_id END,
             resolved_artist, resolved_genre, day_status, a.item_id
-            FROM activity_events a CROSS JOIN daily_track_counts d""")
+            FROM activity_events a LEFT JOIN tracks t ON t.track_id=a.track_id
+            CROSS JOIN daily_track_counts d""")
 
     def test_catalog_connects_day_without_membership(self):
         self.assertEqual(self.build_stream([100]),
@@ -63,9 +66,12 @@ class SupplementTests(MusicFixture):
         })))
         facts.build(self.db, self.root, "test", resolve=True, utc_end=True,
                     supplements={"itunes_lookup_us": cache})
-        self.assertEqual(self.query("""SELECT a.track_id IS NOT NULL, a.track_id=d.track_id,
+        self.assertEqual(self.query("""SELECT
+            (a.track_id IS NOT NULL AND coalesce(t.recording_reason,'')<>'activity_only'),
+            CASE WHEN t.recording_reason='activity_only' THEN NULL ELSE a.track_id=d.track_id END,
             resolved_artist, resolved_genre, day_status, a.item_id
-            FROM activity_events a CROSS JOIN daily_track_counts d"""),
+            FROM activity_events a LEFT JOIN tracks t ON t.track_id=a.track_id
+            CROSS JOIN daily_track_counts d"""),
             [(False, None, "Credit", "Rock", "unmatched", None)])
 
     def test_identical_metadata_multi_id_tie_breaks_deterministically(self):
@@ -90,8 +96,9 @@ class SupplementTests(MusicFixture):
         })))
         facts.build(self.db, self.root, "test", resolve=True, utc_end=True,
                     supplements={"itunes_lookup_us": cache})
-        self.assertEqual(self.query("SELECT match_reason, track_id FROM activity_events"),
-                         [("supplement_credit_only", None)])
+        self.assertEqual(self.query("""SELECT a.match_reason, t.recording_reason
+            FROM activity_events a LEFT JOIN tracks t ON t.track_id=a.track_id"""),
+                         [("supplement_credit_only", "activity_only")])
 
     def test_supplement_saved_prefers_complete_match_over_blank_album_shadow(self):
         self.archive(library.ARTISTS_ZIP, [{"Artist Identifier": "a1", "Artist Name": "Credit"}])
@@ -151,8 +158,9 @@ class SupplementTests(MusicFixture):
         })))
         facts.build(self.db, self.root, "test", resolve=True, utc_end=True,
                     supplements={"itunes_lookup_us": cache})
-        self.assertEqual(self.query("SELECT match_reason, track_id FROM activity_events"),
-                         [("supplement_credit_only", None)])
+        self.assertEqual(self.query("""SELECT a.match_reason, t.recording_reason
+            FROM activity_events a LEFT JOIN tracks t ON t.track_id=a.track_id"""),
+                         [("supplement_credit_only", "activity_only")])
 
     def test_supplement_masked_title_promotes_and_links_daily(self):
         self.archive(library.TRACKS_ZIP, [])
@@ -328,9 +336,9 @@ class SupplementTests(MusicFixture):
         facts.build(self.db, self.root, "test", resolve=True, utc_end=True,
                     supplements={"itunes_lookup_us": cache})
         self.assertEqual(self.query("""
-            SELECT a.match_reason, a.track_id, a.artist_id IS NOT NULL, a.resolved_artist, a.resolved_genre
-            FROM activity_events a
-        """), [("supplement_credit_only", None, True, "Credit", "Rock")])
+            SELECT a.match_reason, t.recording_reason, a.artist_id IS NOT NULL, a.resolved_artist, a.resolved_genre
+            FROM activity_events a LEFT JOIN tracks t ON t.track_id=a.track_id
+        """), [("supplement_credit_only", "activity_only", True, "Credit", "Rock")])
 
     def test_promoted_supplement_groups_with_saved_library_track(self):
         self.music(["Test - Single"], [20000])
@@ -450,8 +458,32 @@ class SupplementTests(MusicFixture):
             "Container Type": "PLAYLIST", "Container iTunes Playlist ID": "pl1",
         }])
         facts.build(self.db, self.root, "test", resolve=True, utc_end=True)
-        self.assertEqual(self.query("SELECT match_reason, track_id FROM activity_events"),
-                         [("no_release_match", None)])
+        # Both playlist items share one confirmed recording_id (exact_credit_duration),
+        # so direct_recording_id links unambiguously without picking a release track.
+        self.assertEqual(self.query("""SELECT a.match_reason, a.track_id, a.direct_recording_id IS NOT NULL
+            FROM activity_events a"""),
+                         [("playlist_context_match", None, True)])
+
+        # Distinct recordings (different ISRCs) in the same playlist remain unlinked (activity_only).
+        import duckdb
+        db2 = duckdb.connect(":memory:")
+        try:
+            self.archive(library.IMPORT_TRACKS_ZIP, [
+                {"Track Name": "Test", "Track Artist Name": "Credit", "Album Name": "First",
+                 "Track Duration": 20000, "ISRC ID": "USRC10000010", "Library State": "ADDED",
+                 "Match State": "MATCHED_BY_SERVICE", "Matched IDs": ["100"],
+                 "Imported Library Track ID": "lib1"},
+                {"Track Name": "Test", "Track Artist Name": "Credit", "Album Name": "Second",
+                 "Track Duration": 20000, "ISRC ID": "USRC10000011", "Library State": "ADDED",
+                 "Match State": "MATCHED_BY_SERVICE", "Matched IDs": ["101"],
+                 "Imported Library Track ID": "lib2"},
+            ])
+            facts.build(db2, self.root, "test", resolve=True, utc_end=True)
+            self.assertEqual(db2.execute("""SELECT a.match_reason, a.direct_recording_id, t.recording_reason
+                FROM activity_events a LEFT JOIN tracks t ON t.track_id=a.track_id""").fetchall(),
+                [("no_release_match", None, "activity_only")])
+        finally:
+            db2.close()
 
     def test_exact_album_duration_drift_within_5s_only(self):
         self.archive(library.ARTISTS_ZIP, [{"Artist Identifier": "a1", "Artist Name": "Credit"}])
@@ -481,8 +513,11 @@ class SupplementTests(MusicFixture):
         ])
         facts.build(self.db, self.root, "test", resolve=True, utc_end=True)
         self.assertEqual(self.query("""
-            SELECT match_reason, track_id IS NOT NULL, artist_id IS NOT NULL, resolved_genre
-            FROM activity_events ORDER BY start_utc
+            SELECT a.match_reason,
+                   (a.track_id IS NOT NULL AND coalesce(t.recording_reason,'')<>'activity_only'),
+                   a.artist_id IS NOT NULL, a.resolved_genre
+            FROM activity_events a LEFT JOIN tracks t ON t.track_id=a.track_id
+            ORDER BY a.start_utc
         """), [
             ("release_match_duration_drift", True, True, "Rock"),
             ("metadata_conflict", False, False, None),
@@ -516,8 +551,11 @@ class SupplementTests(MusicFixture):
         ])
         facts.build(self.db, self.root, "test", resolve=True, utc_end=True)
         self.assertEqual(self.query("""
-            SELECT match_reason, track_id IS NOT NULL, artist_id IS NOT NULL, resolved_genre
-            FROM activity_events ORDER BY start_utc
+            SELECT a.match_reason,
+                   (a.track_id IS NOT NULL AND coalesce(t.recording_reason,'')<>'activity_only'),
+                   a.artist_id IS NOT NULL, a.resolved_genre
+            FROM activity_events a LEFT JOIN tracks t ON t.track_id=a.track_id
+            ORDER BY a.start_utc
         """), [
             ("album_base_match", True, True, "Rock"),
             ("no_release_match", False, False, None),
@@ -565,8 +603,11 @@ class SupplementTests(MusicFixture):
         ])
         facts.build(self.db, self.root, "test", resolve=True, utc_end=True)
         self.assertEqual(self.query("""
-            SELECT match_reason, track_id IS NOT NULL, artist_id IS NOT NULL, resolved_genre
-            FROM activity_events ORDER BY start_utc
+            SELECT a.match_reason,
+                   (a.track_id IS NOT NULL AND coalesce(t.recording_reason,'')<>'activity_only'),
+                   a.artist_id IS NOT NULL, a.resolved_genre
+            FROM activity_events a LEFT JOIN tracks t ON t.track_id=a.track_id
+            ORDER BY a.start_utc
         """), [
             ("exact_album_qualifier_match", True, True, "Rock"),
             ("no_release_match", False, False, None),
@@ -592,9 +633,9 @@ class SupplementTests(MusicFixture):
         facts.build(self.db, self.root, "test", resolve=True, utc_end=True,
                     supplements={"itunes_lookup_us": cache})
         self.assertEqual(self.query("""
-            SELECT match_reason, track_id, artist_id IS NOT NULL, resolved_artist, resolved_genre
-            FROM activity_events
-        """), [("supplement_credit_only", None, True, "Credit", "Rock")])
+            SELECT a.match_reason, t.recording_reason, a.artist_id IS NOT NULL, a.resolved_artist, a.resolved_genre
+            FROM activity_events a LEFT JOIN tracks t ON t.track_id=a.track_id
+        """), [("supplement_credit_only", "activity_only", True, "Credit", "Rock")])
 
     def test_stacked_trailing_qualifiers_match_unique_duration_on_album(self):
         self.archive(library.ARTISTS_ZIP, [{"Artist Identifier": "a1", "Artist Name": "Apashe"}])
@@ -629,7 +670,8 @@ class SupplementTests(MusicFixture):
         ])
         facts.build(self.db, self.root, "test", resolve=True, utc_end=True)
         self.assertEqual(self.query("""
-            SELECT a.match_reason, t.title
+            SELECT a.match_reason,
+                   CASE WHEN t.recording_reason='activity_only' THEN NULL ELSE t.title END
             FROM activity_events a LEFT JOIN tracks t USING(track_id)
             ORDER BY a.start_utc
         """), [

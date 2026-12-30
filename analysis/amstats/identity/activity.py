@@ -76,6 +76,7 @@ def resolve_activity(db):
     db.execute(f"""
         CREATE TEMP TABLE act_track_pool AS
           SELECT t.track_id, t.source_row, s.source_kind AS origin,
+                 t.recording_id,
                  t.title_key,
                  al.title_key AS album_only_key,
                  coalesce(al.title_key, o.album_key) AS album_key,
@@ -178,14 +179,14 @@ def resolve_activity(db):
           SELECT a.event_id, 30,
                  CASE WHEN p.base_reason='multiple_placements'
                       THEN 'playlist_tie_break' ELSE 'playlist_context_match' END,
-                 NULL::BIGINT, pt.track_id, NULL::BIGINT,
+                 NULL::BIGINT, pt.track_id, pt.recording_id,
                  pt.artist_id, pt.artist, pt.artist_key, pt.genre,
                  pt.source_row, pt.origin, true, false
           FROM act_primary p
           JOIN st_activity_events a USING(event_id)
           JOIN st_observations o ON o.row_id=a.event_id
           JOIN (
-            SELECT DISTINCT pi.playlist_id, tp.track_id, tp.source_row, tp.origin,
+            SELECT DISTINCT pi.playlist_id, tp.track_id, tp.recording_id, tp.source_row, tp.origin,
                    tp.title_key, tp.album_only_key, tp.duration_ms, tp.explicit_flag,
                    tp.artist_id, tp.artist, tp.artist_key, tp.genre
             FROM st_playlist_items pi
@@ -204,10 +205,11 @@ def resolve_activity(db):
             AND p.base_reason IN ('no_release_match','metadata_conflict','multiple_placements','supplement_credit_only')
             AND coalesce(a.item_type,'ITUNES_STORE_CONTENT')='ITUNES_STORE_CONTENT'
           UNION ALL
-          -- Tier 40: metadata_conflict with exact title+album, unique library track,
+          -- Tier 40: metadata_conflict with exact title+album, unique library track
+          -- (or multiple placements sharing one confirmed recording_id),
           -- zero artist/explicitness conflicts, and duration drift <= DRIFT_TOLERANCE_MS.
           SELECT a.event_id, 40, 'release_match_duration_drift',
-                 i.item_id, i.track_id, NULL::BIGINT,
+                 i.item_id, i.track_id, pt.recording_id,
                  pt.artist_id, l.artist, l.artist_key, l.genre,
                  pt.source_row, pt.origin,
                  coalesce(
@@ -232,7 +234,7 @@ def resolve_activity(db):
           UNION ALL
           -- Tier 50: exact title + same album_base + no audio-version risk.
           SELECT a.event_id, 50, 'album_base_match',
-                 NULL::BIGINT, pt.track_id, NULL::BIGINT,
+                 NULL::BIGINT, pt.track_id, pt.recording_id,
                  pt.artist_id, pt.artist, pt.artist_key, pt.genre,
                  pt.source_row, pt.origin, true, false
           FROM act_primary p
@@ -259,11 +261,11 @@ def resolve_activity(db):
           UNION ALL
           -- Tier 60: exact album + stripped stacked trailing qualifiers.
           -- Uniqueness is enforced across compatible candidates by act_fallback's
-          -- HAVING count(DISTINCT track_id)=1 (no sole_base_on_album pre-filter).
+          -- HAVING clause (single track_id or unambiguous shared recording_id).
           -- Keep qual_audio_risk check in `ok` (not JOIN ON) so opposite-risk
           -- candidates still participate in uniqueness before bool_and(c.ok) vetoes.
           SELECT a.event_id, 60, 'exact_album_qualifier_match',
-                 NULL::BIGINT, pt.track_id, NULL::BIGINT,
+                 NULL::BIGINT, pt.track_id, pt.recording_id,
                  pt.artist_id, pt.artist, pt.artist_key, pt.genre,
                  pt.source_row, pt.origin,
                  coalesce(om.qual_audio_risk=pt.qual_audio_risk, true),
@@ -290,9 +292,13 @@ def resolve_activity(db):
 
         CREATE TEMP TABLE act_fallback AS
           SELECT c.event_id, c.tier_rank, c.rule_code,
-                 min(c.track_id) AS track_id,
+                 CASE WHEN count(DISTINCT c.track_id)=1 THEN min(c.track_id) END AS track_id,
+                 CASE WHEN count(DISTINCT c.track_id)>1
+                       AND count(c.recording_id)=count(*)
+                       AND count(DISTINCT c.recording_id)=1
+                      THEN min(c.recording_id) END AS direct_recording_id,
                  min(c.source_row) AS source_row,
-                 min(c.origin) AS origin,
+                 arg_min(c.origin, c.source_row) AS origin,
                  CASE WHEN count(c.artist_id)=count(*) AND count(DISTINCT c.artist_id)=1
                       THEN min(c.artist_id) END AS artist_id,
                  CASE WHEN c.tier_rank IN (50, 60) THEN min(c.artist)
@@ -303,7 +309,15 @@ def resolve_activity(db):
           FROM act_candidates c
           WHERE c.tier_rank IN (30, 40, 50, 60)
           GROUP BY c.event_id, c.tier_rank, c.rule_code
-          HAVING count(DISTINCT c.track_id)=1 AND bool_and(c.ok)
+          HAVING bool_and(c.ok)
+             AND (
+               count(DISTINCT c.track_id)=1
+               OR (
+                 count(DISTINCT c.track_id)>1
+                 AND count(c.recording_id)=count(*)
+                 AND count(DISTINCT c.recording_id)=1
+               )
+             )
           QUALIFY row_number() OVER (PARTITION BY c.event_id ORDER BY c.tier_rank)=1;
 
         CREATE TEMP TABLE act_unique_artists AS
@@ -325,11 +339,12 @@ def resolve_activity(db):
                  p.resolved_artist AS primary_resolved_artist,
                  p.resolved_genre AS primary_genre,
                  coalesce(p.track_id, fb.track_id) AS track_id,
-                 p.direct_recording_id,
+                 coalesce(p.direct_recording_id, fb.direct_recording_id) AS direct_recording_id,
                  coalesce(
                    p.artist_id,
                    fb.artist_id,
-                   CASE WHEN fb.track_id IS NULL AND p.base_reason='supplement_credit_only'
+                   CASE WHEN fb.track_id IS NULL AND fb.direct_recording_id IS NULL
+                         AND p.base_reason='supplement_credit_only'
                         THEN ua.artist_id END
                  ) AS artist_id,
                  coalesce(p.resolved_artist, fb.artist) AS resolved_artist,
@@ -339,16 +354,18 @@ def resolve_activity(db):
                  coalesce(fb.rule_code, p.base_reason) AS match_reason,
                  fb.tier_rank AS fb_tier_rank,
                  fb.rule_code AS fb_rule_code,
+                 fb.track_id AS fb_track_id,
+                 fb.direct_recording_id AS fb_direct_recording_id,
                  fb.source_row AS fb_source_row,
                  fb.origin AS fb_origin,
                  fb.artist_id AS fb_artist_id,
                  fb.artist AS fb_artist,
                  fb.genre AS fb_genre,
-                 CASE WHEN fb.track_id IS NULL
+                 CASE WHEN fb.track_id IS NULL AND fb.direct_recording_id IS NULL
                        AND p.base_reason='supplement_credit_only'
                        AND p.artist_id IS NULL
                       THEN ua.artist_id END AS name_artist_id,
-                 CASE WHEN fb.track_id IS NULL
+                 CASE WHEN fb.track_id IS NULL AND fb.direct_recording_id IS NULL
                        AND p.base_reason='supplement_credit_only'
                        AND p.artist_id IS NULL
                       THEN ua.origin END AS name_artist_origin
@@ -356,6 +373,7 @@ def resolve_activity(db):
           LEFT JOIN act_fallback fb USING(event_id)
           LEFT JOIN act_unique_artists ua
             ON fb.track_id IS NULL
+           AND fb.direct_recording_id IS NULL
            AND p.base_reason='supplement_credit_only'
            AND p.artist_id IS NULL
            AND p.resolved_artist IS NOT NULL
@@ -432,7 +450,8 @@ def resolve_activity(db):
           SELECT d.event_id, f.field_name, d.fb_source_row, d.fb_rule_code, 'supports', true, d.fb_origin, ''
           FROM act_final d
           CROSS JOIN LATERAL (VALUES
-            ('track_id', true),
+            ('track_id', d.fb_track_id IS NOT NULL),
+            ('direct_recording_id', d.fb_direct_recording_id IS NOT NULL),
             ('artist_id', CASE WHEN d.fb_tier_rank=30 THEN d.artist_id IS NOT NULL AND d.artist_id=d.fb_artist_id
                                ELSE d.fb_artist_id IS NOT NULL END),
             ('resolved_artist', CASE WHEN d.fb_tier_rank=30 THEN d.resolved_artist IS NOT NULL AND d.resolved_artist=d.fb_artist
@@ -457,8 +476,10 @@ def resolve_activity(db):
             SELECT event_id, track_id, true AS ok, false AS is_masked
             FROM act_primary WHERE is_supplement AND track_id IS NOT NULL
             UNION ALL
-            SELECT event_id, track_id, true AS ok, false AS is_masked
-            FROM act_fallback
+            SELECT c.event_id, c.track_id, true AS ok, false AS is_masked
+            FROM act_candidates c
+            JOIN act_fallback fb
+              ON fb.event_id=c.event_id AND fb.tier_rank=c.tier_rank AND fb.rule_code=c.rule_code
           );
     """)
 
