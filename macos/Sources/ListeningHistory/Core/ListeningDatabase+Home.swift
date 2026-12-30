@@ -312,13 +312,25 @@ extension ListeningDatabase {
                 WHERE day BETWEEN CAST(? AS DATE) AND CAST(? AS DATE)
                 """
         case .ids(let ids):
-            sql = """
-                SELECT CAST(day AS VARCHAR), CAST(hour AS BIGINT), CAST(SUM(activity_ms) AS BIGINT)
-                FROM v_home_artist_hourly
-                WHERE day BETWEEN CAST(? AS DATE) AND CAST(? AS DATE)
-                  AND artist_id IN (\(idListSQL(ids)))
-                GROUP BY day, hour
-                """
+            if ids.count == 1 {
+                sql = """
+                    SELECT CAST(day AS VARCHAR), CAST(hour AS BIGINT), CAST(SUM(activity_ms) AS BIGINT)
+                    FROM v_home_artist_hourly
+                    WHERE day BETWEEN CAST(? AS DATE) AND CAST(? AS DATE)
+                      AND artist_id IN (\(idListSQL(ids)))
+                    GROUP BY day, hour
+                    """
+            } else {
+                sql = """
+                    SELECT CAST(a.local_day AS VARCHAR),
+                           CAST(hour(a.local_start) AS BIGINT),
+                           CAST(SUM(a.duration_ms) AS BIGINT)
+                    FROM v_activity a
+                    WHERE a.local_day BETWEEN CAST(? AS DATE) AND CAST(? AS DATE)
+                      \(artistJoinClause(for: .ids(ids), rowIDColumn: "a.event_id"))
+                    GROUP BY a.local_day, hour(a.local_start)
+                    """
+            }
         case .unknown:
             sql = """
                 SELECT CAST(a.local_day AS VARCHAR),

@@ -276,6 +276,36 @@ struct ImportProgressEvent: Codable, Equatable, Sendable {
 
     var typeName: String { type.rawValue }
 
+    func withTimestamp(_ newTsMs: Int) -> ImportProgressEvent {
+        guard newTsMs != tsMs else { return self }
+        return ImportProgressEvent(
+            v: v,
+            type: type,
+            tsMs: newTsMs,
+            mode: mode,
+            phases: phases,
+            stages: stages,
+            phase: phase,
+            phaseStatus: phaseStatus,
+            stageStatus: stageStatus,
+            stage: stage,
+            headline: headline,
+            detail: detail,
+            fraction: fraction,
+            overallFraction: overallFraction,
+            metric: metric,
+            cached: cached,
+            durationMs: durationMs,
+            reasonCode: reasonCode,
+            level: level,
+            message: message,
+            summary: summary,
+            code: code,
+            details: details,
+            recoverable: recoverable
+        )
+    }
+
     var structuredError: ImportStructuredError? {
         guard type == .error else { return nil }
         return ImportStructuredError(

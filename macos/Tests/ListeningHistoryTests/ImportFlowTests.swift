@@ -713,6 +713,52 @@ final class ImportServiceTests: XCTestCase {
         try assertPublishedGeneration(dashboard, in: dataDir, matching: input)
     }
 
+    func testRunPipelineEmitsMonotonicTimestampsAcrossPrepareAndPythonEvents() throws {
+        let repo = try makeFakeRepo()
+        let input = try makeTempDirectory("input")
+        let dataDir = try makeTempDirectory("data")
+        defer {
+            try? FileManager.default.removeItem(at: repo)
+            try? FileManager.default.removeItem(at: input)
+            try? FileManager.default.removeItem(at: dataDir)
+        }
+        let service = ImportService(
+            repoRoot: repo,
+            python: .virtualEnvironment(python: repo.appendingPathComponent("analysis/.venv/bin/python")),
+            musicLibraryExport: { destination in
+                Thread.sleep(forTimeInterval: 0.01)
+                try Data("{\"schemaVersion\":1,\"tracks\":[]}".utf8).write(to: destination)
+            },
+            exportPlaylistArtwork: true
+        )
+        let core = coreImportHandler()
+        let runner = MockImportRunner { command, onLine in
+            if command.id != "import" {
+                Thread.sleep(forTimeInterval: 0.01)
+                return 0
+            }
+            return try core(command, onLine)
+        }
+        let events = LockedBox<[ImportProgressEvent]>([])
+        _ = try service.runPipeline(
+            input: input,
+            dataDir: dataDir,
+            runner: runner,
+            onEvent: { event in events.withValue { $0.append(event) } }
+        )
+        let recorded = events.current
+        XCTAssertGreaterThan(recorded.count, 5)
+        for index in 1..<recorded.count {
+            XCTAssertGreaterThanOrEqual(
+                recorded[index].tsMs,
+                recorded[index - 1].tsMs,
+                "Expected monotonic tsMs at index \(index): \(recorded[index - 1].typeName)(\(recorded[index - 1].tsMs)) -> \(recorded[index].typeName)(\(recorded[index].tsMs))"
+            )
+        }
+        let planEvent = try XCTUnwrap(recorded.first { $0.type == .plan })
+        XCTAssertGreaterThan(planEvent.tsMs, 0)
+    }
+
     func testMusicSnapshotIsPassedToPipelineAndRemoved() throws {
         let repo = try makeFakeRepo()
         let input = try makeTempDirectory("input")

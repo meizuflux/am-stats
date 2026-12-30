@@ -243,17 +243,20 @@ final class CalendarJournalTests: XCTestCase {
                     (1, 1, NULL, NULL, 'Track One', 'track one', NULL, 'Indie', NULL, NULL, 180000, NULL, 'unresolved', 'insufficient_evidence');
                 INSERT INTO track_artists VALUES
                     (1, 1, 2, 'Artist A', 'primary');
-                INSERT INTO activity_events VALUES
-                    (10, TIMESTAMPTZ '\(isoDay) 10:00:00+00', TIMESTAMPTZ '\(isoDay) 10:01:00+00', 0,
+                INSERT INTO activity_events (
+                    event_id, start_utc, end_utc, offset_s, local_start, local_end, duration_ms,
+                    event_type, media_type, item_type, end_reason,
+                    artist_id, resolved_artist, resolved_genre, track_id,
+                    library_match, match_reason
+                ) VALUES
+                    (10, TIMESTAMP '\(isoDay) 10:00:00', TIMESTAMP '\(isoDay) 10:01:00', 0,
                      TIMESTAMP '\(isoDay) 10:00:00', TIMESTAMP '\(isoDay) 10:01:00', \(artistDurationMs),
                      'PLAY_END', 'AUDIO', 'ITUNES_STORE_CONTENT', 'NATURAL_END_OF_TRACK',
-                     NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
-                     2, 'Artist A', 'Indie', 1, NULL, NULL, NULL, 'unmatched', 'no_release_match'),
-                    (11, TIMESTAMPTZ '\(isoDay) 11:00:00+00', TIMESTAMPTZ '\(isoDay) 11:00:30+00', 0,
+                     2, 'Artist A', 'Indie', 1, 'unmatched', 'no_release_match'),
+                    (11, TIMESTAMP '\(isoDay) 11:00:00', TIMESTAMP '\(isoDay) 11:00:30', 0,
                      TIMESTAMP '\(isoDay) 11:00:00', TIMESTAMP '\(isoDay) 11:00:30', \(unknownDurationMs),
                      'PLAY_END', 'AUDIO', 'ITUNES_STORE_CONTENT', 'NATURAL_END_OF_TRACK',
-                     NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
-                     NULL, NULL, NULL, NULL, NULL, NULL, NULL, 'unmatched', 'no_release_match');
+                     NULL, NULL, NULL, NULL, 'unmatched', 'no_release_match');
                 INSERT INTO daily_track_counts VALUES
                     (20, DATE '\(isoDay)', 'raw-1', NULL, [10]::UTINYINT[], 'NATURAL_END_OF_TRACK', NULL,
                      \(artistPlays), \(artistSkipsSQL), \(artistDurationMs), 2, 1, NULL, 'typed_id_and_credit',

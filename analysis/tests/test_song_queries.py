@@ -744,3 +744,32 @@ class SongTests(fixtures.MusicFixture):
             self.query("SELECT recording_id, isrc FROM v_songs_catalog"),
             [(None, "USABC2300099")],
         )
+
+    def test_day_play_coverage_back_span_matches_unallocated_local_days(self):
+        self.music(["Record"], [20000])
+        self.csv(library.PLAY_ACTIVITY_CSV, [
+            {"Event Type": "PLAY_END", "Media Type": "AUDIO",
+             "Event Start Timestamp": "2024-01-01T00:00:00Z",
+             "Event End Timestamp": "2025-02-04T00:00:00Z",
+             "UTC Offset In Seconds": "0", "Play Duration Milliseconds": str(400 * 86400000)},
+            {"Event Type": "PLAY_END", "Media Type": "AUDIO",
+             "Event Start Timestamp": "2024-01-01T00:00:00Z",
+             "Event End Timestamp": "",
+             "UTC Offset In Seconds": "0", "Play Duration Milliseconds": str(10**18)},
+        ])
+        self.csv(library.DAILY_TRACKS_CSV, [{
+            "Media type": "AUDIO", "Date Played": "20240201", "Hours": "2",
+            "Track Description": "Credit - Test", "Track Identifier": "100",
+            "Play Count": "1", "Skip Count": "0",
+        }])
+        self.resolve(verified=True)
+        songs.install(self.db)
+        rows = self.query("""
+            SELECT day, has_unallocated_impact, unallocated_rows
+            FROM v_day_play_coverage
+            WHERE basis = 'local'
+            ORDER BY day
+        """)
+        by_day = {day: (impact, count) for day, impact, count in rows}
+        self.assertEqual(by_day[dt.date(2024, 1, 1)], (False, 0))
+        self.assertEqual(by_day[dt.date(2024, 2, 1)], (True, 1))

@@ -967,8 +967,17 @@ def _completion_stats_from_v2(connection: Any) -> dict[str, Any]:
             "SELECT coalesce(CAST(sum(duration_ms) AS BIGINT), 0) FROM activity_events"
         ).fetchone()[0]
     )
-    distinct_artists = int(connection.execute("SELECT COUNT(*) FROM artists").fetchone()[0])
-    distinct_songs = int(connection.execute("SELECT COUNT(*) FROM v_songs_catalog").fetchone()[0])
+    distinct_artists, distinct_songs = connection.execute(
+        """
+        SELECT CAST(COUNT(DISTINCT fa.artist_id) AS BIGINT),
+               CAST(COUNT(DISTINCT CASE
+                   WHEN a.recording_id IS NOT NULL THEN 'recording:' || CAST(a.recording_id AS VARCHAR)
+                   WHEN a.track_id IS NOT NULL THEN 'track:' || CAST(a.track_id AS VARCHAR)
+               END) AS BIGINT)
+        FROM v_activity a
+        LEFT JOIN v_fact_artists fa ON fa.row_id = a.event_id
+        """
+    ).fetchone()
     distinct_days = int(
         connection.execute("SELECT COUNT(DISTINCT local_day) FROM v_activity").fetchone()[0]
     )

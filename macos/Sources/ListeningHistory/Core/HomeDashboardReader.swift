@@ -100,15 +100,27 @@ enum HomeDashboardReader {
                 accumulators[key] = entry
             }
         case .ids(let ids):
-            let scopedResult = try ListeningDatabase.statement(session.connection, """
-                SELECT genre, CAST(SUM(activity_ms) AS BIGINT)
-                FROM v_song_artist_facts
-                WHERE basis = 'local'
-                  AND day BETWEEN CAST(? AS DATE) AND CAST(? AS DATE)
-                  AND artist_id IN (\(ListeningDatabase.idListSQL(ids)))
-                  AND activity_ms IS NOT NULL
-                GROUP BY genre
-                """, [request.startDate, request.endDate])
+            let scopedSQL: String
+            if ids.count == 1 {
+                scopedSQL = """
+                    SELECT genre, CAST(SUM(activity_ms) AS BIGINT)
+                    FROM v_song_artist_facts
+                    WHERE basis = 'local'
+                      AND day BETWEEN CAST(? AS DATE) AND CAST(? AS DATE)
+                      AND artist_id IN (\(ListeningDatabase.idListSQL(ids)))
+                      AND activity_ms IS NOT NULL
+                    GROUP BY genre
+                    """
+            } else {
+                scopedSQL = """
+                    SELECT a.resolved_genre, CAST(SUM(a.duration_ms) AS BIGINT)
+                    FROM v_activity a
+                    WHERE a.local_day BETWEEN CAST(? AS DATE) AND CAST(? AS DATE)
+                      \(ListeningDatabase.artistJoinClause(for: .ids(ids), rowIDColumn: "a.event_id"))
+                    GROUP BY a.resolved_genre
+                    """
+            }
+            let scopedResult = try ListeningDatabase.statement(session.connection, scopedSQL, [request.startDate, request.endDate])
             let sGenres = scopedResult[0].cast(to: String.self)
             let sTotals = scopedResult[1].cast(to: Int64.self)
             for index in 0..<scopedResult.rowCount {
@@ -165,9 +177,6 @@ enum HomeDashboardReader {
         var filteredTotal: Int64 = 0
         for accumulator in accumulators.values {
             filteredTotal = SafeMath.saturatingAdd(filteredTotal, accumulator.filteredMilliseconds)
-        }
-        if case .ids(let ids) = artistScope, ids.count > 1 {
-            return makeBreakdown(accumulators: Array(accumulators.values), totalMilliseconds: filteredTotal)
         }
         guard filteredTotal == expected else { throw ListeningDatabaseError.invalidDatabase }
         return makeBreakdown(accumulators: Array(accumulators.values), totalMilliseconds: expected)

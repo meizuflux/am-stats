@@ -834,4 +834,41 @@ final class ListeningDatabaseTests: XCTestCase {
             XCTAssertEqual($0 as? ListeningDatabaseError, .unsupportedSchema(1))
         }
     }
+
+    func testCalendarTotalsDoNotMultiplyDurationOnMultiArtistTracks() throws {
+        let dir = try makeTempDirectory("calendar-multi-artist")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("listening.duckdb")
+        try DuckDBTestFixture.writeV2Database(
+            to: url,
+            activityRows: [
+                V2ActivityRow(
+                    date: "2024-02-01",
+                    hour: 14,
+                    artist: "Artist Alpha",
+                    title: "Collab Track",
+                    genre: "Pop",
+                    milliseconds: 120_000,
+                    extraArtists: ["Artist Beta", "Artist Gamma"]
+                )
+            ],
+            dailyAvailability: "missing"
+        )
+
+        let detail = try ListeningDatabase.dayDetail(at: url, iso: "2024-02-01")
+        XCTAssertEqual(detail.totalMilliseconds, 120_000)
+        XCTAssertEqual(detail.distinctArtists, 3)
+        XCTAssertEqual(detail.distinctSongs, 1)
+
+        let range = try ListeningDatabase.dayRangeSummaries(at: url, startISO: "2024-02-01", endISO: "2024-02-01")
+        let daySummary = try XCTUnwrap(range.first)
+        XCTAssertEqual(daySummary.milliseconds, 120_000)
+        XCTAssertEqual(daySummary.distinctArtists, 3)
+        XCTAssertEqual(daySummary.distinctSongs, 1)
+
+        let months = try ListeningDatabase.monthSummaries(at: url, yearRange: 2024...2024)
+        let feb = try XCTUnwrap(months.first { $0.month == 2 })
+        XCTAssertEqual(feb.totalMilliseconds, 120_000)
+        XCTAssertEqual(feb.peakMilliseconds, 120_000)
+    }
 }

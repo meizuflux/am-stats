@@ -98,15 +98,20 @@ enum SongsDatabaseReader {
                    CAST(plays AS BIGINT), CAST(skips AS BIGINT)
             FROM v_song_months
             """)
+        let pmRecIDs = playsMonths[0].cast(to: Int64.self)
+        let pmTrackIDs = playsMonths[1].cast(to: Int64.self)
+        let pmMonths = playsMonths[2].cast(to: String.self)
+        let pmPlays = playsMonths[3].cast(to: Int64.self)
+        let pmSkips = playsMonths[4].cast(to: Int64.self)
         for index in 0..<playsMonths.rowCount {
             let i = DBInt(index)
             guard let songID = ListeningDatabase.canonicalSongKey(
-                recordingID: playsMonths[0].cast(to: Int64.self)[i],
-                trackID: playsMonths[1].cast(to: Int64.self)[i]
-            ), let month = playsMonths[2].cast(to: String.self)[i] else { continue }
+                recordingID: pmRecIDs[i],
+                trackID: pmTrackIDs[i]
+            ), let month = pmMonths[i] else { continue }
             var bucket = monthlyBySong[songID]?[month] ?? (0, 0, 0)
-            bucket.plays = SafeMath.saturatingAdd(bucket.plays, playsMonths[3].cast(to: Int64.self)[i] ?? 0)
-            bucket.skips = SafeMath.saturatingAdd(bucket.skips, playsMonths[4].cast(to: Int64.self)[i] ?? 0)
+            bucket.plays = SafeMath.saturatingAdd(bucket.plays, pmPlays[i] ?? 0)
+            bucket.skips = SafeMath.saturatingAdd(bucket.skips, pmSkips[i] ?? 0)
             monthlyBySong[songID, default: [:]][month] = bucket
         }
 
@@ -115,14 +120,18 @@ enum SongsDatabaseReader {
                    CAST(activity_ms AS BIGINT)
             FROM v_song_activity_months
             """)
+        let amRecIDs = activityMonths[0].cast(to: Int64.self)
+        let amTrackIDs = activityMonths[1].cast(to: Int64.self)
+        let amMonths = activityMonths[2].cast(to: String.self)
+        let amMillis = activityMonths[3].cast(to: Int64.self)
         for index in 0..<activityMonths.rowCount {
             let i = DBInt(index)
             guard let songID = ListeningDatabase.canonicalSongKey(
-                recordingID: activityMonths[0].cast(to: Int64.self)[i],
-                trackID: activityMonths[1].cast(to: Int64.self)[i]
-            ), let month = activityMonths[2].cast(to: String.self)[i] else { continue }
+                recordingID: amRecIDs[i],
+                trackID: amTrackIDs[i]
+            ), let month = amMonths[i] else { continue }
             var bucket = monthlyBySong[songID]?[month] ?? (0, 0, 0)
-            bucket.ms = SafeMath.saturatingAdd(bucket.ms, activityMonths[3].cast(to: Int64.self)[i] ?? 0)
+            bucket.ms = SafeMath.saturatingAdd(bucket.ms, amMillis[i] ?? 0)
             monthlyBySong[songID, default: [:]][month] = bucket
         }
 

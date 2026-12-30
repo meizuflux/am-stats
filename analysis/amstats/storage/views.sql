@@ -757,14 +757,15 @@ WITH src_unalloc AS (
   GROUP BY source_day
 ),
 back_span AS (
-  SELECT CAST(greatest(1, coalesce((
+  SELECT CAST(least(greatest(1, coalesce((
     SELECT max(coalesce(
-      datediff('day', local_start::DATE, local_end::DATE),
-      CAST(duration_ms / 86400000 AS BIGINT) + 1
+      least(greatest(0, datediff('day', local_start::DATE, local_end::DATE)), 14),
+      least(greatest(0, CAST(duration_ms // 86400000 AS BIGINT) + 1), 14)
     ))
     FROM activity_events
-    WHERE local_end IS NULL OR local_end >= local_start
-  ), 0)) + 1 AS INTEGER) AS back_days
+    WHERE duration_ms <= 86400000
+      AND (local_end IS NULL OR local_end >= local_start)
+  ), 0)), 14) + 1 AS INTEGER) AS back_days
 ),
 unalloc_by_src_day AS (
   SELECT source_day, day_status, count(*) AS row_count

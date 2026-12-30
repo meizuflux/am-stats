@@ -416,4 +416,48 @@ final class HomeInteractionTests: XCTestCase {
         XCTAssertEqual(controller.store.customDayCount, 5)
     }
 
+    @MainActor
+    func testScopedArtistsIgnoresLateOrdinaryPreviewAndPreservesScopedItems() async throws {
+        _ = NSApplication.shared
+        let store = DashboardStore(rawRows: [
+            DashboardRow(date: "2024-01-01", artist: "All Time Artist", genre: "Rock", milliseconds: 900_000),
+            DashboardRow(date: "2024-01-05", artist: "Scoped Artist", genre: "Pop", milliseconds: 60_000)
+        ], endDate: try XCTUnwrap(CivilDate.parseISO("2024-01-05")))
+        let view = ArtistsBrowseView()
+        let selection = HomeSelection(
+            startDate: "2024-01-05",
+            endDate: "2024-01-05",
+            artist: .none,
+            measure: .artists,
+            scope: MusicDetailScope(kind: .dayRange(startISO: "2024-01-05", endISO: "2024-01-05"), label: "Jan 5, 2024"),
+            activityCoverage: .full,
+            dailyTracksCoverage: .none
+        )
+        let banner = ScopedFilterBanner(detail: selection.filterSummary, message: nil, loading: false, showsAllTime: false)
+        view.beginScopedFilter(selection, banner: banner)
+        view.applyScopedItems(
+            [MusicArtistBrowseEntry(name: "Scoped Artist", creditedMilliseconds: 60_000)],
+            selection: selection,
+            banner: banner
+        )
+
+        let loader = DashboardSectionLoader()
+        loader.loadArtists(into: view, store: store)
+        await waitUntil { !loader.isLoadingArtistsForTesting }
+
+        XCTAssertEqual(view.scopedItemsForTesting.map(\.name), ["Scoped Artist"])
+        XCTAssertFalse(view.store.previewOnly)
+        XCTAssertEqual(
+            MusicArtistBrowseEntry.countText(displayed: 1, total: 1, trimmed: "", index: nil, inventory: false, scoped: true),
+            "1 artist"
+        )
+        XCTAssertFalse(
+            MusicArtistBrowseEntry.countText(displayed: 1, total: 1, trimmed: "", index: nil, inventory: false, scoped: true)
+                .contains("All Time")
+        )
+
+        view.clearScopedFilter()
+        XCTAssertTrue(view.scopedItemsForTesting.map(\.name).contains("All Time Artist"))
+    }
+
 }

@@ -923,6 +923,38 @@ class PerformanceRegressionTests(unittest.TestCase):
         finally:
             con.close()
 
+    def test_completion_summary_counts_listened_artists_and_songs_not_unplayed_library(self) -> None:
+        # test_events.write_export writes 5 library tracks across 3 artists,
+        # while the single Play Activity row only plays "Alpha" by "Artist One".
+        export = test_events.write_export(
+            self.root / "export-unplayed",
+            [test_events.make_row()],
+        )
+        act_dir = export / "Apple Music Activity"
+        with zipfile.ZipFile(act_dir / import_pipeline.ARTISTS_ZIP, "w") as archive:
+            archive.writestr(
+                "Apple Music Library Artists.json",
+                json.dumps(
+                    [
+                        {"Artist Identifier": 1, "Artist Name": "Artist One"},
+                        {"Artist Identifier": 2, "Artist Name": "Artist Two"},
+                        {"Artist Identifier": 3, "Artist Name": "Artist Zero"},
+                    ]
+                ),
+            )
+        out_dir = self.root / "gen-listened-only"
+        progress = self.root / "gen-listened-only.jsonl"
+        rc = import_pipeline.run_pipeline(
+            input_path=export,
+            output_dir=out_dir,
+            progress_jsonl=str(progress),
+        )
+        self.assertEqual(rc, 0)
+        events = read_events(progress)
+        summary = [event for event in events if event["type"] == "complete"][-1]["summary"]
+        self.assertEqual(summary["distinctArtists"], 1)
+        self.assertEqual(summary["distinctSongs"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()

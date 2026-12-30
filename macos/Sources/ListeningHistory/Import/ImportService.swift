@@ -624,15 +624,21 @@ private final class PipelineProgressTranslator: @unchecked Sendable {
     private var completedStages = Set<String>()
     private var structuredError: ImportStructuredError?
     private var summary: ImportSummary?
+    private let baseTimestampMs: Int
+    private var lastTimestampMs: Int
     private let onEvent: (@Sendable (ImportProgressEvent) -> Void)?
     private let onProgress: (@Sendable (ImportProgress) -> Void)?
     private let onOutput: @Sendable (String) -> Void
 
     init(
+        baseTimestampMs: Int = 0,
         onEvent: (@Sendable (ImportProgressEvent) -> Void)?,
         onProgress: (@Sendable (ImportProgress) -> Void)?,
         onOutput: @escaping @Sendable (String) -> Void
     ) {
+        let clampedBase = max(0, baseTimestampMs)
+        self.baseTimestampMs = clampedBase
+        self.lastTimestampMs = clampedBase
         self.onEvent = onEvent
         self.onProgress = onProgress
         self.onOutput = onOutput
@@ -650,10 +656,17 @@ private final class PipelineProgressTranslator: @unchecked Sendable {
         guard !trimmed.isEmpty else { return }
         guard trimmed.hasPrefix("{"),
               let data = trimmed.data(using: .utf8),
-              let event = try? JSONDecoder().decode(ImportProgressEvent.self, from: data) else {
+              let rawEvent = try? JSONDecoder().decode(ImportProgressEvent.self, from: data) else {
             onOutput(line)
             return
         }
+        let adjustedTsMs: Int
+        lock.lock()
+        let candidate = baseTimestampMs + max(0, rawEvent.tsMs)
+        adjustedTsMs = max(lastTimestampMs, candidate)
+        lastTimestampMs = adjustedTsMs
+        lock.unlock()
+        let event = rawEvent.withTimestamp(adjustedTsMs)
         onEvent?(event)
         switch event.type {
         case .plan:
@@ -971,24 +984,32 @@ struct ImportService: Sendable {
                 )
             }
         }
+        let pipelineStart = Date()
+        var lastEmittedTsMs = 0
+        func nextTimestampMs() -> Int {
+            let elapsed = max(0, Int(Date().timeIntervalSince(pipelineStart) * 1000))
+            let monotonic = max(lastEmittedTsMs, elapsed)
+            lastEmittedTsMs = monotonic
+            return monotonic
+        }
         var availableMusicSnapshot: URL?
         if let musicLibraryExport {
             if runner.isCancelled { throw ImportFailure.cancelled }
             onEvent?(.phase(
-                tsMs: 0,
+                tsMs: nextTimestampMs(),
                 phase: .prepare,
                 status: .active,
                 headline: "Preparing your import",
                 detail: "Reading local Music library metadata."
             ))
-            onEvent?(.stage(tsMs: 0, stage: "music_library", phase: .prepare, status: .started))
+            onEvent?(.stage(tsMs: nextTimestampMs(), stage: "music_library", phase: .prepare, status: .started))
             let musicStart = Date()
             do {
                 try musicLibraryExport(musicSnapshot)
                 availableMusicSnapshot = musicSnapshot
                 let durationMs = max(0, Int(Date().timeIntervalSince(musicStart) * 1000))
                 onEvent?(.stage(
-                    tsMs: durationMs,
+                    tsMs: nextTimestampMs(),
                     stage: "music_library",
                     phase: .prepare,
                     status: .done,
@@ -999,7 +1020,7 @@ struct ImportService: Sendable {
                 try removeTemporaryFile(musicSnapshot)
                 let durationMs = max(0, Int(Date().timeIntervalSince(musicStart) * 1000))
                 onEvent?(.stage(
-                    tsMs: durationMs,
+                    tsMs: nextTimestampMs(),
                     stage: "music_library",
                     phase: .prepare,
                     status: .skipped,
@@ -1039,7 +1060,7 @@ struct ImportService: Sendable {
                     requiresML: false,
                     isOptional: true
                 )
-                onEvent?(.stage(tsMs: 0, stage: job.id, phase: .prepare, status: .started))
+                onEvent?(.stage(tsMs: nextTimestampMs(), stage: job.id, phase: .prepare, status: .started))
                 let artworkStart = Date()
                 do {
                     let artworkExit = try runner.run(artworkCommand, environment: environment) { line in
@@ -1049,7 +1070,7 @@ struct ImportService: Sendable {
                     let durationMs = max(0, Int(Date().timeIntervalSince(artworkStart) * 1000))
                     if artworkExit == 0 {
                         onEvent?(.stage(
-                            tsMs: durationMs,
+                            tsMs: nextTimestampMs(),
                             stage: job.id,
                             phase: .prepare,
                             status: .done,
@@ -1057,7 +1078,7 @@ struct ImportService: Sendable {
                         ))
                     } else {
                         onEvent?(.stage(
-                            tsMs: durationMs,
+                            tsMs: nextTimestampMs(),
                             stage: job.id,
                             phase: .prepare,
                             status: .skipped,
@@ -1071,7 +1092,7 @@ struct ImportService: Sendable {
                 } catch {
                     let durationMs = max(0, Int(Date().timeIntervalSince(artworkStart) * 1000))
                     onEvent?(.stage(
-                        tsMs: durationMs,
+                        tsMs: nextTimestampMs(),
                         stage: job.id,
                         phase: .prepare,
                         status: .skipped,
@@ -1092,6 +1113,7 @@ struct ImportService: Sendable {
         if runner.isCancelled { throw ImportFailure.cancelled }
         let captured = CapturedLines()
         let translator = PipelineProgressTranslator(
+            baseTimestampMs: nextTimestampMs(),
             onEvent: onEvent,
             onProgress: onProgress,
             onOutput: onOutput

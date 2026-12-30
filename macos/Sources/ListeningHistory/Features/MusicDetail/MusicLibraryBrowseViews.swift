@@ -187,8 +187,14 @@ protocol MusicBrowseModel: Equatable, Identifiable {
     static func order(_ lhs: Self, _ rhs: Self, sortIndex: Int) -> Bool
     static func row(_ item: Self, sortIndex: Int) -> MusicBrowseRowModel
     static func coverage(_ index: MusicDetailIndex?) -> String
-    static func countText(displayed: Int, total: Int, trimmed: String, index: MusicDetailIndex?, inventory: Bool) -> String
+    static func countText(displayed: Int, total: Int, trimmed: String, index: MusicDetailIndex?, inventory: Bool, scoped: Bool) -> String
     static func emptyState(displayed: Int, total: Int, trimmed: String, index: MusicDetailIndex?, inventory: Bool) -> (title: String, message: String)?
+}
+
+extension MusicBrowseModel {
+    static func countText(displayed: Int, total: Int, trimmed: String, index: MusicDetailIndex?, inventory: Bool) -> String {
+        countText(displayed: displayed, total: total, trimmed: trimmed, index: index, inventory: inventory, scoped: false)
+    }
 }
 
 private func browseFont(_ font: NSFont) -> Font { Font(font as CTFont) }
@@ -362,7 +368,7 @@ private struct MusicBrowseRootView<Item: MusicBrowseModel>: View {
                     .font(browseFont(Typography.system(28, .bold)))
                     .foregroundStyle(Color(nsColor: Theme.textPrimary))
                     .fixedSize(horizontal: true, vertical: false)
-                if Item.self == MusicArtistBrowseEntry.self && index == nil {
+                if Item.self == MusicArtistBrowseEntry.self && index == nil && store.scopedBanner == nil {
                     if store.previewOnly {
                         Text("Listening time only")
                             .font(browseFont(Typography.system(12, .medium)))
@@ -375,7 +381,14 @@ private struct MusicBrowseRootView<Item: MusicBrowseModel>: View {
                             .lineLimit(1)
                     }
                 }
-                let count = Item.countText(displayed: store.visible.count, total: store.items.count, trimmed: trimmedQuery, index: index, inventory: index != nil)
+                let count = Item.countText(
+                    displayed: store.visible.count,
+                    total: store.items.count,
+                    trimmed: trimmedQuery,
+                    index: index,
+                    inventory: index != nil,
+                    scoped: store.scopedBanner != nil
+                )
                 if !count.isEmpty {
                     Text(count)
                         .font(browseFont(Typography.system(12, .medium)))
@@ -627,12 +640,34 @@ class MusicBrowseHostView<Item: MusicBrowseModel>: NSView {
         if scopedSelection != nil {
             if savedOrdinaryState != nil {
                 savedOrdinaryState?.items = items
+                savedOrdinaryState?.previewOnly = false
             }
             refreshRootView()
             return
         }
+        store.previewOnly = false
         store.setItems(items)
         refreshRootView()
+    }
+
+    func applyOrdinaryPreview(_ items: [Item], previewOnly: Bool = false) {
+        if scopedSelection != nil {
+            if savedOrdinaryState != nil {
+                savedOrdinaryState?.items = items
+                savedOrdinaryState?.previewOnly = previewOnly
+            }
+            return
+        }
+        store.previewOnly = previewOnly
+        store.setItems(items)
+    }
+
+    func markOrdinaryPreviewOnly() {
+        if scopedSelection != nil {
+            savedOrdinaryState?.previewOnly = true
+            return
+        }
+        store.previewOnly = true
     }
 
     func beginScopedFilter(_ selection: HomeSelection, banner: ScopedFilterBanner) {
@@ -739,7 +774,14 @@ extension MusicArtistBrowseEntry: MusicBrowseModel {
     static func coverage(_ index: MusicDetailIndex?) -> String {
         ""
     }
-    static func countText(displayed: Int, total: Int, trimmed: String, index: MusicDetailIndex?, inventory: Bool) -> String {
+    static func countText(displayed: Int, total: Int, trimmed: String, index: MusicDetailIndex?, inventory: Bool, scoped: Bool) -> String {
+        if scoped {
+            if total == 0 { return "0 artists" }
+            if !trimmed.isEmpty {
+                return "\(FormatSupport.groupedInteger(displayed)) of \(MusicBrowseFormat.count(total, singular: "artist"))"
+            }
+            return MusicBrowseFormat.count(total, singular: "artist")
+        }
         guard index != nil else { return "" }
         if !inventory { return "Unavailable" }
         if total == 0 { return "0 artists" }
@@ -821,7 +863,14 @@ extension MusicAlbumBrowseEntry: MusicBrowseModel {
     static func coverage(_ index: MusicDetailIndex?) -> String {
         ""
     }
-    static func countText(displayed: Int, total: Int, trimmed: String, index: MusicDetailIndex?, inventory: Bool) -> String {
+    static func countText(displayed: Int, total: Int, trimmed: String, index: MusicDetailIndex?, inventory: Bool, scoped: Bool) -> String {
+        if scoped {
+            if total == 0 { return "0 albums" }
+            if !trimmed.isEmpty {
+                return "\(FormatSupport.groupedInteger(displayed)) of \(MusicBrowseFormat.count(total, singular: "album"))"
+            }
+            return MusicBrowseFormat.count(total, singular: "album")
+        }
         guard let index else { return "" }
         if !inventory || (total == 0 && index.daysStatus != .available) { return "" }
         if total == 0 { return "0 albums" }

@@ -171,4 +171,58 @@ final class HomeDashboardReaderTests: XCTestCase {
         await fulfillment(of: [gotCount], timeout: 5.0)
         XCTAssertEqual(observed, 2)
     }
+
+    func testMultiIDCanonicalArtistDoesNotDoubleCountHeatmapOrGenres() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
+
+        let dbURL = dir.appendingPathComponent("listening.duckdb")
+        try DuckDBTestFixture.writeV2Database(
+            to: dbURL,
+            activityRows: [
+                V2ActivityRow(
+                    date: "2024-02-01",
+                    hour: 10,
+                    artist: "A B",
+                    title: "Shared Credit Song",
+                    genre: "Pop",
+                    milliseconds: 10_000,
+                    trackID: 1
+                )
+            ],
+            dailyAvailability: "missing"
+        )
+        // Add a second artist row with the same canonical key and credit both IDs on track 1.
+        do {
+            let db = try Database(store: .file(at: dbURL))
+            let con = try db.connect()
+            try con.execute("""
+                INSERT INTO source_rows VALUES (9001, 3, 9001, 0, 'included', NULL);
+                INSERT INTO observations (row_id, artist, artist_key) VALUES (9001, 'A   b', 'a b');
+                INSERT INTO artists VALUES (99, 9001, 'cat-99', 'A   b', 'a b');
+                INSERT INTO track_artists VALUES (1, 2, 99, 'A   b', 'featured');
+                CHECKPOINT;
+                """)
+        }
+        ListeningDatabase.invalidateReadOnlyCache()
+
+        let req = HomeDatabaseRequest(
+            sourcePath: dbURL.path,
+            startDate: "2024-02-01",
+            endDate: "2024-02-01",
+            priorStartDate: nil,
+            priorEndDate: nil,
+            priorLabel: nil,
+            priorSuffix: nil,
+            artist: "A B"
+        )
+        let loaded = await HomeDatabaseLoader.load(url: dbURL, request: req)
+        let state = try XCTUnwrap(loaded)
+        XCTAssertEqual(state.current.durationMilliseconds, 10_000)
+        // 2024-02-01 is Thursday -> weekday index 3.
+        XCTAssertEqual(state.current.heatmap.values[3][10], 10_000)
+        XCTAssertEqual(state.genres?.totalMilliseconds, 10_000)
+        XCTAssertEqual(state.genres?.items.first?.milliseconds, 10_000)
+    }
 }

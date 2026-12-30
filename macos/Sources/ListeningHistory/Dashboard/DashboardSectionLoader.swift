@@ -56,6 +56,8 @@ final class DashboardSectionLoader {
     private var artistsLoadGeneration = 0
     private var albumsLoadGeneration = 0
 
+    var isLoadingArtistsForTesting: Bool { artistsLoadTask != nil }
+
     deinit {
         artistsLoadTask?.cancel()
         albumsLoadTask?.cancel()
@@ -72,10 +74,10 @@ final class DashboardSectionLoader {
                 MusicArtistBrowseEntry.preview(from: store)
             }.value
             guard !Task.isCancelled, self?.artistsLoadGeneration == generation else { return }
-            view?.store.setItems(preview)
+            view?.applyOrdinaryPreview(preview)
             guard case .loaded(let index) = await result else {
                 guard !Task.isCancelled, self?.artistsLoadGeneration == generation else { return }
-                view?.store.previewOnly = true
+                view?.markOrdinaryPreviewOnly()
                 self?.artistsLoadTask = nil
                 return
             }
