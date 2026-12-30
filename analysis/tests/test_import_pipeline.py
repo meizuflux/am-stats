@@ -461,6 +461,153 @@ class UnifiedPipelineTests(unittest.TestCase):
             "missing_export_input",
         )
 
+    def test_nested_wrapper_zip_extraction_and_cumulative_byte_guard(self) -> None:
+        # Wrap the export zip inside an outer wrapper zip (Apple privacy export shape).
+        wrapper_zip = self.root / "wrapper.zip"
+        with zipfile.ZipFile(wrapper_zip, "w", compression=zipfile.ZIP_DEFLATED) as outer:
+            outer.write(self.zip_path, "Privacy Part 1/Apple_Media_Services.zip")
+        extracted = import_pipeline.extract_export_zip(wrapper_zip)
+        try:
+            inspection = import_pipeline.inspect_export(extracted)
+            self.assertEqual(inspection["missingRequired"], [])
+            # .json.zip archives must remain intact (not recursively extracted).
+            self.assertTrue(
+                (inspection["activity_dir"] / library.TRACKS_ZIP).is_file()
+            )
+            # Nested wrapper zip file should be cleaned up after extraction.
+            self.assertFalse(
+                (extracted / "Privacy Part 1" / "Apple_Media_Services.zip").exists()
+            )
+        finally:
+            shutil.rmtree(extracted, ignore_errors=True)
+
+        # Depth limit stops recursion past max_depth (depth 2 extracted, depth 3 left alone).
+        d3 = self.root / "d3.zip"
+        with zipfile.ZipFile(d3, "w") as z:
+            z.writestr("deep.txt", b"ok")
+        d2 = self.root / "d2.zip"
+        with zipfile.ZipFile(d2, "w") as z:
+            z.write(d3, "d3.zip")
+        d1 = self.root / "d1.zip"
+        with zipfile.ZipFile(d1, "w") as z:
+            z.write(d2, "d2.zip")
+        d0 = self.root / "d0.zip"
+        with zipfile.ZipFile(d0, "w") as z:
+            z.write(d1, "d1.zip")
+        extracted_d = import_pipeline.extract_export_zip(d0, max_depth=2)
+        try:
+            self.assertTrue((extracted_d / "d1" / "d2" / "d3.zip").is_file())
+            self.assertFalse((extracted_d / "d1" / "d2" / "d3" / "deep.txt").exists())
+        finally:
+            shutil.rmtree(extracted_d, ignore_errors=True)
+
+        # Malicious zip-slip inside a nested wrapper zip is rejected.
+        bad_inner = self.root / "bad-inner.zip"
+        with zipfile.ZipFile(bad_inner, "w") as z:
+            z.writestr("../escape.txt", b"nope")
+        bad_outer = self.root / "bad-outer.zip"
+        with zipfile.ZipFile(bad_outer, "w") as z:
+            z.write(bad_inner, "nested.zip")
+        with self.assertRaises(import_pipeline.PipelineError) as ctx:
+            import_pipeline.extract_export_zip(bad_outer)
+        self.assertEqual(ctx.exception.code, "invalid_zip_archive")
+
+        # Cumulative actual-bytes guard catches multiple members whose spoofed
+        # declared sizes are 0 but whose combined written bytes exceed max_total_bytes.
+        multi = self.root / "multi.zip"
+        with zipfile.ZipFile(multi, "w") as z:
+            z.writestr("one.bin", b"a" * 6)
+            z.writestr("two.bin", b"b" * 6)
+
+        real_zipfile = zipfile.ZipFile
+
+        class SpoofedSizeZipFile(real_zipfile):
+            def infolist(self):
+                infos = super().infolist()
+                for info in infos:
+                    info.file_size = 0
+                return infos
+
+        with mock.patch.object(import_pipeline.zipfile, "ZipFile", SpoofedSizeZipFile):
+            with self.assertRaises(import_pipeline.PipelineError) as ctx:
+                import_pipeline.extract_export_zip(multi, max_total_bytes=10)
+        self.assertEqual(ctx.exception.code, "invalid_zip_archive")
+
+        # Cumulative member-count guard spans nested archives.
+        with self.assertRaises(import_pipeline.PipelineError) as ctx:
+            import_pipeline.extract_export_zip(bad_outer, max_members=1)
+        self.assertEqual(ctx.exception.code, "invalid_zip_archive")
+
+    def test_exit_code_2_without_progress_jsonl_writes_safe_stderr(self) -> None:
+        empty = self.root / "empty-stderr"
+        empty.mkdir()
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            rc = import_pipeline.run_pipeline(
+                input_path=empty,
+                output_dir=self.root / "out-stderr",
+                progress_jsonl=None,
+            )
+        self.assertEqual(rc, 2)
+        text = stderr.getvalue()
+        self.assertIn("missing_play_activity", text)
+        self.assertIn("Apple Music Play Activity.csv", text)
+
+        # Unexpected exception details must NOT leak raw paths/messages to stderr.
+        from amstats.storage import facts
+
+        stderr_exc = io.StringIO()
+        secret_path = "/Users/example/private-song-title"
+        with (
+            contextlib.redirect_stderr(stderr_exc),
+            mock.patch.object(
+                facts, "build", side_effect=RuntimeError(f"boom {secret_path}")
+            ),
+        ):
+            rc_exc = import_pipeline.run_pipeline(
+                input_path=self.export,
+                output_dir=self.root / "out-stderr-exc",
+                progress_jsonl=None,
+            )
+        self.assertEqual(rc_exc, 2)
+        exc_text = stderr_exc.getvalue()
+        self.assertIn("reconcile_failed", exc_text)
+        self.assertIn("RuntimeError", exc_text)
+        self.assertNotIn(secret_path, exc_text)
+
+    def test_reconcile_forwards_facts_progress_milestones(self) -> None:
+        from amstats.storage import facts
+
+        real_build = facts.build
+
+        def fake_build(con, root, snapshot_id, **kwargs):
+            cb = kwargs.get("progress")
+            self.assertIsNotNone(cb, "import_pipeline must pass progress= to facts.build")
+            cb("ingest:activity", 0.25, "ingesting activity")
+            cb("resolve:recordings", 0.65, "grouping recordings")
+            cb("reconcile", 0.95, "checking invariants")
+            return real_build(con, root, snapshot_id, **kwargs)
+
+        with mock.patch.object(facts, "build", side_effect=fake_build):
+            rc, _output, events, _progress = self.run_core(name="progress-cb-gen")
+        self.assertEqual(rc, 0)
+        reconcile_logs = [
+            e["message"]
+            for e in events
+            if e.get("type") == "log" and e.get("stage") == "reconcile"
+        ]
+        self.assertTrue(any("ingest:activity" in msg for msg in reconcile_logs))
+        self.assertTrue(any("resolve:recordings" in msg for msg in reconcile_logs))
+        self.assertTrue(any("reconcile:" in msg for msg in reconcile_logs))
+        reconcile_progress = [
+            e
+            for e in events
+            if e.get("type") == "progress" and e.get("stage") == "reconcile"
+        ]
+        overalls = [e["overallFraction"] for e in reconcile_progress]
+        self.assertEqual(overalls, sorted(overalls))
+        self.assertGreaterEqual(len(reconcile_progress), 4)
+
     def test_missing_optional_export_files_degrade_gracefully(self) -> None:
         export_copy = self.root / "partial-export"
         shutil.copytree(self.export, export_copy)

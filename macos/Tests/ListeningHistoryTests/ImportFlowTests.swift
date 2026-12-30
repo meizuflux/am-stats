@@ -594,6 +594,56 @@ final class ImportResolutionTests: XCTestCase {
         XCTAssertFalse(corruptInspection.isValid)
         XCTAssertTrue(corruptInspection.isArchive)
         XCTAssertEqual(corruptInspection.missingRequiredFiles.count, 2)
+
+        // Nested wrapper ZIPs (like Apple privacy exports) are inspected safely without unpacking.
+        let wrapperStage = root.appendingPathComponent("wrapper-stage", isDirectory: true)
+        let wrapperInnerDir = wrapperStage.appendingPathComponent("Wrapper", isDirectory: true)
+        try FileManager.default.createDirectory(at: wrapperInnerDir, withIntermediateDirectories: true)
+        try FileManager.default.copyItem(at: zipURL, to: wrapperInnerDir.appendingPathComponent("Apple_Media_Services.zip"))
+        let wrapperZip = root.appendingPathComponent("wrapper.zip")
+        let wrapProc = Process()
+        wrapProc.executableURL = URL(fileURLWithPath: "/usr/bin/zip")
+        wrapProc.arguments = ["-q", "-r", wrapperZip.path, "Wrapper"]
+        wrapProc.currentDirectoryURL = wrapperStage
+        wrapProc.standardOutput = FileHandle.nullDevice
+        wrapProc.standardError = FileHandle.nullDevice
+        try wrapProc.run()
+        wrapProc.waitUntilExit()
+        XCTAssertEqual(wrapProc.terminationStatus, 0)
+        let wrapperInspection = ExportFolderInspector.inspect(wrapperZip)
+        XCTAssertTrue(wrapperInspection.isValid)
+        XCTAssertTrue(wrapperInspection.isArchive)
+        XCTAssertTrue(wrapperInspection.foundFiles.contains(ExportFolderInspector.playActivityCSVName))
+        XCTAssertTrue(wrapperInspection.foundFiles.contains(ExportFolderInspector.tracksArchiveName))
+
+        // Unrelated nested ZIP must not falsely validate.
+        let otherInner = root.appendingPathComponent("other-inner", isDirectory: true)
+        try FileManager.default.createDirectory(at: otherInner, withIntermediateDirectories: true)
+        try Data("hello".utf8).write(to: otherInner.appendingPathComponent("notes.txt"))
+        let otherInnerZip = root.appendingPathComponent("other.zip")
+        let otherInnerProc = Process()
+        otherInnerProc.executableURL = URL(fileURLWithPath: "/usr/bin/zip")
+        otherInnerProc.arguments = ["-q", "-r", otherInnerZip.path, "notes.txt"]
+        otherInnerProc.currentDirectoryURL = otherInner
+        otherInnerProc.standardOutput = FileHandle.nullDevice
+        otherInnerProc.standardError = FileHandle.nullDevice
+        try otherInnerProc.run()
+        otherInnerProc.waitUntilExit()
+        XCTAssertEqual(otherInnerProc.terminationStatus, 0)
+        let unrelatedStage = root.appendingPathComponent("unrelated-stage", isDirectory: true)
+        try FileManager.default.createDirectory(at: unrelatedStage, withIntermediateDirectories: true)
+        try FileManager.default.copyItem(at: otherInnerZip, to: unrelatedStage.appendingPathComponent("other.zip"))
+        let unrelatedWrapperZip = root.appendingPathComponent("unrelated-wrapper.zip")
+        let unrelatedProc = Process()
+        unrelatedProc.executableURL = URL(fileURLWithPath: "/usr/bin/zip")
+        unrelatedProc.arguments = ["-q", "-r", unrelatedWrapperZip.path, "other.zip"]
+        unrelatedProc.currentDirectoryURL = unrelatedStage
+        unrelatedProc.standardOutput = FileHandle.nullDevice
+        unrelatedProc.standardError = FileHandle.nullDevice
+        try unrelatedProc.run()
+        unrelatedProc.waitUntilExit()
+        XCTAssertEqual(unrelatedProc.terminationStatus, 0)
+        XCTAssertFalse(ExportFolderInspector.inspect(unrelatedWrapperZip).isValid)
     }
 
     func testProgressProtocolDecodesAllV1Events() throws {
@@ -869,8 +919,8 @@ final class ImportServiceTests: XCTestCase {
         let commands = service.commands(input: input, dataDir: dataDir)
         let analysis = repo.appendingPathComponent("analysis").path
         XCTAssertEqual(commands.count, 1)
-        XCTAssertEqual(Array(commands[0].arguments.prefix(6)), [
-            "run", "--project", analysis, "python", "-m", "amstats.import_pipeline"
+        XCTAssertEqual(Array(commands[0].arguments.prefix(7)), [
+            "run", "--project", analysis, "--frozen", "python", "-m", "amstats.import_pipeline"
         ])
         XCTAssertEqual(commands[0].executable, uv.path)
         XCTAssertFalse(commands[0].arguments.contains("--extra"))

@@ -503,3 +503,126 @@ class FactImportTests(FactFixture):
         self.assertEqual(self.query("""SELECT count(*) FROM observations
             JOIN source_rows USING(row_id) JOIN sources USING(source_id)
             WHERE source_kind='track_play_history'"""), [(0,)])
+
+    def test_progress_callbacks_monotonic_and_privacy_safe(self):
+        events = []
+        facts.build(
+            self.db, self.root, "prog-test", resolve=True,
+            progress=lambda phase, frac, detail="": events.append((phase, frac, detail)),
+        )
+        phases = [p for p, _, _ in events]
+        fracs = [f for _, f, _ in events]
+        self.assertTrue(events)
+        self.assertTrue(all(0.0 <= f <= 1.0 for f in fracs))
+        self.assertTrue(all(a <= b for a, b in zip(fracs, fracs[1:])))
+        self.assertEqual(fracs[-1], 1.0)
+        for required in (
+            "ingest:activity", "ingest:daily",
+            "resolve:evidence", "resolve:catalog", "resolve:supplements",
+            "resolve:recordings", "resolve:activity", "resolve:daily", "resolve:allocate",
+            "finish:copy", "finish:validate", "reconcile",
+        ):
+            self.assertIn(required, phases)
+        # Ensure no filesystem paths leak into progress phases or details.
+        for phase, _, detail in events:
+            self.assertNotIn(str(self.root), phase)
+            self.assertNotIn(str(self.root), detail)
+            self.assertNotIn("/", detail)
+
+    def test_fast_ingest_parity_with_unicode_edge_cases_and_fallbacks(self):
+        base = {
+            "Event Type": "PLAY_END", "Media Type": "AUDIO",
+            "Event Start Timestamp": "2025-01-01T01:00:00Z",
+            "Event End Timestamp": "2025-01-01T01:00:05Z",
+            "UTC Offset In Seconds": "0",
+            "Play Duration Milliseconds": "5000",
+            "Media Duration In Milliseconds": "10000",
+            "Song Name": "Cafe\u0301",
+            "Artist Name": "\u00a0Artist\u00a0",
+            "Album Name": "NULL",
+            "Item Type": "\u00a0ITEM\u00a0",
+            "Shuffle Play": "\u00a0SHUFFLE_ON\u00a0",
+            "Auto Play": "AUTO_OFF",
+            "Transition Type": " ",
+            "User's Transition Type": "CrossFade",
+            "Repeat Play": "repeat_one",
+        }
+        act_rows = [
+            base,
+            dict(base, **{"Event Start Timestamp": "2025-01-01T03:00:00+02:00",
+                          "Event End Timestamp": "2025-01-01T03:00:05.1234567+02:00",
+                          "Play Duration Milliseconds": "5000.0",
+                          "Media Duration In Milliseconds": "999999999999999999999",
+                          "Transition Type": "", "User's Transition Type": "",
+                          "Repeat Play": "REPEAT_UNKNOWN"}),
+            dict(base, **{"Play Duration Milliseconds": "NaN"}),
+            dict(base, **{"Play Duration Milliseconds": "1.5"}),
+            dict(base, **{"Play Duration Milliseconds": "0"}),
+            dict(base, **{"Play Duration Milliseconds": "-3"}),
+            dict(base, **{"Play Duration Milliseconds": " "}),
+            dict(base, **{"Event Start Timestamp": "not-a-ts"}),
+            dict(base, **{"UTC Offset In Seconds": "999999"}),
+            dict(base, **{"Event Start Timestamp": "2025-01-01T02:00:00Z",
+                          "Event End Timestamp": "2025-01-01T01:59:00Z"}),
+        ]
+        self.csv(library.PLAY_ACTIVITY_CSV, act_rows)
+        daily_rows = [
+            {"Media type": " AUDIO ", "Date Played": "20250101",
+             "Track Identifier": "NULL", "Track Description": "Artist - Cafe\u0301",
+             "Play Count": "1", "Skip Count": "   ", "Play Duration Milliseconds": "",
+             "Hours": "0, 23"},
+            {"Media type": "AUDIO", "Date Played": "20250102",
+             "Track Identifier": "002", "Track Description": "Apple Music 1",
+             "Play Count": "1", "Skip Count": "0", "Play Duration Milliseconds": "10",
+             "Hours": "1"},
+            {"Media type": "VIDEO", "Date Played": "20250102",
+             "Track Identifier": "003", "Track Description": "A - B",
+             "Play Count": "1", "Skip Count": "0", "Play Duration Milliseconds": "10",
+             "Hours": "1"},
+            {"Media type": "AUDIO", "Date Played": "20250102",
+             "Track Identifier": "004", "Track Description": "A - B",
+             "Play Count": "   ", "Skip Count": "", "Play Duration Milliseconds": "bad",
+             "Hours": "1"},
+        ]
+        self.csv(library.DAILY_TRACKS_CSV, daily_rows)
+
+        db_fast = duckdb.connect()
+        db_py = duckdb.connect()
+        self.addCleanup(db_fast.close)
+        self.addCleanup(db_py.close)
+        orig_act, orig_daily = facts._ingest_activity_fast, facts._ingest_daily_fast
+        facts.build(db_fast, self.root, "edge", resolve=False)
+
+        def force_fallback(*a, **kw):
+            raise ValueError("force fallback")
+
+        facts._ingest_activity_fast = force_fallback
+        facts._ingest_daily_fast = force_fallback
+        try:
+            facts.build(db_py, self.root, "edge", resolve=False)
+        finally:
+            facts._ingest_activity_fast = orig_act
+            facts._ingest_daily_fast = orig_daily
+
+        for table in ("sources", "source_rows", "observations", "activity_events",
+                      "daily_track_counts", "track_identifiers"):
+            fast_rows = db_fast.execute(f"SELECT * FROM {table} ORDER BY ALL").fetchall()
+            py_rows = db_py.execute(f"SELECT * FROM {table} ORDER BY ALL").fetchall()
+            self.assertEqual(fast_rows, py_rows, f"Mismatch in {table}")
+
+    def test_fast_ingest_duplicate_headers_and_empty_csv(self):
+        act_path = self.root / library.PLAY_ACTIVITY_CSV
+        with act_path.open("w", newline="", encoding="utf-8-sig") as out:
+            writer = csv.writer(out)
+            writer.writerow(["Event Type", "Media Type", "Event Start Timestamp",
+                             "UTC Offset In Seconds", "Play Duration Milliseconds", "Play Duration Milliseconds"])
+            writer.writerow(["PLAY_END", "AUDIO", "2025-01-01T01:00:00Z", "0", "111", "222"])
+        daily_path = self.root / library.DAILY_TRACKS_CSV
+        with daily_path.open("w", newline="", encoding="utf-8-sig") as out:
+            writer = csv.writer(out)
+            writer.writerow(["Media type", "Date Played", "Play Count"])
+        report = self.build()
+        self.assertEqual(report["activity_ms"], 222)
+        self.assertEqual(report["sources"]["daily"]["availability"], "available")
+        self.assertEqual(report["sources"]["daily"]["rows"], 0)
+        self.assertIsNone(report["plays"])

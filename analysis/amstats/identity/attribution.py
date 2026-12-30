@@ -769,19 +769,36 @@ def allocate_days(db, utc_end):
     """)
 
 
-def resolve(stage, utc_end):
+def _emit(progress, phase, fraction, detail=""):
+    if progress is not None:
+        progress(phase, float(max(0.0, min(1.0, fraction))), detail)
+
+
+def resolve(stage, utc_end, progress=None):
+    _emit(progress, "resolve:evidence", 0.0)
     evidence.build(stage.db)
+    _emit(progress, "resolve:catalog", 0.08)
     state = prepare_catalog(stage)
     _prepare_library_event_candidates(stage.db, state)
+    _emit(progress, "resolve:supplements", 0.20)
     supplements.discover_and_promote(stage, state)
+    _emit(progress, "resolve:recordings", 0.35)
     reconcile_recordings(stage, state)
+    _emit(progress, "resolve:favorites", 0.48)
     favorites(stage.db)
+    _emit(progress, "resolve:library", 0.55)
     library_links(stage.db)
+    _emit(progress, "resolve:activity", 0.63)
     activity_links(stage.db)
+    _emit(progress, "resolve:playlist_drift", 0.74)
     resolve_playlist_and_drift_links(stage.db)
+    _emit(progress, "resolve:daily", 0.82)
     daily_links(stage.db, utc_end)
+    _emit(progress, "resolve:enrich_daily", 0.90)
     supplements.enrich_daily(stage.db)
+    _emit(progress, "resolve:allocate", 0.95)
     allocate_days(stage.db, utc_end)
+    _emit(progress, "resolve:cleanup", 0.98)
     supplements.cleanup(stage.db)
     for name in ("placements", "aliases", "conflicting_ids", "favorite_labels", "playlist_favorite_labels",
                  "item_refs", "playlist_refs", "daily_keys", "daily_norm_descriptions", "daily_map",
@@ -790,3 +807,4 @@ def resolve(stage, utc_end):
                  "pl_event_tracks", "pl_event_choices", "drift_event_choices", "day_candidates", "day_choices"):
         stage.db.execute(f"DROP TABLE IF EXISTS temp.{name}")
     evidence.drop(stage.db)
+    _emit(progress, "resolve:cleanup", 1.0, "ok")

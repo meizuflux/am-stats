@@ -311,7 +311,102 @@ enum ExportFolderInspector {
         return names
     }
 
+    private static let maxNestedArchiveDepth = 2
+    private static let maxNestedArchivesInspected = 16
+    private static let maxNestedArchiveBytes = 1024 * 1024 * 1024
+
     private static func archiveMemberNames(_ url: URL) -> [String]? {
+        var remainingArchives = maxNestedArchivesInspected
+        var remainingBytes = maxNestedArchiveBytes
+        return archiveMemberNames(
+            url,
+            depth: 0,
+            remainingArchives: &remainingArchives,
+            remainingBytes: &remainingBytes
+        )
+    }
+
+    private static func isNestedWrapperZipMember(_ memberPath: String) -> Bool {
+        if memberPath.isEmpty || memberPath.contains("\0") || memberPath.hasPrefix("/") || memberPath.hasPrefix("-") {
+            return false
+        }
+        let normalized = memberPath.replacingOccurrences(of: "\\", with: "/")
+        let parts = normalized.split(separator: "/").map(String.init)
+        if parts.isEmpty || parts.contains("..") || parts.contains("__MACOSX") || parts.contains(where: { $0.hasPrefix("._") }) {
+            return false
+        }
+        let lower = parts.last?.lowercased() ?? ""
+        return lower.hasSuffix(".zip") && !lower.hasSuffix(".json.zip")
+    }
+
+    private static func escapeUnzipPattern(_ memberPath: String) -> String {
+        var escaped = ""
+        escaped.reserveCapacity(memberPath.count)
+        for scalar in memberPath {
+            if scalar == "\\" || scalar == "*" || scalar == "?" || scalar == "[" || scalar == "]" {
+                escaped.append("\\")
+            }
+            escaped.append(scalar)
+        }
+        return escaped
+    }
+
+    private static func extractMemberToTempFile(
+        archiveURL: URL,
+        memberPath: String,
+        remainingBytes: inout Int
+    ) -> URL? {
+        guard remainingBytes > 0 else { return nil }
+        let tempURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("amstats-inspect-\(UUID().uuidString).zip")
+        guard FileManager.default.createFile(atPath: tempURL.path, contents: nil, attributes: [.posixPermissions: 0o600]),
+              let writer = try? FileHandle(forWritingTo: tempURL) else {
+            try? FileManager.default.removeItem(at: tempURL)
+            return nil
+        }
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/unzip")
+        process.arguments = ["-p", archiveURL.path, escapeUnzipPattern(memberPath)]
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        process.standardError = FileHandle.nullDevice
+        process.standardInput = FileHandle.nullDevice
+        do {
+            try process.run()
+        } catch {
+            try? writer.close()
+            try? FileManager.default.removeItem(at: tempURL)
+            return nil
+        }
+        var exceeded = false
+        let reader = pipe.fileHandleForReading
+        while true {
+            let chunk = reader.readData(ofLength: 1024 * 1024)
+            if chunk.isEmpty { break }
+            if chunk.count > remainingBytes {
+                exceeded = true
+                try? reader.close()
+                process.terminate()
+                break
+            }
+            remainingBytes -= chunk.count
+            writer.write(chunk)
+        }
+        try? writer.close()
+        process.waitUntilExit()
+        if exceeded || process.terminationStatus != 0 {
+            try? FileManager.default.removeItem(at: tempURL)
+            return nil
+        }
+        return tempURL
+    }
+
+    private static func archiveMemberNames(
+        _ url: URL,
+        depth: Int,
+        remainingArchives: inout Int,
+        remainingBytes: inout Int
+    ) -> [String]? {
         guard url.pathExtension.lowercased() == "zip" else { return nil }
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/unzip")
@@ -331,10 +426,37 @@ enum ExportFolderInspector {
               let text = String(data: data, encoding: .utf8) else {
             return nil
         }
-        return text.split(whereSeparator: \.isNewline).map { line in
-            let path = String(line)
-            return (path as NSString).lastPathComponent
+        let memberPaths = text.split(whereSeparator: \.isNewline).map(String.init)
+        var names = memberPaths.map { ($0 as NSString).lastPathComponent }
+        var nameSet = Set(names)
+        if requiredFileNames.allSatisfy(nameSet.contains) || depth >= maxNestedArchiveDepth {
+            return names
         }
+        let nestedMembers = memberPaths.filter(isNestedWrapperZipMember).sorted()
+        for member in nestedMembers {
+            if requiredFileNames.allSatisfy(nameSet.contains) || remainingArchives <= 0 || remainingBytes <= 0 {
+                break
+            }
+            remainingArchives -= 1
+            guard let tempURL = extractMemberToTempFile(
+                archiveURL: url,
+                memberPath: member,
+                remainingBytes: &remainingBytes
+            ) else {
+                continue
+            }
+            defer { try? FileManager.default.removeItem(at: tempURL) }
+            if let innerNames = archiveMemberNames(
+                tempURL,
+                depth: depth + 1,
+                remainingArchives: &remainingArchives,
+                remainingBytes: &remainingBytes
+            ) {
+                names.append(contentsOf: innerNames)
+                nameSet.formUnion(innerNames)
+            }
+        }
+        return names
     }
 }
 
@@ -873,7 +995,7 @@ struct ImportService: Sendable {
                 isOptional: isOptional
             )
         case .uv(let uvURL):
-            var uvArguments = ["run", "--project", analysisDir.path]
+            var uvArguments = ["run", "--project", analysisDir.path, "--frozen"]
             if requiresML {
                 uvArguments.append(contentsOf: ["--extra", "ml"])
             }
@@ -972,8 +1094,6 @@ struct ImportService: Sendable {
             if !published { try? fm.removeItem(at: generation.directory) }
         }
         let musicSnapshot = generation.directory.appendingPathComponent("music-library-temporary.json")
-        // The reconciliation overlay holds row-keyed private metadata and is not a published report.
-        let reconciliation = generation.directory.appendingPathComponent("reconciliation.json")
         func removeTemporaryFile(_ url: URL) throws {
             guard fm.fileExists(atPath: url.path) else { return }
             do {
@@ -1153,7 +1273,6 @@ struct ImportService: Sendable {
         )
         // Remove temporary inputs before publication; cleanup failure must not publish.
         try removeTemporaryFile(musicSnapshot)
-        try removeTemporaryFile(reconciliation)
         let dashboardURL = try generation.publish(
             successful: result.successful,
             cancelled: { runner.isCancelled }

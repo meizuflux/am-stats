@@ -52,16 +52,6 @@ struct SnapshotGeneration {
         return Report(schemaVersion: expectedVersion, bytes: data.count, through: through)
     }
 
-    private func songsCoverageThrough(in database: URL) -> String? {
-        guard let store = try? ListeningDatabase.readOnlyDatabase(at: database),
-              let connection = try? store.connect(),
-              let rows = try? connection.query(
-                "SELECT CAST(daily_through_day AS VARCHAR) FROM v_songs_through LIMIT 1"
-              ),
-              rows.rowCount == 1 else { return nil }
-        return rows[0].cast(to: String.self)[0]
-    }
-
     private func inspectDatabase(in directory: URL) throws -> Report? {
         let url = directory.appendingPathComponent(ListeningDatabaseLocation.fileName)
         guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path) else {

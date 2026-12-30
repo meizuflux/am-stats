@@ -110,17 +110,12 @@ def resolve_cache_root(root: str | os.PathLike[str] | None = None) -> Path | Non
 
 def fingerprint_inputs(
     inputs: Iterable[tuple[str, str | os.PathLike[str] | None]],
-    *,
-    precomputed_digests: Mapping[Path, tuple[int, str]] | None = None,
 ) -> str:
     """Stat fingerprint of labeled input files (missing files are explicit).
 
     Each present file contributes its ``(st_size, st_mtime_ns)`` metadata tuple
-    instead of hashing the full file contents.  ``precomputed_digests`` is
-    accepted for caller compatibility; stat metadata is already cheap enough
-    that it is not needed to avoid re-reading inputs.
+    instead of hashing the full file contents.
     """
-    del precomputed_digests
     digest = hashlib.sha256()
     digest.update(f"export-cache-inputs-v{CACHE_SCHEMA_VERSION}\x00".encode())
     for label, raw_path in inputs:
@@ -201,7 +196,6 @@ def compute_key(
     inputs: Iterable[tuple[str, str | os.PathLike[str] | None]],
     options: Mapping[str, Any],
     modules: Iterable[Any],
-    precomputed_digests: Mapping[Path, tuple[int, str]] | None = None,
 ) -> str:
     if not _COMPONENT_RE.match(component):
         raise CacheError("Invalid cache component name")
@@ -209,11 +203,7 @@ def compute_key(
     digest.update(
         f"export-cache-key-v{CACHE_SCHEMA_VERSION}\x00{component}\x00{int(version)}\x00".encode()
     )
-    digest.update(
-        fingerprint_inputs(inputs, precomputed_digests=precomputed_digests).encode(
-            "ascii"
-        )
-    )
+    digest.update(fingerprint_inputs(inputs).encode("ascii"))
     digest.update(b"\x00")
     digest.update(code_fingerprint(modules).encode("ascii"))
     digest.update(b"\x00")

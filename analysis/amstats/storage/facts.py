@@ -1,6 +1,7 @@
 """Isolated v2 import."""
 import csv
 import datetime as dt
+import duckdb
 import re
 import zipfile
 from collections import Counter, defaultdict
@@ -10,7 +11,18 @@ from amstats import common
 from amstats.ingestion import recording_sources as rs
 from amstats.ingestion import daily_tracks, events, library, segments, timestamps
 from amstats.storage import file_io
-from amstats.storage.duckdb_bulk import insert_rows
+from amstats.storage.duckdb_bulk import insert_rows, sql_literal
+
+_ASCII_WS_SQL = "' ' || chr(9) || chr(10) || chr(11) || chr(12) || chr(13)"
+_TS_FAST_RE = r"^[0-9]{4}-[0-9]{2}-[0-9]{2}[Tt ][0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,6})?[Zz]$"
+_INT_FAST_RE = r"^[0-9]+$"
+_NEG_INT_RE = r"^-[0-9]+$"
+_OFFSET_FAST_RE = r"^[+-]?[0-9]+$"
+
+
+def _emit(progress, phase, fraction, detail=""):
+    if progress is not None:
+        progress(phase, float(max(0.0, min(1.0, fraction))), detail)
 
 FILES = {
     "tracks": library.TRACKS_ZIP, "imports": library.IMPORT_TRACKS_ZIP,
@@ -71,20 +83,29 @@ class Stage:
                  ordinal=self.ordinal, subrow=subrow, disposition=disposition, reason=reason)
         return self.row_id
 
-    def finish(self, resolve, utc_end):
+    def finish(self, resolve, utc_end, progress=None):
         from amstats.validation import snapshot
 
         for table in TABLES:
             self.flush(table)
+        copy_start = 0.50
         if resolve:
             from amstats.identity import attribution
-            attribution.resolve(self, utc_end)
-        for table in TABLES:
+            def resolve_progress(phase, frac, detail=""):
+                _emit(progress, phase, 0.50 + 0.30 * frac, detail)
+            attribution.resolve(self, utc_end, progress=resolve_progress)
+            copy_start = 0.80
+        copy_end = 0.94 if resolve else 0.96
+        total_tables = len(TABLES)
+        for idx, table in enumerate(TABLES, 1):
+            frac = copy_start + (copy_end - copy_start) * (idx / total_tables)
+            _emit(progress, "finish:copy", frac, table)
             self.db.execute(f"INSERT INTO {table} SELECT * FROM st_{table}")
             if resolve:
                 snapshot.compare_copy(self.db, table)
             self.db.execute(f"DROP TABLE st_{table}")
         if resolve:
+            _emit(progress, "finish:validate", 0.95)
             snapshot.validate(self.db)
 
 
@@ -393,20 +414,623 @@ def consume(stage, kind, row):
                       favorite_type=text(row.get("Favorite Type")) or "unknown",
                       preference=text(row.get("Preference")), modified_at=instant, modified_day=date_of(instant))
 
+def _validate_csv_header(path, kind):
+    with path.open(encoding="utf-8-sig", newline="") as handle:
+        reader = csv.reader(handle)
+        header = next(reader, [])
+    required = {
+        "activity": {"Event Type", "Media Type", "Event Start Timestamp",
+                     "UTC Offset In Seconds", "Play Duration Milliseconds"},
+        "daily": {"Date Played", "Media type"}, "favorites": {"Favorite Type"},
+    }[kind]
+    if not required.issubset(header) or (kind == "daily" and not set(daily_tracks.COUNTERS).intersection(header)):
+        raise ValueError("Unsupported header")
+    col_index = {name: idx for idx, name in enumerate(header)}
+    return header, col_index
+
+
+def _load_csv_temp(db, table_name, path, header, col_index, wanted_cols):
+    columns_sql = ", ".join(f"'c{i}': 'VARCHAR'" for i in range(len(header)))
+    select_parts = []
+    for alias, col_name in wanted_cols:
+        idx = col_index.get(col_name)
+        if idx is None:
+            select_parts.append(f"CAST(NULL AS VARCHAR) AS {alias}")
+        else:
+            select_parts.append(f"coalesce(c{idx}, '') AS {alias}")
+    db.execute(f"DROP TABLE IF EXISTS temp.{table_name}")
+    db.execute(f"""
+        CREATE TEMP TABLE {table_name} AS
+        SELECT row_number() OVER () AS ordinal, {", ".join(select_parts)}
+        FROM read_csv({sql_literal(str(path))},
+            columns={{{columns_sql}}},
+            header=false, skip=1, delim=',', quote='"', escape='"',
+            null_padding=true, auto_detect=false)
+    """)
+
+
+def _build_norm_map(db, table_name, table_col_pairs):
+    """Map distinct non-NULL raw strings to (cleaned, normalized) using Python for exact parity."""
+    unions = " UNION ".join(
+        f"SELECT {col} AS v FROM temp.{table_name} WHERE {col} IS NOT NULL AND {col} <> ''"
+        for col in table_col_pairs
+    )
+    distinct_vals = [row[0] for row in db.execute(unions).fetchall()]
+    db.execute(f"DROP TABLE IF EXISTS temp.{table_name}_norm")
+    db.execute(f"CREATE TEMP TABLE {table_name}_norm(raw VARCHAR, cleaned VARCHAR, norm VARCHAR)")
+    if distinct_vals:
+        mapped = []
+        for raw in distinct_vals:
+            cleaned = text(raw)
+            norm = (library.normalize_text(cleaned) or None) if cleaned is not None else None
+            mapped.append((raw, cleaned, norm))
+        insert_rows(db, f"{table_name}_norm", mapped, threshold=64)
+
+
+def _ingest_activity_fast(stage, path):
+    """DuckDB-vectorized Play Activity ingest with exact Python parity fallback."""
+    header, col_index = _validate_csv_header(path, "activity")
+    db = stage.db
+    for tbl in ("source_rows", "observations", "activity_events"):
+        stage.flush(tbl)
+    wanted = [
+        ("event_type", "Event Type"),
+        ("media_type", "Media Type"),
+        ("play_ms_raw", "Play Duration Milliseconds"),
+        ("media_ms_raw", "Media Duration In Milliseconds"),
+        ("start_raw", "Event Start Timestamp"),
+        ("end_raw", "Event End Timestamp"),
+        ("offset_raw", "UTC Offset In Seconds"),
+        ("song_raw", "Song Name"),
+        ("artist_raw", "Artist Name"),
+        ("album_raw", "Album Name"),
+        ("item_type_raw", "Item Type"),
+        ("end_reason_raw", "End Reason Type"),
+        ("context_raw", "Container Type"),
+        ("container_id_raw", "Container ID"),
+        ("container_name_raw", "Container Name"),
+        ("device_class_raw", "Device Type"),
+        ("playlist_itunes_raw", "Container iTunes Playlist ID"),
+        ("shuffle_raw", "Shuffle Play"),
+        ("autoplay_raw", "Auto Play"),
+        ("transition_raw", "Transition Type"),
+        ("user_transition_raw", "User's Transition Type"),
+        ("repeat_raw", "Repeat Play"),
+    ]
+    tmp = "_fast_act"
+    temps = [tmp, f"{tmp}_dur", f"{tmp}_ts", f"{tmp}_norm", f"{tmp}_txt", f"{tmp}_out"]
+    try:
+        _load_csv_temp(db, tmp, path, header, col_index, wanted)
+        # Check for non-ASCII strings in text-only columns to guarantee Python strip() parity.
+        txt_cols = (
+            "event_type", "media_type", "item_type_raw", "end_reason_raw",
+            "context_raw", "container_id_raw", "container_name_raw",
+            "device_class_raw", "playlist_itunes_raw", "repeat_raw",
+            "shuffle_raw", "autoplay_raw",
+        )
+        nonascii_union = " UNION ".join(
+            f"SELECT {c} AS v FROM temp.{tmp} WHERE {c} IS NOT NULL AND strlen({c}) <> length({c})"
+            for c in txt_cols
+        )
+        nonascii_vals = [r[0] for r in db.execute(nonascii_union).fetchall()]
+        db.execute(f"DROP TABLE IF EXISTS temp.{tmp}_txt")
+        db.execute(f"CREATE TEMP TABLE {tmp}_txt(raw VARCHAR, cleaned VARCHAR, clean_upper VARCHAR)")
+        if nonascii_vals:
+            insert_rows(
+                db, f"{tmp}_txt",
+                ((v, text(v), library.clean_display(v).upper()) for v in nonascii_vals),
+                threshold=64,
+            )
+
+        def clean_sql(col):
+            fast = f"NULLIF(NULLIF(trim({col}, {_ASCII_WS_SQL}), ''), 'N/A')"
+            if not nonascii_vals:
+                return fast
+            return (
+                f"CASE WHEN strlen({col}) = length({col}) THEN {fast} "
+                f"ELSE (SELECT t.cleaned FROM temp.{tmp}_txt t WHERE t.raw = {col}) END"
+            )
+
+        def flag_sql(col, on_val, off_val):
+            upper_fast = f"upper(trim({col}, {_ASCII_WS_SQL}))"
+            if not nonascii_vals:
+                return (
+                    f"CASE {upper_fast} "
+                    f"WHEN '{on_val}' THEN TRUE WHEN '{off_val}' THEN FALSE ELSE NULL END"
+                )
+            upper_expr = (
+                f"CASE WHEN strlen({col}) = length({col}) THEN {upper_fast} "
+                f"ELSE (SELECT t.clean_upper FROM temp.{tmp}_txt t WHERE t.raw = {col}) END"
+            )
+            return (
+                f"CASE WHEN {col} IS NULL THEN NULL "
+                f"WHEN ({upper_expr}) = '{on_val}' THEN TRUE "
+                f"WHEN ({upper_expr}) = '{off_val}' THEN FALSE ELSE NULL END"
+            )
+
+        # Fallback lookup for any non-standard duration string (decimals, NaN, overflow, non-ASCII).
+        dur_fb_vals = [r[0] for r in db.execute(f"""
+            SELECT DISTINCT v FROM (
+                SELECT play_ms_raw AS v FROM temp.{tmp}
+                UNION ALL
+                SELECT media_ms_raw AS v FROM temp.{tmp}
+            )
+            WHERE v IS NOT NULL AND v <> ''
+              AND NOT (
+                strlen(v) = length(v)
+                AND (
+                    trim(v, {_ASCII_WS_SQL}) = ''
+                    OR (regexp_matches(trim(v, {_ASCII_WS_SQL}), '{_INT_FAST_RE}')
+                        AND length(trim(v, {_ASCII_WS_SQL})) <= 18)
+                    OR regexp_matches(trim(v, {_ASCII_WS_SQL}), '{_NEG_INT_RE}')
+                )
+              )
+        """).fetchall()]
+        db.execute(f"DROP TABLE IF EXISTS temp.{tmp}_dur")
+        db.execute(f"CREATE TEMP TABLE {tmp}_dur(raw VARCHAR, ms BIGINT, reason VARCHAR)")
+        if dur_fb_vals:
+            dur_rows = []
+            for v in dur_fb_vals:
+                ms, reason = library.parse_duration_ms(v)
+                dur_rows.append((v, ms, reason))
+            insert_rows(db, f"{tmp}_dur", dur_rows, threshold=64)
+
+        def dur_ms_sql(col):
+            t = f"trim({col}, {_ASCII_WS_SQL})"
+            if not dur_fb_vals:
+                return (
+                    f"CASE WHEN {col} IS NULL THEN NULL "
+                    f"WHEN regexp_matches({t}, '{_INT_FAST_RE}') AND length({t}) <= 18 "
+                    f"THEN NULLIF(TRY_CAST({t} AS BIGINT), 0) ELSE NULL END"
+                )
+            return (
+                f"CASE WHEN {col} IS NULL THEN NULL "
+                f"WHEN strlen({col}) = length({col}) AND {t} = '' THEN NULL "
+                f"WHEN strlen({col}) = length({col}) AND regexp_matches({t}, '{_INT_FAST_RE}') AND length({t}) <= 18 "
+                f"THEN NULLIF(TRY_CAST({t} AS BIGINT), 0) "
+                f"WHEN strlen({col}) = length({col}) AND regexp_matches({t}, '{_NEG_INT_RE}') THEN NULL "
+                f"ELSE (SELECT d.ms FROM temp.{tmp}_dur d WHERE d.raw = {col}) END"
+            )
+
+        def dur_reason_sql(col):
+            t = f"trim({col}, {_ASCII_WS_SQL})"
+            if not dur_fb_vals:
+                return (
+                    f"CASE WHEN {col} IS NULL OR {t} = '' THEN 'blank' "
+                    f"WHEN regexp_matches({t}, '{_INT_FAST_RE}') AND length({t}) <= 18 "
+                    f"THEN CASE WHEN TRY_CAST({t} AS BIGINT) = 0 THEN 'zero' ELSE 'positive_integer' END "
+                    f"WHEN regexp_matches({t}, '{_NEG_INT_RE}') THEN 'negative' "
+                    f"ELSE 'non_numeric' END"
+                )
+            return (
+                f"CASE WHEN {col} IS NULL THEN 'blank' "
+                f"WHEN strlen({col}) = length({col}) AND {t} = '' THEN 'blank' "
+                f"WHEN strlen({col}) = length({col}) AND regexp_matches({t}, '{_INT_FAST_RE}') AND length({t}) <= 18 "
+                f"THEN CASE WHEN TRY_CAST({t} AS BIGINT) = 0 THEN 'zero' ELSE 'positive_integer' END "
+                f"WHEN strlen({col}) = length({col}) AND regexp_matches({t}, '{_NEG_INT_RE}') THEN 'negative' "
+                f"ELSE coalesce((SELECT d.reason FROM temp.{tmp}_dur d WHERE d.raw = {col}), 'non_numeric') END"
+            )
+
+        # Fallback lookup for any non-standard (timestamp, offset) pairs.
+        def is_fast_ts(ts_col, off_col):
+            ts_t = f"trim({ts_col}, {_ASCII_WS_SQL})"
+            off_t = f"trim({off_col}, {_ASCII_WS_SQL})"
+            return (
+                f"{ts_col} IS NOT NULL AND {off_col} IS NOT NULL "
+                f"AND strlen({ts_col}) = length({ts_col}) "
+                f"AND strlen({off_col}) = length({off_col}) "
+                f"AND regexp_matches({off_t}, '{_OFFSET_FAST_RE}') "
+                f"AND TRY_CAST({off_t} AS BIGINT) BETWEEN -50400 AND 50400 "
+                f"AND regexp_matches({ts_t}, '{_TS_FAST_RE}') "
+                f"AND TRY_CAST(substr({ts_t}, 1, length({ts_t}) - 1) AS TIMESTAMP) IS NOT NULL"
+            )
+
+        ts_fb_pairs = db.execute(f"""
+            SELECT DISTINCT ts, off FROM (
+                SELECT start_raw AS ts, offset_raw AS off FROM temp.{tmp}
+                WHERE NOT ({is_fast_ts('start_raw', 'offset_raw')})
+                UNION ALL
+                SELECT end_raw AS ts, offset_raw AS off FROM temp.{tmp}
+                WHERE NOT ({is_fast_ts('end_raw', 'offset_raw')})
+            )
+        """).fetchall()
+        db.execute(f"DROP TABLE IF EXISTS temp.{tmp}_ts")
+        db.execute(f"CREATE TEMP TABLE {tmp}_ts(ts_raw VARCHAR, off_raw VARCHAR, local_dt TIMESTAMP, utc_dt TIMESTAMP, status VARCHAR, off_s INTEGER)")
+        if ts_fb_pairs:
+            ts_rows = []
+            for ts_v, off_v in ts_fb_pairs:
+                loc, utc, st = timestamps.parse_event_start(ts_v, off_v)
+                ts_rows.append((
+                    ts_v, off_v, loc, utc_naive(utc), st,
+                    library.parse_utc_offset_seconds(off_v) if utc is not None else None,
+                ))
+            insert_rows(db, f"{tmp}_ts", ts_rows, threshold=64)
+
+        _build_norm_map(db, tmp, ("song_raw", "artist_raw", "album_raw"))
+
+        base_row_id = stage.row_id
+        source_id = stage.source_id
+        lib_match = "unmatched" if stage.has_library else "unavailable"
+        et_sql = clean_sql("event_type")
+        mt_sql = clean_sql("media_type")
+        start_fast = is_fast_ts("start_raw", "offset_raw")
+        end_fast = is_fast_ts("end_raw", "offset_raw")
+        start_ts_t = f"trim(start_raw, {_ASCII_WS_SQL})"
+        end_ts_t = f"trim(end_raw, {_ASCII_WS_SQL})"
+        off_t = f"trim(offset_raw, {_ASCII_WS_SQL})"
+
+        db.execute(f"DROP TABLE IF EXISTS temp.{tmp}_out")
+        db.execute(f"""
+            CREATE TEMP TABLE {tmp}_out AS
+            WITH pre AS (
+                SELECT *,
+                    ({start_fast}) AS s_fast,
+                    ({end_fast}) AS e_fast,
+                    TRY_CAST(substr({start_ts_t}, 1, length({start_ts_t}) - 1) AS TIMESTAMP) AS s_ts,
+                    TRY_CAST(substr({end_ts_t}, 1, length({end_ts_t}) - 1) AS TIMESTAMP) AS e_ts,
+                    TRY_CAST({off_t} AS BIGINT) AS off_b
+                FROM temp.{tmp}
+            ),
+            parsed AS (
+                SELECT
+                    r.ordinal,
+                    {base_row_id} + r.ordinal AS row_id,
+                    ({et_sql}) AS ev_type,
+                    ({mt_sql}) AS md_type,
+                    ({dur_ms_sql('r.play_ms_raw')}) AS play_ms,
+                    ({dur_reason_sql('r.play_ms_raw')}) AS play_reason,
+                    ({dur_ms_sql('r.media_ms_raw')}) AS media_ms,
+                    CASE WHEN r.s_fast THEN r.s_ts ELSE sf.utc_dt END AS start_utc,
+                    CASE WHEN r.s_fast THEN r.s_ts + to_seconds(r.off_b) ELSE sf.local_dt END AS local_start,
+                    CASE WHEN r.s_fast THEN 'ok' ELSE sf.status END AS start_status,
+                    CASE WHEN r.s_fast THEN r.off_b::INTEGER ELSE sf.off_s END AS offset_s,
+                    CASE WHEN r.e_fast THEN r.e_ts ELSE ef.utc_dt END AS end_utc,
+                    CASE WHEN r.e_fast THEN r.e_ts + to_seconds(r.off_b) ELSE ef.local_dt END AS local_end,
+                    CASE WHEN r.e_fast THEN 'ok' ELSE ef.status END AS end_status,
+                    r.song_raw, r.artist_raw, r.album_raw,
+                    ({clean_sql('r.item_type_raw')}) AS item_type,
+                    ({clean_sql('r.end_reason_raw')}) AS end_reason,
+                    ({clean_sql('r.context_raw')}) AS context_type,
+                    ({clean_sql('r.container_id_raw')}) AS container_ref,
+                    ({clean_sql('r.container_name_raw')}) AS container_title,
+                    ({clean_sql('r.device_class_raw')}) AS device_class,
+                    ({clean_sql('r.playlist_itunes_raw')}) AS playlist_itunes,
+                    ({flag_sql('r.shuffle_raw', 'SHUFFLE_ON', 'SHUFFLE_OFF')}) AS shuffle,
+                    ({flag_sql('r.autoplay_raw', 'AUTO_ON', 'AUTO_OFF')}) AS autoplay,
+                    CASE WHEN coalesce(r.transition_raw, '') = '' AND coalesce(r.user_transition_raw, '') = ''
+                         THEN NULL
+                         ELSE contains(lower(coalesce(r.transition_raw, '')), 'crossfade')
+                           OR contains(lower(coalesce(r.user_transition_raw, '')), 'crossfade')
+                    END AS crossfade,
+                    NULLIF(upper(({clean_sql('r.repeat_raw')})), 'REPEAT_UNKNOWN') AS repeat_play
+                FROM pre r
+                LEFT JOIN temp.{tmp}_ts sf
+                  ON sf.ts_raw IS NOT DISTINCT FROM r.start_raw
+                 AND sf.off_raw IS NOT DISTINCT FROM r.offset_raw
+                LEFT JOIN temp.{tmp}_ts ef
+                  ON ef.ts_raw IS NOT DISTINCT FROM r.end_raw
+                 AND ef.off_raw IS NOT DISTINCT FROM r.offset_raw
+            )
+            SELECT *,
+                CASE
+                    WHEN ev_type IS DISTINCT FROM 'PLAY_END' THEN 'excluded'
+                    WHEN md_type IS DISTINCT FROM 'AUDIO' THEN 'excluded'
+                    WHEN play_ms IS NULL THEN CASE WHEN play_reason = 'zero' THEN 'excluded' ELSE 'invalid' END
+                    WHEN start_utc IS NULL THEN 'invalid'
+                    ELSE 'included'
+                END AS disposition,
+                CASE
+                    WHEN ev_type IS DISTINCT FROM 'PLAY_END' THEN 'other_event'
+                    WHEN md_type IS DISTINCT FROM 'AUDIO' THEN 'non_audio'
+                    WHEN play_ms IS NULL THEN 'duration_' || play_reason
+                    WHEN start_utc IS NULL THEN start_status
+                    WHEN end_utc IS NULL THEN 'end_' || end_status
+                    WHEN end_utc < start_utc THEN 'end_before_start'
+                    ELSE NULL
+                END AS row_reason
+            FROM parsed
+        """)
+
+        db.execute(f"""
+            INSERT INTO st_source_rows (row_id, source_id, ordinal, subrow, disposition, reason)
+            SELECT row_id, {source_id}, ordinal, 0, disposition, row_reason
+            FROM temp.{tmp}_out
+        """)
+        db.execute(f"""
+            INSERT INTO st_observations (
+                row_id, description, title, artist, album, album_artist, genre,
+                version_label, isrc, duration_ms, explicit_flag, disc_no, track_no,
+                release_date, title_key, artist_key, album_key
+            )
+            SELECT o.row_id, NULL, ns.cleaned, na.cleaned, nl.cleaned, NULL, NULL,
+                   NULL, NULL, o.media_ms, NULL, NULL, NULL,
+                   NULL, ns.norm, na.norm, nl.norm
+            FROM temp.{tmp}_out o
+            LEFT JOIN temp.{tmp}_norm ns ON ns.raw = o.song_raw
+            LEFT JOIN temp.{tmp}_norm na ON na.raw = o.artist_raw
+            LEFT JOIN temp.{tmp}_norm nl ON nl.raw = o.album_raw
+            WHERE o.disposition = 'included'
+        """)
+        db.execute(f"""
+            INSERT INTO st_activity_events (
+                event_id, start_utc, end_utc, offset_s, local_start, local_end,
+                duration_ms, event_type, media_type, item_type, end_reason,
+                context_type, container_ref, container_title, playlist_ref,
+                playlist_title, device_class, shuffle, autoplay, crossfade,
+                repeat_play, artist_id, resolved_artist, resolved_genre,
+                track_id, direct_recording_id, playlist_id, item_id,
+                library_match, match_reason
+            )
+            SELECT row_id, start_utc, end_utc, offset_s, local_start, local_end,
+                   play_ms, 'PLAY_END', 'AUDIO', item_type, end_reason,
+                   context_type, container_ref, container_title,
+                   coalesce(playlist_itunes,
+                            CASE WHEN upper(coalesce(context_type, '')) LIKE '%PLAYLIST%'
+                                 THEN container_ref END),
+                   CASE WHEN upper(coalesce(context_type, '')) LIKE '%PLAYLIST%'
+                        THEN container_title END,
+                   device_class, shuffle, autoplay, crossfade,
+                   repeat_play, NULL, NULL, NULL,
+                   NULL, NULL, NULL, NULL,
+                   {sql_literal(lib_match)}, 'pending'
+            FROM temp.{tmp}_out
+            WHERE disposition = 'included'
+        """)
+        total_rows, inc_rows, inc_ms, min_day, max_day = db.execute(f"""
+            SELECT count(*),
+                   count(*) FILTER (WHERE disposition = 'included'),
+                   sum(play_ms) FILTER (WHERE disposition = 'included'),
+                   min(local_start::DATE) FILTER (WHERE disposition = 'included'),
+                   max(local_start::DATE) FILTER (WHERE disposition = 'included')
+            FROM temp.{tmp}_out
+        """).fetchone()
+        stage.ordinal = total_rows
+        stage.row_id = base_row_id + total_rows
+        if inc_rows:
+            stage.expected["activity_ms"] += inc_ms
+            stage.expected["activity_ms_rows"] += inc_rows
+            stage.day(min_day)
+            stage.day(max_day)
+    finally:
+        for name in temps:
+            db.execute(f"DROP TABLE IF EXISTS temp.{name}")
+
+
+def _ingest_daily_fast(stage, path):
+    """DuckDB-vectorized Daily Tracks ingest with exact Python parity fallback."""
+    header, col_index = _validate_csv_header(path, "daily")
+    db = stage.db
+    for tbl in ("source_rows", "observations", "daily_track_counts", "track_identifiers"):
+        stage.flush(tbl)
+    wanted = [
+        ("media_raw", "Media type"),
+        ("desc_raw", "Track Description"),
+        ("date_raw", "Date Played"),
+        ("plays_raw", "Play Count"),
+        ("skips_raw", "Skip Count"),
+        ("ms_raw", "Play Duration Milliseconds"),
+        ("hours_raw", "Hours"),
+        ("track_id_raw", "Track Identifier"),
+        ("track_ref_raw", "Track Reference"),
+        ("end_reason_raw", "End Reason Type"),
+        ("source_type_raw", "Source Type"),
+    ]
+    tmp = "_fast_daily"
+    temps = [tmp, f"{tmp}_desc", f"{tmp}_hrs", f"{tmp}_txt", f"{tmp}_out"]
+    try:
+        _load_csv_temp(db, tmp, path, header, col_index, wanted)
+        # Distinct media/description/hours/text lookups via Python for 100% parity.
+        media_vals = [r[0] for r in db.execute(f"SELECT DISTINCT media_raw FROM temp.{tmp} WHERE media_raw IS NOT NULL").fetchall()]
+        non_audio_media = {v for v in media_vals if library.clean_display(v).upper() != "AUDIO"}
+
+        desc_vals = [r[0] for r in db.execute(f"SELECT DISTINCT desc_raw FROM temp.{tmp} WHERE desc_raw IS NOT NULL").fetchall()]
+        db.execute(f"DROP TABLE IF EXISTS temp.{tmp}_desc")
+        db.execute(f"""
+            CREATE TEMP TABLE {tmp}_desc(
+                raw VARCHAR, is_radio BOOLEAN, cleaned VARCHAR,
+                title VARCHAR, artist VARCHAR, title_key VARCHAR, artist_key VARCHAR
+            )
+        """)
+        if desc_vals:
+            desc_rows = []
+            for raw in desc_vals:
+                disp = library.clean_display(raw)
+                is_radio = disp in daily_tracks.EXPLICIT_APPLE_RADIO_STATIONS
+                cleaned = text(raw)
+                split = daily_tracks.split_description(cleaned) if cleaned is not None else None
+                artist, title = split if split else (None, None)
+                desc_rows.append((
+                    raw, is_radio, cleaned, title, artist,
+                    (library.normalize_text(title) or None) if title is not None else None,
+                    (library.normalize_text(artist) or None) if artist is not None else None,
+                ))
+            insert_rows(db, f"{tmp}_desc", desc_rows, threshold=64)
+
+        hrs_vals = [r[0] for r in db.execute(f"SELECT DISTINCT hours_raw FROM temp.{tmp}").fetchall()]
+        db.execute(f"DROP TABLE IF EXISTS temp.{tmp}_hrs")
+        db.execute(f"CREATE TEMP TABLE {tmp}_hrs(raw VARCHAR, parsed UTINYINT[], reason VARCHAR)")
+        hrs_rows = []
+        for raw in hrs_vals:
+            vals, reason = daily_tracks.hours(raw)
+            hrs_rows.append((raw, vals, reason))
+        if hrs_rows:
+            insert_rows(db, f"{tmp}_hrs", hrs_rows, threshold=64)
+
+        txt_cols = ("track_id_raw", "track_ref_raw", "end_reason_raw", "source_type_raw")
+        nonascii_union = " UNION ".join(
+            f"SELECT {c} AS v FROM temp.{tmp} WHERE {c} IS NOT NULL AND strlen({c}) <> length({c})"
+            for c in txt_cols
+        )
+        nonascii_vals = [r[0] for r in db.execute(nonascii_union).fetchall()]
+        db.execute(f"DROP TABLE IF EXISTS temp.{tmp}_txt")
+        db.execute(f"CREATE TEMP TABLE {tmp}_txt(raw VARCHAR, cleaned VARCHAR)")
+        if nonascii_vals:
+            insert_rows(db, f"{tmp}_txt", ((v, text(v)) for v in nonascii_vals), threshold=64)
+
+        def clean_sql(col):
+            return (
+                f"CASE WHEN strlen({col}) = length({col}) "
+                f"THEN NULLIF(NULLIF(trim({col}, {_ASCII_WS_SQL}), ''), 'N/A') "
+                f"ELSE (SELECT t.cleaned FROM temp.{tmp}_txt t WHERE t.raw = {col}) END"
+            )
+
+        def counter_sql(col):
+            t = f"trim({col}, {_ASCII_WS_SQL})"
+            return (
+                f"CASE WHEN {col} IS NOT NULL AND strlen({col}) = length({col}) "
+                f"AND regexp_matches({t}, '{_INT_FAST_RE}') "
+                f"THEN TRY_CAST({t} AS BIGINT) ELSE NULL END"
+            )
+
+        non_audio_sql = (
+            f"media_raw IN ({', '.join(sql_literal(v) for v in non_audio_media)})"
+            if non_audio_media else "FALSE"
+        )
+        base_row_id = stage.row_id
+        source_id = stage.source_id
+        date_t = f"trim(date_raw, {_ASCII_WS_SQL})"
+        parsed_day_sql = (
+            f"CASE WHEN date_raw IS NOT NULL AND strlen(date_raw) = length(date_raw) "
+            f"AND regexp_matches({date_t}, '^[0-9]{{8}}$') "
+            f"THEN TRY_STRPTIME({date_t}, '%Y%m%d')::DATE ELSE NULL END"
+        )
+
+        db.execute(f"DROP TABLE IF EXISTS temp.{tmp}_out")
+        db.execute(f"""
+            CREATE TEMP TABLE {tmp}_out AS
+            WITH parsed AS (
+                SELECT
+                    r.ordinal,
+                    {base_row_id} + r.ordinal AS row_id,
+                    ({non_audio_sql}) OR r.media_raw IS NULL AS is_non_audio,
+                    coalesce(d.is_radio, FALSE) AS is_radio,
+                    ({parsed_day_sql}) AS source_day,
+                    ({counter_sql('r.plays_raw')}) AS plays_val,
+                    ({counter_sql('r.skips_raw')}) AS skips_val,
+                    ({counter_sql('r.ms_raw')}) AS ms_val,
+                    (r.plays_raw IS NOT NULL AND r.plays_raw <> '') AS plays_truthy,
+                    (r.skips_raw IS NOT NULL AND r.skips_raw <> '') AS skips_truthy,
+                    (r.ms_raw IS NOT NULL AND r.ms_raw <> '') AS ms_truthy,
+                    h.parsed AS reported_hours,
+                    h.reason AS day_reason,
+                    d.cleaned AS desc_clean,
+                    d.title, d.artist, d.title_key, d.artist_key,
+                    ({clean_sql('r.track_id_raw')}) AS raw_track_id,
+                    ({clean_sql('r.track_ref_raw')}) AS track_reference,
+                    ({clean_sql('r.end_reason_raw')}) AS end_reason,
+                    ({clean_sql('r.source_type_raw')}) AS source_type
+                FROM temp.{tmp} r
+                LEFT JOIN temp.{tmp}_desc d ON d.raw IS NOT DISTINCT FROM r.desc_raw
+                LEFT JOIN temp.{tmp}_hrs h ON h.raw IS NOT DISTINCT FROM r.hours_raw
+            ),
+            issues AS (
+                SELECT *,
+                    CASE WHEN plays_val IS NULL
+                         THEN CASE WHEN plays_truthy THEN 'invalid_plays' ELSE 'missing_plays' END END AS iss_plays,
+                    CASE WHEN skips_val IS NULL
+                         THEN CASE WHEN skips_truthy THEN 'invalid_skips' ELSE 'missing_skips' END END AS iss_skips,
+                    CASE WHEN ms_val IS NULL
+                         THEN CASE WHEN ms_truthy THEN 'invalid_reported_ms' ELSE 'missing_reported_ms' END END AS iss_ms,
+                    CASE WHEN reported_hours IS NULL THEN day_reason END AS iss_hrs
+                FROM parsed
+            )
+            SELECT *,
+                CASE
+                    WHEN is_non_audio THEN 'excluded'
+                    WHEN is_radio THEN 'excluded'
+                    WHEN source_day IS NULL THEN 'invalid'
+                    WHEN plays_val IS NULL AND skips_val IS NULL AND ms_val IS NULL THEN 'invalid'
+                    ELSE 'included'
+                END AS disposition,
+                CASE
+                    WHEN is_non_audio THEN 'non_audio'
+                    WHEN is_radio THEN 'radio'
+                    WHEN source_day IS NULL THEN 'invalid_date'
+                    WHEN plays_val IS NULL AND skips_val IS NULL AND ms_val IS NULL
+                         THEN NULLIF(concat_ws(',', iss_plays, iss_skips, iss_ms), '')
+                    ELSE NULLIF(concat_ws(',', iss_plays, iss_skips, iss_ms, iss_hrs), '')
+                END AS row_reason
+            FROM issues
+        """)
+
+        db.execute(f"""
+            INSERT INTO st_source_rows (row_id, source_id, ordinal, subrow, disposition, reason)
+            SELECT row_id, {source_id}, ordinal, 0, disposition, row_reason
+            FROM temp.{tmp}_out
+        """)
+        db.execute(f"""
+            INSERT INTO st_observations (
+                row_id, description, title, artist, album, album_artist, genre,
+                version_label, isrc, duration_ms, explicit_flag, disc_no, track_no,
+                release_date, title_key, artist_key, album_key
+            )
+            SELECT row_id, desc_clean, title, artist, NULL, NULL, NULL,
+                   NULL, NULL, NULL, NULL, NULL, NULL,
+                   NULL, title_key, artist_key, NULL
+            FROM temp.{tmp}_out
+            WHERE disposition = 'included'
+        """)
+        db.execute(f"""
+            INSERT INTO st_track_identifiers (
+                row_id, namespace, external_id, track_id, match_status, reason
+            )
+            SELECT row_id, 'daily_unknown', raw_track_id, NULL, 'unresolved', 'pending'
+            FROM temp.{tmp}_out
+            WHERE disposition = 'included' AND raw_track_id IS NOT NULL
+        """)
+        db.execute(f"""
+            INSERT INTO st_daily_track_counts (
+                count_id, source_day, raw_track_id, track_reference,
+                reported_hours, end_reason, source_type, plays, skips, reported_ms,
+                artist_id, track_id, direct_recording_id, match_reason,
+                local_day, day_status, day_reason
+            )
+            SELECT row_id, source_day, raw_track_id, track_reference,
+                   reported_hours, end_reason, source_type, plays_val, skips_val, ms_val,
+                   NULL, NULL, NULL, 'pending',
+                   NULL, 'unsupported', day_reason
+            FROM temp.{tmp}_out
+            WHERE disposition = 'included'
+        """)
+        (total_rows, plays_sum, plays_rows, skips_sum, skips_rows,
+         ms_sum, ms_rows, min_day, max_day) = db.execute(f"""
+            SELECT count(*),
+                   sum(plays_val) FILTER (WHERE disposition = 'included'),
+                   count(plays_val) FILTER (WHERE disposition = 'included'),
+                   sum(skips_val) FILTER (WHERE disposition = 'included'),
+                   count(skips_val) FILTER (WHERE disposition = 'included'),
+                   sum(ms_val) FILTER (WHERE disposition = 'included'),
+                   count(ms_val) FILTER (WHERE disposition = 'included'),
+                   min(source_day) FILTER (WHERE disposition = 'included'),
+                   max(source_day) FILTER (WHERE disposition = 'included')
+            FROM temp.{tmp}_out
+        """).fetchone()
+        stage.ordinal = total_rows
+        stage.row_id = base_row_id + total_rows
+        if plays_rows:
+            stage.expected["plays"] += plays_sum
+            stage.expected["plays_rows"] += plays_rows
+        if skips_rows:
+            stage.expected["skips"] += skips_sum
+            stage.expected["skips_rows"] += skips_rows
+        if ms_rows:
+            stage.expected["reported_ms"] += ms_sum
+            stage.expected["reported_ms_rows"] += ms_rows
+        stage.day(min_day)
+        stage.day(max_day)
+    finally:
+        for name in temps:
+            db.execute(f"DROP TABLE IF EXISTS temp.{name}")
+
+
 def read_rows(path, kind):
     if path.suffix == ".zip":
         yield from library.load_json_zip(path)
         return
+    header, _ = _validate_csv_header(path, kind)
     with path.open(encoding="utf-8-sig", newline="") as handle:
         reader = csv.reader(handle)
-        header = next(reader, [])
-        required = {
-            "activity": {"Event Type", "Media Type", "Event Start Timestamp",
-                         "UTC Offset In Seconds", "Play Duration Milliseconds"},
-            "daily": {"Date Played", "Media type"}, "favorites": {"Favorite Type"},
-        }[kind]
-        if not required.issubset(header) or (kind == "daily" and not set(daily_tracks.COUNTERS).intersection(header)):
-            raise ValueError("Unsupported header")
+        next(reader, [])
         for row in reader:
             yield dict(zip(header, row))
 
@@ -603,7 +1227,7 @@ def supplemental_observation(stage, kind, row):
         identifier(stage,rid,"track_play_history_reference",row.get("Track Reference"))
 
 
-def ingest(stage, root, supplements=None):
+def ingest(stage, root, supplements=None, progress=None):
     files = dict(FILES)
     explicit = supplements or {}
     if supplements is not None:
@@ -612,7 +1236,9 @@ def ingest(stage, root, supplements=None):
         files.update(EVIDENCE_FILES)
         files.update(supplements)
     expected = {}
+    total_sources = len(files)
     for source_id, (kind, filename) in enumerate(files.items(), 1):
+        _emit(progress, f"ingest:{kind}", 0.50 * (source_id - 1) / total_sources)
         stage.source_id = source_id
         stage.ordinal = stage.children = 0
         stage.first = stage.last = None
@@ -624,7 +1250,19 @@ def ingest(stage, root, supplements=None):
         else:
             path = root / filename
         state = "available" if path and path.is_file() else "missing"
-        if state == "available":
+        used_fast = False
+        if state == "available" and kind in ("activity", "daily"):
+            try:
+                if kind == "activity":
+                    _ingest_activity_fast(stage, path)
+                else:
+                    _ingest_daily_fast(stage, path)
+                used_fast = True
+            except (duckdb.Error, OSError, ValueError, csv.Error):
+                # Fall back to exact row-by-row reader for malformed/partial/unusual CSVs.
+                stage.ordinal = 0
+                used_fast = False
+        if state == "available" and not used_fast:
             rows = supplemental_rows(path, kind) if kind in EVIDENCE_FILES else read_rows(path, kind)
             with closing(rows):
                 while True:
@@ -659,6 +1297,8 @@ def ingest(stage, root, supplements=None):
         stage.add("sources", source_id=source_id, source_kind=kind, part=0, availability=state,
                   date_rule=rule, rows_seen=count, first_day=stage.first, last_day=stage.last)
         expected[kind] = dict(rows=count, children=stage.children, availability=state)
+        detail = f"{count} rows" if count is not None else state
+        _emit(progress, f"ingest:{kind}", 0.50 * source_id / total_sources, detail)
     return expected
 
 
@@ -710,19 +1350,21 @@ def reconcile(db, expected, totals, child_counts):
     return result
 
 
-def build(db, root, snapshot_id, *, resolve=False, utc_end=False, supplements=None):
+def build(db, root, snapshot_id, *, resolve=False, utc_end=False, supplements=None, progress=None):
     """Use an empty private connection. No enrichment, snapshot discovery or publication."""
     root = common.locate_activity_dir(root, [FILES["activity"]])
     db.execute(Path(__file__).with_name("schema.sql").read_text())
     insert_rows(db, "metadata", [("schema_version", "2"), ("snapshot_id", str(snapshot_id)),
                                  ("resolver_version", "1" if resolve else "pending"), ("normalization_version", "1")])
     stage = Stage(db)
-    expected = ingest(stage, root, supplements)
-    stage.finish(resolve, utc_end)
+    expected = ingest(stage, root, supplements, progress=progress)
+    stage.finish(resolve, utc_end, progress=progress)
+    _emit(progress, "reconcile", 0.97)
     report = reconcile(db, expected, stage.expected, stage.child_counts)
     if resolve:
         from amstats.validation import snapshot
         report["resolution"] = snapshot.summary(db)
+    _emit(progress, "reconcile", 1.0, "ok")
     return report
 
 

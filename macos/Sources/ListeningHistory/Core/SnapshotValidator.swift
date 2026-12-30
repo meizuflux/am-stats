@@ -182,9 +182,6 @@ enum SnapshotValidator {
                     throw ImportFailure.validationFailed("Invalid staged Library tables.")
                 }
             }
-            let replay = directory.appendingPathComponent("replay.json")
-            if fm.fileExists(atPath: replay.path) {
-            }
         } catch let failure as ImportFailure {
             throw failure
         } catch {

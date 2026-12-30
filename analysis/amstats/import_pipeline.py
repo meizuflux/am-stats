@@ -27,6 +27,7 @@ import time
 import traceback
 import zipfile
 from collections.abc import Mapping
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Sequence
 from uuid import uuid4
@@ -39,7 +40,16 @@ from amstats.ingestion import library  # noqa: E402
 PROGRESS_SCHEMA_VERSION = 1
 MAX_ZIP_MEMBERS = 100_000
 MAX_ZIP_TOTAL_BYTES = 8 * 1024 * 1024 * 1024
+MAX_ZIP_DEPTH = 2
 _ZIP_CHUNK_BYTES = 1024 * 1024
+_SAFE_STDERR_DETAIL_CODES = frozenset(
+    {
+        "missing_play_activity",
+        "missing_library_tracks",
+        "invalid_zip_archive",
+        "invalid_export_input",
+    }
+)
 
 PLAY_ACTIVITY_CSV = library.PLAY_ACTIVITY_CSV
 TRACKS_ZIP = library.TRACKS_ZIP
@@ -276,6 +286,16 @@ class ProgressEmitter:
         )
 
     def error(self, error: PipelineError) -> None:
+        if self._handle is None:
+            sys.stderr.write(f"error [{error.stage}:{error.code}]: {error.message}\n")
+            if error.code in _SAFE_STDERR_DETAIL_CODES and error.details:
+                sys.stderr.write(f"{error.details}\n")
+            elif error.details:
+                exc_type = _safe_error_type(error.details)
+                if exc_type:
+                    sys.stderr.write(f"exception: {exc_type}\n")
+            sys.stderr.flush()
+            return
         self.emit(
             {
                 "type": "error",
@@ -307,166 +327,249 @@ def _zip_member_timestamp(info: zipfile.ZipInfo) -> float | None:
         return None
 
 
+def _safe_error_type(details: str) -> str:
+    for line in reversed(details.splitlines()):
+        stripped = line.strip()
+        if not stripped:
+            continue
+        head = stripped.split(":", 1)[0].strip()
+        if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.]*", head):
+            return head
+        break
+    return ""
+
+
+@dataclass
+class _ZipExtractionBudget:
+    max_members: int
+    max_total_bytes: int
+    members_seen: int = 0
+    bytes_declared: int = 0
+    bytes_written: int = 0
+    processed_files: int = 0
+    total_files: int = 0
+
+
+def _is_nested_wrapper_zip(relative: Path) -> bool:
+    parts = relative.parts
+    if any(part == "__MACOSX" or part.startswith("._") for part in parts):
+        return False
+    lower_name = relative.name.lower()
+    return lower_name.endswith(".zip") and not lower_name.endswith(".json.zip")
+
+
+def _extract_zip_into(
+    archive_path: Path,
+    destination: Path,
+    *,
+    budget: _ZipExtractionBudget,
+    depth: int,
+    max_depth: int,
+    progress_callback: Callable[[int, int], None] | None = None,
+) -> None:
+    try:
+        archive = zipfile.ZipFile(archive_path)
+    except (zipfile.BadZipFile, OSError, ValueError):
+        raise PipelineError(
+            "invalid_zip_archive",
+            "The selected export archive could not be read.",
+            "The file is not a valid ZIP archive or is truncated.",
+        ) from None
+
+    names_seen: set[str] = set()
+    nested_archives: list[Path] = []
+    destination_resolved = destination.resolve()
+    with archive:
+        infos = archive.infolist()
+        budget.members_seen += len(infos)
+        if budget.members_seen > budget.max_members:
+            raise PipelineError(
+                "invalid_zip_archive",
+                "The selected export archive has too many entries.",
+                f"Entry limit exceeded ({budget.members_seen} > {budget.max_members}).",
+            )
+        budget.total_files += sum(
+            1
+            for info in infos
+            if info.filename
+            and not info.is_dir()
+            and not info.filename.replace("\\", "/").endswith("/")
+        )
+        for info in infos:
+            raw_name = info.filename
+            if not raw_name:
+                continue
+            if "\x00" in raw_name:
+                raise PipelineError(
+                    "invalid_zip_archive",
+                    "The selected export archive contains an unsafe member name.",
+                )
+            normalized = raw_name.replace("\\", "/")
+            if normalized.startswith("/") or re.match(r"^[A-Za-z]:", normalized):
+                raise PipelineError(
+                    "invalid_zip_archive",
+                    "The selected export archive contains an unsafe absolute path.",
+                )
+            parts = [part for part in normalized.split("/") if part not in ("", ".")]
+            if any(part == ".." for part in parts):
+                raise PipelineError(
+                    "invalid_zip_archive",
+                    "The selected export archive contains an unsafe relative path.",
+                )
+            if not parts:
+                continue
+            mode = (info.external_attr >> 16) & 0xFFFF
+            file_type = stat.S_IFMT(mode)
+            if file_type and file_type not in (stat.S_IFREG, stat.S_IFDIR):
+                raise PipelineError(
+                    "invalid_zip_archive",
+                    "The selected export archive contains an unsupported entry type.",
+                )
+            if stat.S_ISLNK(mode):
+                raise PipelineError(
+                    "invalid_zip_archive",
+                    "The selected export archive contains a symbolic link.",
+                )
+            relative = Path(*parts)
+            target = destination / relative
+            try:
+                target_parent = target.parent.resolve()
+            except OSError:
+                raise PipelineError(
+                    "invalid_zip_archive",
+                    "The selected export archive could not be extracted safely.",
+                ) from None
+            if not (
+                target_parent == destination_resolved
+                or destination_resolved in target_parent.parents
+            ):
+                raise PipelineError(
+                    "invalid_zip_archive",
+                    "The selected export archive contains an unsafe path.",
+                )
+            if info.is_dir() or normalized.endswith("/"):
+                target.mkdir(parents=True, exist_ok=True)
+                continue
+            key = str(relative)
+            if key in names_seen:
+                raise PipelineError(
+                    "invalid_zip_archive",
+                    "The selected export archive contains duplicate entries.",
+                )
+            names_seen.add(key)
+            budget.bytes_declared += max(0, int(info.file_size))
+            if budget.bytes_declared > budget.max_total_bytes:
+                raise PipelineError(
+                    "invalid_zip_archive",
+                    "The selected export archive is too large to extract safely.",
+                    "Archive expanded size limit exceeded.",
+                )
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if target.is_symlink():
+                raise PipelineError(
+                    "invalid_zip_archive",
+                    "The selected export archive contains an unsafe path.",
+                )
+            try:
+                with archive.open(info, "r") as source:
+                    descriptor = os.open(
+                        str(target),
+                        os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_CLOEXEC,
+                    )
+                    with os.fdopen(descriptor, "wb") as sink:
+                        while True:
+                            chunk = source.read(_ZIP_CHUNK_BYTES)
+                            if not chunk:
+                                break
+                            budget.bytes_written += len(chunk)
+                            if budget.bytes_written > budget.max_total_bytes:
+                                raise PipelineError(
+                                    "invalid_zip_archive",
+                                    "The selected export archive is too large to extract safely.",
+                                    "Archive expanded size limit exceeded.",
+                                )
+                            sink.write(chunk)
+                timestamp = _zip_member_timestamp(info)
+                if timestamp is not None:
+                    try:
+                        os.utime(target, (timestamp, timestamp))
+                    except OSError:
+                        pass
+                budget.processed_files += 1
+                if progress_callback is not None:
+                    progress_callback(budget.processed_files, budget.total_files)
+                if depth < max_depth and _is_nested_wrapper_zip(relative):
+                    nested_archives.append(target)
+            except PipelineError:
+                raise
+            except (
+                zipfile.BadZipFile,
+                OSError,
+                EOFError,
+                RuntimeError,
+                ValueError,
+                NotImplementedError,
+            ):
+                raise PipelineError(
+                    "invalid_zip_archive",
+                    "The selected export archive could not be extracted.",
+                    "The archive is malformed, encrypted, or truncated.",
+                ) from None
+
+    for nested_path in sorted(nested_archives):
+        candidate_dir = nested_path.with_suffix("")
+        if candidate_dir.exists():
+            nested_dir = Path(
+                tempfile.mkdtemp(
+                    prefix=f"{nested_path.stem}-",
+                    dir=str(nested_path.parent),
+                )
+            )
+        else:
+            nested_dir = candidate_dir
+            nested_dir.mkdir(parents=True, exist_ok=True)
+        _extract_zip_into(
+            nested_path,
+            nested_dir,
+            budget=budget,
+            depth=depth + 1,
+            max_depth=max_depth,
+            progress_callback=progress_callback,
+        )
+        try:
+            nested_path.unlink()
+        except OSError:
+            pass
+
+
 def extract_export_zip(
     archive_path: Path,
     *,
     max_members: int = MAX_ZIP_MEMBERS,
     max_total_bytes: int = MAX_ZIP_TOTAL_BYTES,
+    max_depth: int = MAX_ZIP_DEPTH,
     progress_callback: Callable[[int, int], None] | None = None,
 ) -> Path:
-    """Safely extract an export ZIP into a temporary directory.
+    """Safely extract an export ZIP (and nested wrapper ZIPs) into a temp directory.
 
     Guards against zip-slip paths, symlink/special members, member-count
-    bombs, and declared or actual size bombs.  The caller owns cleanup.
+    bombs, and cumulative declared or actual size bombs across all members and
+    nested archives up to ``max_depth``.  The caller owns cleanup.
     """
     destination = Path(tempfile.mkdtemp(prefix="amstats-export-"))
+    budget = _ZipExtractionBudget(
+        max_members=max_members,
+        max_total_bytes=max_total_bytes,
+    )
     try:
-        try:
-            archive = zipfile.ZipFile(archive_path)
-        except (zipfile.BadZipFile, OSError, ValueError) as exc:
-            raise PipelineError(
-                "invalid_zip_archive",
-                "The selected export archive could not be read.",
-                "The file is not a valid ZIP archive or is truncated.",
-            ) from None
-        total_declared = 0
-        names_seen: set[str] = set()
-        with archive:
-            infos = archive.infolist()
-            total_files = sum(
-                1
-                for info in infos
-                if info.filename
-                and not info.is_dir()
-                and not info.filename.replace("\\", "/").endswith("/")
-            )
-            processed_files = 0
-            if len(infos) > max_members:
-                raise PipelineError(
-                    "invalid_zip_archive",
-                    "The selected export archive has too many entries.",
-                    f"Entry limit exceeded ({len(infos)} > {max_members}).",
-                )
-            for info in infos:
-                raw_name = info.filename
-                if not raw_name:
-                    continue
-                if "\x00" in raw_name:
-                    raise PipelineError(
-                        "invalid_zip_archive",
-                        "The selected export archive contains an unsafe member name.",
-                    )
-                normalized = raw_name.replace("\\", "/")
-                if normalized.startswith("/") or re.match(r"^[A-Za-z]:", normalized):
-                    raise PipelineError(
-                        "invalid_zip_archive",
-                        "The selected export archive contains an unsafe absolute path.",
-                    )
-                parts = [part for part in normalized.split("/") if part not in ("", ".")]
-                if any(part == ".." for part in parts):
-                    raise PipelineError(
-                        "invalid_zip_archive",
-                        "The selected export archive contains an unsafe relative path.",
-                    )
-                if not parts:
-                    continue
-                mode = (info.external_attr >> 16) & 0xFFFF
-                file_type = stat.S_IFMT(mode)
-                if file_type and file_type not in (stat.S_IFREG, stat.S_IFDIR):
-                    raise PipelineError(
-                        "invalid_zip_archive",
-                        "The selected export archive contains an unsupported entry type.",
-                    )
-                if stat.S_ISLNK(mode):
-                    raise PipelineError(
-                        "invalid_zip_archive",
-                        "The selected export archive contains a symbolic link.",
-                    )
-                relative = Path(*parts)
-                target = destination / relative
-                try:
-                    target_parent = target.parent.resolve()
-                    destination_resolved = destination.resolve()
-                except OSError:
-                    raise PipelineError(
-                        "invalid_zip_archive",
-                        "The selected export archive could not be extracted safely.",
-                    ) from None
-                if not (
-                    target_parent == destination_resolved
-                    or destination_resolved in target_parent.parents
-                ):
-                    raise PipelineError(
-                        "invalid_zip_archive",
-                        "The selected export archive contains an unsafe path.",
-                    )
-                if info.is_dir() or normalized.endswith("/"):
-                    target.mkdir(parents=True, exist_ok=True)
-                    continue
-                key = str(relative)
-                if key in names_seen:
-                    raise PipelineError(
-                        "invalid_zip_archive",
-                        "The selected export archive contains duplicate entries.",
-                    )
-                names_seen.add(key)
-                total_declared += max(0, int(info.file_size))
-                if total_declared > max_total_bytes:
-                    raise PipelineError(
-                        "invalid_zip_archive",
-                        "The selected export archive is too large to extract safely.",
-                        "Archive expanded size limit exceeded.",
-                    )
-                target.parent.mkdir(parents=True, exist_ok=True)
-                if target.is_symlink():
-                    raise PipelineError(
-                        "invalid_zip_archive",
-                        "The selected export archive contains an unsafe path.",
-                    )
-                written = 0
-                try:
-                    with archive.open(info, "r") as source:
-                        descriptor = os.open(
-                            str(target),
-                            os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_CLOEXEC,
-                        )
-                        with os.fdopen(descriptor, "wb") as sink:
-                            while True:
-                                chunk = source.read(_ZIP_CHUNK_BYTES)
-                                if not chunk:
-                                    break
-                                written += len(chunk)
-                                if written > max_total_bytes:
-                                    raise PipelineError(
-                                        "invalid_zip_archive",
-                                        "The selected export archive is too large to extract safely.",
-                                        "Archive expanded size limit exceeded.",
-                                    )
-                                sink.write(chunk)
-                    timestamp = _zip_member_timestamp(info)
-                    if timestamp is not None:
-                        try:
-                            os.utime(target, (timestamp, timestamp))
-                        except OSError:
-                            pass
-                    processed_files += 1
-                    if progress_callback is not None:
-                        progress_callback(processed_files, total_files)
-                except PipelineError:
-                    raise
-                except (
-                    zipfile.BadZipFile,
-                    OSError,
-                    EOFError,
-                    RuntimeError,
-                    ValueError,
-                    NotImplementedError,
-                ) as exc:
-                    raise PipelineError(
-                        "invalid_zip_archive",
-                        "The selected export archive could not be extracted.",
-                        "The archive is malformed, encrypted, or truncated.",
-                    ) from None
+        _extract_zip_into(
+            archive_path,
+            destination,
+            budget=budget,
+            depth=0,
+            max_depth=max_depth,
+            progress_callback=progress_callback,
+        )
         return destination
     except BaseException:
         shutil.rmtree(destination, ignore_errors=True)
@@ -995,6 +1098,42 @@ def run_pipeline(
                     supplements["music_library"] = music_library_path
                 if itunes_cache_path is not None:
                     supplements["itunes_lookup_us"] = itunes_cache_path
+                last_facts_phase: str | None = None
+                last_facts_fraction = 0.0
+
+                def on_facts_progress(
+                    phase: str, fraction: float, detail: str
+                ) -> None:
+                    nonlocal last_facts_phase, last_facts_fraction
+                    try:
+                        raw_fraction = float(fraction)
+                    except (TypeError, ValueError):
+                        raw_fraction = last_facts_fraction
+                    if raw_fraction != raw_fraction:
+                        raw_fraction = last_facts_fraction
+                    clamped = min(1.0, max(0.0, raw_fraction))
+                    if clamped < last_facts_fraction:
+                        clamped = last_facts_fraction
+                    last_facts_fraction = clamped
+                    scaled = 0.94 * clamped
+                    phase_changed = phase != last_facts_phase
+                    last_facts_phase = phase
+                    emitter.progress(
+                        stage.phase,
+                        stage.id,
+                        scaled,
+                        stage_start_overall
+                        + scaled * (stage_end_overall - stage_start_overall),
+                        metric={
+                            "label": "percent",
+                            "value": int(round(clamped * 100)),
+                        },
+                        force=phase_changed,
+                    )
+                    if phase_changed and phase:
+                        message = f"{phase}: {detail}" if detail else phase
+                        emitter.log("info", stage.id, message)
+
                 try:
                     _cleanup_temp_db(temp_db)
                     with duckdb.connect(str(temp_db)) as connection:
@@ -1005,6 +1144,7 @@ def run_pipeline(
                             resolve=True,
                             utc_end=True,
                             supplements=supplements,
+                            progress=on_facts_progress,
                         )
                         connection.execute("CHECKPOINT")
                     total_records = sum(
