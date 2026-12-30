@@ -408,11 +408,21 @@ final class SongDetailPageView: NSView {
             dayOnlyHero.isHidden = true
             recordContentView.isHidden = false
 
-            cover.display(using: covers, id: record.id, title: record.title, artist: record.displayArtist)
+            let singleObservedAlbum = page.observed?.albums.count == 1 ? page.observed?.albums[0].title : nil
+            let coverAlbum = record.displayAlbumTitle ?? MusicIdentity.display(singleObservedAlbum)
+            cover.display(
+                using: covers,
+                id: record.id,
+                title: record.title,
+                artist: record.displayArtist,
+                album: coverAlbum,
+                preferAlbumArtist: record.isActivityOnly && coverAlbum != nil && record.displayArtist != nil,
+                allowTitleOnlyFallback: record.allowsTitleOnlyArtworkFallback
+            )
             titleLabel.stringValue = record.title
             titleLabel.toolTip = record.title
 
-            let artist = record.displayArtist ?? "Artist not listed"
+            let artist = record.displayArtist ?? (record.hasUnsureArtist ? "Artist unsure" : "Artist not listed")
             if let artistRoute = page.artistRoute, let creditedArtist = page.artist, record.displayArtist != nil {
                 artistButton.configure(
                     title: creditedArtist,
@@ -434,7 +444,11 @@ final class SongDetailPageView: NSView {
             }
 
             let duration = FormatSupport.formatDuration(milliseconds: record.totalMilliseconds)
-            summaryLabel.stringValue = "\(record.totalPlays) \(record.totalPlays == 1 ? "play" : "plays") · \(duration) · \(record.totalSkips) \(record.totalSkips == 1 ? "skip" : "skips")"
+            if record.hasUnknownPlayCounts {
+                summaryLabel.stringValue = "\(duration) · Plays unavailable · Skips unavailable"
+            } else {
+                summaryLabel.stringValue = "\(record.totalPlays) \(record.totalPlays == 1 ? "play" : "plays") · \(duration) · \(record.totalSkips) \(record.totalSkips == 1 ? "skip" : "skips")"
+            }
 
             let showMonthTable = monthlyTableView.update(song: record)
             monthlyTableView.isHidden = !showMonthTable && !monthlyTableView.displayedMonths.isEmpty
@@ -442,19 +456,31 @@ final class SongDetailPageView: NSView {
 
             if activeScope.isAllTime && !showMonthTable && !monthlyTableView.displayedMonths.isEmpty {
                 let monthName = SongsPresentation.monthTitle(monthlyTableView.displayedMonths[0].month)
-                let playsText = "\(record.totalPlays) \(record.totalPlays == 1 ? "play" : "plays")"
-                singleMonthSummaryLabel.stringValue = "First seen \(monthName) · Peak \(monthName) · \(playsText)"
+                if record.hasUnknownPlayCounts {
+                    singleMonthSummaryLabel.stringValue = "First seen \(monthName) · \(duration) · Plays unavailable"
+                } else {
+                    let playsText = "\(record.totalPlays) \(record.totalPlays == 1 ? "play" : "plays")"
+                    singleMonthSummaryLabel.stringValue = "First seen \(monthName) · Peak \(monthName) · \(playsText)"
+                }
                 singleMonthSummaryLabel.isHidden = false
             } else {
                 singleMonthSummaryLabel.isHidden = true
             }
 
+            var detailNotes: [String] = []
             if page.notes.contains(where: { $0.hasPrefix("Song ID ") }) {
-                notesLabel.stringValue = "The original song ID was unavailable. Matched by song details."
+                detailNotes.append("The original song ID was unavailable. Matched by song details.")
+            }
+            if record.hasUnsureArtist {
+                detailNotes.append("Conflicting artist evidence prevented automatic artist matching. No artist name or cover has been assigned.")
+            }
+            if !detailNotes.isEmpty {
+                notesLabel.stringValue = detailNotes.joined(separator: "\n")
                 notesLabel.isHidden = false
             }
 
-            recordContentView.setAccessibilityLabel("Song detail for \(record.title) by \(artist): \(summaryLabel.stringValue).")
+            let artistA11y = record.hasUnsureArtist ? "artist unsure" : "by \(artist)"
+            recordContentView.setAccessibilityLabel("Song detail for \(record.title), \(artistA11y): \(summaryLabel.stringValue).")
         } else {
             recordContentView.isHidden = true
             dayOnlyHero.isHidden = false
@@ -478,7 +504,16 @@ final class SongDetailPageView: NSView {
                 dayOnlyArtistLabel.stringValue = artistText
                 dayOnlyArtistLabel.isHidden = false
             }
-            dayOnlyCover.display(using: covers, title: page.title, artist: page.artist)
+            let singleObservedAlbum = page.observed?.albums.count == 1 ? MusicIdentity.display(page.observed?.albums[0].title) : nil
+            let dayArtist = MusicIdentity.display(page.artist)
+            dayOnlyCover.display(
+                using: covers,
+                title: page.title,
+                artist: dayArtist,
+                album: singleObservedAlbum,
+                preferAlbumArtist: singleObservedAlbum != nil && dayArtist != nil,
+                allowTitleOnlyFallback: dayArtist != nil
+            )
             dayOnlyCover.accessibilityText = "Song artwork or representative cover for \(page.title) · \(artistText)"
 
             var statParts: [String] = []

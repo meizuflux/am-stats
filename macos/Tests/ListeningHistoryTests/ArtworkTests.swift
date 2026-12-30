@@ -995,4 +995,269 @@ final class ArtworkTests: XCTestCase {
         XCTAssertEqual(overridden.tier1CatalogIDs.first, "400001")
     }
 
+    @MainActor
+    func testActivityOnlyArtworkPrefersAlbumArtistAndBlocksTitleOnlyLocalAndRemoteFallback() async throws {
+        let dir = ArtworkFixture.temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let dbURL = dir.appendingPathComponent(ListeningDatabaseLocation.fileName)
+
+        // Confirmed song in v_artwork_catalog_ids shares title "Ambiguous Hit" with a missing-artist
+        // activity_only row, proving the title-only fallback would attach "Wrong Artist" cover art.
+        try DuckDBTestFixture.writeV2Database(
+            to: dbURL,
+            activityRows: [
+                V2ActivityRow(
+                    date: "2024-04-01",
+                    artist: "Wrong Artist",
+                    title: "Ambiguous Hit",
+                    album: "Wrong Album",
+                    milliseconds: 120_000,
+                    trackID: 1
+                ),
+                V2ActivityRow(
+                    date: "2024-04-02",
+                    artist: nil,
+                    title: "Ambiguous Hit",
+                    album: "Other Album",
+                    milliseconds: 90_000,
+                    matchReason: "activity_only",
+                    trackID: 2,
+                    trackRecordingReason: "activity_only"
+                ),
+                V2ActivityRow(
+                    date: "2024-04-02",
+                    artist: "Artist A",
+                    title: "Shared Song",
+                    album: "Real Album",
+                    milliseconds: 150_000,
+                    matchReason: "activity_only",
+                    trackID: 3,
+                    trackRecordingReason: "activity_only"
+                )
+            ]
+        )
+        // Add a confirmed catalog ID for track 1 (Wrong Artist) so v_artwork_catalog_ids resolves title-only.
+        try DuckDBTestFixture.executeSQL("""
+            INSERT INTO track_identifiers (row_id, namespace, external_id, track_id, match_status, reason)
+            SELECT source_row, 'apple_music', '999111', 1, 'confirmed', 'fixture'
+            FROM tracks WHERE track_id = 1;
+            """, on: dbURL)
+        let artworkRoot = ArtworkStore.artworkRootURL(beside: dbURL)
+        let imagesDir = artworkRoot.appendingPathComponent("images", isDirectory: true)
+        try FileManager.default.createDirectory(at: imagesDir, withIntermediateDirectories: true)
+
+        let redPNG = makePNG(width: 16, height: 16, red: 1, green: 0, blue: 0)
+        let greenPNG = makePNG(width: 16, height: 16, red: 0, green: 1, blue: 0)
+        let bluePNG = makePNG(width: 16, height: 16, red: 0, green: 0, blue: 1)
+        try redPNG.write(to: imagesDir.appendingPathComponent("album.png"))
+        try greenPNG.write(to: imagesDir.appendingPathComponent("title.png"))
+        try bluePNG.write(to: imagesDir.appendingPathComponent("wrong.png"))
+
+        let albumEntry = ArtworkFixture.entry(id: "album", file: "images/album.png", byteSize: redPNG.count)
+        let titleEntry = ArtworkFixture.entry(id: "title", file: "images/title.png", byteSize: greenPNG.count)
+        let wrongEntry = ArtworkFixture.entry(id: "wrong", file: "images/wrong.png", byteSize: bluePNG.count)
+        let manifest = ArtworkManifest(
+            source: "synthetic",
+            entries: [albumEntry, titleEntry, wrongEntry],
+            index: ArtworkIndex(
+                albumArtist: [
+                    try XCTUnwrap(ArtworkKeyHasher.albumArtist(album: "Real Album", artist: "Artist A")): "album"
+                ],
+                titleArtist: [
+                    try XCTUnwrap(ArtworkKeyHasher.titleArtist(title: "Shared Song", artist: "Artist A")): "title",
+                    try XCTUnwrap(ArtworkKeyHasher.titleArtist(title: "Ambiguous Hit", artist: "Wrong Artist")): "wrong"
+                ]
+            )
+        )
+        try JSONEncoder().encode(manifest).write(to: ArtworkStore.manifestURL(beside: dbURL))
+
+        let appCache = AppArtworkCache(directoryURL: dir.appendingPathComponent("app-cache", isDirectory: true))
+        try appCache.ensureDirectories()
+        // Pre-seed remote disk cache for 999111 AND track network calls.
+        let remoteHash = try XCTUnwrap(ArtworkKeyHasher.catalogID("999111"))
+        try bluePNG.write(to: appCache.remoteDirectoryURL.appendingPathComponent("\(remoteHash).img"))
+        let transport = MockArtworkTransport { _ in
+            (bluePNG, 200, nil)
+        }
+        let fetcher = AppleArtworkFetcher(
+            cacheDirectory: appCache.remoteDirectoryURL,
+            transport: transport,
+            minInterval: 0,
+            sleeper: { _ in }
+        )
+        let library = try XCTUnwrap(CoverLibrary(
+            sourcePath: dbURL.path,
+            remoteFetcher: fetcher,
+            isRemoteFetchEnabled: { true },
+            requireVisibleWindow: false,
+            scrollDebounce: 0,
+            artworkCache: appCache
+        ))
+
+        func isRedDominant(_ image: NSImage?) -> Bool {
+            guard let tiff = image?.tiffRepresentation,
+                  let rep = NSBitmapImageRep(data: tiff),
+                  let color = rep.colorAt(x: 8, y: 8)?.usingColorSpace(.deviceRGB) else { return false }
+            return color.redComponent > 0.8 && color.blueComponent < 0.2 && color.redComponent > color.greenComponent * 2
+        }
+
+        // 1. activity_only song WITH artist + album prefers albumArtist (red) over titleArtist (green).
+        let recoveredActivityOnly = SongRecord(
+            id: "track:3",
+            title: "Shared Song",
+            artist: "Artist A",
+            months: [SongMonth(month: "2024-04", plays: 0, skips: 0, milliseconds: 150_000)],
+            albumTitle: "Real Album",
+            recordingReason: "activity_only"
+        )
+        let cell = SongListCellView(frame: NSRect(x: 0, y: 0, width: 420, height: 52))
+        cell.configure(song: recoveredActivityOnly, covers: library)
+        await cell.cover.request?.value
+        XCTAssertTrue(isRedDominant(cell.cover.artwork), "SongListCellView should prefer albumArtist cover for activity_only with album+artist")
+
+        let detail = SongDetailView(frame: NSRect(x: 0, y: 0, width: 480, height: 420))
+        detail.covers = library
+        detail.update(song: recoveredActivityOnly)
+        await detail.cover.request?.value
+        XCTAssertTrue(isRedDominant(detail.cover.artwork), "SongDetailView should prefer albumArtist cover for activity_only with album+artist")
+
+        let detailPage = SongDetailPageView(frame: NSRect(x: 0, y: 0, width: 640, height: 520))
+        let pageForRecovered = MusicSongPage(
+            title: recoveredActivityOnly.title,
+            artist: recoveredActivityOnly.displayArtist,
+            artistRoute: nil,
+            record: recoveredActivityOnly,
+            route: .song(recordingID: nil, trackID: 3, id: recoveredActivityOnly.id, title: recoveredActivityOnly.title, artist: recoveredActivityOnly.displayArtist),
+            songsStatus: .available,
+            daysStatus: .missing,
+            observed: nil,
+            notes: []
+        )
+        detailPage.render(page: pageForRecovered, activeScope: .allTime, canGoBack: false, covers: library, coverageText: "", coverageHelp: nil)
+        await detailPage.cover.request?.value
+        XCTAssertTrue(isRedDominant(detailPage.cover.artwork), "SongDetailPageView should prefer albumArtist cover for activity_only with album+artist")
+
+        // 2. Missing-artist activity_only row MUST NOT receive wrong local or remote cover via title alone.
+        let missingArtistActivityOnly = SongRecord(
+            id: "track:2",
+            title: "Ambiguous Hit",
+            artist: nil,
+            months: [SongMonth(month: "2024-04", plays: 0, skips: 0, milliseconds: 90_000)],
+            albumTitle: "Other Album",
+            recordingReason: "activity_only"
+        )
+        cell.configure(song: missingArtistActivityOnly, covers: library)
+        await cell.cover.request?.value
+        XCTAssertNil(cell.cover.artwork, "SongListCellView must not assign title-only cover to missing-artist activity_only row")
+
+        detail.update(song: missingArtistActivityOnly)
+        await detail.cover.request?.value
+        XCTAssertNil(detail.cover.artwork, "SongDetailView must not assign title-only cover to missing-artist activity_only row")
+
+        let pageForMissing = MusicSongPage(
+            title: missingArtistActivityOnly.title,
+            artist: nil,
+            artistRoute: nil,
+            record: missingArtistActivityOnly,
+            route: .song(recordingID: nil, trackID: 2, id: missingArtistActivityOnly.id, title: missingArtistActivityOnly.title, artist: nil),
+            songsStatus: .available,
+            daysStatus: .missing,
+            observed: nil,
+            notes: []
+        )
+        detailPage.render(page: pageForMissing, activeScope: .allTime, canGoBack: false, covers: library, coverageText: "", coverageHelp: nil)
+        await detailPage.cover.request?.value
+        XCTAssertNil(detailPage.cover.artwork, "SongDetailPageView must not assign title-only cover to missing-artist activity_only row")
+        XCTAssertTrue(transport.requestedURLs.isEmpty, "Missing-artist activity_only row must not trigger remote artwork lookup")
+
+        // 3. Day-only SongDetailPageView: single album+artist resolves albumArtist; missing artist blocks title-only.
+        let singleAlbumObserved = MusicObservedSong(
+            observedMilliseconds: 150_000,
+            observedDayCount: 1,
+            firstObservationDate: "2024-04-02",
+            lastObservationDate: "2024-04-02",
+            observationDates: ["2024-04-02"],
+            dailyTime: ["2024-04-02": 150_000],
+            plays: MusicCounterCoverage(value: nil, matchedRows: 0, totalRows: 1),
+            skips: MusicCounterCoverage(value: nil, matchedRows: 0, totalRows: 1),
+            albums: [
+                MusicAlbumLink(
+                    title: "Real Album",
+                    artist: "Artist A",
+                    observedMilliseconds: 150_000,
+                    observedDayCount: 1,
+                    trackCount: 1,
+                    route: .album(id: nil, title: "Real Album", artist: "Artist A", artistIsKnown: true)
+                )
+            ],
+            rowsWithMissingAlbum: 0,
+            missingAlbumMilliseconds: 0
+        )
+        let dayOnlyWithAlbum = MusicSongPage(
+            title: "Shared Song",
+            artist: "Artist A",
+            artistRoute: nil,
+            record: nil,
+            route: .song(recordingID: nil, trackID: nil, id: nil, title: "Shared Song", artist: "Artist A"),
+            songsStatus: .available,
+            daysStatus: .available,
+            observed: singleAlbumObserved,
+            notes: []
+        )
+        detailPage.render(page: dayOnlyWithAlbum, activeScope: .allTime, canGoBack: false, covers: library, coverageText: "", coverageHelp: nil)
+        await detailPage.dayOnlyCover.request?.value
+        XCTAssertTrue(isRedDominant(detailPage.dayOnlyCover.artwork), "Day-only SongDetailPageView should pass single observed album and prefer albumArtist")
+
+        let dayOnlyMissingArtist = MusicSongPage(
+            title: "Ambiguous Hit",
+            artist: nil,
+            artistRoute: nil,
+            record: nil,
+            route: .song(recordingID: nil, trackID: nil, id: nil, title: "Ambiguous Hit", artist: nil),
+            songsStatus: .available,
+            daysStatus: .available,
+            observed: nil,
+            notes: []
+        )
+        detailPage.render(page: dayOnlyMissingArtist, activeScope: .allTime, canGoBack: false, covers: library, coverageText: "", coverageHelp: nil)
+        await detailPage.dayOnlyCover.request?.value
+        XCTAssertNil(detailPage.dayOnlyCover.artwork, "Day-only SongDetailPageView without artist must not attach title-only cover")
+
+        // 4. Preserve existing default behavior for known/non-activity_only lookup.
+        let preserved = await library.localImage(id: nil, title: "Ambiguous Hit", artist: nil, album: nil)
+        XCTAssertNotNil(preserved, "Default CoverLibrary title-only lookup should stay preserved for existing callers")
+
+        // 5. Even when local manifest has no matching entry, allowTitleOnlyFallback: false blocks
+        // remote disk cache AND live network lookup via title-only catalog ID resolution.
+        let emptyManifestDir = dir.appendingPathComponent("remote-only", isDirectory: true)
+        try FileManager.default.createDirectory(at: emptyManifestDir, withIntermediateDirectories: true)
+        let emptyDB = emptyManifestDir.appendingPathComponent(ListeningDatabaseLocation.fileName)
+        try FileManager.default.copyItem(at: dbURL, to: emptyDB)
+        let emptyLibrary = try XCTUnwrap(CoverLibrary(
+            sourcePath: emptyDB.path,
+            remoteFetcher: fetcher,
+            isRemoteFetchEnabled: { true },
+            requireVisibleWindow: false,
+            scrollDebounce: 0,
+            artworkCache: appCache
+        ))
+        let blockedCachedRemote = await emptyLibrary.image(
+            id: "track:2",
+            title: "Ambiguous Hit",
+            artist: nil,
+            album: "Other Album",
+            allowTitleOnlyFallback: false
+        )
+        XCTAssertNil(blockedCachedRemote, "allowTitleOnlyFallback: false must block cached remote cover lookup")
+        let blockedLiveRemote = await emptyLibrary.fetchRemoteImage(
+            id: "track:2",
+            title: "Ambiguous Hit",
+            artist: nil,
+            allowTitleOnlyFallback: false
+        )
+        XCTAssertNil(blockedLiveRemote, "allowTitleOnlyFallback: false must block live remote fetch")
+        XCTAssertTrue(transport.requestedURLs.isEmpty)
+    }
+
 }

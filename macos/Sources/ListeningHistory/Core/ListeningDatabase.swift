@@ -4,6 +4,13 @@ import Foundation
 enum ListeningDatabase {
     static let schemaVersion = 2
 
+    /// `field_evidence.rule_code` values written by `activity_credits.py` when
+    /// actual artist disagreement prevents safe credit recovery. Excludes pure
+    /// duration outliers and version/spread mismatches.
+    static let artistConflictRuleCodesSQL = """
+        ('daily_artist_conflict', 'daily_strong_conflict', 'daily_raw_alias_conflict', 'play_history_strong_conflict', 'meta_td_conflict', 'meta_td_strong_conflict', 'catalog_ta_conflict', 'catalog_ta_strong_conflict')
+        """
+
     enum ArtistScope: Equatable, Sendable {
         case all
         case unknown

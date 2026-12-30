@@ -17,6 +17,7 @@ extension ListeningDatabase {
         var albumTitle: String?
         var recordingReason: String?
         var inferredMilliseconds: Int64 = 0
+        var hasConflictingArtistEvidence: Bool = false
         var months: [String: ScopedMonthTotals] = [:]
     }
 
@@ -124,7 +125,21 @@ extension ListeningDatabase {
                            MAX(coalesce(al.title, o.album)) AS album,
                            MAX(CASE WHEN a.recording_id IS NULL THEN t.recording_reason END) AS recording_reason,
                            CAST(COALESCE(SUM(CASE WHEN a.match_reason = 'local_duration_inferred' THEN a.duration_ms END), 0) AS BIGINT) AS inferred_ms,
-                           CAST(SUM(a.duration_ms) AS BIGINT) AS milliseconds
+                           CAST(SUM(a.duration_ms) AS BIGINT) AS milliseconds,
+                           MAX(CASE
+                               WHEN a.recording_id IS NULL
+                                AND t.recording_reason = 'activity_only'
+                                AND EXISTS (
+                                    SELECT 1
+                                    FROM field_evidence fe
+                                    WHERE fe.row_id = a.event_id
+                                      AND fe.field_name = 'resolved_artist'
+                                      AND fe.direction = 'conflicts'
+                                      AND fe.selected = FALSE
+                                      AND fe.rule_code IN \(ListeningDatabase.artistConflictRuleCodesSQL)
+                                )
+                               THEN 1 ELSE 0
+                           END) AS has_artist_conflict
                     FROM v_activity a
                     LEFT JOIN observations o ON o.row_id = a.event_id
                     LEFT JOIN tracks t ON t.track_id = a.track_id
@@ -146,6 +161,7 @@ extension ListeningDatabase {
                 let reasons = result[6].cast(to: String.self)
                 let inferred = result[7].cast(to: Int64.self)
                 let durations = result[8].cast(to: Int64.self)
+                let artistConflicts = result[9].cast(to: Int32.self)
                 for index in 0..<result.rowCount {
                     let i = DBInt(index)
                     guard let month = months[i],
@@ -164,6 +180,7 @@ extension ListeningDatabase {
                     if acc.albumTitle == nil, let album = cleanScopedText(albums[i]) { acc.albumTitle = album }
                     if acc.recordingReason == nil, let reason = cleanScopedText(reasons[i]) { acc.recordingReason = reason }
                     acc.inferredMilliseconds = SafeMath.saturatingAdd(acc.inferredMilliseconds, inferred[i] ?? 0)
+                    if (artistConflicts[i] ?? 0) != 0 { acc.hasConflictingArtistEvidence = true }
                     var totals = acc.months[month] ?? ScopedMonthTotals()
                     totals.milliseconds = SafeMath.saturatingAdd(totals.milliseconds, ms)
                     acc.months[month] = totals
@@ -192,7 +209,8 @@ extension ListeningDatabase {
                     recordingID: acc.recordingID,
                     standaloneTrackID: acc.standaloneTrackID,
                     recordingReason: acc.recordingReason,
-                    inferredActivityMilliseconds: acc.inferredMilliseconds
+                    inferredActivityMilliseconds: acc.inferredMilliseconds,
+                    hasConflictingArtistEvidence: acc.hasConflictingArtistEvidence
                 )
             }
             return records.sorted { lhs, rhs in

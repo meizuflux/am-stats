@@ -103,7 +103,14 @@ final class CoverLibrary {
     }
 
     /// Local-only lookup; never triggers network I/O or waits for visibility/debounce.
-    func localImage(id: String?, title: String?, artist: String?, album: String?) async -> NSImage? {
+    func localImage(
+        id: String?,
+        title: String?,
+        artist: String?,
+        album: String?,
+        preferAlbumArtist: Bool = false,
+        allowTitleOnlyFallback: Bool = true
+    ) async -> NSImage? {
         if id == nil, title == nil, album == nil, let artist, !artist.isEmpty,
            let portrait = await artistStore.image(title: artist) {
             return portrait
@@ -114,11 +121,15 @@ final class CoverLibrary {
             catalogID: id,
             title: title,
             artist: artist,
-            album: album
+            album: album,
+            preferAlbumArtist: preferAlbumArtist
         )
+        let hasArtist = artist?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
         // Fall back to ArtworkCatalogIndex for artist-only / title-only rows so local
-        // artwork always wins before any optional Apple lookup.
+        // artwork always wins before any optional Apple lookup, unless title-only
+        // fallback is explicitly disabled (e.g. missing-artist activity_only tracks).
         if matched == nil,
+           hasArtist || allowTitleOnlyFallback,
            let resolved = await ArtworkCatalogIndex.load(beside: sourcePath)?.resolve(title: title, artist: artist) {
             matched = matchingResolvedEntry(
                 in: localStore,
@@ -138,12 +149,17 @@ final class CoverLibrary {
         catalogID: String?,
         title: String?,
         artist: String?,
-        album: String?
+        album: String?,
+        preferAlbumArtist: Bool
     ) -> ArtworkEntry? {
         if let exact = store.entry(catalogID: catalogID) {
             return exact
         }
-        guard artist?.isEmpty == false else { return nil }
+        guard artist?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false else { return nil }
+        if preferAlbumArtist {
+            return store.entry(album: album, artist: artist)
+                ?? store.entry(title: title, artist: artist)
+        }
         return store.entry(title: title, artist: artist)
             ?? store.entry(album: album, artist: artist)
     }
@@ -158,12 +174,31 @@ final class CoverLibrary {
     }
 
     /// Returns local artwork if present (never initiates unsolicited network requests).
-    func image(id: String?, title: String?, artist: String?, album: String?) async -> NSImage? {
-        if let local = await localImage(id: id, title: title, artist: artist, album: album) {
+    func image(
+        id: String?,
+        title: String?,
+        artist: String?,
+        album: String?,
+        preferAlbumArtist: Bool = false,
+        allowTitleOnlyFallback: Bool = true
+    ) async -> NSImage? {
+        if let local = await localImage(
+            id: id,
+            title: title,
+            artist: artist,
+            album: album,
+            preferAlbumArtist: preferAlbumArtist,
+            allowTitleOnlyFallback: allowTitleOnlyFallback
+        ) {
             return local
         }
         guard !Task.isCancelled, let fetcher = remoteFetcher else { return nil }
-        let catalogIDs = await resolveCatalogIDs(id: id, title: title, artist: artist)
+        let catalogIDs = await resolveCatalogIDs(
+            id: id,
+            title: title,
+            artist: artist,
+            allowTitleOnlyFallback: allowTitleOnlyFallback
+        )
         for catalogID in catalogIDs {
             if Task.isCancelled { return nil }
             if let image = await fetcher.image(forCatalogID: catalogID, allowNetwork: false) {
@@ -173,10 +208,17 @@ final class CoverLibrary {
         return nil
     }
 
-    func resolveCatalogID(id: String?, title: String?, artist: String?) async -> String? {
+    func resolveCatalogID(
+        id: String?,
+        title: String?,
+        artist: String?,
+        allowTitleOnlyFallback: Bool = true
+    ) async -> String? {
         if let direct = AppleArtworkFetcher.validatedCatalogID(id) {
             return direct
         }
+        let hasArtist = artist?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+        guard hasArtist || allowTitleOnlyFallback else { return nil }
         guard let catalogIDResolver, !Task.isCancelled else { return nil }
         let resolved = await catalogIDResolver(title, artist)
         guard !Task.isCancelled else { return nil }
@@ -185,7 +227,12 @@ final class CoverLibrary {
 
     static let maxCatalogIDCandidates = 12
 
-    func resolveCatalogIDs(id: String?, title: String?, artist: String?) async -> [String] {
+    func resolveCatalogIDs(
+        id: String?,
+        title: String?,
+        artist: String?,
+        allowTitleOnlyFallback: Bool = true
+    ) async -> [String] {
         var ids: [String] = []
         var seen = Set<String>()
         func append(_ raw: String?) {
@@ -195,7 +242,14 @@ final class CoverLibrary {
             ids.append(valid)
         }
         append(id)
-        if let resolved = await resolveCatalogID(id: id, title: title, artist: artist) {
+        let hasArtist = artist?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+        guard hasArtist || allowTitleOnlyFallback else { return ids }
+        if let resolved = await resolveCatalogID(
+            id: id,
+            title: title,
+            artist: artist,
+            allowTitleOnlyFallback: allowTitleOnlyFallback
+        ) {
             append(resolved)
         }
         guard !Task.isCancelled,
@@ -217,8 +271,19 @@ final class CoverLibrary {
         return await fetcher.image(forCatalogID: catalogID, allowNetwork: true, priority: priority)
     }
 
-    func fetchRemoteImage(id: String?, title: String?, artist: String?, priority: Int = Int.max / 2) async -> NSImage? {
-        let catalogIDs = await resolveCatalogIDs(id: id, title: title, artist: artist)
+    func fetchRemoteImage(
+        id: String?,
+        title: String?,
+        artist: String?,
+        priority: Int = Int.max / 2,
+        allowTitleOnlyFallback: Bool = true
+    ) async -> NSImage? {
+        let catalogIDs = await resolveCatalogIDs(
+            id: id,
+            title: title,
+            artist: artist,
+            allowTitleOnlyFallback: allowTitleOnlyFallback
+        )
         for catalogID in catalogIDs {
             if Task.isCancelled { return nil }
             if let image = await fetchRemoteImage(catalogID: catalogID, priority: priority) {
@@ -248,6 +313,8 @@ final class AlbumArtView: NSView {
         let title: String?
         let artist: String?
         let album: String?
+        let preferAlbumArtist: Bool
+        let allowTitleOnlyFallback: Bool
         var localAttempted: Bool = false
     }
 
@@ -310,7 +377,8 @@ final class AlbumArtView: NSView {
     }
 
     func display(using library: CoverLibrary?, id: String? = nil, title: String? = nil,
-                 artist: String? = nil, album: String? = nil) {
+                 artist: String? = nil, album: String? = nil,
+                 preferAlbumArtist: Bool = false, allowTitleOnlyFallback: Bool = true) {
         cancelActiveRequest(clearPending: true)
         artwork = nil
         let name = title ?? album ?? artist ?? ""
@@ -326,7 +394,15 @@ final class AlbumArtView: NSView {
         observedRemoteFetchEnabled = library.canFetchRemotely
 
         let generation = requestGeneration
-        let pending = PendingDisplay(library: library, id: id, title: title, artist: artist, album: album)
+        let pending = PendingDisplay(
+            library: library,
+            id: id,
+            title: title,
+            artist: artist,
+            album: album,
+            preferAlbumArtist: preferAlbumArtist,
+            allowTitleOnlyFallback: allowTitleOnlyFallback
+        )
         pendingDisplay = pending
 
         let task = Task { [weak self] in
@@ -336,7 +412,14 @@ final class AlbumArtView: NSView {
                     self.request = nil
                 }
             }
-            let local = await library.localImage(id: id, title: title, artist: artist, album: album)
+            let local = await library.localImage(
+                id: id,
+                title: title,
+                artist: artist,
+                album: album,
+                preferAlbumArtist: preferAlbumArtist,
+                allowTitleOnlyFallback: allowTitleOnlyFallback
+            )
             guard !Task.isCancelled, let self, self.requestGeneration == generation else { return }
             if let local {
                 self.pendingDisplay = nil
@@ -350,8 +433,14 @@ final class AlbumArtView: NSView {
                 return
             }
             // Check remote memory/disk cache before scheduling any debounced network fetch,
-            // including IDs resolved via ArtworkCatalogIndex for artist-only / title-only rows.
-            let catalogIDs = await library.resolveCatalogIDs(id: id, title: title, artist: artist)
+            // including IDs resolved via ArtworkCatalogIndex for artist-only / title-only rows
+            // unless title-only fallback is disabled.
+            let catalogIDs = await library.resolveCatalogIDs(
+                id: id,
+                title: title,
+                artist: artist,
+                allowTitleOnlyFallback: allowTitleOnlyFallback
+            )
             for numericID in catalogIDs {
                 guard !Task.isCancelled, self.requestGeneration == generation else { return }
                 if let cached = await library.cachedRemoteImage(catalogID: numericID) {
@@ -447,7 +536,8 @@ final class AlbumArtView: NSView {
             id: pending.id,
             title: pending.title,
             artist: pending.artist,
-            priority: priority
+            priority: priority,
+            allowTitleOnlyFallback: pending.allowTitleOnlyFallback
         )
         guard !Task.isCancelled,
               requestGeneration == generation,

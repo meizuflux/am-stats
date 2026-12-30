@@ -569,4 +569,13 @@ enum DuckDBTestFixture {
             .appendingPathComponent("\(prefix)-\(UUID().uuidString)", isDirectory: true)
             .appendingPathComponent(ListeningDatabaseLocation.fileName)
     }
+
+    static func executeSQL(_ sql: String, on url: URL) throws {
+        let db = try Database(store: .file(at: url))
+        let con = try db.connect()
+        try con.execute(sql)
+        try con.execute("CHECKPOINT")
+        withExtendedLifetime(con) {}
+        withExtendedLifetime(db) {}
+    }
 }

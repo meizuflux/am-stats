@@ -503,4 +503,214 @@ final class ActivityOnlySongsTests: XCTestCase {
         XCTAssertEqual(grouped[0].totalMilliseconds, 205_000)
         XCTAssertEqual(grouped[0].inferredActivityMilliseconds, 205_000)
     }
+
+    @MainActor
+    func testConflictingArtistEvidenceMarksActivityOnlySongsUnsureWithoutFakeArtist() throws {
+        let dir = try makeTempDir()
+        let url = dir.appendingPathComponent("listening.duckdb")
+
+        try DuckDBTestFixture.writeV2Database(
+            to: url,
+            activityRows: [
+                // Hydrocodone: activity_only, missing artist, daily_artist_conflict -> UNSURE
+                V2ActivityRow(
+                    date: "2024-04-01",
+                    artist: nil,
+                    title: "Hydrocodone",
+                    album: "Unknown Single",
+                    milliseconds: 180_000,
+                    matchReason: "activity_only",
+                    trackID: 10,
+                    trackRecordingReason: "activity_only"
+                ),
+                // Duration outlier only -> NOT unsure
+                V2ActivityRow(
+                    date: "2024-04-01",
+                    artist: nil,
+                    title: "Duration Outlier Song",
+                    album: "Outlier Album",
+                    milliseconds: 120_000,
+                    matchReason: "activity_only",
+                    trackID: 11,
+                    trackRecordingReason: "activity_only"
+                ),
+                // Version mismatch only -> NOT unsure
+                V2ActivityRow(
+                    date: "2024-04-01",
+                    artist: nil,
+                    title: "Version Mismatch Song",
+                    album: "Version Album",
+                    milliseconds: 110_000,
+                    matchReason: "activity_only",
+                    trackID: 12,
+                    trackRecordingReason: "activity_only"
+                ),
+                // Plain missing artist without any conflict -> NOT unsure
+                V2ActivityRow(
+                    date: "2024-04-01",
+                    artist: nil,
+                    title: "Plain Missing Song",
+                    album: "Plain Album",
+                    milliseconds: 95_000,
+                    matchReason: "activity_only",
+                    trackID: 13,
+                    trackRecordingReason: "activity_only"
+                ),
+                // Catalog title+album artist conflict -> UNSURE
+                V2ActivityRow(
+                    date: "2024-04-01",
+                    artist: nil,
+                    title: "Catalog Conflict Song",
+                    album: "Conflict Album",
+                    milliseconds: 140_000,
+                    matchReason: "activity_only",
+                    trackID: 14,
+                    trackRecordingReason: "activity_only"
+                ),
+                // Existing artist credit + stale conflict row -> NOT unsure
+                V2ActivityRow(
+                    date: "2024-04-01",
+                    artist: "Known Artist",
+                    title: "Recovered Artist Song",
+                    album: "Recovered Album",
+                    milliseconds: 160_000,
+                    matchReason: "activity_only",
+                    trackID: 15,
+                    trackRecordingReason: "activity_only"
+                )
+            ],
+            dailyAvailability: "available"
+        )
+
+        let writeDB = try Database(store: .file(at: url))
+        let con = try writeDB.connect()
+        try con.execute("""
+            INSERT INTO field_evidence (row_id, field_name, evidence_row, rule_code, direction, selected, origin, external_id)
+            SELECT event_id, 'resolved_artist', event_id,
+                   CASE track_id
+                       WHEN 10 THEN 'daily_artist_conflict'
+                       WHEN 11 THEN 'catalog_ta_duration_outlier'
+                       WHEN 12 THEN 'daily_version_conflict'
+                       WHEN 14 THEN 'catalog_ta_conflict'
+                       WHEN 15 THEN 'daily_artist_conflict'
+                   END,
+                   'conflicts', FALSE, 'daily', ''
+            FROM activity_events
+            WHERE track_id IN (10, 11, 12, 14, 15);
+            CHECKPOINT;
+            """)
+        withExtendedLifetime(con) {}
+        withExtendedLifetime(writeDB) {}
+
+        // All-time reader
+        let archive = try XCTUnwrap(SongsDatabaseReader.read(url))
+        let hydro = try XCTUnwrap(archive.songs.first { $0.id == "track:10" })
+        let outlier = try XCTUnwrap(archive.songs.first { $0.id == "track:11" })
+        let version = try XCTUnwrap(archive.songs.first { $0.id == "track:12" })
+        let plain = try XCTUnwrap(archive.songs.first { $0.id == "track:13" })
+        let catalog = try XCTUnwrap(archive.songs.first { $0.id == "track:14" })
+        let recovered = try XCTUnwrap(archive.songs.first { $0.id == "track:15" })
+
+        XCTAssertEqual(hydro.title, "Hydrocodone")
+        XCTAssertNil(hydro.artist)
+        XCTAssertEqual(hydro.totalMilliseconds, 180_000)
+        XCTAssertTrue(hydro.isActivityOnly)
+        XCTAssertTrue(hydro.hasConflictingArtistEvidence)
+        XCTAssertTrue(hydro.hasUnsureArtist)
+        XCTAssertTrue(catalog.isActivityOnly)
+        XCTAssertTrue(catalog.hasUnsureArtist)
+        XCTAssertFalse(outlier.hasUnsureArtist)
+        XCTAssertFalse(version.hasUnsureArtist)
+        XCTAssertFalse(plain.hasUnsureArtist)
+        XCTAssertFalse(recovered.displayArtist == nil)
+        XCTAssertFalse(recovered.hasUnsureArtist)
+
+        // Explorer preserves real titles and does not inject fake artist names
+        let index = SongExplorerIndex(archive.songs)
+        XCTAssertEqual(index.results(query: "hydrocodone", sort: .time).map(\.id), ["track:10"])
+        XCTAssertTrue(index.results(query: "sickboyrari", sort: .time).isEmpty)
+
+        // Scoped reader preserves title, nil artist, and totals
+        let selection = HomeSelection(
+            startDate: "2024-04-01",
+            endDate: "2024-04-01",
+            artist: .none,
+            measure: .songs,
+            scope: .allTime,
+            activityCoverage: .full,
+            dailyTracksCoverage: .full
+        )
+        let scoped = try ListeningDatabase.scopedSongs(at: url, selection: selection)
+        let scopedHydro = try XCTUnwrap(scoped.first { $0.id == "track:10" })
+        let scopedOutlier = try XCTUnwrap(scoped.first { $0.id == "track:11" })
+        let scopedVersion = try XCTUnwrap(scoped.first { $0.id == "track:12" })
+        let scopedPlain = try XCTUnwrap(scoped.first { $0.id == "track:13" })
+        XCTAssertNil(scopedHydro.artist)
+        XCTAssertEqual(scopedHydro.totalMilliseconds, 180_000)
+        XCTAssertTrue(scopedHydro.hasUnsureArtist)
+        XCTAssertFalse(scopedOutlier.hasUnsureArtist)
+        XCTAssertFalse(scopedVersion.hasUnsureArtist)
+        XCTAssertFalse(scopedPlain.hasUnsureArtist)
+
+        // UI list + detail + SongDetailPageView + accessibility
+        _ = NSApplication.shared
+        let cell = SongListCellView(frame: NSRect(x: 0, y: 0, width: 420, height: 52))
+        cell.configure(song: hydro, sort: .plays)
+        XCTAssertTrue(cell.artistLabel.stringValue.contains("Artist unsure"))
+        XCTAssertTrue(cell.artistLabel.stringValue.contains("Missing metadata"))
+        XCTAssertEqual(cell.metricsLabel.stringValue, "—")
+        XCTAssertTrue(cell.accessibilityLabel()?.contains("Artist unsure") == true)
+        XCTAssertTrue(cell.accessibilityLabel()?.contains("Missing metadata") == true)
+        XCTAssertTrue(cell.accessibilityLabel()?.contains("plays unavailable") == true)
+        for forbidden in ["field_evidence", "daily_artist_conflict", "resolved_artist", "activity_only"] {
+            XCTAssertFalse(cell.artistLabel.toolTip?.contains(forbidden) == true, "Tooltip leaked \(forbidden)")
+        }
+
+        for song in [outlier, version, plain, recovered, scopedOutlier, scopedVersion, scopedPlain] {
+            cell.configure(song: song, sort: .plays)
+            XCTAssertFalse(cell.artistLabel.stringValue.contains("Artist unsure"), "\(song.title) must not be marked unsure")
+        }
+
+        cell.configure(song: scopedHydro, sort: .plays)
+        XCTAssertTrue(cell.artistLabel.stringValue.contains("Artist unsure"))
+        cell.configure(song: catalog, sort: .plays)
+        XCTAssertTrue(cell.artistLabel.stringValue.contains("Artist unsure"))
+
+        let detail = SongDetailView(frame: NSRect(x: 0, y: 0, width: 480, height: 420))
+        detail.update(song: hydro)
+        XCTAssertTrue(detail.artistLabel.stringValue.contains("Artist unsure"))
+        XCTAssertTrue(detail.artistLabel.stringValue.contains("Unknown Single"))
+        XCTAssertFalse(detail.missingMetadataChip.isHidden)
+        XCTAssertFalse(detail.artistUnsureChip.isHidden)
+        XCTAssertTrue(detail.accessibilityLabel()?.lowercased().contains("artist unsure") == true)
+        XCTAssertTrue(detail.accessibilityLabel()?.lowercased().contains("missing metadata") == true)
+
+        detail.update(song: outlier)
+        XCTAssertFalse(detail.artistLabel.stringValue.contains("Artist unsure"))
+        XCTAssertTrue(detail.artistLabel.stringValue.contains("Artist not listed"))
+        XCTAssertFalse(detail.missingMetadataChip.isHidden)
+        XCTAssertTrue(detail.artistUnsureChip.isHidden)
+
+        let pageView = SongDetailPageView(frame: NSRect(x: 0, y: 0, width: 640, height: 520))
+        pageView.render(
+            page: MusicSongPage(
+                title: hydro.title,
+                artist: nil,
+                artistRoute: nil,
+                record: hydro,
+                route: .song(recordingID: nil, trackID: 10, id: hydro.id, title: hydro.title, artist: nil),
+                songsStatus: .available,
+                daysStatus: .missing,
+                observed: nil,
+                notes: []
+            ),
+            activeScope: .allTime,
+            canGoBack: false,
+            covers: nil,
+            coverageText: "",
+            coverageHelp: nil
+        )
+        XCTAssertTrue(pageView.artistLabel.stringValue.contains("Artist unsure"))
+        XCTAssertTrue(pageView.summaryLabel.stringValue.contains("Plays unavailable"))
+    }
 }

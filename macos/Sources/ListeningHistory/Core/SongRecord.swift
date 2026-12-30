@@ -27,6 +27,7 @@ struct SongRecord: Codable, Sendable, Equatable, Identifiable {
     let hasReviewCandidates: Bool
     let recordingReason: String?
     let inferredActivityMilliseconds: Int64
+    let hasConflictingArtistEvidence: Bool
     let totalPlays: Int
     let totalSkips: Int
     let totalMilliseconds: Int64
@@ -57,7 +58,8 @@ struct SongRecord: Codable, Sendable, Equatable, Identifiable {
         hasProbableDuplicates: Bool = false,
         hasReviewCandidates: Bool = false,
         recordingReason: String? = nil,
-        inferredActivityMilliseconds: Int64 = 0
+        inferredActivityMilliseconds: Int64 = 0,
+        hasConflictingArtistEvidence: Bool = false
     ) {
         self.id = id
         self.title = title
@@ -84,6 +86,7 @@ struct SongRecord: Codable, Sendable, Equatable, Identifiable {
         self.hasReviewCandidates = hasReviewCandidates
         self.recordingReason = recordingReason
         self.inferredActivityMilliseconds = max(0, inferredActivityMilliseconds)
+        self.hasConflictingArtistEvidence = hasConflictingArtistEvidence
         let requestedMembers = memberIDs ?? [id]
         var uniqueMembers = Set(requestedMembers)
         uniqueMembers.insert(id)
@@ -169,8 +172,28 @@ struct SongRecord: Codable, Sendable, Equatable, Identifiable {
         return trimmed.isEmpty ? nil : trimmed
     }
 
+    var displayAlbumTitle: String? {
+        MusicIdentity.display(albumTitle)
+    }
+
     var isActivityOnly: Bool {
         recordingID == nil && recordingReason == "activity_only"
+    }
+
+    /// True only for unresolved `activity_only` tracks with no credited artist
+    /// and actual conflicting artist evidence (excluding duration outliers).
+    var hasUnsureArtist: Bool {
+        isActivityOnly && displayArtist == nil && hasConflictingArtistEvidence
+    }
+
+    /// Activity-only rows have no confirmed catalog/release identity; prefer
+    /// album+artist covers when both are present and never guess by title alone.
+    var prefersAlbumArtistArtwork: Bool {
+        isActivityOnly && displayAlbumTitle != nil && displayArtist != nil
+    }
+
+    var allowsTitleOnlyArtworkFallback: Bool {
+        !isActivityOnly || displayArtist != nil
     }
 
     var hasInferredLocalListening: Bool {
@@ -236,7 +259,8 @@ struct SongRecord: Codable, Sendable, Equatable, Identifiable {
             hasProbableDuplicates: hasProbableDuplicates,
             hasReviewCandidates: hasReviewCandidates,
             recordingReason: recordingReason,
-            inferredActivityMilliseconds: inferredActivityMilliseconds
+            inferredActivityMilliseconds: inferredActivityMilliseconds,
+            hasConflictingArtistEvidence: hasConflictingArtistEvidence
         )
     }
 
@@ -462,7 +486,8 @@ struct SongRecord: Codable, Sendable, Equatable, Identifiable {
             metadataSource: coalesceString(sortedRecords.map(\.metadataSource)),
             memberIDs: memberIDs,
             recordingReason: coalesceString(sortedRecords.map(\.recordingReason)),
-            inferredActivityMilliseconds: inferredTotal
+            inferredActivityMilliseconds: inferredTotal,
+            hasConflictingArtistEvidence: sortedRecords.contains(where: \.hasConflictingArtistEvidence)
         )
     }
 }

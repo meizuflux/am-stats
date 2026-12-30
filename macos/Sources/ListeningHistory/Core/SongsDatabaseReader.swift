@@ -58,6 +58,17 @@ enum SongsDatabaseReader {
                   AND (recording_id IS NOT NULL OR track_id IS NOT NULL)
                 GROUP BY 1, 2
             ),
+            artist_conflicts AS (
+                SELECT DISTINCT a.track_id
+                FROM v_activity a
+                JOIN field_evidence fe ON fe.row_id = a.event_id
+                WHERE a.recording_id IS NULL
+                  AND a.track_id IS NOT NULL
+                  AND fe.field_name = 'resolved_artist'
+                  AND fe.direction = 'conflicts'
+                  AND fe.selected = FALSE
+                  AND fe.rule_code IN \(ListeningDatabase.artistConflictRuleCodesSQL)
+            ),
             catalog_ids AS (
                 SELECT recording_id,
                        CASE WHEN recording_id IS NULL THEN track_id END AS standalone_track_id,
@@ -91,7 +102,8 @@ enum SongsDatabaseReader {
                    sd.duration_ms,
                    ci.external_id,
                    sd.standalone_recording_reason,
-                   CAST(COALESCE(inf.inferred_ms, 0) AS BIGINT)
+                   CAST(COALESCE(inf.inferred_ms, 0) AS BIGINT),
+                   CAST(CASE WHEN ac.track_id IS NOT NULL AND c.recording_id IS NULL THEN 1 ELSE 0 END AS INTEGER)
             FROM v_songs_catalog c
             LEFT JOIN song_durations sd
               ON sd.recording_id IS NOT DISTINCT FROM c.recording_id
@@ -102,6 +114,9 @@ enum SongsDatabaseReader {
             LEFT JOIN inferred_ms inf
               ON inf.recording_id IS NOT DISTINCT FROM c.recording_id
              AND inf.standalone_track_id IS NOT DISTINCT FROM c.standalone_track_id
+            LEFT JOIN artist_conflicts ac
+              ON ac.track_id = c.standalone_track_id
+             AND c.recording_id IS NULL
             ORDER BY c.plays DESC NULLS LAST, c.activity_ms DESC NULLS LAST, c.title ASC,
                      c.recording_id NULLS LAST, c.standalone_track_id NULLS LAST
             """)
@@ -172,6 +187,7 @@ enum SongsDatabaseReader {
         let catalogIDs = catalogResult[17].cast(to: String.self)
         let recordingReasons = catalogResult[18].cast(to: String.self)
         let inferredMillis = catalogResult[19].cast(to: Int64.self)
+        let artistConflicts = catalogResult[20].cast(to: Int32.self)
 
         for index in 0..<catalogResult.rowCount {
             if index & 255 == 0 { try Task.checkCancellation() }
@@ -186,6 +202,7 @@ enum SongsDatabaseReader {
             let hasReview = (reviewDups[i] ?? 0) != 0
             let recordingReason = recordingReasons[i]
             let inferredMS = inferredMillis[i] ?? 0
+            let hasArtistConflict = (artistConflicts[i] ?? 0) != 0
             let identityStatus: String
             if recID != nil {
                 identityStatus = "confirmed"
@@ -233,7 +250,8 @@ enum SongsDatabaseReader {
                 hasProbableDuplicates: hasProbable,
                 hasReviewCandidates: hasReview,
                 recordingReason: recordingReason,
-                inferredActivityMilliseconds: inferredMS
+                inferredActivityMilliseconds: inferredMS,
+                hasConflictingArtistEvidence: hasArtistConflict
             ))
         }
 

@@ -138,7 +138,15 @@ final class SongListCellView: NSTableCellView {
         coverInset.constant = rank == nil ? 10 : 58
         trend.fraction = leader.map { sort.relativeValue(song, leader: $0) } ?? 0
         needsLayout = true
-        cover.display(using: covers, id: song.id, title: song.title, artist: song.displayArtist)
+        cover.display(
+            using: covers,
+            id: song.id,
+            title: song.title,
+            artist: song.displayArtist,
+            album: song.displayAlbumTitle,
+            preferAlbumArtist: song.prefersAlbumArtistArtwork,
+            allowTitleOnlyFallback: song.allowsTitleOnlyArtworkFallback
+        )
         titleLabel.stringValue = song.title
         titleLabel.toolTip = song.title
         let statusIndicator = song.listStatusIndicator
@@ -146,6 +154,8 @@ final class SongListCellView: NSTableCellView {
         let artistDisplay: String
         if let artistBase, let statusIndicator {
             artistDisplay = "\(artistBase) · \(statusIndicator)"
+        } else if song.hasUnsureArtist, let statusIndicator {
+            artistDisplay = "Artist unsure · \(statusIndicator)"
         } else if let statusIndicator {
             artistDisplay = statusIndicator
         } else {
@@ -154,7 +164,10 @@ final class SongListCellView: NSTableCellView {
         artistLabel.stringValue = artistDisplay
         var artistTooltipParts: [String] = []
         if let artistBase { artistTooltipParts.append(artistBase) }
-        if let album = song.albumTitle?.trimmingCharacters(in: .whitespacesAndNewlines), !album.isEmpty, song.isActivityOnly {
+        if song.hasUnsureArtist {
+            artistTooltipParts.append("Conflicting artist evidence prevented automatic artist matching.")
+        }
+        if let album = song.displayAlbumTitle, song.isActivityOnly {
             artistTooltipParts.append(album)
         }
         if song.isActivityOnly {

@@ -42,6 +42,13 @@ final class SongDetailView: AppSurfaceView {
         font: Typography.system(10.5, .medium),
         horizontalInset: 8, verticalInset: 3
     )
+    let artistUnsureChip = InsightBadgeLabel(
+        text: "Artist unsure",
+        textColor: Theme.secondaryInk,
+        background: Theme.borderSubtle,
+        font: Typography.system(10.5, .medium),
+        horizontalInset: 8, verticalInset: 3
+    )
     let inferredLocalChip = InsightBadgeLabel(
         text: "Includes inferred local",
         textColor: Theme.secondaryInk,
@@ -105,10 +112,12 @@ final class SongDetailView: AppSurfaceView {
         highlightsRow.spacing = 6
         highlightsRow.detachesHiddenViews = true
         highlightsRow.addArrangedSubview(missingMetadataChip)
+        highlightsRow.addArrangedSubview(artistUnsureChip)
         highlightsRow.addArrangedSubview(inferredLocalChip)
         highlightsRow.addArrangedSubview(peakChip)
         highlightsRow.addArrangedSubview(firstHeardChip)
         missingMetadataChip.isHidden = true
+        artistUnsureChip.isHidden = true
         inferredLocalChip.isHidden = true
 
         headerStack.orientation = .vertical
@@ -215,7 +224,15 @@ final class SongDetailView: AppSurfaceView {
         let changed = self.song?.id != song?.id
         self.song = song
         if changed {
-            cover.display(using: covers, id: song?.id, title: song?.title, artist: song?.displayArtist)
+            cover.display(
+                using: covers,
+                id: song?.id,
+                title: song?.title,
+                artist: song?.displayArtist,
+                album: song?.displayAlbumTitle,
+                preferAlbumArtist: song?.prefersAlbumArtistArtwork ?? false,
+                allowTitleOnlyFallback: song?.allowsTitleOnlyArtworkFallback ?? true
+            )
         }
         guard let song else {
             placeholderLabel.isHidden = false
@@ -245,10 +262,9 @@ final class SongDetailView: AppSurfaceView {
         openHistoryButton.setAccessibilityLabel(showsOpenHistoryAction ? "View all history for \(song.title)" : "View all history for selected song")
         titleLabel.stringValue = song.title
         titleLabel.toolTip = song.title
-        let artistBase = song.displayArtist ?? "Artist not listed"
+        let artistBase = song.displayArtist ?? (song.hasUnsureArtist ? "Artist unsure" : "Artist not listed")
         if song.isActivityOnly,
-           let album = song.albumTitle?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !album.isEmpty {
+           let album = song.displayAlbumTitle {
             artistLabel.stringValue = "\(artistBase) · \(album)"
         } else {
             artistLabel.stringValue = artistBase
@@ -267,6 +283,8 @@ final class SongDetailView: AppSurfaceView {
 
         missingMetadataChip.isHidden = !song.isActivityOnly
         missingMetadataChip.toolTip = "Reported from listening history without a matched release. Play and skip counts are unavailable."
+        artistUnsureChip.isHidden = !song.hasUnsureArtist
+        artistUnsureChip.toolTip = "Conflicting artist evidence prevented automatic artist matching. No artist name or cover has been assigned."
         inferredLocalChip.isHidden = !song.hasInferredLocalListening
         inferredLocalChip.text = song.hasUnknownPlayCounts ? "Inferred local music" : "Includes inferred local"
         inferredLocalChip.toolTip = song.inferredLocalExplanation
@@ -285,7 +303,7 @@ final class SongDetailView: AppSurfaceView {
         }
 
         let showMonthTable = monthlyTableView.update(song: song, peakEntry: peakEntry)
-        let hasStatusChips = !missingMetadataChip.isHidden || !inferredLocalChip.isHidden
+        let hasStatusChips = !missingMetadataChip.isHidden || !artistUnsureChip.isHidden || !inferredLocalChip.isHidden
         highlightsRow.isHidden = !(hasStatusChips || (showMonthTable && (!peakChip.isHidden || !firstHeardChip.isHidden)))
 
         if !showMonthTable && !monthlyTableView.displayedMonths.isEmpty {
@@ -303,11 +321,13 @@ final class SongDetailView: AppSurfaceView {
 
         var statusNotes: [String] = []
         if song.isActivityOnly { statusNotes.append("missing metadata") }
+        if song.hasUnsureArtist { statusNotes.append("artist unsure") }
         if song.hasInferredLocalListening {
             statusNotes.append(song.hasUnknownPlayCounts ? "inferred local music" : "includes inferred local listening")
         }
         let statusSuffix = statusNotes.isEmpty ? "" : " (\(statusNotes.joined(separator: ", ")))"
-        setAccessibilityLabel("Song detail for \(song.title) by \(artistBase)\(statusSuffix): \(summaryLabel.stringValue).")
+        let artistA11y = song.hasUnsureArtist ? "artist unsure" : "by \(artistBase)"
+        setAccessibilityLabel("Song detail for \(song.title), \(artistA11y)\(statusSuffix): \(summaryLabel.stringValue).")
 
         if changed, window?.isVisible == true, !Motion.systemReduceMotion {
             Motion.pulse(self, from: 0.74, duration: Motion.micro, curve: .enter, key: "songSwitch")
