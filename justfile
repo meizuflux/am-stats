@@ -79,10 +79,10 @@ check: test test-bridge
 [group('tests')]
 test: test-python test-swift
 
-# Run all Python tests in parallel with pytest-xdist (set PYTEST_WORKERS to cap; default auto).
+# Run all Python tests in parallel with pytest-xdist (set PYTEST_WORKERS to override; default 6 avoids worker startup churn).
 [group('tests')]
 test-python:
-    {{py_test}} analysis/tests -n {{ if env("PYTEST_WORKERS", "") != "" { env("PYTEST_WORKERS") } else { "auto" } }}
+    {{py_test}} analysis/tests -n {{ if env("PYTEST_WORKERS", "") != "" { env("PYTEST_WORKERS") } else { "6" } }}
 
 # Run the Swift package tests in parallel (uses SwiftPM's CPU-count default; set SWIFT_TEST_WORKERS to cap).
 [group('tests')]
