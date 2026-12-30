@@ -614,7 +614,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         loaded = events_module.load_events(Path(args.input))
     except Exception as exc:
-        print(f"Failed to load events: {type(exc).__name__}", file=sys.stderr)
+        print(f"Failed to load events: {type(exc).__name__}: {exc}", file=sys.stderr)
         return 1
     result = analyze_export(loaded)
     val = result["validation"]
@@ -624,7 +624,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         _atomic_write(Path(args.output), render_report(result))
     except OSError as exc:
-        print(f"Failed to write report: {type(exc).__name__}", file=sys.stderr)
+        print(f"Failed to write report: {type(exc).__name__}: {exc}", file=sys.stderr)
         return 1
     a = result["networks"]["artist"]["decomposition"]
     t = result["networks"]["track"]["decomposition"]

@@ -4,7 +4,7 @@
 Every enabled stage runs in one Python process driven by the declarative
 registry in ``amstats.pipeline_stages``.
 Progress is emitted as compact v1 JSONL events (counts, durations, ISO dates,
-and fixed enum IDs only; never personal metadata or raw paths).
+and fixed enum IDs).
 
 The staged ``listening.duckdb`` base snapshot is built by reconciliation and
 then enriched with every enabled staged report over one DuckDB connection and
@@ -29,6 +29,7 @@ import stat
 import sys
 import tempfile
 import time
+import traceback
 import zipfile
 from collections.abc import Mapping
 from pathlib import Path
@@ -71,8 +72,6 @@ OPTIONAL_EXPORT_FILES = (
 )
 EXPECTED_EXPORT_FILES = REQUIRED_EXPORT_FILES + OPTIONAL_EXPORT_FILES
 
-_PATH_TOKEN_RE = re.compile(r"(?<![\w])(?:~|/)[^\s,;='\"]+")
-_MAX_LOG_LINES_PER_STAGE = 40
 _STAGE_PROGRESS_WEIGHTS = {
     "preflight": 0.05,
     "reconcile": 0.65,
@@ -90,7 +89,7 @@ _BUILD_PROGRESS_WEIGHT = 0.10
 
 
 class PipelineError(Exception):
-    """Expected pipeline failure carrying a privacy-safe structured code."""
+    """Expected pipeline failure carrying a structured code."""
 
     def __init__(
         self,
@@ -330,18 +329,6 @@ def _read_progress_target(path: str | None) -> str | None:
     return path
 
 
-def _sanitize(
-    text: str, private_paths: Sequence[str] = ()
-) -> str:
-    """Remove raw filesystem paths and control characters from log text."""
-    cleaned = text.replace("\x00", " ")
-    for path in sorted((p for p in private_paths if p), key=len, reverse=True):
-        cleaned = cleaned.replace(path, "<path>")
-    cleaned = _PATH_TOKEN_RE.sub("<path>", cleaned)
-    cleaned = re.sub(r"[\r\t]+", " ", cleaned).strip()
-    return cleaned
-
-
 def _zip_member_timestamp(info: zipfile.ZipInfo) -> float | None:
     try:
         return dt.datetime(
@@ -358,7 +345,7 @@ def extract_export_zip(
     max_total_bytes: int = MAX_ZIP_TOTAL_BYTES,
     progress_callback: Callable[[int, int], None] | None = None,
 ) -> Path:
-    """Safely extract an export ZIP into a private 0700 temp directory.
+    """Safely extract an export ZIP into a temporary directory.
 
     Guards against zip-slip paths, symlink/special members, member-count
     bombs, and declared or actual size bombs.  The caller owns cleanup.
@@ -757,12 +744,11 @@ def _emit_logs(
     stage_id: str,
     output: str,
     *,
-    private_paths: Sequence[str],
     level: str = "info",
 ) -> None:
-    lines = [line for line in output.splitlines() if line.strip()]
-    for line in lines[:_MAX_LOG_LINES_PER_STAGE]:
-        emitter.log(level, stage_id, _sanitize(line, private_paths))
+    for line in output.splitlines():
+        if line.strip():
+            emitter.log(level, stage_id, line)
 
 
 def _stage_commands(
@@ -1185,7 +1171,6 @@ def run_pipeline(
     emitter = ProgressEmitter(_read_progress_target(progress_jsonl), start_time=start)
     temp_extract: Path | None = None
     temp_db: Path | None = None
-    private_paths: list[str] = []
     output_path = Path(output_dir).expanduser().resolve()
     raw_input = Path(input_path).expanduser()
     resolved_snapshot_id = (snapshot_id or "").strip() or str(uuid4())
@@ -1218,8 +1203,7 @@ def run_pipeline(
     build_start_fraction = 1.0 - _BUILD_PROGRESS_WEIGHT
 
     try:
-        os.makedirs(output_path, mode=0o700, exist_ok=True)
-        private_paths.extend([str(output_path), str(raw_input), str(raw_input.resolve())])
+        os.makedirs(output_path, exist_ok=True)
         emitter.plan(
             profile,
             list(pipeline_stages.PHASES),
@@ -1269,7 +1253,6 @@ def run_pipeline(
                     resolved_input, progress_callback=on_extract_progress
                 )
                 resolved_input = temp_extract
-                private_paths.append(str(temp_extract))
             else:
                 resolved_input = raw_input.parent.resolve()
                 raise PipelineError(
@@ -1289,7 +1272,6 @@ def run_pipeline(
             candidate = Path(music_library).expanduser()
             if candidate.is_file() and not candidate.is_symlink():
                 music_library_path = candidate.resolve()
-                private_paths.append(str(music_library_path))
             else:
                 emitter.log(
                     "warn",
@@ -1301,7 +1283,6 @@ def run_pipeline(
             candidate = Path(itunes_cache).expanduser()
             if candidate.is_file() and not candidate.is_symlink():
                 itunes_cache_path = candidate.resolve()
-                private_paths.append(str(itunes_cache_path))
 
         total_stages = len(stages)
         completed: list[pipeline_stages.Stage] = []
@@ -1317,7 +1298,6 @@ def run_pipeline(
         library_payload: Any = None
         library_reload: Any = None
         temp_db = output_path / f".listening-{uuid4().hex}.duckdb"
-        private_paths.append(str(temp_db))
 
         for stage in stages:
             stage_position += 1
@@ -1481,9 +1461,9 @@ def run_pipeline(
                             force=True,
                         )
                     output_text = "v2 facts built, resolved, and reconciled.\n"
-                except Exception as exc:  # privacy-safe failure
+                except Exception:
                     stage_ok = False
-                    error_text = f"{type(exc).__name__}\n"
+                    error_text = traceback.format_exc()
             elif stage.id == "songs":
                 try:
                     import duckdb
@@ -1498,9 +1478,9 @@ def run_pipeline(
                         )
                         connection.execute("CHECKPOINT")
                     output_text = "v2 song and report views installed.\n"
-                except Exception as exc:  # privacy-safe unexpected failure
+                except Exception:
                     stage_ok = False
-                    error_text = f"{type(exc).__name__}\n"
+                    error_text = traceback.format_exc()
             elif stage.id == "library_insights":
                 try:
                     from amstats.reports import library_insights
@@ -1521,9 +1501,9 @@ def run_pipeline(
                     if stage_ok:
                         library_payload = result.get("payload")
                         library_reload = result.get("reload_payload")
-                except Exception as exc:  # privacy-safe unexpected failure
+                except Exception:
                     stage_ok = False
-                    error_text = f"{type(exc).__name__}\n"
+                    error_text = traceback.format_exc()
             else:
                 command = _stage_commands(
                     stage.id,
@@ -1562,9 +1542,9 @@ def run_pipeline(
                                 "Optional ML stage skipped because the ML dependency is unavailable.",
                             )
                             continue
-                    except Exception as exc:  # privacy-safe unexpected failure
+                    except Exception:
                         stage_ok = False
-                        error_text = f"{type(exc).__name__}\n"
+                        error_text = traceback.format_exc()
 
             duration_ms = int((time.perf_counter() - stage_started_at) * 1000)
             if export_cache is not None:
@@ -1585,7 +1565,6 @@ def run_pipeline(
                     emitter,
                     stage.id,
                     output_text,
-                    private_paths=private_paths,
                 )
                 completed.append(stage)
                 emitter.progress(
@@ -1616,11 +1595,7 @@ def run_pipeline(
                     reason_code=reason_code,
                 )
                 skipped_stages.append(stage.id)
-                err_lines = [
-                    _sanitize(line, private_paths)
-                    for line in error_text.splitlines()
-                    if line.strip()
-                ]
+                err_lines = [line for line in error_text.splitlines() if line.strip()]
                 detail = err_lines[-1] if err_lines else "Optional stage failed."
                 emitter.log("warn", stage.id, f"Optional stage skipped: {detail}")
                 continue
@@ -1632,11 +1607,8 @@ def run_pipeline(
                 duration_ms=duration_ms,
                 reason_code="error",
             )
-            details = _sanitize(
-                "\n".join(
-                    line for line in (error_text or output_text).splitlines() if line.strip()
-                ),
-                private_paths,
+            details = "\n".join(
+                line for line in (error_text or output_text).splitlines() if line.strip()
             )
             emitter.error(
                 StageFailure(
@@ -1704,18 +1676,17 @@ def run_pipeline(
                 connection.execute("CHECKPOINT")
                 emit_build_progress(0.85, "build steps", 4)
             database_path = output_path / "listening.duckdb"
-            os.chmod(temp_db, 0o600)
             os.replace(temp_db, database_path)
             temp_db = None
         except StageFailure as exc:
             emitter.error(exc)
             return 2
-        except Exception as exc:
+        except Exception:
             emitter.error(
                 PipelineError(
                     "staged_database_invalid",
                     "The staged listening database could not be written or validated.",
-                    type(exc).__name__,
+                    traceback.format_exc(),
                     phase="build",
                     stage="staged_database",
                     recoverable=False,
@@ -1758,12 +1729,12 @@ def run_pipeline(
     except PipelineError as error:
         emitter.error(error)
         return 2
-    except Exception as exc:  # never leak personal data in unexpected tracebacks
+    except Exception:
         emitter.error(
             PipelineError(
                 "import_failed",
                 "The import could not be completed.",
-                type(exc).__name__,
+                traceback.format_exc(),
                 phase="prepare",
                 stage="preflight",
                 recoverable=True,

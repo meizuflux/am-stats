@@ -873,7 +873,7 @@ def main(
         print(f"iTunes lookup failed: {exc}", file=sys.stderr)
         return 1
     except Exception as exc:
-        print(f"iTunes lookup failed: {type(exc).__name__}", file=sys.stderr)
+        print(f"iTunes lookup failed: {type(exc).__name__}: {exc}", file=sys.stderr)
         return 1
 
 

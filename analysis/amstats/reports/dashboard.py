@@ -2166,10 +2166,10 @@ def main(argv: list[str] | None = None) -> int:
             builder.abort()
         print(f"Dashboard build failed: {exc}", file=sys.stderr)
         return 1
-    except Exception as exc:  # Avoid echoing raw values or paths from unexpected errors.
+    except Exception as exc:
         if builder is not None:
             builder.abort()
-        print(f"Dashboard build failed: {type(exc).__name__}", file=sys.stderr)
+        print(f"Dashboard build failed: {type(exc).__name__}: {exc}", file=sys.stderr)
         return 1
 
 

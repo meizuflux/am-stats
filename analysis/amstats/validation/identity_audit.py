@@ -638,7 +638,7 @@ def main():
         private_io.write_json_atomic(DEFAULT_REPORT, result)
         print("Aggregate report saved to analysis/local/identity-audit.json")
     except Exception as exc:
-        raise SystemExit(f"Audit failed ({type(exc).__name__})") from None
+        raise SystemExit(f"Audit failed ({type(exc).__name__}: {exc})") from None
 
 
 if __name__ == "__main__":

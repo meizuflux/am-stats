@@ -2,7 +2,7 @@
 
 `analysis/amstats/reports/dashboard.py` builds the private, grouped dashboard data handoff from an extracted Apple Music Activity export. It is local and read-only, uses the Python standard library plus the project dependencies in `analysis/pyproject.toml` (DuckDB/Polars) for offline analysis and optional DuckDB output, and makes no network requests.
 
-`analysis/local/` is ignored by git. The handoff contains personal listening history; do not commit it or paste its rows into logs or messages. CLI output is aggregate-only.
+`analysis/local/` is ignored by git. CLI output is aggregate-only.
 
 ## Run
 
@@ -88,11 +88,9 @@ env PYTHONPATH=analysis UV_OFFLINE=1 uv run --project analysis --frozen python -
 
 Run the synthetic tests with `uv run --project analysis python analysis/tests/test_recording_identity.py`, `.../test_reconcile.py`, and `.../test_reconcile_dashboard.py`.
 
-### Private output privacy and retention
+### Local output
 
-All local report, JSON, cache, and overlay writers use `analysis/amstats/storage/private_io.py`: atomic same-directory temp file, flush/fsync, `os.replace`, owner-only permissions (files `0600`, newly created directories and `analysis/local/` tree `0700`). Pre-existing unrelated caller-supplied directories outside `analysis/local/` are not chmod'ed. The reconciliation overlay persists row-keyed observed/query metadata needed for traceability, so treat it as private: keep it under ignored `analysis/local/`, never paste it into logs/commits/issues, and delete it when no longer needed.
-
-Run `just privacy` (or `env PYTHONPATH=analysis uv run --project analysis python -m amstats.validation.privacy_check`); synthetic privacy tests are part of `just test-python`.
+Local report, JSON, cache, and overlay writers use `analysis/amstats/storage/private_io.py`: atomic same-directory temp file, flush/fsync, `os.replace`. Keep generated outputs under ignored `analysis/local/`.
 
 ## Shared handoff schema
 
@@ -125,7 +123,7 @@ The ignored sidecar (`analysis/local/dashboard-report.json` by default) contains
 - `PLAY_END` rows are raw end-event segments, not deduplicated plays; pause/scrub/repeat segments are included by design.
 - A positive-duration row without a usable local timestamp/offset cannot be placed in the date-keyed handoff; see excluded local-time reporting.
 - An export with no included rows fails with a safe error because `endDate` would be undefined.
-- Single-user, local-only analysis: no network, no cross-user aggregation, and no personal data should be committed or logged.
+- Single-user, local-only analysis: no network and no cross-user aggregation.
 
 ## Replay album context and insights
 
@@ -186,7 +184,7 @@ PYTHONPATH=analysis uv run --project analysis python -m amstats.reports.dashboar
 | `amstats/metrics/` | `history`, `statistics_export`, `song_explorer`, `song_behavior`, `sessions`, `diurnal`, `listening_cycles`, `weekly_profile`, `cooccurrence`, `topography`, `inference` |
 | `amstats/reports/` | `dashboard`, `replay`, `insights`, `library_insights`, `library_extended`, `eras`, `local_recovery` |
 | `amstats/discovery/` | `discovery`, `ml_contract`, `ml_data`, `ml_vectors`, `library_artwork`, `playlist_artwork`, `artist_artwork` |
-| `amstats/validation/` | `privacy_check`, `recording_validation`, `era_check`, `noncatalog_audit`, internal `replay_reconciliation` |
+| `amstats/validation/` | `recording_validation`, `era_check`, `noncatalog_audit`, internal `replay_reconciliation` |
 | `experiments/` | `ml_baselines`, `ml_benchmark`, `ml_lifecycle`, `replication_audit`, `import_index` (outside production import path; see `analysis/experiments/README.md`) |
 | `benchmarks/` | `import_latency` standalone import-pipeline benchmark (not part of app path) |
 | `tests/` | All synthetic unit, regression, and package boundary tests (`just test-python`) |

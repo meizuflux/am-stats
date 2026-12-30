@@ -10,7 +10,7 @@ Scope: Manual identity corrections (`group`, `separate`, `split`, `skip`, `undo`
 - **Immutable snapshots:** Replay never mutates a published `snapshots/<UUID>/listening.duckdb` or `manifest.json`. Applying or reverting corrections always builds a new generation via `ImportService.runPipeline` and swaps `current.json` atomically via `SnapshotGeneration.publish`.
 - **Single-generation truth:** Live UI views never blend pending edits from disk with totals from an older snapshot.
 - **Pre-1.0 minimalism (per `AGENTS.md`):**
-  - Strict: privacy (`0600`/`0700`, gitignored destinations, aggregate-only logs), offline-by-default, metric honesty (`nil` vs `0`, millisecond conservation, no inferred plays), crash-safe atomic publication.
+  - Strict: offline-by-default, metric honesty (`nil` vs `0`, millisecond conservation, no inferred plays), crash-safe atomic publication.
   - Deferred: no SHA-256 manifest digests, no cross-language SHA-256 evidence/key-hashing layers, no `lstat`/inode/device/nlink/mtime tamper-forensics loops, no legacy v1/v2 manifest or JSON fallbacks.
 - **Strict isolation from Phases 1–5:** Phase 6 keeps `SnapshotFormat.version = 3` (adding optional manifest fields), preserves all v2 core SQL view contracts, and does not alter automatic machine thresholds in `analysis/amstats/identity/groups.py`.
 
@@ -214,7 +214,7 @@ A logical library is identified by an opaque random UUIDv4 (`library_id`), gener
 | Rebuild command (`import_pipeline`) | `--library-id`, `--decisions-file`, `--expected-decision-store-id`, `--expected-decision-revision` | Pins build to exact reviewed revision; aborts on drift. |
 | Snapshot DuckDB `metadata` | `library_id`, `decision_store_id`, `decision_revision`, `decision_schema_version` | Binds the immutable database to the exact revision applied. |
 | Snapshot `manifest.json` (v3) | Optional `libraryId`, optional `decisions` summary counts | Lets Swift detect pending/out-of-sync edits without opening DuckDB. |
-| JSONL progress events | Aggregate counts only (`active`, `applied`, `deferred`, `blocked`, `skipped`) + `revision` | Keeps import progress privacy-safe (no titles, IDs, or paths). |
+| JSONL progress events | Aggregate counts only (`active`, `applied`, `deferred`, `blocked`, `skipped`) + `revision` | Keeps import progress compact. |
 
 ---
 
@@ -399,22 +399,6 @@ Extend `SnapshotDataControls` (`macos/Sources/ListeningHistory/Import/SnapshotDa
 
 ---
 
-## 5. `privacy_check.py` Coverage Plan (Phase 6 follow-up)
-
-Do not edit `analysis/amstats/validation/privacy_check.py` until Phase 6 code lands. When implementing Phase 6, extend it as follows:
-
-1. **Path and filename guards (`privacy_check.py:36-87`):**
-   - Add `"library-identity.json"`, `"decisions.json"`, and `"decision-preview.json"` to `_PRIVATE_OUTPUT_NAMES` (`"library.json"` is already listed at `:69` for the Library Tracks report).
-   - Note `_ALLOWED_JSON_PATHS` (`privacy_check.py:88-91`) already rejects any tracked `.json` file outside the two allowlisted paths, covering `<uuid>.json` decision files as well.
-   - Add `"analysis/local/library-identity.json"` and `"analysis/local/decisions/"` to `_SAMPLE_DESTINATIONS` (`privacy_check.py:113-118`) so `check_default_destinations` asserts `.gitignore` coverage (via `analysis/.gitignore`, which ignores `/local/`).
-2. **Default destination AST check (`privacy_check.py:119-121, 192`):**
-   - Name module-level defaults in `analysis/amstats/identity/decisions.py` as `DEFAULT_DECISIONS_DIR` / `DEFAULT_LIBRARY_IDENTITY_PATH` so `check_default_destinations` automatically validates they resolve under `analysis/local/`.
-3. **Writer permission check (`privacy_check.py:265-289`):**
-   - Register any Python decision-store writer helper in `_import_writers()` to verify `0600` file mode and `0700` newly created parent directory mode without altering unrelated existing directories.
-   - Add a companion Swift unit test confirming Swift's `library-identity.json` and `decisions/<library_id>.json` writers set `0600`/`0700` POSIX permissions via `open(..., O_CREAT | O_EXCL | O_NOFOLLOW, 0o600)` + atomic `rename` (since `privacy_check.py` executes Python writers only).
-4. **Log and error-detail hygiene:**
-   - Assert progress JSONL events, `manifest.json`, and `PipelineError` details emitted by `decisions.py` contain only aggregate counts, integer `revision`, fixed enum codes, and opaque UUIDs—never titles, artists, albums, ISRCs, external IDs, or file paths.
-
 ---
 
 ## 6. Minimal Phase 6 Implementation Plan & Synthetic Test Matrix
@@ -426,7 +410,6 @@ Do not edit `analysis/amstats/validation/privacy_check.py` until Phase 6 code la
 3. `analysis/amstats/validation/snapshot.py`: exempt `decision_source != 'machine'` groups from machine-only ISRC/duration checks while enforcing `E-` cannot-link, `U+` must-link, and conservation invariants.
 4. `analysis/amstats/import_pipeline.py`: accept `--library-id`, `--decisions-file`, `--expected-decision-store-id`, `--expected-decision-revision`; emit aggregate decision counts.
 5. `macos/Sources/ListeningHistory/Core/SnapshotFormat.swift`, `Import/ImportService.swift`, `Import/SnapshotGeneration.swift`, `Import/SnapshotDataControls.swift`, `App/SettingsWindowController.swift`: add `library-identity.json` + `DecisionStore` (`0600`/`0700` POSIX temp + `rename` under `exclusive(root)`), optional v3 manifest fields, revision pinning, pending/failed/deferred UI states, and Trash-based correction removal.
-6. `analysis/amstats/validation/privacy_check.py`: Section 5 updates.
 7. `analysis/tests/test_decisions.py` (new) + Swift `DecisionStoreTests.swift`: synthetic tests below.
 
 ### Synthetic regression test matrix (gate for Phase 6)
@@ -443,7 +426,7 @@ Do not edit `analysis/amstats/validation/privacy_check.py` until Phase 6 code la
 - Undo recomputation: retracting `separate(A, B)` restores machine grouping or unblocks a previously blocked `group(A, B)`; retracting `group` restores machine status.
 - Store epoch reset: deleting all corrections and creating a new edit (`revision = 1`, new `store_id`) registers as pending against an older snapshot stamped `revision = 5`.
 - Conservation: `activity_ms`, `plays`, `skips`, `reported_ms`, track count, album count, and playlist occurrence count are unchanged with vs without decisions.
-- Privacy & controls: `0600`/`0700` permissions on `library-identity.json` and `decisions/<library_id>.json`; `removeCorrections` moves only the decision file to Trash and keeps snapshots intact; `just privacy` passes with zero leaks.
+- Controls: `removeCorrections` moves only the decision file to Trash and keeps snapshots intact.
 
 ---
 
@@ -466,4 +449,4 @@ Replace the bullet contract under `### 6. Add manual corrections after measuring
 - Store user decisions outside immutable snapshots in one owner-only (`0600`/`0700`) atomic JSON event log per library at `analysis/local/decisions/<library_id>.json`, keyed by `(store_id, revision)` with idempotent `event_id` entries. Keep Swift as sole writer under `SnapshotDataControls.exclusive(root)` (using POSIX `O_CREAT | O_EXCL | O_NOFOLLOW` `0600` temp files + atomic `rename`) and Python read-only, writing replay outcomes only into snapshot-local `decision_applications`. No second database and no Apple Music writes.
 - Anchor members using typed namespaces (`apple_music`, `purchased`, `library`, `catalog_album`/`library_album`, `catalog_artist`/`library_artist`, composite `playlist_item`, and optionally weak `daily_unknown` for unlinked `daily_only` rows). Keep activity-only rows without durable anchors review-only. Verify structured normalized `expected_evidence` (no cross-language SHA-256 key-hashing layer) before applying any member; defer entire decisions on missing, conflicting, shifted, or contradictory anchors.
 - Apply `decisions.apply` after catalog/daily linking and before `activity_links`/`allocate_days`, storing machine status separately from `decision_source`. Enforce `separate`/`split` cannot-link constraints across transitive groups (quarantining unresolved machine components rather than guessing prefixes), flip superseded machine `selected = true` `recording_id` evidence rows to `selected = false, direction = 'conflicts'`, scope `snapshot.validate()` machine-only checks accordingly, recompute from scratch on `retract` (`undo`), and preserve exact fact totals and release rows.
-- Keep live UI views strictly on the active snapshot generation: preview edits read-only, pin rebuilds to `(store_id, revision)` via `ImportService` and `SnapshotGeneration`, preserve pending edits on failure/cancellation, distinguish pending-rebuild from deferred/blocked outcomes, and expose Trash-based correction removal in `SnapshotDataControls` separately from snapshot deletion. Extend `privacy_check.py` for `library-identity.json`, `decisions/`, and decision writer permissions when Phase 6 lands.
+- Keep live UI views strictly on the active snapshot generation: preview edits read-only, pin rebuilds to `(store_id, revision)` via `ImportService` and `SnapshotGeneration`, preserve pending edits on failure/cancellation, distinguish pending-rebuild from deferred/blocked outcomes, and expose Trash-based correction removal in `SnapshotDataControls` separately from snapshot deletion.

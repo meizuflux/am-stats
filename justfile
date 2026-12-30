@@ -74,9 +74,9 @@ duckdb-build:
 itunes-fetch:
     {{py}} -m amstats.identity.itunes_lookup --enable-network
 
-# Run all offline checks: Python tests, Swift tests, bridge tests, and privacy check.
+# Run all offline checks: Python tests, Swift tests, and bridge tests.
 [group('tests')]
-check: test test-bridge privacy
+check: test test-bridge
 
 # Run all Python and Swift tests.
 [group('tests')]
@@ -102,7 +102,3 @@ test-swift-core:
 test-bridge:
     {{swift}} test --package-path macos/MusicLibraryBridge --disable-index-store
 
-# Verify tracked files and private output destinations contain no leaks.
-[group('tests')]
-privacy:
-    {{py}} -m amstats.validation.privacy_check

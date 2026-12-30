@@ -349,7 +349,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Catalog metadata failed: {exc}", file=sys.stderr)
         return 1
     except Exception as exc:
-        print(f"Catalog metadata failed: {type(exc).__name__}", file=sys.stderr)
+        print(f"Catalog metadata failed: {type(exc).__name__}: {exc}", file=sys.stderr)
         return 1
     print(
         "Catalog metadata: indexed_keys={indexedKeys}, validated={validated}, rejected={rejected}".format(

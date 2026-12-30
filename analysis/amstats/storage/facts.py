@@ -694,5 +694,4 @@ if __name__ == "__main__":
     try:
         main()
     except Exception as exc:
-        # Database and parsing errors can quote source values and private paths.
-        raise SystemExit(f"Private facts audit failed ({type(exc).__name__})") from None
+        raise SystemExit(f"Private facts audit failed ({type(exc).__name__}: {exc})") from None

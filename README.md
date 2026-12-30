@@ -66,10 +66,10 @@ Built with Swift/AppKit and Metal under `macos/`, and Python (`polars` + `duckdb
 | `just itunes-fetch` | Opt-in iTunes Lookup metadata fetch (numeric song IDs only) |
 | `just test-swift-core` | Fast parallel core Swift tests for tight iteration |
 | `just test-swift` | Full parallel Swift test suite |
-| `just check` | Run Python, Swift, bridge, and privacy checks |
+| `just check` | Run Python, Swift, and bridge tests |
 
-## Privacy
+## Local data
 
-Your export (`temp/`) and generated data (`analysis/local/`) stay local and are gitignored. Analysis runs offline. By default, missing album covers can be fetched from Apple using numeric catalog IDs—turn this off in **Settings → Privacy** for strictly offline browsing.
+Your export (`temp/`) and generated data (`analysis/local/`) are gitignored. Analysis runs offline. By default, missing album covers can be fetched from Apple using numeric catalog IDs—turn this off in **Settings → Privacy** for strictly offline browsing.
 
 More technical details are in [analysis/README.md](analysis/README.md), [analysis/docs/methods.md](analysis/docs/methods.md), and [macos/README.md](macos/README.md).

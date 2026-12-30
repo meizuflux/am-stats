@@ -347,8 +347,8 @@ def main(argv: list[str] | None = None) -> int:
     except (OSError, UnicodeError, csv.Error):
         print("replay_reconciliation: error: Could not read or write local files", file=sys.stderr)
         return 2
-    except Exception as exc:  # noqa: BLE001 - aggregate error type only
-        print(f"replay_reconciliation: error: {type(exc).__name__}", file=sys.stderr)
+    except Exception as exc:  # noqa: BLE001 - aggregate error
+        print(f"replay_reconciliation: error: {type(exc).__name__}: {exc}", file=sys.stderr)
         return 2
     sys.stdout.write(format_summary(report) + "\n")
     return 0

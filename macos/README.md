@@ -164,7 +164,7 @@ Calendar is a reverse-chronological, infinite-scroll virtualized Metal journal a
 - **Songs** is an all-time Song Explorer backed by `listening.duckdb` `songs_*` tables: search, sort by Plays/Time/Skips/Title, song totals/highlights, optional behavior view (repeat/skip/completion, year×month heatmap, patterns), and month table. Missing/invalid `song_behavior.json` states are distinct; missing Songs tables show an empty state.
 - **Discovery** explores `discovery.json` by cosine similarity between listening-history embeddings (not audio analysis): search by title/artist/album, grouped by normalized known artist + title, capped at 12 groups, ranked neighbors with scores, seed pivoting, and back-stack navigation.
 
-## Caching, performance and privacy
+## Caching and performance
 
 - Heavy database/JSON work runs off the main actor: day detail uses `DayDetailLoadCache.shared` keyed by database snapshot identity with generation tokens; Statistics and Songs preload in the background and reuse `StatisticsLoadCache`/`SongExplorerLoadCache` by path and file stamp.
 - Views and caches are reused across section switches; row views and pre-folded/pre-sorted song indexes avoid repeated work; rankings caches are keyed by period/sort; Metal charts render on demand with a shared device/command queue/shader library and buffer rings.
@@ -197,7 +197,7 @@ macos/run.command --snapshot /absolute/path/to/listening.duckdb --capture-dir /a
 # All Python + Swift tests
 just test
 
-# Full offline gate (Python, Swift, bridge, privacy)
+# Full offline gate (Python, Swift, bridge)
 just check
 ```
 

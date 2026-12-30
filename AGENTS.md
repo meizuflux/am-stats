@@ -2,13 +2,13 @@
 
 Guidance for coding agents and Orca orchestration workers in `am-stats`.
 
-## Repository & privacy
+## Repository
 
 - **Layout:** `macos/Sources/ListeningHistory/` (Swift/AppKit + Metal macOS app), `macos/MusicLibraryBridge/` (local artwork bridge), `analysis/amstats/` (offline Python 3.13 pipeline via `uv`), `macos/Tests/`, and `analysis/tests/`.
-- **Privacy (hard rule):** `temp/` and `analysis/local/` are gitignored. Never commit, log, or paste personal rows, track/artist names, secrets, or home paths. Tests use synthetic fixtures only; external network lookups are opt-in and blocked in tests, imports, and captures.
+- **Gitignore:** Keep `temp/` and `analysis/local/` gitignored.
 - **Commands:**
   - Focused tests: `env PYTHONPATH=analysis uv run --project analysis --extra ml python -m unittest <module>` or `swift test --package-path macos --filter <TestName>`
-  - Suites: `just test-python`, `just test-swift-core` (fast iteration), `just test-swift` (full), `just test-bridge`, `just privacy`; cap Swift workers with `SWIFT_TEST_WORKERS`
+  - Suites: `just test-python`, `just test-swift-core` (fast iteration), `just test-swift` (full), `just test-bridge`; cap Swift workers with `SWIFT_TEST_WORKERS`
   - Full offline gate: `just check`
 
 ## Pre-1.0 standards
@@ -16,7 +16,6 @@ Guidance for coding agents and Orca orchestration workers in `am-stats`.
 Pre-1.0 product iteration — optimize for velocity and correctness, not release hardening or back-compat.
 
 - **Strict:**
-  - **Git privacy:** Keep `just privacy` green; never leak personal data, secrets, or home paths.
   - **Offline-by-default:** Keep pipelines offline (`UV_OFFLINE=1`); gate live network behind explicit opt-in.
   - **Metric honesty:** Preserve `nil` vs. `0` coverage, millisecond conservation, and no inferred plays from durations.
   - **Crash-safe publication:** Keep immutable `snapshots/<UUID>/` folders and atomic `current.json` swaps (temp + rename).

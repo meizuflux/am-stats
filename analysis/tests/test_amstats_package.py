@@ -67,7 +67,6 @@ EXPECTED_AMSTATS = {
     "validation": (
         "era_check",
         "noncatalog_audit",
-        "privacy_check",
         "recording_validation",
     ),
 }

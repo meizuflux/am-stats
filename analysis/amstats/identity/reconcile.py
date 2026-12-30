@@ -2093,7 +2093,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"reconciliation failed: {exc}", file=sys.stderr)
         return 2
     except Exception as exc:
-        print(f"reconciliation failed: {type(exc).__name__}", file=sys.stderr)
+        print(f"reconciliation failed: {type(exc).__name__}: {exc}", file=sys.stderr)
         return 2
     print(format_summary(result))
     return 0

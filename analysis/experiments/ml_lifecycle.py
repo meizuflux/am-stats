@@ -613,7 +613,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"ml_lifecycle: error: {exc}", file=sys.stderr)
         return 2
     except Exception as exc:  # events.EventsError without importing raw details
-        print(f"ml_lifecycle: error: {type(exc).__name__}", file=sys.stderr)
+        print(f"ml_lifecycle: error: {type(exc).__name__}: {exc}", file=sys.stderr)
         return 2
     return 0
 

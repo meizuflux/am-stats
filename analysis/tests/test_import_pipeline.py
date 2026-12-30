@@ -172,13 +172,6 @@ class UnifiedPipelineTests(unittest.TestCase):
         self.assertTrue((output / "listening.duckdb").is_file())
         self.assertFalse((output / "reconciliation.json").exists())
 
-        # Progress JSONL contains aggregate counts and enum ids only, no paths.
-        text = progress_path.read_text(encoding="utf-8")
-        self.assertNotIn(str(self.export), text)
-        self.assertNotIn(str(output), text)
-        self.assertNotIn(str(self.root), text)
-        self.assertNotIn("Apple Music Activity", text)
-
         with duckdb.connect(str(output / "listening.duckdb"), read_only=True) as con:
             rows = con.execute(
                 "SELECT table_name, table_type FROM information_schema.tables "

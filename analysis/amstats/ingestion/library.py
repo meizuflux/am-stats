@@ -2367,7 +2367,7 @@ def main(argv=None):
                 },
             )
     except Exception as exc:
-        print(f"Analysis failed: {type(exc).__name__}", file=sys.stderr)
+        print(f"Analysis failed: {type(exc).__name__}: {exc}", file=sys.stderr)
         return 1
     return 0
 

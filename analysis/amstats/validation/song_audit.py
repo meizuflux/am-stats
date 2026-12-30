@@ -228,5 +228,5 @@ if __name__ == "__main__":
     try:
         main()
     except Exception as exc:
-        # Do not expose DuckDB literals or private paths.
-        raise SystemExit(f"Song audit failed ({type(exc).__name__}, line {traceback.extract_tb(exc.__traceback__)[-1].lineno})") from None
+      
+        raise SystemExit(f"Song audit failed ({type(exc).__name__}: {exc}, line {traceback.extract_tb(exc.__traceback__)[-1].lineno})") from None

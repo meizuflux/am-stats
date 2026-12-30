@@ -1689,8 +1689,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     except EraCheckError as exc:
         print(f"era_check: error: {exc}", file=sys.stderr)
         return 2
-    except Exception as exc:  # privacy-safe aggregate error
-        print(f"era_check: failed: {type(exc).__name__}", file=sys.stderr)
+    except Exception as exc:  # aggregate error
+        print(f"era_check: failed: {type(exc).__name__}: {exc}", file=sys.stderr)
         return 1
     val = payload["validation"]
     cov = payload["coverage"]

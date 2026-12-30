@@ -2286,7 +2286,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Enrichment failed: {exc}", file=sys.stderr)
         return 1
     except Exception as exc:
-        print(f"Enrichment failed: {type(exc).__name__}", file=sys.stderr)
+        print(f"Enrichment failed: {type(exc).__name__}: {exc}", file=sys.stderr)
         return 1
     print(format_report(report, out_path))
     return 0

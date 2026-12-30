@@ -491,8 +491,8 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     try:
         loaded = events_module.load_events(Path(args.input))
-    except Exception as exc:  # safe aggregate error only; no personal rows
-        print(f"Failed to load events: {type(exc).__name__}", file=sys.stderr)
+    except Exception as exc:  # aggregate error
+        print(f"Failed to load events: {type(exc).__name__}: {exc}", file=sys.stderr)
         return 1
 
     diag = build_diagnostics(loaded)
@@ -500,7 +500,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         _atomic_write(Path(args.output), report)
     except OSError as exc:
-        print(f"Failed to write report: {type(exc).__name__}", file=sys.stderr)
+        print(f"Failed to write report: {type(exc).__name__}: {exc}", file=sys.stderr)
         return 1
 
     inp = diag["input"]
