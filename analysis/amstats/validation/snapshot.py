@@ -51,8 +51,7 @@ def validate(db):
                      OR bool_or(t.recording_reason NOT IN ('shared_release_position','exact_credit_duration'))))
             OR (count(DISTINCT t.recording_reason)=1 AND min(t.recording_reason)='shared_release_position'
                 AND (count(DISTINCT o.album_key)=count(*)
-                     OR (count(DISTINCT o.album_key)>1 AND count(DISTINCT t.duration_ms)>1)
-                     OR count(t.explicit_flag) NOT IN (0,count(*))))""").fetchone():
+                     OR (count(DISTINCT o.album_key)>1 AND count(DISTINCT t.duration_ms)>1)))""").fetchone():
         raise ValueError("Unverified metadata group")
     from amstats.identity.groups import _artists_same_set, _same_release_positions, rows
     if db.execute("""WITH rec_albums AS (

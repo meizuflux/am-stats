@@ -477,15 +477,15 @@ def _credit_groups(tracks, placements, excluded):
         assigned.update(members)
         yield members, rule
 
-    # Allow encoding differences within one release only. Never chain a
-    # near match onto an exact group or pick one of its placements for playback.
+    # Allow encoding differences and missing-vs-known explicitness within one
+    # release position only (clean-vs-explicit conflicts stay vetoed by
+    # compatible()). Never chain a near match onto an exact group.
     for members in slots.values():
         if len(members) < 2 or not assigned.isdisjoint(members):
             continue
         aliases = [x for tid in members for x in placements[tid]]
         if (_same_release_positions(aliases)
                 and compatible(aliases, release=False, order_insensitive_artist=True)
-                and len({x.explicit_flag for x in aliases}) == 1
                 and all(x.duration_ms and x.duration_ms > 0 and not x.isrc
                         and not _version_marker(x) for x in aliases)):
             yield members, "shared_release_position"

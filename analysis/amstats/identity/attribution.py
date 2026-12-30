@@ -22,6 +22,84 @@ def _match_daily_credit(d_artist, d_title, d_desc, lib_artist, lib_title):
     return None
 
 
+def _resolve_localized_daily_titles(db, utc_end):
+    """Link credit_conflict daily IDs when artist, unique typed ID, and repeated UTC end-hour duration agree."""
+    if not utc_end:
+        return
+    pending = db.execute("""
+        SELECT m.raw_track_id, m.candidate, d.artist_key,
+               o.artist_key, o.artist, d.artist_key, o.duration_ms, o.explicit_flag
+        FROM daily_map m
+        JOIN daily_keys d USING(raw_track_id)
+        JOIN st_observations o ON o.row_id=m.candidate
+        WHERE m.rule='credit_conflict'
+          AND m.candidate IS NOT NULL
+          AND d.artist_key IS NOT NULL
+          AND o.artist_key IS NOT NULL
+          AND o.duration_ms IS NOT NULL
+          AND o.duration_ms > 0
+          AND EXISTS (
+              SELECT 1 FROM aliases a
+              WHERE a.external_id=m.raw_track_id
+                AND a.track_id=m.candidate
+                AND a.namespace IN ('apple_music','purchased')
+          )
+    """).fetchall()
+    matching = [
+        (raw_id, cand, lib_dur, lib_exp, lib_ak, d_ak)
+        for raw_id, cand, d_ak, lib_ak, lib_art, _, lib_dur, lib_exp in pending
+        if d_ak == lib_ak or _artists_same_set(d_ak, lib_art or lib_ak)
+    ]
+    if not matching:
+        return
+    meta = {raw_id: (cand, lib_dur, lib_exp, lib_ak, d_ak) for raw_id, cand, lib_dur, lib_exp, lib_ak, d_ak in matching}
+    raw_ids = sorted(meta)
+    hours_by_id = {}
+    for raw_id, day, hour, eid, ev_dur, ev_exp, ev_ak in db.execute("""
+        WITH needed AS (
+            SELECT DISTINCT d.raw_track_id, d.source_day, unnest(d.reported_hours) AS h
+            FROM st_daily_track_counts d
+            WHERE d.raw_track_id IN (SELECT unnest(?))
+              AND len(d.reported_hours) > 0
+        )
+        SELECT n.raw_track_id, n.source_day, n.h, a.event_id,
+               o.duration_ms, o.explicit_flag, o.artist_key
+        FROM needed n
+        LEFT JOIN (st_activity_events a JOIN st_observations o ON o.row_id=a.event_id)
+          ON a.end_utc IS NOT NULL AND a.end_utc >= a.start_utc
+         AND a.end_utc::DATE=n.source_day AND hour(a.end_utc)=n.h
+    """, [raw_ids]).fetchall():
+        hours_by_id.setdefault(raw_id, {}).setdefault((day, hour), []).append(
+            (eid, ev_dur, ev_exp, ev_ak)
+        )
+    updates = []
+    for raw_id, (cand, lib_dur, lib_exp, lib_ak, d_ak) in meta.items():
+        buckets = hours_by_id.get(raw_id)
+        if not buckets:
+            continue
+        matched_days = set()
+        matched_slots = 0
+        for (day, _hour), events in buckets.items():
+            ok = False
+            for eid, ev_dur, ev_exp, ev_ak in events:
+                if (eid is not None and ev_dur is not None and ev_dur > 0
+                        and abs(ev_dur - lib_dur) <= DURATION_TOLERANCE_MS
+                        and (lib_exp is None or ev_exp is None or lib_exp == ev_exp)
+                        and (ev_ak is None or ev_ak in (lib_ak, d_ak))):
+                    ok = True
+                    break
+            if ok:
+                matched_slots += 1
+                matched_days.add(day)
+        if len(matched_days) >= 2 and 10 * matched_slots >= 9 * len(buckets):
+            updates.append(("typed_id_artist_duration", cand, raw_id))
+    if updates:
+        db.executemany(
+            "UPDATE daily_map SET rule=?, candidate=? WHERE raw_track_id=?",
+            updates,
+        )
+
+
 def _resolve_daily_fallbacks(db):
     pending = db.execute("""
         SELECT m.raw_track_id, m.rule, m.candidate,
@@ -246,6 +324,7 @@ def daily_links(db, utc_end):
           GROUP BY d.raw_track_id,d.anchor,d.conflict,d.artist_key,d.title_key;
     """)
     shadows = _resolve_daily_fallbacks(db)
+    _resolve_localized_daily_titles(db, utc_end)
     daily_credits.recover(db, utc_end)
     # Link daily_only rows to already-promoted itunes_lookup_us catalog tracks
     # when the catalog ID, title (exact or profanity-masked), and artist credit
@@ -680,7 +759,7 @@ def resolve_playlist_and_drift_links(db):
     """)
 
 
-_TRAILING_QUAL_RE = re.compile(r"\s*[\(\[]([^)\]]*)[\)\]]\s*$")
+_TRAILING_QUAL_RE = re.compile(r"(?:\s*[\(\[][^)\]]*[\)\]])+\s*$")
 _AUDIO_VERSION_RISK_RE = re.compile(
     r"\b(?:live|remix(?:es)?|edit|acoustic|instrumental|demo|karaoke|unplugged|sped up|slowed|re-recorded|mix)\b",
     re.I,
@@ -777,25 +856,29 @@ def resolve_tail_links(db):
                     chosen = hits[0]
                     rule_code = "album_base_match"
 
-            # Rule D: exact album + stripped trailing qualifier + sole track on album
+            # Rule D: exact album + stripped stacked trailing qualifiers + unique compatible duration
             if chosen is None:
                 bt = _strip_trailing_qual(t_key)
                 all_base = by_album_base.get((al_key, bt), ()) if bt else ()
-                if bt and len({r[0] for r in all_base}) == 1:
-                    cand = all_base[0]
-                    if cand[3] != t_key:
+                if bt and all_base:
+                    compat = [
+                        r for r in all_base
+                        if r[3] != t_key
+                        and abs(r[5] - dur) <= DURATION_TOLERANCE_MS
+                        and (exp is None or r[6] is None or exp == r[6])
+                        and (art_key is None or r[9] is None or art_key == r[9])
+                    ]
+                    if len({r[0] for r in compat}) == 1:
+                        cand = compat[0]
                         ev_q = _TRAILING_QUAL_RE.search(t_key)
                         cd_q = _TRAILING_QUAL_RE.search(cand[3])
                         both_risk_diff = (
                             ev_q is not None
                             and cd_q is not None
-                            and bool(_AUDIO_VERSION_RISK_RE.search(ev_q.group(1)))
-                            != bool(_AUDIO_VERSION_RISK_RE.search(cd_q.group(1)))
+                            and bool(_AUDIO_VERSION_RISK_RE.search(ev_q.group(0)))
+                            != bool(_AUDIO_VERSION_RISK_RE.search(cd_q.group(0)))
                         )
-                        if (not both_risk_diff
-                                and abs(cand[5] - dur) <= DURATION_TOLERANCE_MS
-                                and (exp is None or cand[6] is None or exp == cand[6])
-                                and (art_key is None or cand[9] is None or art_key == cand[9])):
+                        if not both_risk_diff:
                             chosen = cand
                             rule_code = "exact_album_qualifier_match"
 

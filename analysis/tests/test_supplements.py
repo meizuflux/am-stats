@@ -595,3 +595,145 @@ class SupplementTests(MusicFixture):
             SELECT match_reason, track_id, artist_id IS NOT NULL, resolved_artist, resolved_genre
             FROM activity_events
         """), [("supplement_credit_only", None, True, "Credit", "Rock")])
+
+    def test_stacked_trailing_qualifiers_match_unique_duration_on_album(self):
+        self.archive(library.ARTISTS_ZIP, [{"Artist Identifier": "a1", "Artist Name": "Apashe"}])
+        self.archive(library.TRACKS_ZIP, [
+            {"Title": "Uebok (feat. Instasamka) [VIP]", "Artist": "Apashe", "Album": "Renaissance (Remixes)",
+             "Track Duration": 174000, "Genre": "Electronic",
+             "Track Identifier": "lib1", "Apple Music Track Identifier": "100"},
+            {"Title": "Uebok (feat. Instasamka) [Other Remix]", "Artist": "Apashe", "Album": "Renaissance (Remixes)",
+             "Track Duration": 261000, "Genre": "Electronic",
+             "Track Identifier": "lib2", "Apple Music Track Identifier": "101"},
+        ])
+        self.archive(library.IMPORT_TRACKS_ZIP, [])
+        self.csv(library.PLAY_ACTIVITY_CSV, [
+            {
+                "Event Type": "PLAY_END", "Media Type": "AUDIO", "Item Type": "ITUNES_STORE_CONTENT",
+                "Event Start Timestamp": "2026-01-01T12:00:00Z",
+                "Event End Timestamp": "2026-01-01T12:02:54Z",
+                "UTC Offset In Seconds": "0", "Play Duration Milliseconds": "174000",
+                "Song Name": "Uebok (feat. Instasamka)", "Artist Name": "Apashe",
+                "Album Name": "Renaissance (Remixes)",
+                "Media Duration In Milliseconds": "174000",
+            },
+            {
+                "Event Type": "PLAY_END", "Media Type": "AUDIO", "Item Type": "ITUNES_STORE_CONTENT",
+                "Event Start Timestamp": "2026-01-01T13:00:00Z",
+                "Event End Timestamp": "2026-01-01T13:03:20Z",
+                "UTC Offset In Seconds": "0", "Play Duration Milliseconds": "200000",
+                "Song Name": "Uebok (feat. Instasamka)", "Artist Name": "Apashe",
+                "Album Name": "Renaissance (Remixes)",
+                "Media Duration In Milliseconds": "200000",
+            },
+        ])
+        facts.build(self.db, self.root, "test", resolve=True, utc_end=True)
+        self.assertEqual(self.query("""
+            SELECT a.match_reason, t.title
+            FROM activity_events a LEFT JOIN tracks t USING(track_id)
+            ORDER BY a.start_utc
+        """), [
+            ("exact_album_qualifier_match", "Uebok (feat. Instasamka) [VIP]"),
+            ("no_release_match", None),
+        ])
+
+    def test_localized_daily_title_links_on_id_artist_and_repeated_duration(self):
+        self.archive(library.ARTISTS_ZIP, [{"Artist Identifier": "a1", "Artist Name": "TUYU"}])
+        self.archive(library.TRACKS_ZIP, [{
+            "Title": "I'm Getting On the Bus to the Other World, See Ya!",
+            "Artist": "TUYU", "Album": "It's Raining After All",
+            "Track Duration": 194692, "Genre": "J-Pop",
+            "Track Identifier": "lib1", "Apple Music Track Identifier": "1502346485",
+            "Purchased Track Identifier": "1502346485",
+        }])
+        self.archive(library.IMPORT_TRACKS_ZIP, [])
+        self.csv(library.PLAY_ACTIVITY_CSV, [
+            {
+                "Event Type": "PLAY_END", "Media Type": "AUDIO", "Item Type": "ITUNES_STORE_CONTENT",
+                "Event Start Timestamp": "2026-01-01T12:00:00Z",
+                "Event End Timestamp": "2026-01-01T12:03:15Z",
+                "UTC Offset In Seconds": "0", "Play Duration Milliseconds": "194691",
+                "Song Name": "Localized One", "Album Name": "Localized Album",
+                "Media Duration In Milliseconds": "194691",
+            },
+            {
+                "Event Type": "PLAY_END", "Media Type": "AUDIO", "Item Type": "ITUNES_STORE_CONTENT",
+                "Event Start Timestamp": "2026-01-02T14:00:00Z",
+                "Event End Timestamp": "2026-01-02T14:03:15Z",
+                "UTC Offset In Seconds": "0", "Play Duration Milliseconds": "194691",
+                "Song Name": "Localized One", "Album Name": "Localized Album",
+                "Media Duration In Milliseconds": "194691",
+            },
+        ])
+        self.csv(library.DAILY_TRACKS_CSV, [
+            {
+                "Date Played": "20260101", "Media type": "AUDIO", "Hours": "12",
+                "Track Identifier": "1502346485", "Track Description": "TUYU - あの世行きのバスに乗ってさらば。",
+                "Play Count": "1", "Skip Count": "0", "Play Duration Milliseconds": "194691",
+            },
+            {
+                "Date Played": "20260102", "Media type": "AUDIO", "Hours": "14",
+                "Track Identifier": "1502346485", "Track Description": "TUYU - あの世行きのバスに乗ってさらば。",
+                "Play Count": "1", "Skip Count": "0", "Play Duration Milliseconds": "194691",
+            },
+        ])
+        facts.build(self.db, self.root, "test", resolve=True, utc_end=True)
+        self.assertEqual(self.query("""
+            SELECT DISTINCT match_reason, track_id IS NOT NULL
+            FROM daily_track_counts
+        """), [("typed_id_artist_duration", True)])
+
+    def test_shared_release_position_allows_missing_explicit_but_blocks_conflict(self):
+        self.archive(library.ARTISTS_ZIP, [{"Artist Identifier": "a1", "Artist Name": "Credit"}])
+        self.archive(library.TRACKS_ZIP, [
+            {"Title": "Song", "Artist": "Credit", "Album": "Record", "Album Artist": "Credit",
+             "Disc Number Of Album": 1, "Track Number On Album": 7,
+             "Track Duration": 200000, "Track Identifier": "lib1", "Apple Music Track Identifier": "100"},
+            {"Title": "Song", "Artist": "Credit", "Album": "Record", "Album Artist": "Credit",
+             "Disc Number Of Album": 1, "Track Number On Album": 7,
+             "Track Duration": 200000, "Track Identifier": "lib2", "Apple Music Track Identifier": "101"},
+        ])
+        self.archive(library.IMPORT_TRACKS_ZIP, [])
+        self.csv(library.PLAY_ACTIVITY_CSV, [{
+            "Event Type": "PLAY_END", "Media Type": "AUDIO", "Item Type": "ITUNES_STORE_CONTENT",
+            "Event Start Timestamp": "2026-01-01T12:00:00Z",
+            "Event End Timestamp": "2026-01-01T12:03:20Z",
+            "UTC Offset In Seconds": "0", "Play Duration Milliseconds": "200000",
+            "Song Name": "Song", "Artist Name": "Credit", "Album Name": "Record",
+            "Media Duration In Milliseconds": "200000",
+        }])
+        cache_ok = self.root / "cache_ok.json"
+        cache_ok.write_text(json.dumps(dict(schemaVersion=1, provider="itunes-lookup", entries={
+            "itunes-lookup:us:100": dict(provider="itunes-lookup", scope="us",
+                catalogId="100", status="ok", attributes=dict(trackId=100, kind="song",
+                    country="USA", trackName="Song", artistName="Credit", collectionName="Record",
+                    trackTimeMillis=200000, trackExplicitness="explicit")),
+        })))
+        facts.build(self.db, self.root, "test", resolve=True, utc_end=True,
+                    supplements={"itunes_lookup_us": cache_ok})
+        self.assertEqual(self.query(
+            "SELECT count(DISTINCT recording_id), count(*) FILTER (WHERE recording_id IS NOT NULL) FROM tracks"
+        ), [(1, 2)])
+
+        # Now explicit vs clean MUST stay blocked!
+        import duckdb
+        db2 = duckdb.connect(":memory:")
+        try:
+            cache_bad = self.root / "cache_bad.json"
+            cache_bad.write_text(json.dumps(dict(schemaVersion=1, provider="itunes-lookup", entries={
+                "itunes-lookup:us:100": dict(provider="itunes-lookup", scope="us",
+                    catalogId="100", status="ok", attributes=dict(trackId=100, kind="song",
+                        country="USA", trackName="Song", artistName="Credit", collectionName="Record",
+                        trackTimeMillis=200000, trackExplicitness="explicit")),
+                "itunes-lookup:us:101": dict(provider="itunes-lookup", scope="us",
+                    catalogId="101", status="ok", attributes=dict(trackId=101, kind="song",
+                        country="USA", trackName="Song", artistName="Credit", collectionName="Record",
+                        trackTimeMillis=200000, trackExplicitness="cleaned")),
+            })))
+            facts.build(db2, self.root, "test", resolve=True, utc_end=True,
+                        supplements={"itunes_lookup_us": cache_bad})
+            self.assertEqual(db2.execute(
+                "SELECT count(*) FILTER (WHERE recording_id IS NOT NULL) FROM tracks"
+            ).fetchall(), [(0,)])
+        finally:
+            db2.close()
