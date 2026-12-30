@@ -874,6 +874,7 @@ class _StageContext:
     stage_start_overall: float
     stage_end_overall: float
     inspection: dict[str, Any]
+    connection: Any | None = None
     distinct_songs_count: int | None = None
 
 
@@ -935,17 +936,17 @@ def _run_reconcile_stage(ctx: _StageContext) -> str:
             ctx.emitter.log("info", stage.id, message)
 
     _cleanup_temp_db(ctx.temp_db)
-    with duckdb.connect(str(ctx.temp_db)) as connection:
-        facts_report = facts.build(
-            connection,
-            ctx.resolved_input,
-            ctx.snapshot_id,
-            resolve=True,
-            utc_end=True,
-            supplements=supplements,
-            progress=on_facts_progress,
-        )
-        connection.execute("CHECKPOINT")
+    connection = duckdb.connect(str(ctx.temp_db))
+    ctx.connection = connection
+    facts_report = facts.build(
+        connection,
+        ctx.resolved_input,
+        ctx.snapshot_id,
+        resolve=True,
+        utc_end=True,
+        supplements=supplements,
+        progress=on_facts_progress,
+    )
     total_records = sum(
         int(info.get("rows") or 0)
         for info in (facts_report.get("sources") or {}).values()
@@ -968,29 +969,39 @@ def _run_reconcile_stage(ctx: _StageContext) -> str:
 
 
 def _run_songs_stage(ctx: _StageContext) -> str:
-    import duckdb
     from amstats.storage import songs
 
-    with duckdb.connect(str(ctx.temp_db)) as connection:
-        songs.install(connection)
-        ctx.distinct_songs_count = int(
-            connection.execute("SELECT COUNT(*) FROM v_songs_catalog").fetchone()[0]
+    connection = ctx.connection
+    if connection is None:
+        raise StageFailure(
+            ctx.stage.id,
+            ctx.stage.phase,
+            "The staged listening database connection is not open.",
+            code="staged_database_invalid",
         )
-        connection.execute("CHECKPOINT")
+    songs.install(connection)
+    ctx.distinct_songs_count = int(
+        connection.execute("SELECT COUNT(*) FROM v_songs_catalog").fetchone()[0]
+    )
     return "v2 song and report views installed.\n"
 
 
 def _run_library_insights_stage(ctx: _StageContext) -> str:
-    import duckdb
     from amstats.reports import library_insights
     from amstats.storage import staged_reports
 
-    with duckdb.connect(str(ctx.temp_db)) as connection:
-        staged_reports.insert_reports(
-            connection,
-            [(None, library_insights.write_library_staged)],
+    connection = ctx.connection
+    if connection is None:
+        raise StageFailure(
+            ctx.stage.id,
+            ctx.stage.phase,
+            "The staged listening database connection is not open.",
+            code="staged_database_invalid",
         )
-        connection.execute("CHECKPOINT")
+    staged_reports.insert_reports(
+        connection,
+        [(None, library_insights.write_library_staged)],
+    )
     return "Library insights written to staged database.\n"
 
 
@@ -1003,6 +1014,118 @@ _STAGE_RUNNERS: dict[str, Callable[[_StageContext], str]] = {
 assert set(_STAGE_RUNNERS) == {stage.id for stage in pipeline_stages.STAGES}
 
 
+def _run_optional_artwork_exports(
+    emitter: ProgressEmitter,
+    artwork_root: Path,
+) -> None:
+    """Run optional local artwork extraction in-process during prepare.
+
+    Mirrors the former standalone subprocess exit codes without aborting the
+    core DB import on failure, and emits aggregate counts / enum IDs only.
+    """
+
+    def _run_library() -> tuple[bool, str]:
+        from amstats.artwork import library_artwork
+
+        stats = library_artwork.export_library_artwork(artwork_root)
+        line = (
+            "Library artwork: "
+            f"tracks={stats['tracks']} matched={stats['matched']} "
+            f"entries={stats['entries']} cloned={stats['cloned']} "
+            f"existing_kept={stats['existing_kept']} "
+            f"keys_indexed={stats['keys_indexed']} errors={stats['errors']}"
+        )
+        ok = not stats["artwork_db_missing"] and (
+            int(stats["errors"]) == 0 or int(stats["entries"]) > 0
+        )
+        return ok, line
+
+    def _run_playlists() -> tuple[bool, str]:
+        from amstats.artwork import playlist_artwork
+
+        stats = playlist_artwork.export_playlist_artwork(
+            None, artwork_root / "playlists"
+        )
+        line = (
+            "Playlist artwork: "
+            f"checked={stats['checked']} saved={stats['saved']} "
+            f"skipped_existing={stats['skipped_existing']} "
+            f"no_custom_art={stats['no_custom_art']} "
+            f"missing={stats['missing']} errors={stats['errors']}"
+        )
+        ok = not stats["permission_denied"] and not stats["artwork_db_missing"]
+        return ok, line
+
+    def _run_artists() -> tuple[bool, str]:
+        from amstats.artwork import artist_artwork
+
+        stats = artist_artwork.export_artist_artwork(artwork_root / "artists")
+        line = (
+            "Artist artwork: "
+            f"checked={stats['checked']} saved={stats['saved']} "
+            f"skipped_existing={stats['skipped_existing']} "
+            f"no_portrait={stats['no_portrait']} errors={stats['errors']}"
+        )
+        ok = not stats["artwork_db_missing"] and (
+            int(stats["errors"]) == 0 or int(stats["saved"]) > 0
+        )
+        return ok, line
+
+    jobs: tuple[tuple[str, Callable[[], tuple[bool, str]], str], ...] = (
+        (
+            "library_artwork",
+            _run_library,
+            "Local album artwork unavailable; continuing import.",
+        ),
+        (
+            "playlist_artwork",
+            _run_playlists,
+            "Playlist covers unavailable; continuing import.",
+        ),
+        (
+            "artist_artwork",
+            _run_artists,
+            "Artist portraits unavailable; continuing import.",
+        ),
+    )
+
+    for stage_id, run_job, skip_note in jobs:
+        emitter.stage(stage_id, "prepare", "started")
+        started_at = time.perf_counter()
+        try:
+            ok, summary_line = run_job()
+        except Exception:
+            duration_ms = int((time.perf_counter() - started_at) * 1000)
+            emitter.stage(
+                stage_id,
+                "prepare",
+                "skipped",
+                duration_ms=duration_ms,
+                reason_code="missing_optional_file",
+            )
+            emitter.log("warn", stage_id, skip_note)
+            continue
+        duration_ms = int((time.perf_counter() - started_at) * 1000)
+        if summary_line:
+            emitter.log("info", stage_id, summary_line)
+        if ok:
+            emitter.stage(
+                stage_id,
+                "prepare",
+                "done",
+                duration_ms=duration_ms,
+            )
+        else:
+            emitter.stage(
+                stage_id,
+                "prepare",
+                "skipped",
+                duration_ms=duration_ms,
+                reason_code="missing_optional_file",
+            )
+            emitter.log("warn", stage_id, skip_note)
+
+
 def run_pipeline(
     *,
     input_path: str | os.PathLike[str],
@@ -1010,12 +1133,14 @@ def run_pipeline(
     snapshot_id: str | None = None,
     music_library: str | os.PathLike[str] | None = None,
     itunes_cache: str | os.PathLike[str] | None = None,
+    artwork_dir: str | os.PathLike[str] | None = None,
     progress_jsonl: str | None = None,
 ) -> int:
     start = time.monotonic()
     emitter = ProgressEmitter(_read_progress_target(progress_jsonl), start_time=start)
     temp_extract: Path | None = None
     temp_db: Path | None = None
+    db_connection: Any | None = None
     output_path = Path(output_dir).expanduser().resolve()
     raw_input = Path(input_path).expanduser()
     resolved_snapshot_id = (snapshot_id or "").strip() or str(uuid4())
@@ -1113,6 +1238,10 @@ def run_pipeline(
             if candidate.is_file() and not candidate.is_symlink():
                 itunes_cache_path = candidate.resolve()
 
+        if artwork_dir:
+            artwork_root = Path(artwork_dir).expanduser().resolve()
+            _run_optional_artwork_exports(emitter, artwork_root)
+
         total_stages = len(stages)
         completed: list[pipeline_stages.Stage] = []
         skipped_stages: list[str] = []
@@ -1166,20 +1295,30 @@ def run_pipeline(
                 stage_start_overall=stage_start_overall,
                 stage_end_overall=stage_end_overall,
                 inspection=inspection,
+                connection=db_connection,
                 distinct_songs_count=distinct_songs_count,
             )
             stage_ok = True
             output_text = ""
             error_text = ""
             structured_error: PipelineError | None = None
+            missing_optional_exc = False
             try:
                 output_text = runner(ctx)
+                db_connection = ctx.connection
                 distinct_songs_count = ctx.distinct_songs_count
             except PipelineError as exc:
+                db_connection = ctx.connection
                 stage_ok = False
                 structured_error = exc
                 error_text = exc.details or exc.message
+            except FileNotFoundError:
+                db_connection = ctx.connection
+                stage_ok = False
+                missing_optional_exc = True
+                error_text = traceback.format_exc()
             except Exception:
+                db_connection = ctx.connection
                 stage_ok = False
                 error_text = traceback.format_exc()
 
@@ -1214,9 +1353,7 @@ def run_pipeline(
 
             _remove_stage_outputs(output_path, stage)
             if stage.optional:
-                reason_code = "error"
-                if stage.id == "library_insights" and inspection.get("missingOptional"):
-                    reason_code = "missing_optional_file"
+                reason_code = "missing_optional_file" if missing_optional_exc else "error"
                 emitter.stage(
                     stage.id,
                     stage.phase,
@@ -1270,9 +1407,12 @@ def run_pipeline(
 
         emit_build_progress(0.0, "build steps", 0)
         try:
-            import duckdb
-
-            if temp_db is None or not temp_db.is_file() or temp_db.is_symlink():
+            if (
+                temp_db is None
+                or not temp_db.is_file()
+                or temp_db.is_symlink()
+                or db_connection is None
+            ):
                 raise StageFailure(
                     "reconcile",
                     "read",
@@ -1282,16 +1422,20 @@ def run_pipeline(
             emit_build_progress(0.25, "build steps", 1)
             completed_stage_ids = {stage.id for stage in completed}
             emit_build_progress(0.50, "build steps", 2)
-            with duckdb.connect(str(temp_db)) as connection:
-                _validate_staged_connection(
-                    connection,
-                    completed_stage_ids,
-                    expected_snapshot_id=resolved_snapshot_id,
-                )
-                completion_stats = _completion_stats_from_v2(connection)
-                distinct_songs_count = completion_stats["distinctSongs"]
-                connection.execute("CHECKPOINT")
-                emit_build_progress(0.85, "build steps", 3)
+            _validate_staged_connection(
+                db_connection,
+                completed_stage_ids,
+                expected_snapshot_id=resolved_snapshot_id,
+            )
+            completion_stats = _completion_stats_from_v2(db_connection)
+            distinct_songs_count = completion_stats["distinctSongs"]
+            db_connection.execute("CHECKPOINT")
+            emit_build_progress(0.85, "build steps", 3)
+            db_connection.close()
+            db_connection = None
+            from amstats.storage import facts
+
+            facts.compact_runtime_db(temp_db)
             database_path = output_path / "listening.duckdb"
             os.replace(temp_db, database_path)
             temp_db = None
@@ -1355,6 +1499,12 @@ def run_pipeline(
         )
         return 2
     finally:
+        if db_connection is not None:
+            try:
+                db_connection.close()
+            except Exception:
+                pass
+            db_connection = None
         _cleanup_temp_db(temp_db)
         if temp_extract is not None:
             shutil.rmtree(temp_extract, ignore_errors=True)
@@ -1383,6 +1533,15 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--music-library", default=None, metavar="PATH")
     parser.add_argument("--itunes-cache", default=None, metavar="PATH")
     parser.add_argument(
+        "--artwork-dir",
+        default=None,
+        metavar="PATH",
+        help=(
+            "Optional root directory for local artwork extraction "
+            "(extracts library, playlist, and artist artwork in-process)"
+        ),
+    )
+    parser.add_argument(
         "--progress-jsonl",
         default=None,
         metavar="PATH|-",
@@ -1399,6 +1558,7 @@ def main(argv: list[str] | None = None) -> int:
         snapshot_id=args.snapshot_id,
         music_library=args.music_library,
         itunes_cache=args.itunes_cache,
+        artwork_dir=args.artwork_dir,
         progress_jsonl=args.progress_jsonl,
     )
 

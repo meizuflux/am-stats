@@ -718,7 +718,7 @@ final class ImportServiceTests: XCTestCase {
         XCTAssertEqual(try manifestVersion(of: dashboard), 3)
     }
 
-    func testPlaylistArtworkRunsInPrepareAndDoesNotBlockImportOnFailure() throws {
+    func testPlaylistArtworkRunsInSinglePipelineProcessAndForwardsPrepareEvents() throws {
         let repo = try makeFakeRepo()
         let input = try makeTempDirectory("input")
         let dataDir = try makeTempDirectory("data")
@@ -734,25 +734,29 @@ final class ImportServiceTests: XCTestCase {
         )
         let core = coreImportHandler()
         let runner = MockImportRunner { command, onLine in
-            if command.id == "playlist_artwork" {
-                onLine("Playlist artwork: checked=1 saved=0 skipped_existing=0 no_custom_art=0 missing=0 errors=1")
-                return 2
-            }
+            emitJSON(["v": 1, "type": "stage", "tsMs": 1, "stage": "library_artwork", "phase": "prepare", "status": "started"], onOutput: onLine)
+            emitJSON(["v": 1, "type": "stage", "tsMs": 2, "stage": "library_artwork", "phase": "prepare", "status": "done", "durationMs": 1], onOutput: onLine)
+            emitJSON(["v": 1, "type": "stage", "tsMs": 3, "stage": "playlist_artwork", "phase": "prepare", "status": "started"], onOutput: onLine)
+            emitJSON(["v": 1, "type": "log", "tsMs": 4, "level": "info", "stage": "playlist_artwork", "message": "Playlist artwork: checked=1 saved=0 skipped_existing=0 no_custom_art=0 missing=0 errors=1"], onOutput: onLine)
+            emitJSON(["v": 1, "type": "stage", "tsMs": 5, "stage": "playlist_artwork", "phase": "prepare", "status": "skipped", "durationMs": 2, "reasonCode": "missing_optional_file"], onOutput: onLine)
+            emitJSON(["v": 1, "type": "stage", "tsMs": 6, "stage": "artist_artwork", "phase": "prepare", "status": "started"], onOutput: onLine)
+            emitJSON(["v": 1, "type": "stage", "tsMs": 7, "stage": "artist_artwork", "phase": "prepare", "status": "done", "durationMs": 1], onOutput: onLine)
             return try core(command, onLine)
         }
         let events = LockedBox<[ImportProgressEvent]>([])
+        let progressSteps = LockedBox<[String]>([])
         let dashboard = try service.runPipeline(
             input: input,
             dataDir: dataDir,
             runner: runner,
+            onProgress: { step in progressSteps.withValue { $0.append(step.stepID) } },
             onEvent: { event in events.withValue { $0.append(event) } }
         )
         let invokedIDs = runner.invocations.map { $0.command.id }
-        XCTAssertEqual(invokedIDs, ["library_artwork", "playlist_artwork", "artist_artwork", "import"])
-        let artCmd = runner.invocations[1].command
-        XCTAssertTrue(artCmd.arguments.contains("amstats.artwork.playlist_artwork"))
-        let outDir = try XCTUnwrap(flagValue("--output-dir", in: artCmd))
-        XCTAssertTrue(outDir.hasSuffix("/artwork/playlists"))
+        XCTAssertEqual(invokedIDs, ["import"])
+        let importCmd = try XCTUnwrap(runner.invocations.first?.command)
+        let artworkDir = try XCTUnwrap(flagValue("--artwork-dir", in: importCmd))
+        XCTAssertTrue(artworkDir.hasSuffix("/artwork"))
         let skipped = events.current.contains { event in
             event.type == .stage
                 && event.stage == "playlist_artwork"
@@ -760,6 +764,9 @@ final class ImportServiceTests: XCTestCase {
                 && event.stageStatus == .skipped
         }
         XCTAssertTrue(skipped)
+        XCTAssertFalse(progressSteps.current.contains("library_artwork"))
+        XCTAssertFalse(progressSteps.current.contains("playlist_artwork"))
+        XCTAssertFalse(progressSteps.current.contains("artist_artwork"))
         try assertPublishedGeneration(dashboard, in: dataDir, matching: input)
     }
 
@@ -783,10 +790,6 @@ final class ImportServiceTests: XCTestCase {
         )
         let core = coreImportHandler()
         let runner = MockImportRunner { command, onLine in
-            if command.id != "import" {
-                Thread.sleep(forTimeInterval: 0.01)
-                return 0
-            }
             return try core(command, onLine)
         }
         let events = LockedBox<[ImportProgressEvent]>([])
@@ -795,6 +798,10 @@ final class ImportServiceTests: XCTestCase {
             dataDir: dataDir,
             runner: runner,
             onEvent: { event in events.withValue { $0.append(event) } }
+        )
+        XCTAssertEqual(runner.invocations.map(\.command.id), ["import"])
+        XCTAssertTrue(
+            flagValue("--artwork-dir", in: runner.invocations[0].command)?.hasSuffix("/artwork") == true
         )
         let recorded = events.current
         XCTAssertGreaterThan(recorded.count, 5)
@@ -893,11 +900,13 @@ final class ImportServiceTests: XCTestCase {
 
         let music = input.appendingPathComponent("music.json")
         let cache = input.appendingPathComponent("cache.json")
+        let artworkDir = input.appendingPathComponent("artwork", isDirectory: true)
         let withSupplements = service.commands(
-            input: input, dataDir: dataDir, musicLibrary: music, itunesCache: cache
+            input: input, dataDir: dataDir, musicLibrary: music, itunesCache: cache, artworkDir: artworkDir
         )
         XCTAssertEqual(flagValue("--music-library", in: withSupplements[0]), music.path)
         XCTAssertEqual(flagValue("--itunes-cache", in: withSupplements[0]), cache.path)
+        XCTAssertEqual(flagValue("--artwork-dir", in: withSupplements[0]), artworkDir.standardizedFileURL.path)
     }
 
     func testUVCommandUsesPipelineModuleAndEnvironmentIsOffline() throws {
@@ -1301,8 +1310,12 @@ final class SnapshotPreparerTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: result.path))
         XCTAssertEqual(result.lastPathComponent, "listening.duckdb")
         XCTAssertFalse(FileManager.default.fileExists(atPath: generationDir.appendingPathComponent("discovery.json").path))
-        XCTAssertEqual(runner.invocations.map(\.command.id), ["library_artwork", "playlist_artwork", "artist_artwork", "import"])
+        XCTAssertEqual(runner.invocations.map(\.command.id), ["import"])
         let importCommand = try XCTUnwrap(runner.invocations.last?.command)
+        XCTAssertEqual(
+            flagValue("--artwork-dir", in: importCommand),
+            dataDir.appendingPathComponent("artwork", isDirectory: true).standardizedFileURL.path
+        )
         XCTAssertEqual(
             flagValue("--output-dir", in: importCommand),
             generationDir.standardizedFileURL.path

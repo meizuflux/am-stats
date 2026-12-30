@@ -2,7 +2,9 @@
 import csv
 import datetime as dt
 import duckdb
+import os
 import re
+import tempfile
 import zipfile
 from collections import Counter, defaultdict
 from contextlib import closing
@@ -753,51 +755,60 @@ def _ingest_activity_fast(stage, path):
             FROM parsed
         """)
 
-        _exec_fast_insert(db, "st_source_rows", f"""
-            INSERT INTO st_source_rows (row_id, source_id, ordinal, subrow, disposition, reason)
-            SELECT row_id, {source_id}, ordinal, 0, disposition, row_reason
-            FROM temp.{tmp}_out
-        """)
-        _exec_fast_insert(db, "st_observations", f"""
-            INSERT INTO st_observations (
-                row_id, description, title, artist, album, album_artist, genre,
-                version_label, isrc, duration_ms, explicit_flag, disc_no, track_no,
-                release_date, title_key, artist_key, album_key
-            )
-            SELECT o.row_id, NULL, ns.cleaned, na.cleaned, nl.cleaned, NULL, NULL,
-                   NULL, NULL, o.media_ms, NULL, NULL, NULL,
-                   NULL, ns.norm, na.norm, nl.norm
-            FROM temp.{tmp}_out o
-            LEFT JOIN temp.{tmp}_norm ns ON ns.raw = o.song_raw
-            LEFT JOIN temp.{tmp}_norm na ON na.raw = o.artist_raw
-            LEFT JOIN temp.{tmp}_norm nl ON nl.raw = o.album_raw
-            WHERE o.disposition = 'included'
-        """)
-        _exec_fast_insert(db, "st_activity_events", f"""
-            INSERT INTO st_activity_events (
-                event_id, start_utc, end_utc, offset_s, local_start, local_end,
-                duration_ms, event_type, media_type, item_type, end_reason,
-                context_type, container_ref, container_title, playlist_ref,
-                playlist_title, device_class, shuffle, autoplay, crossfade,
-                repeat_play, artist_id, resolved_artist, resolved_genre,
-                track_id, direct_recording_id, playlist_id, item_id,
-                library_match, match_reason
-            )
-            SELECT row_id, start_utc, end_utc, offset_s, local_start, local_end,
-                   play_ms, 'PLAY_END', 'AUDIO', item_type, end_reason,
-                   context_type, container_ref, container_title,
-                   coalesce(playlist_itunes,
-                            CASE WHEN upper(coalesce(context_type, '')) LIKE '%PLAYLIST%'
-                                 THEN container_ref END),
-                   CASE WHEN upper(coalesce(context_type, '')) LIKE '%PLAYLIST%'
-                        THEN container_title END,
-                   device_class, shuffle, autoplay, crossfade,
-                   repeat_play, NULL, NULL, NULL,
-                   NULL, NULL, NULL, NULL,
-                   {sql_literal(lib_match)}, 'pending'
-            FROM temp.{tmp}_out
-            WHERE disposition = 'included'
-        """)
+        db.begin()
+        try:
+            _exec_fast_insert(db, "st_source_rows", f"""
+                INSERT INTO st_source_rows (row_id, source_id, ordinal, subrow, disposition, reason)
+                SELECT row_id, {source_id}, ordinal, 0, disposition, row_reason
+                FROM temp.{tmp}_out
+            """)
+            _exec_fast_insert(db, "st_observations", f"""
+                INSERT INTO st_observations (
+                    row_id, description, title, artist, album, album_artist, genre,
+                    version_label, isrc, duration_ms, explicit_flag, disc_no, track_no,
+                    release_date, title_key, artist_key, album_key
+                )
+                SELECT o.row_id, NULL, ns.cleaned, na.cleaned, nl.cleaned, NULL, NULL,
+                       NULL, NULL, o.media_ms, NULL, NULL, NULL,
+                       NULL, ns.norm, na.norm, nl.norm
+                FROM temp.{tmp}_out o
+                LEFT JOIN temp.{tmp}_norm ns ON ns.raw = o.song_raw
+                LEFT JOIN temp.{tmp}_norm na ON na.raw = o.artist_raw
+                LEFT JOIN temp.{tmp}_norm nl ON nl.raw = o.album_raw
+                WHERE o.disposition = 'included'
+            """)
+            _exec_fast_insert(db, "st_activity_events", f"""
+                INSERT INTO st_activity_events (
+                    event_id, start_utc, end_utc, offset_s, local_start, local_end,
+                    duration_ms, event_type, media_type, item_type, end_reason,
+                    context_type, container_ref, container_title, playlist_ref,
+                    playlist_title, device_class, shuffle, autoplay, crossfade,
+                    repeat_play, artist_id, resolved_artist, resolved_genre,
+                    track_id, direct_recording_id, playlist_id, item_id,
+                    library_match, match_reason
+                )
+                SELECT row_id, start_utc, end_utc, offset_s, local_start, local_end,
+                       play_ms, 'PLAY_END', 'AUDIO', item_type, end_reason,
+                       context_type, container_ref, container_title,
+                       coalesce(playlist_itunes,
+                                CASE WHEN upper(coalesce(context_type, '')) LIKE '%PLAYLIST%'
+                                     THEN container_ref END),
+                       CASE WHEN upper(coalesce(context_type, '')) LIKE '%PLAYLIST%'
+                            THEN container_title END,
+                       device_class, shuffle, autoplay, crossfade,
+                       repeat_play, NULL, NULL, NULL,
+                       NULL, NULL, NULL, NULL,
+                       {sql_literal(lib_match)}, 'pending'
+                FROM temp.{tmp}_out
+                WHERE disposition = 'included'
+            """)
+            db.commit()
+        except Exception:
+            try:
+                db.rollback()
+            except duckdb.Error:
+                pass
+            raise
         total_rows, inc_rows, inc_ms, min_day, max_day = db.execute(f"""
             SELECT count(*),
                    count(*) FILTER (WHERE disposition = 'included'),
@@ -975,45 +986,54 @@ def _ingest_daily_fast(stage, path):
             FROM issues
         """)
 
-        _exec_fast_insert(db, "st_source_rows", f"""
-            INSERT INTO st_source_rows (row_id, source_id, ordinal, subrow, disposition, reason)
-            SELECT row_id, {source_id}, ordinal, 0, disposition, row_reason
-            FROM temp.{tmp}_out
-        """)
-        _exec_fast_insert(db, "st_observations", f"""
-            INSERT INTO st_observations (
-                row_id, description, title, artist, album, album_artist, genre,
-                version_label, isrc, duration_ms, explicit_flag, disc_no, track_no,
-                release_date, title_key, artist_key, album_key
-            )
-            SELECT row_id, desc_clean, title, artist, NULL, NULL, NULL,
-                   NULL, NULL, NULL, NULL, NULL, NULL,
-                   NULL, title_key, artist_key, NULL
-            FROM temp.{tmp}_out
-            WHERE disposition = 'included'
-        """)
-        _exec_fast_insert(db, "st_track_identifiers", f"""
-            INSERT INTO st_track_identifiers (
-                row_id, namespace, external_id, track_id, match_status, reason
-            )
-            SELECT row_id, 'daily_unknown', raw_track_id, NULL, 'unresolved', 'pending'
-            FROM temp.{tmp}_out
-            WHERE disposition = 'included' AND raw_track_id IS NOT NULL
-        """)
-        _exec_fast_insert(db, "st_daily_track_counts", f"""
-            INSERT INTO st_daily_track_counts (
-                count_id, source_day, raw_track_id, track_reference,
-                reported_hours, end_reason, source_type, plays, skips, reported_ms,
-                artist_id, track_id, direct_recording_id, match_reason,
-                local_day, day_status, day_reason
-            )
-            SELECT row_id, source_day, raw_track_id, track_reference,
-                   reported_hours, end_reason, source_type, plays_val, skips_val, ms_val,
-                   NULL, NULL, NULL, 'pending',
-                   NULL, 'unsupported', day_reason
-            FROM temp.{tmp}_out
-            WHERE disposition = 'included'
-        """)
+        db.begin()
+        try:
+            _exec_fast_insert(db, "st_source_rows", f"""
+                INSERT INTO st_source_rows (row_id, source_id, ordinal, subrow, disposition, reason)
+                SELECT row_id, {source_id}, ordinal, 0, disposition, row_reason
+                FROM temp.{tmp}_out
+            """)
+            _exec_fast_insert(db, "st_observations", f"""
+                INSERT INTO st_observations (
+                    row_id, description, title, artist, album, album_artist, genre,
+                    version_label, isrc, duration_ms, explicit_flag, disc_no, track_no,
+                    release_date, title_key, artist_key, album_key
+                )
+                SELECT row_id, desc_clean, title, artist, NULL, NULL, NULL,
+                       NULL, NULL, NULL, NULL, NULL, NULL,
+                       NULL, title_key, artist_key, NULL
+                FROM temp.{tmp}_out
+                WHERE disposition = 'included'
+            """)
+            _exec_fast_insert(db, "st_track_identifiers", f"""
+                INSERT INTO st_track_identifiers (
+                    row_id, namespace, external_id, track_id, match_status, reason
+                )
+                SELECT row_id, 'daily_unknown', raw_track_id, NULL, 'unresolved', 'pending'
+                FROM temp.{tmp}_out
+                WHERE disposition = 'included' AND raw_track_id IS NOT NULL
+            """)
+            _exec_fast_insert(db, "st_daily_track_counts", f"""
+                INSERT INTO st_daily_track_counts (
+                    count_id, source_day, raw_track_id, track_reference,
+                    reported_hours, end_reason, source_type, plays, skips, reported_ms,
+                    artist_id, track_id, direct_recording_id, match_reason,
+                    local_day, day_status, day_reason
+                )
+                SELECT row_id, source_day, raw_track_id, track_reference,
+                       reported_hours, end_reason, source_type, plays_val, skips_val, ms_val,
+                       NULL, NULL, NULL, 'pending',
+                       NULL, 'unsupported', day_reason
+                FROM temp.{tmp}_out
+                WHERE disposition = 'included'
+            """)
+            db.commit()
+        except Exception:
+            try:
+                db.rollback()
+            except duckdb.Error:
+                pass
+            raise
         (total_rows, plays_sum, plays_rows, skips_sum, skips_rows,
          ms_sum, ms_rows, min_day, max_day) = db.execute(f"""
             SELECT count(*),
@@ -1409,3 +1429,127 @@ def compare(report, audit):
             or (report["plays"], report["skips"], report["reported_ms"]) !=
                (daily["plays"], daily["skips"], daily["ms"])):
         raise ValueError("Phase 1 measure mismatch")
+
+
+_COMPACT_SORT_KEYS = {
+    "field_evidence": ("field_name", "rule_code", "row_id"),
+    "source_rows": ("source_id", "ordinal", "subrow"),
+    "transaction_items": ("transaction_id", "operation", "position"),
+    "observations": ("row_id",),
+    "activity_events": ("local_start", "event_id"),
+    "daily_track_counts": ("source_day", "count_id"),
+    "track_identifiers": ("namespace", "track_id", "row_id"),
+    "coverage": ("basis", "measure", "day"),
+}
+
+
+def _quote_ident(name):
+    return '"' + name.replace('"', '""') + '"'
+
+
+def _views_ddl():
+    text = Path(__file__).with_name("views.sql").read_text()
+    no_comments = "\n".join(
+        line for line in text.splitlines() if not line.strip().startswith("--")
+    )
+    stmts = [
+        stmt.strip()
+        for stmt in no_comments.split(";")
+        if stmt.strip() and stmt.strip().upper().startswith("CREATE ")
+    ]
+    return ";\n".join(stmts) + ";\n"
+
+
+def compact_runtime_db(db_path):
+    """Rewrite a validated, checkpointed DuckDB file without ART build indexes.
+
+    All base tables, rows, views, and table macros are preserved losslessly (including
+    field_evidence, source_rows, and transaction_items), while stripping PK/UNIQUE/FK
+    ART indexes that account for ~88% of the staged file size. The small coverage PK
+    is kept so views.sql remains idempotent.
+
+    Call only after facts.reconcile(), snapshot.validate(), and library_insights writes
+    have succeeded on the fully constrained staging database.
+    """
+    target = Path(db_path)
+    if not target.is_file():
+        raise ValueError("compact_runtime_db requires a regular database file")
+    stat = target.stat()
+    before_bytes = stat.st_size
+    mode = stat.st_mode & 0o777
+    fd, tmp_name = tempfile.mkstemp(
+        dir=target.parent,
+        prefix=f".{target.name}.",
+        suffix=".compact.duckdb",
+    )
+    os.close(fd)
+    tmp_path = Path(tmp_name)
+    tmp_path.unlink(missing_ok=True)
+    views_installed = False
+    tables_copied = 0
+    try:
+        with duckdb.connect(str(tmp_path)) as dst:
+            dst.execute(f"ATTACH {sql_literal(str(target))} AS _src (READ_ONLY)")
+            tables = [
+                row[0]
+                for row in dst.execute("""
+                    SELECT table_name FROM information_schema.tables
+                    WHERE table_catalog = '_src'
+                      AND table_schema = 'main'
+                      AND table_type = 'BASE TABLE'
+                    ORDER BY table_name
+                """).fetchall()
+            ]
+            has_views = bool(dst.execute("""
+                SELECT 1 FROM duckdb_views()
+                WHERE database_name = '_src'
+                  AND schema_name = 'main'
+                  AND NOT internal
+                LIMIT 1
+            """).fetchone())
+            for table in tables:
+                qname = _quote_ident(table)
+                order_cols = _COMPACT_SORT_KEYS.get(table)
+                col_names = None
+                if table == "coverage" or order_cols:
+                    col_names = [
+                        row[0]
+                        for row in dst.execute(f"DESCRIBE _src.main.{qname}").fetchall()
+                    ]
+                order_sql = ""
+                if order_cols and all(c in col_names for c in order_cols):
+                    order_sql = " ORDER BY " + ", ".join(_quote_ident(c) for c in order_cols)
+                if table == "coverage" and col_names == [
+                    "day", "basis", "measure", "state", "reason", "evidence_id"
+                ]:
+                    dst.execute("""
+                        CREATE TABLE coverage (
+                            day DATE, basis VARCHAR, measure VARCHAR,
+                            state VARCHAR NOT NULL, reason VARCHAR NOT NULL,
+                            evidence_id BIGINT,
+                            PRIMARY KEY (day, basis, measure)
+                        )
+                    """)
+                    dst.execute(f"INSERT INTO coverage SELECT * FROM _src.main.coverage{order_sql}")
+                else:
+                    dst.execute(
+                        f"CREATE TABLE {qname} AS SELECT * FROM _src.main.{qname}{order_sql}"
+                    )
+                tables_copied += 1
+            dst.execute("DETACH _src")
+            if has_views:
+                dst.execute(_views_ddl())
+                views_installed = True
+            dst.execute("CHECKPOINT")
+        os.chmod(tmp_path, mode)
+        os.replace(tmp_path, target)
+    except Exception:
+        tmp_path.unlink(missing_ok=True)
+        Path(f"{tmp_path}.wal").unlink(missing_ok=True)
+        raise
+    return {
+        "before_bytes": before_bytes,
+        "after_bytes": target.stat().st_size,
+        "tables_copied": tables_copied,
+        "views_installed": views_installed,
+    }

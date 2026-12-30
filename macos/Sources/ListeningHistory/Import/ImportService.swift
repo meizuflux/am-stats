@@ -314,6 +314,7 @@ enum ExportFolderInspector {
     private static let maxNestedArchiveDepth = 2
     private static let maxNestedArchivesInspected = 16
     private static let maxNestedArchiveBytes = 1024 * 1024 * 1024
+    private static let maxArchiveListingBytes = 32 * 1024 * 1024
 
     private static func archiveMemberNames(_ url: URL) -> [String]? {
         var remainingArchives = maxNestedArchivesInspected
@@ -420,9 +421,23 @@ enum ExportFolderInspector {
         } catch {
             return nil
         }
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        var data = Data()
+        var exceededListing = false
+        let reader = pipe.fileHandleForReading
+        while true {
+            let chunk = reader.readData(ofLength: 1024 * 1024)
+            if chunk.isEmpty { break }
+            if data.count + chunk.count > maxArchiveListingBytes {
+                exceededListing = true
+                try? reader.close()
+                process.terminate()
+                break
+            }
+            data.append(chunk)
+        }
         process.waitUntilExit()
-        guard process.terminationStatus == 0,
+        guard !exceededListing,
+              process.terminationStatus == 0,
               let text = String(data: data, encoding: .utf8) else {
             return nil
         }
@@ -742,7 +757,6 @@ private final class CapturedLines: @unchecked Sendable {
 private final class PipelineProgressTranslator: @unchecked Sendable {
     private let lock = NSLock()
     private var enabledStages: [ImportStageSpec] = []
-    private var successful = Set<String>()
     private var completedStages = Set<String>()
     private var structuredError: ImportStructuredError?
     private var summary: ImportSummary?
@@ -766,12 +780,11 @@ private final class PipelineProgressTranslator: @unchecked Sendable {
         self.onOutput = onOutput
     }
 
-    static func reportNames(for stage: String) -> Set<String> {
-        switch stage {
-        case "library_insights": return ["library_insights"]
-        default: return []
-        }
-    }
+    private static let optionalPrepareArtworkStages: Set<String> = [
+        "library_artwork",
+        "playlist_artwork",
+        "artist_artwork"
+    ]
 
     func consume(_ line: String) {
         let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -811,7 +824,7 @@ private final class PipelineProgressTranslator: @unchecked Sendable {
                         stepTitle: stages[index].title,
                         isOptional: stages[index].optional
                     ))
-                } else {
+                } else if !Self.optionalPrepareArtworkStages.contains(stageID) {
                     onProgress?(ImportProgress(
                         index: 0,
                         total: max(1, stages.count),
@@ -822,10 +835,8 @@ private final class PipelineProgressTranslator: @unchecked Sendable {
                 }
             }
             if event.stageStatus == .done {
-                let names = Self.reportNames(for: stageID)
                 lock.lock()
                 completedStages.insert(stageID)
-                successful.formUnion(names)
                 lock.unlock()
             }
         case .log:
@@ -849,10 +860,10 @@ private final class PipelineProgressTranslator: @unchecked Sendable {
         }
     }
 
-    func snapshot() -> (error: ImportStructuredError?, successful: Set<String>, completedStages: Set<String>, summary: ImportSummary?) {
+    func snapshot() -> (error: ImportStructuredError?, completedStages: Set<String>, summary: ImportSummary?) {
         lock.lock()
         defer { lock.unlock() }
-        return (structuredError, successful, completedStages, summary)
+        return (structuredError, completedStages, summary)
     }
 }
 
@@ -1012,6 +1023,7 @@ struct ImportService: Sendable {
         snapshotID: UUID? = nil,
         musicLibrary: URL?,
         itunesCache: URL?,
+        artworkDir: URL? = nil,
         progressPath: String = "-"
     ) -> ImportCommand {
         var arguments = [
@@ -1027,6 +1039,9 @@ struct ImportService: Sendable {
         }
         if let itunesCache {
             arguments.append(contentsOf: ["--itunes-cache", itunesCache.path])
+        }
+        if let artworkDir {
+            arguments.append(contentsOf: ["--artwork-dir", artworkDir.standardizedFileURL.path])
         }
         return makeCommand(
             id: "import",
@@ -1045,14 +1060,16 @@ struct ImportService: Sendable {
         dataDir: URL,
         snapshotID: UUID? = nil,
         musicLibrary: URL? = nil,
-        itunesCache: URL? = nil
+        itunesCache: URL? = nil,
+        artworkDir: URL? = nil
     ) -> [ImportCommand] {
         [pipelineCommand(
             input: input,
             dataDir: dataDir,
             snapshotID: snapshotID,
             musicLibrary: musicLibrary,
-            itunesCache: itunesCache
+            itunesCache: itunesCache,
+            artworkDir: artworkDir
         )]
     }
 
@@ -1152,73 +1169,16 @@ struct ImportService: Sendable {
             onOutput("iTunes lookup cache available for artist and genre matching.")
         }
         let environment = processEnvironment
-        if exportPlaylistArtwork {
-            if runner.isCancelled { throw ImportFailure.cancelled }
-            let optionalArtworkJobs: [(id: String, title: String, module: String, subdirectory: String?, skipNote: String)] = [
-                ("library_artwork", "Extract local album artwork", "amstats.artwork.library_artwork", nil, "Local album artwork unavailable; continuing import."),
-                ("playlist_artwork", "Extract playlist covers", "amstats.artwork.playlist_artwork", "playlists", "Playlist covers unavailable; continuing import."),
-                ("artist_artwork", "Extract artist portraits", "amstats.artwork.artist_artwork", "artists", "Artist portraits unavailable; continuing import.")
-            ]
-            for job in optionalArtworkJobs {
-                if runner.isCancelled { throw ImportFailure.cancelled }
-                let artworkRoot = dataURL.appendingPathComponent("artwork", isDirectory: true)
-                let outputDir = job.subdirectory.map { artworkRoot.appendingPathComponent($0, isDirectory: true) } ?? artworkRoot
-                let artworkCommand = makeCommand(
-                    id: job.id,
-                    title: job.title,
-                    module: job.module,
-                    arguments: ["--output-dir", outputDir.path],
-                    isOptional: true
-                )
-                onEvent?(.stage(tsMs: nextTimestampMs(), stage: job.id, phase: .prepare, status: .started))
-                let artworkStart = Date()
-                do {
-                    let artworkExit = try runner.run(artworkCommand, environment: environment) { line in
-                        onOutput(line)
-                    }
-                    if runner.isCancelled { throw ImportFailure.cancelled }
-                    let durationMs = max(0, Int(Date().timeIntervalSince(artworkStart) * 1000))
-                    if artworkExit == 0 {
-                        onEvent?(.stage(
-                            tsMs: nextTimestampMs(),
-                            stage: job.id,
-                            phase: .prepare,
-                            status: .done,
-                            durationMs: durationMs
-                        ))
-                    } else {
-                        onEvent?(.stage(
-                            tsMs: nextTimestampMs(),
-                            stage: job.id,
-                            phase: .prepare,
-                            status: .skipped,
-                            durationMs: durationMs,
-                            reasonCode: .missingOptionalFile
-                        ))
-                        onOutput(job.skipNote)
-                    }
-                } catch let failure as ImportFailure where failure == .cancelled {
-                    throw failure
-                } catch {
-                    let durationMs = max(0, Int(Date().timeIntervalSince(artworkStart) * 1000))
-                    onEvent?(.stage(
-                        tsMs: nextTimestampMs(),
-                        stage: job.id,
-                        phase: .prepare,
-                        status: .skipped,
-                        durationMs: durationMs,
-                        reasonCode: .missingOptionalFile
-                    ))
-                    onOutput(job.skipNote)
-                }
-            }
-        }
+        let artworkDir: URL? = exportPlaylistArtwork
+            ? dataURL.appendingPathComponent("artwork", isDirectory: true)
+            : nil
         let command = pipelineCommand(
             input: inputURL,
             dataDir: generation.directory,
             snapshotID: generation.id,
             musicLibrary: availableMusicSnapshot,
-            itunesCache: availableITunesCache
+            itunesCache: availableITunesCache,
+            artworkDir: artworkDir
         )
         if runner.isCancelled { throw ImportFailure.cancelled }
         let captured = CapturedLines()
@@ -1228,15 +1188,9 @@ struct ImportService: Sendable {
             onProgress: onProgress,
             onOutput: onOutput
         )
-        let exitCode: Int32
-        do {
-            exitCode = try runner.run(command, environment: environment) { line in
-                captured.append(line)
-                translator.consume(line)
-            }
-        } catch let failure as ImportFailure {
-            if failure == .cancelled { throw failure }
-            throw failure
+        let exitCode = try runner.run(command, environment: environment) { line in
+            captured.append(line)
+            translator.consume(line)
         }
         if runner.isCancelled { throw ImportFailure.cancelled }
         let result = translator.snapshot()
@@ -1264,7 +1218,7 @@ struct ImportService: Sendable {
         // Remove temporary inputs before publication; cleanup failure must not publish.
         try removeTemporaryFile(musicSnapshot)
         let dashboardURL = try generation.publish(
-            successful: result.successful,
+            alreadyValidated: true,
             cancelled: { runner.isCancelled }
         )
         published = true

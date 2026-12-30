@@ -262,6 +262,18 @@ class UnifiedPipelineTests(unittest.TestCase):
             self.assertGreater(
                 con.execute("SELECT COUNT(*) FROM activity_events").fetchone()[0], 0
             )
+            # Runtime compaction strips ART build indexes while preserving the coverage PK.
+            non_coverage_pks = con.execute(
+                "SELECT COUNT(*) FROM duckdb_constraints() "
+                "WHERE constraint_type IN ('PRIMARY KEY', 'UNIQUE', 'FOREIGN KEY') "
+                "AND table_name != 'coverage'"
+            ).fetchone()[0]
+            self.assertEqual(non_coverage_pks, 0)
+            coverage_pks = con.execute(
+                "SELECT COUNT(*) FROM duckdb_constraints() "
+                "WHERE constraint_type = 'PRIMARY KEY' AND table_name = 'coverage'"
+            ).fetchone()[0]
+            self.assertEqual(coverage_pks, 1)
 
     def test_zip_archive_input_and_safe_extraction_guards(self) -> None:
         rc, output, events, _ = self.shared_zip()
@@ -885,6 +897,113 @@ class FailsafeTests(unittest.TestCase):
         summary = [event for event in events if event["type"] == "complete"][-1]["summary"]
         self.assertEqual(summary["distinctArtists"], 1)
         self.assertEqual(summary["distinctSongs"], 1)
+
+    def test_artwork_dir_runs_all_three_in_process_and_tolerates_failures(self) -> None:
+        from amstats.artwork import artist_artwork, library_artwork, playlist_artwork
+
+        export = test_events.write_export(
+            self.root / "export-artwork",
+            [test_events.make_row()],
+        )
+        artwork_root = self.root / "private-artwork-root"
+        out_dir = self.root / "gen-artwork"
+        progress = self.root / "gen-artwork.jsonl"
+        seen_dirs: dict[str, Path] = {}
+
+        def fake_library(output_dir: Path, **_kwargs):
+            seen_dirs["library"] = output_dir
+            return {
+                "tracks": 10,
+                "matched": 8,
+                "entries": 5,
+                "cloned": 2,
+                "existing_kept": 3,
+                "keys_indexed": 12,
+                "errors": 0,
+                "artwork_db_missing": False,
+            }
+
+        def fake_playlists(titles, output_dir: Path, **_kwargs):
+            self.assertIsNone(titles)
+            seen_dirs["playlists"] = output_dir
+            return {
+                "checked": 1,
+                "saved": 0,
+                "skipped_existing": 0,
+                "no_custom_art": 0,
+                "missing": 0,
+                "errors": 1,
+                "permission_denied": True,
+                "artwork_db_missing": False,
+            }
+
+        def fake_artists(output_dir: Path, **_kwargs):
+            seen_dirs["artists"] = output_dir
+            raise RuntimeError(f"boom {artwork_root}/secret-artist")
+
+        with (
+            mock.patch.object(library_artwork, "export_library_artwork", side_effect=fake_library),
+            mock.patch.object(playlist_artwork, "export_playlist_artwork", side_effect=fake_playlists),
+            mock.patch.object(artist_artwork, "export_artist_artwork", side_effect=fake_artists),
+        ):
+            rc = import_pipeline.run_pipeline(
+                input_path=export,
+                output_dir=out_dir,
+                artwork_dir=artwork_root,
+                progress_jsonl=str(progress),
+            )
+
+        self.assertEqual(rc, 0)
+        resolved_root = artwork_root.resolve()
+        self.assertEqual(
+            seen_dirs,
+            {
+                "library": resolved_root,
+                "playlists": resolved_root / "playlists",
+                "artists": resolved_root / "artists",
+            },
+        )
+        events = read_events(progress)
+        self.assertNotIn("error", {event["type"] for event in events})
+        # No raw paths or exception details leaked in JSONL progress stream.
+        raw_jsonl = progress.read_text(encoding="utf-8")
+        self.assertNotIn("private-artwork-root", raw_jsonl)
+        self.assertNotIn("secret-artist", raw_jsonl)
+
+        statuses = {
+            stage_id: [
+                event["status"]
+                for event in events
+                if event.get("type") == "stage" and event.get("stage") == stage_id
+            ]
+            for stage_id in ("library_artwork", "playlist_artwork", "artist_artwork")
+        }
+        self.assertEqual(
+            statuses,
+            {
+                "library_artwork": ["started", "done"],
+                "playlist_artwork": ["started", "skipped"],
+                "artist_artwork": ["started", "skipped"],
+            },
+        )
+        skipped_reasons = {
+            event["stage"]: event.get("reasonCode")
+            for event in events
+            if event.get("type") == "stage" and event.get("status") == "skipped"
+        }
+        self.assertEqual(
+            skipped_reasons,
+            {
+                "playlist_artwork": "missing_optional_file",
+                "artist_artwork": "missing_optional_file",
+            },
+        )
+        overalls = [
+            event["overallFraction"] for event in events if event.get("type") == "progress"
+        ]
+        self.assertEqual(overalls, sorted(overalls))
+        self.assertEqual(events[-1]["type"], "complete")
+        self.assertTrue((out_dir / "listening.duckdb").is_file())
 
 
 if __name__ == "__main__":
