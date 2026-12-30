@@ -71,52 +71,41 @@ class ImportIndexTests(unittest.TestCase):
             self.assertEqual(len(list(reader)), len(ROWS))
         self.assertEqual(import_index.scan_import_index(path), (4, 9250))
 
-    def test_duplicate_header_rejected(self) -> None:
-        path = write_csv(
-            self.root / "dup.csv",
-            HEADER + ["Event Type"],
-            [row + ["x"] for row in ROWS],
-        )
-        with self.assertRaisesRegex(import_index.ImportCsvError, "Duplicate"):
-            with import_index.ProjectedCsvReader(path):
-                pass
+    def test_csv_validation_errors(self) -> None:
+        cases = [
+            ("dup.csv", HEADER + ["Event Type"], [row + ["x"] for row in ROWS], "Duplicate"),
+            ("missing.csv", ["Event Type", "Media Type", "Song Name"], [["PLAY_END", "AUDIO", "Alpha"]], "Play Duration"),
+            ("narrow.csv", ["Event Type"], [["PLAY_END"]], "Missing"),
+            ("empty.csv", None, None, "empty"),
+        ]
+        for name, header, rows, pattern in cases:
+            with self.subTest(name=name):
+                path = self.root / name
+                if header is None:
+                    path.write_text("", encoding="utf-8")
+                else:
+                    write_csv(path, header, rows)
+                with self.assertRaisesRegex(import_index.ImportCsvError, pattern):
+                    with import_index.ProjectedCsvReader(path):
+                        pass
 
-    def test_missing_header_rejected(self) -> None:
-        path = write_csv(
-            self.root / "missing.csv",
-            ["Event Type", "Media Type", "Song Name"],
-            [["PLAY_END", "AUDIO", "Alpha"]],
-        )
-        with self.assertRaisesRegex(import_index.ImportCsvError, "Play Duration"):
-            with import_index.ProjectedCsvReader(path):
-                pass
+        with self.subTest(name="required columns"):
+            path = write_csv(self.root / "req.csv", ["Event Type"], [["PLAY_END"]])
+            with self.assertRaisesRegex(import_index.ImportCsvError, "Missing"):
+                with import_index.ProjectedCsvReader(
+                    path, ("Event Type",), required_columns=("Media Type",)
+                ):
+                    pass
 
-    def test_projected_columns_all_required(self) -> None:
-        path = write_csv(self.root / "narrow.csv", ["Event Type"], [["PLAY_END"]])
-        with self.assertRaisesRegex(import_index.ImportCsvError, "Missing"):
-            with import_index.ProjectedCsvReader(
-                path, ("Event Type",), required_columns=("Media Type",)
-            ):
-                pass
-
-    def test_empty_file_rejected(self) -> None:
-        path = self.root / "empty.csv"
-        path.write_text("", encoding="utf-8")
-        with self.assertRaisesRegex(import_index.ImportCsvError, "empty"):
-            with import_index.ProjectedCsvReader(path):
-                pass
-
-    def test_malformed_width_short_and_long(self) -> None:
         for name, bad_row in (
             ("short.csv", ["PLAY_END", "AUDIO"]),
             ("long.csv", ["PLAY_END", "AUDIO", "1000", "Alpha", "extra"]),
         ):
-            path = write_csv(self.root / name, HEADER, [ROWS[0], bad_row])
-            with import_index.ProjectedCsvReader(path) as reader:
-                with self.assertRaisesRegex(
-                    import_index.ImportCsvError, "row 3"
-                ):
-                    list(reader)
+            with self.subTest(name=name):
+                path = write_csv(self.root / name, HEADER, [ROWS[0], bad_row])
+                with import_index.ProjectedCsvReader(path) as reader:
+                    with self.assertRaisesRegex(import_index.ImportCsvError, "row 3"):
+                        list(reader)
 
     def test_locate_unique_nested(self) -> None:
         target = write_csv(

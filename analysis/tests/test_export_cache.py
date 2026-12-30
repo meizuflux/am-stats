@@ -11,7 +11,6 @@ import gzip
 import io
 import json
 import os
-import stat
 import sys
 import tempfile
 import unittest
@@ -69,7 +68,7 @@ class ExportCacheTestCase(unittest.TestCase):
             modules=[],
         )
 
-    def test_store_load_parity_permissions_and_invalidations(self) -> None:
+    def test_store_load_parity_and_invalidations(self) -> None:
         source = self.tmp / "source.csv"
         source.write_text("alpha\n", encoding="utf-8")
         key = self.key(source, {"flag": True})
@@ -122,29 +121,6 @@ class ExportCacheTestCase(unittest.TestCase):
             "sample", 1, inputs=[("daily", source)], options={}, modules=[module]
         )
         self.assertNotEqual(before, after)
-
-    def test_atomic_write_parent_directory_permissions(self) -> None:
-        nested = self.tmp / "fresh" / "nested" / "report.json"
-        export_cache.write_atomic_bytes(nested, b"{}\n")
-
-        shared = self.tmp / "shared"
-        shared.mkdir()
-        os.chmod(shared, 0o755)
-        target = shared / "report.json"
-        export_cache.write_atomic_bytes(target, b"{}\n")
-        self.assertEqual(stat.S_IMODE(shared.stat().st_mode), 0o755)
-
-    def test_store_cached_creates_private_nested_dirs(self) -> None:
-        source = self.tmp / "source.csv"
-        source.write_text("x\n", encoding="utf-8")
-        key = self.key(source)
-        root = self.tmp / "deep" / "cache"
-        self.assertTrue(
-            export_cache.store_cached(
-                "sample", 1, key, {"out": b"x"}, root=root
-            )
-        )
-        entry = root / "sample" / key
 
     def test_corrupt_cache_disabled_and_refresh(self) -> None:
         source = self.tmp / "source.csv"

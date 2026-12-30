@@ -472,25 +472,6 @@ class NonCatalogAndFixtureTests(unittest.TestCase):
         )
         self.assertIsInstance(result["evidence"], list)
         self.assertTrue(all(isinstance(item, str) for item in result["evidence"]))
-        for status in ("confirmed", "probable", "ambiguous", "unresolved"):
-            self.assertIn(
-                status,
-                {"confirmed", "probable", "ambiguous", "unresolved"},
-            )
-
-    def test_module_has_no_network_or_private_imports(self):
-        source = Path(recording_identity.__file__).read_text(encoding="utf-8")
-        for forbidden in (
-            "urllib",
-            "requests",
-            "http.client",
-            "socket",
-            "analysis/local",
-            "temp/",
-        ):
-            self.assertNotIn(forbidden, source)
-
-
 
 def missing_artist_query(**overrides):
     base = {

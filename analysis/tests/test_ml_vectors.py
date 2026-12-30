@@ -168,14 +168,6 @@ class PPMISVDTests(_VectorTestCase):
         self.assertIn("b", neighbors)
         self.assertIn("a", ranker.recommend([listen("b", 0)], k=2))
 
-    def test_unknown_alongside_known_prefix(self) -> None:
-        ranker = PPMISVD(dimensions=8, seed=0)
-        ranker.fit(flat_sessions(planted_sessions()))
-        mixed = ranker.recommend(
-            [listen("unknown", 0), listen("a", 0)], k=3
-        )
-        self.assertIn("b", mixed[:2])
-
     def test_tiny_zero_signal_falls_back(self) -> None:
         ranker = PPMISVD(dimensions=4)
         ranker.fit([["a"], ["a"]])

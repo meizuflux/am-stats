@@ -307,7 +307,7 @@ class DemoFullExportTests(unittest.TestCase):
             self.assertIn(favorite["Item Reference"], track_refs)
             self.assertIn(favorite["Item Description"], descriptions)
 
-    def test_private_permissions_and_safety_guards(self) -> None:
+    def test_safety_guards(self) -> None:
         # Refuse real export / real local output locations.
         with self.assertRaises(demo.DemoError):
             demo.validate_output_path(demo.REPO_ROOT / "temp" / "synthetic-demo", "output directory")

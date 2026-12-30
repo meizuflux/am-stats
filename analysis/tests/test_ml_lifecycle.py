@@ -78,49 +78,19 @@ class CoverageTest(unittest.TestCase):
             [(0, 7 * day), (15 * day, 15 * day)],
         )
 
-    def test_dormancy_event_inside_coverage(self) -> None:
+    def test_track_observation_dormancy_and_censoring(self) -> None:
         day = DAY_MS
-        spells = [(0, 100 * day)]
-        self.assertEqual(
-            lc.track_observation([0], spells, data_end_ms=100 * day),
-            (30.0, True, "dormancy"),
-        )
-
-    def test_play_inside_window_resets_dormancy_clock(self) -> None:
-        day = DAY_MS
-        spells = [(0, 100 * day)]
-        self.assertEqual(
-            lc.track_observation([0, 20 * day], spells, data_end_ms=100 * day),
-            (50.0, True, "dormancy"),
-        )
-
-    def test_later_play_after_earliest_dormancy_does_not_change_event(self) -> None:
-        day = DAY_MS
-        spells = [(0, 100 * day)]
-        self.assertEqual(
-            lc.track_observation([0, 40 * day], spells, data_end_ms=100 * day),
-            (30.0, True, "dormancy"),
-        )
-
-    def test_export_gap_censors_at_spell_end(self) -> None:
-        day = DAY_MS
-        spells = [(0, 20 * day), (30 * day, 100 * day)]
-        self.assertEqual(
-            lc.track_observation([0], spells, data_end_ms=100 * day),
-            (20.0, False, "coverage_gap"),
-        )
-
-    def test_end_of_export_censors(self) -> None:
-        day = DAY_MS
-        spells = [(0, 12 * day)]
-        self.assertEqual(
-            lc.track_observation([0], spells, data_end_ms=12 * day),
-            (12.0, False, "end_of_export"),
-        )
-
-    def test_outside_coverage(self) -> None:
-        result = lc.track_observation([50], [(0, 10)], data_end_ms=100)
-        self.assertEqual(result, (0.0, False, "outside_coverage"))
+        cases = [
+            ([0], [(0, 100 * day)], 100 * day, (30.0, True, "dormancy")),
+            ([0, 20 * day], [(0, 100 * day)], 100 * day, (50.0, True, "dormancy")),
+            ([0, 40 * day], [(0, 100 * day)], 100 * day, (30.0, True, "dormancy")),
+            ([0], [(0, 20 * day), (30 * day, 100 * day)], 100 * day, (20.0, False, "coverage_gap")),
+            ([0], [(0, 12 * day)], 12 * day, (12.0, False, "end_of_export")),
+            ([50], [(0, 10)], 100, (0.0, False, "outside_coverage")),
+        ]
+        for plays, spells, end, expected in cases:
+            with self.subTest(plays=plays, spells=spells, end=end):
+                self.assertEqual(lc.track_observation(plays, spells, data_end_ms=end), expected)
 
 
 class AnalyzeAndCliTest(unittest.TestCase):

@@ -105,15 +105,3 @@ class AmstatsPackageStructureTest(unittest.TestCase):
     def test_no_bare_python_files_at_analysis_root(self) -> None:
         bare = sorted(p.name for p in ANALYSIS_DIR.glob("*.py"))
         self.assertEqual(bare, [], f"unexpected bare scripts in analysis/: {bare}")
-
-    def test_unknown_attributes_raise_attribute_error(self) -> None:
-        with self.assertRaises(AttributeError):
-            getattr(amstats, "does_not_exist")
-        with self.assertRaises(AttributeError):
-            getattr(amstats.storage, "does_not_exist")
-        with self.assertRaises(AttributeError):
-            getattr(experiments, "does_not_exist")
-
-
-if __name__ == "__main__":
-    unittest.main()

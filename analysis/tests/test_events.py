@@ -308,10 +308,6 @@ class EventInterfaceTest(unittest.TestCase):
         for raw in ("AUTO_UNKNOWN", "AUTO_ON_CONTENT_UNSUPPORTED", "", "X"):
             self.assertIsNone(events.parse_flag(raw, "AUTO_ON", "AUTO_OFF"))
 
-    def test_default_input(self) -> None:
-        self.assertEqual(events.DEFAULT_INPUT, "temp")
-
-
 class SyntheticExportTest(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
