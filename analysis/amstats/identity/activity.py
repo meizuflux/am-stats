@@ -1,6 +1,12 @@
 """Unified DuckDB ranked activity resolution pipeline."""
 
 from amstats.identity.match import DRIFT_TOLERANCE_MS, DURATION_TOLERANCE_MS
+from amstats.identity.policy import (
+    agrees_if_observed,
+    agrees_or_unknown,
+    duration_within,
+    no_added_audio_variant,
+)
 from amstats.storage.duckdb_bulk import insert_rows
 
 TEMP_TABLES = (
@@ -32,9 +38,8 @@ def prepare_library_candidates(db, state):
           SELECT a.event_id, i.item_id, i.track_id, c.artist_id,
                  l.artist, l.artist_key, l.genre,
                  coalesce(abs(o.duration_ms-l.duration_ms)<={DURATION_TOLERANCE_MS},true)
-                   AND (o.artist_key IS NULL OR o.artist_key=l.artist_key)
-                   AND (o.explicit_flag IS NULL OR coalesce(l.explicit_flag, lf.explicit_flag) IS NULL
-                        OR o.explicit_flag=coalesce(l.explicit_flag, lf.explicit_flag))
+                   AND {agrees_if_observed('o.artist_key', 'l.artist_key')}
+                   AND {agrees_or_unknown('o.explicit_flag', 'coalesce(l.explicit_flag, lf.explicit_flag)')}
                    AS ok,
                  false AS is_masked
           FROM st_activity_events a JOIN st_observations o ON a.event_id=o.row_id
@@ -52,11 +57,10 @@ def prepare_library_candidates(db, state):
           JOIN st_library_items i ON l.row_id=i.row_id AND i.item_kind='track'
           LEFT JOIN lib_track_flags lf ON lf.track_id=i.track_id
           WHERE NOT EXISTS (SELECT 1 FROM exact_event_candidates e WHERE e.event_id=a.event_id)
-            AND (o.artist_key IS NULL OR o.artist_key=l.artist_key)
+            AND {agrees_if_observed('o.artist_key', 'l.artist_key')}
             AND o.duration_ms IS NOT NULL AND l.duration_ms IS NOT NULL
             AND abs(o.duration_ms-l.duration_ms)<={DURATION_TOLERANCE_MS}
-            AND (o.explicit_flag IS NULL OR coalesce(l.explicit_flag, lf.explicit_flag) IS NULL
-                 OR o.explicit_flag=coalesce(l.explicit_flag, lf.explicit_flag));
+            AND {agrees_or_unknown('o.explicit_flag', 'coalesce(l.explicit_flag, lf.explicit_flag)')};
     """)
 
 
@@ -118,11 +122,10 @@ def resolve_activity(db):
           JOIN st_tracks t ON t.track_id=i.track_id
           LEFT JOIN st_track_artists c ON c.track_id=t.track_id AND c.credit_no=1
           WHERE NOT EXISTS (SELECT 1 FROM exact_event_candidates e WHERE e.event_id=a.event_id)
-            AND (o.artist_key IS NULL OR o.artist_key=l.artist_key)
+            AND {agrees_if_observed('o.artist_key', 'l.artist_key')}
             AND o.duration_ms IS NOT NULL AND l.duration_ms IS NOT NULL
             AND abs(o.duration_ms-l.duration_ms)<={DURATION_TOLERANCE_MS}
-            AND (o.explicit_flag IS NULL OR coalesce(l.explicit_flag, t.explicit_flag) IS NULL
-                 OR o.explicit_flag=coalesce(l.explicit_flag, t.explicit_flag));
+            AND {agrees_or_unknown('o.explicit_flag', 'coalesce(l.explicit_flag, t.explicit_flag)')};
 
         CREATE TEMP TABLE act_primary AS
           WITH lib_choices AS (
@@ -193,11 +196,11 @@ def resolve_activity(db):
             JOIN act_track_pool tp ON tp.track_id=pi.track_id
             WHERE pi.track_id IS NOT NULL AND tp.title_key IS NOT NULL
           ) pt ON pt.playlist_id=a.playlist_id AND pt.title_key=o.title_key
-            AND (o.artist_key IS NULL OR pt.artist_key IS NULL OR o.artist_key=pt.artist_key)
-            AND (o.explicit_flag IS NULL OR pt.explicit_flag IS NULL OR o.explicit_flag=pt.explicit_flag)
+            AND {agrees_or_unknown('o.artist_key', 'pt.artist_key')}
+            AND {agrees_or_unknown('o.explicit_flag', 'pt.explicit_flag')}
             AND (
               pt.album_only_key=o.album_key
-              OR (o.duration_ms>0 AND pt.duration_ms>0 AND abs(pt.duration_ms-o.duration_ms)<={DURATION_TOLERANCE_MS})
+              OR {duration_within('o.duration_ms', 'pt.duration_ms')}
             )
           WHERE p.track_id IS NULL
             AND p.direct_recording_id IS NULL
@@ -213,11 +216,9 @@ def resolve_activity(db):
                  pt.artist_id, l.artist, l.artist_key, l.genre,
                  pt.source_row, pt.origin,
                  coalesce(
-                   (o.artist_key IS NULL OR o.artist_key=l.artist_key)
-                   AND (o.explicit_flag IS NULL OR coalesce(l.explicit_flag, pt.explicit_flag) IS NULL
-                        OR o.explicit_flag=coalesce(l.explicit_flag, pt.explicit_flag))
-                   AND o.duration_ms>0 AND l.duration_ms>0
-                   AND abs(o.duration_ms-l.duration_ms)<={DRIFT_TOLERANCE_MS},
+                   {agrees_if_observed('o.artist_key', 'l.artist_key')}
+                   AND {agrees_or_unknown('o.explicit_flag', 'coalesce(l.explicit_flag, pt.explicit_flag)')}
+                   AND {duration_within('o.duration_ms', 'l.duration_ms', DRIFT_TOLERANCE_MS)},
                    false
                  ),
                  false
@@ -245,10 +246,9 @@ def resolve_activity(db):
             AND pt.album_base_key=om.album_base_key
             AND pt.album_key<>o.album_key
             AND NOT pt.album_audio_risk
-            AND pt.duration_ms IS NOT NULL AND pt.duration_ms>0
-            AND abs(pt.duration_ms-o.duration_ms)<={DURATION_TOLERANCE_MS}
-            AND (o.explicit_flag IS NULL OR pt.explicit_flag IS NULL OR o.explicit_flag=pt.explicit_flag)
-            AND (o.artist_key IS NULL OR pt.artist_key IS NULL OR o.artist_key=pt.artist_key)
+            AND {duration_within('pt.duration_ms', 'o.duration_ms')}
+            AND {agrees_or_unknown('o.explicit_flag', 'pt.explicit_flag')}
+            AND {agrees_or_unknown('o.artist_key', 'pt.artist_key')}
           WHERE p.track_id IS NULL
             AND p.direct_recording_id IS NULL
             AND p.base_reason='no_release_match'
@@ -268,7 +268,7 @@ def resolve_activity(db):
                  NULL::BIGINT, pt.track_id, pt.recording_id,
                  pt.artist_id, pt.artist, pt.artist_key, pt.genre,
                  pt.source_row, pt.origin,
-                 coalesce(om.qual_audio_risk=pt.qual_audio_risk, true),
+                 {no_added_audio_variant('om.qual_audio_risk', 'pt.qual_audio_risk')},
                  false
           FROM act_primary p
           JOIN st_activity_events a USING(event_id)
@@ -277,10 +277,9 @@ def resolve_activity(db):
           JOIN act_track_pool pt ON pt.album_key=o.album_key
             AND pt.title_base_key=om.title_base_key
             AND pt.title_key<>o.title_key
-            AND pt.duration_ms IS NOT NULL AND pt.duration_ms>0
-            AND abs(pt.duration_ms-o.duration_ms)<={DURATION_TOLERANCE_MS}
-            AND (o.explicit_flag IS NULL OR pt.explicit_flag IS NULL OR o.explicit_flag=pt.explicit_flag)
-            AND (o.artist_key IS NULL OR pt.artist_key IS NULL OR o.artist_key=pt.artist_key)
+            AND {duration_within('pt.duration_ms', 'o.duration_ms')}
+            AND {agrees_or_unknown('o.explicit_flag', 'pt.explicit_flag')}
+            AND {agrees_or_unknown('o.artist_key', 'pt.artist_key')}
           WHERE p.track_id IS NULL
             AND p.direct_recording_id IS NULL
             AND p.base_reason='no_release_match'

@@ -2,6 +2,12 @@
 from types import SimpleNamespace
 
 from amstats.identity.match import DURATION_TOLERANCE_MS, artists_same_set, masked_title_match
+from amstats.identity.policy import (
+    agrees_if_observed,
+    agrees_or_unknown,
+    duration_within,
+    same_audio_variant,
+)
 from amstats.storage.duckdb_bulk import insert_rows
 
 
@@ -19,23 +25,23 @@ def discover_and_promote(stage, state, lib_events_table="lib_matched_events"):
         FROM st_activity_events a
         JOIN st_observations o ON o.row_id=a.event_id
         JOIN ev_supplements s ON s.title_key=o.title_key AND s.album_key=o.album_key
-          AND s.duration_ms>0 AND o.duration_ms>0 AND abs(s.duration_ms-o.duration_ms)<={DURATION_TOLERANCE_MS}
+          AND {duration_within('s.duration_ms', 'o.duration_ms')}
         WHERE a.event_id NOT IN (SELECT event_id FROM {lib_events_table})
           AND coalesce(a.item_type,'ITUNES_STORE_CONTENT')='ITUNES_STORE_CONTENT'
-          AND (o.explicit_flag IS NULL OR s.explicit_flag IS NULL OR o.explicit_flag=s.explicit_flag)
-          AND (o.artist_key IS NULL OR o.artist_key=s.artist_key);
+          AND {agrees_or_unknown('o.explicit_flag', 's.explicit_flag')}
+          AND {agrees_if_observed('o.artist_key', 's.artist_key')};
         INSERT INTO supplement_hits
         SELECT a.event_id, s.row_id, s.origin, s.artist, s.artist_key, s.genre, s.catalog_id
         FROM st_activity_events a
         JOIN st_observations o ON o.row_id=a.event_id
         JOIN ev_masked_title_pairs m ON o.album_key=m.album_key AND o.title_key=m.event_title_key
         JOIN ev_supplements s ON s.album_key=m.album_key AND s.title_key=m.cand_title_key
-          AND s.duration_ms>0 AND o.duration_ms>0 AND abs(s.duration_ms-o.duration_ms)<={DURATION_TOLERANCE_MS}
+          AND {duration_within('s.duration_ms', 'o.duration_ms')}
         WHERE a.event_id NOT IN (SELECT event_id FROM {lib_events_table})
           AND NOT EXISTS (SELECT 1 FROM supplement_hits h WHERE h.event_id=a.event_id)
           AND coalesce(a.item_type,'ITUNES_STORE_CONTENT')='ITUNES_STORE_CONTENT'
-          AND (o.explicit_flag IS NULL OR s.explicit_flag IS NULL OR o.explicit_flag=s.explicit_flag)
-          AND (o.artist_key IS NULL OR o.artist_key=s.artist_key);
+          AND {agrees_or_unknown('o.explicit_flag', 's.explicit_flag')}
+          AND {agrees_if_observed('o.artist_key', 's.artist_key')};
         -- Exact album + stripped stacked trailing qualifiers against supplements.
         -- Enforce audio-variant risk compatibility (including never introducing a
         -- risky qualifier such as live/remix/mix onto an unqualified event) and
@@ -44,20 +50,13 @@ def discover_and_promote(stage, state, lib_events_table="lib_matched_events"):
         INSERT INTO supplement_hits
         WITH qual_cands AS (
           SELECT a.event_id, s.row_id, s.origin, s.title_key, s.artist, s.artist_key, s.genre, s.catalog_id,
-                 CASE
-                   WHEN om.qual_audio_risk IS NOT NULL AND sk.qual_audio_risk IS NOT NULL
-                     THEN om.qual_audio_risk=sk.qual_audio_risk
-                   WHEN om.qual_audio_risk IS NULL
-                     THEN NOT coalesce(sk.qual_audio_risk, false)
-                   ELSE NOT om.qual_audio_risk
-                 END AS risk_ok
+                 {same_audio_variant('om.qual_audio_risk', 'sk.qual_audio_risk')} AS risk_ok
           FROM st_activity_events a
           JOIN st_observations o ON o.row_id=a.event_id
           JOIN ev_obs_match_keys om ON om.row_id=a.event_id
           JOIN ev_supplements s ON s.album_key=o.album_key
             AND s.title_key<>o.title_key
-            AND s.duration_ms>0 AND o.duration_ms>0
-            AND abs(s.duration_ms-o.duration_ms)<={DURATION_TOLERANCE_MS}
+            AND {duration_within('s.duration_ms', 'o.duration_ms')}
           JOIN ev_obs_match_keys sk ON sk.row_id=s.row_id
             AND sk.title_base_key=om.title_base_key
           WHERE a.event_id NOT IN (SELECT event_id FROM {lib_events_table})
@@ -65,8 +64,8 @@ def discover_and_promote(stage, state, lib_events_table="lib_matched_events"):
             AND coalesce(a.item_type,'ITUNES_STORE_CONTENT')='ITUNES_STORE_CONTENT'
             AND o.title_key IS NOT NULL AND o.album_key IS NOT NULL
             AND om.title_base_key IS NOT NULL AND om.title_base_key<>''
-            AND (o.explicit_flag IS NULL OR s.explicit_flag IS NULL OR o.explicit_flag=s.explicit_flag)
-            AND (o.artist_key IS NULL OR o.artist_key=s.artist_key)
+            AND {agrees_or_unknown('o.explicit_flag', 's.explicit_flag')}
+            AND {agrees_if_observed('o.artist_key', 's.artist_key')}
         ), qual_ok AS (
           SELECT event_id
           FROM qual_cands
@@ -86,8 +85,7 @@ def discover_and_promote(stage, state, lib_events_table="lib_matched_events"):
           JOIN ev_obs_match_keys om ON om.row_id=a.event_id
           JOIN ev_supplements s ON s.title_key=o.title_key
             AND s.album_key<>o.album_key
-            AND s.duration_ms>0 AND o.duration_ms>0
-            AND abs(s.duration_ms-o.duration_ms)<={DURATION_TOLERANCE_MS}
+            AND {duration_within('s.duration_ms', 'o.duration_ms')}
           JOIN ev_obs_match_keys sk ON sk.row_id=s.row_id
             AND sk.album_base_key=om.album_base_key
             AND NOT sk.album_audio_risk
@@ -97,8 +95,8 @@ def discover_and_promote(stage, state, lib_events_table="lib_matched_events"):
             AND o.title_key IS NOT NULL AND o.album_key IS NOT NULL
             AND om.album_base_key IS NOT NULL AND om.album_base_key<>''
             AND NOT om.album_audio_risk
-            AND (o.explicit_flag IS NULL OR s.explicit_flag IS NULL OR o.explicit_flag=s.explicit_flag)
-            AND (o.artist_key IS NULL OR o.artist_key=s.artist_key)
+            AND {agrees_or_unknown('o.explicit_flag', 's.explicit_flag')}
+            AND {agrees_if_observed('o.artist_key', 's.artist_key')}
         ), base_ok AS (
           SELECT event_id FROM base_cands
           GROUP BY event_id
@@ -120,7 +118,7 @@ def discover_and_promote(stage, state, lib_events_table="lib_matched_events"):
                          AND count(s.explicit_flag) IN (0, count(*))
                          AND count(DISTINCT s.explicit_flag) FILTER (WHERE s.explicit_flag IS NOT NULL)<=1
                          AND count(s.duration_ms)=count(*)
-                         AND max(s.duration_ms)-min(s.duration_ms)<=1000
+                         AND max(s.duration_ms)-min(s.duration_ms)<={DURATION_TOLERANCE_MS}
                          AND count(DISTINCT s.disc_no) FILTER (WHERE s.disc_no IS NOT NULL)<=1
                          AND count(DISTINCT s.track_no) FILTER (WHERE s.track_no IS NOT NULL)<=1
                          AND count(DISTINCT s.release_date) FILTER (WHERE s.release_date IS NOT NULL)<=1
@@ -147,8 +145,8 @@ def discover_and_promote(stage, state, lib_events_table="lib_matched_events"):
         WHERE s.row_id IN (SELECT evidence_id FROM supplement_choices)
         GROUP BY s.row_id HAVING count(DISTINCT l.track_id)=1
           AND bool_and(coalesce(i.track_id=l.track_id AND o.title_key=s.title_key
-              AND o.artist_key=s.artist_key AND abs(o.duration_ms-s.duration_ms)<=1000
-              AND (ct.explicit_flag IS NULL OR s.explicit_flag IS NULL OR ct.explicit_flag=s.explicit_flag),false));
+              AND o.artist_key=s.artist_key AND abs(o.duration_ms-s.duration_ms)<={DURATION_TOLERANCE_MS}
+              AND {agrees_or_unknown('ct.explicit_flag', 's.explicit_flag')},false));
 
         CREATE TEMP TABLE supplement_saved_preferred AS
         WITH claims AS (
@@ -157,15 +155,15 @@ def discover_and_promote(stage, state, lib_events_table="lib_matched_events"):
                    coalesce(
                        o.title_key=s.title_key AND o.artist_key=s.artist_key
                        AND o.album_key IS NOT NULL
-                       AND abs(o.duration_ms-s.duration_ms)<=1000
-                       AND (ct.explicit_flag IS NULL OR s.explicit_flag IS NULL OR ct.explicit_flag=s.explicit_flag),
+                       AND abs(o.duration_ms-s.duration_ms)<={DURATION_TOLERANCE_MS}
+                       AND {agrees_or_unknown('ct.explicit_flag', 's.explicit_flag')},
                        false
                    ) AS is_complete_match,
                    coalesce(
                        o.album_key IS NULL
-                       AND (o.artist_key IS NULL OR o.artist_key=s.artist_key)
-                       AND o.duration_ms IS NOT NULL AND abs(o.duration_ms-s.duration_ms)<=1000
-                       AND (ct.explicit_flag IS NULL OR s.explicit_flag IS NULL OR ct.explicit_flag=s.explicit_flag),
+                       AND {agrees_if_observed('o.artist_key', 's.artist_key')}
+                       AND o.duration_ms IS NOT NULL AND abs(o.duration_ms-s.duration_ms)<={DURATION_TOLERANCE_MS}
+                       AND {agrees_or_unknown('ct.explicit_flag', 's.explicit_flag')},
                        false
                    ) AS is_blank_shadow
             FROM ev_supplements s

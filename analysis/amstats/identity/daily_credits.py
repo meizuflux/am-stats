@@ -78,7 +78,12 @@ def _purchase_match(artist, title, purchase, events):
 
 
 def recover(db, utc_end):
-    """Keep disputed credits independent unless a purchase has repeated support."""
+    """Propose (raw_track_id, rule, target) for disputed credits; also write
+    recovered_credits and support evidence.
+
+    Eligible rows are those still undecided by higher tiers, read from the
+    daily_decided view. A purchase with repeated support proposes purchase_*;
+    otherwise a disputed row with a history credit proposes daily_only."""
     db.execute("""
         CREATE TEMP TABLE recovered_credits(
             anchor BIGINT PRIMARY KEY, artist VARCHAR, title VARCHAR, title_key VARCHAR,
@@ -87,7 +92,7 @@ def recover(db, utc_end):
     pending = db.execute("""
         SELECT m.raw_track_id, m.anchor, m.rule, o.artist, o.title, o.description,
                p.track_id, lib.artist_key, lib.title_key, lib.album_key, lib.duration_ms
-        FROM daily_map m JOIN st_observations o ON o.row_id=m.anchor
+        FROM daily_decided m JOIN st_observations o ON o.row_id=m.anchor
         LEFT JOIN aliases p ON p.namespace='purchased' AND p.external_id=m.raw_track_id
         LEFT JOIN st_observations lib ON lib.row_id=p.track_id
         WHERE (m.rule IN ('credit_conflict','identifier_conflict')
@@ -95,7 +100,7 @@ def recover(db, utc_end):
           AND o.description IS NOT NULL
     """).fetchall()
     if not pending:
-        return
+        return []
     history = {}
     for rid, norm_desc in db.execute("""
         SELECT row_id, norm_desc FROM ev_history_credits
@@ -113,7 +118,7 @@ def recover(db, utc_end):
                 SELECT DISTINCT d.raw_track_id, d.source_day,
                        unnest(CASE WHEN len(d.reported_hours)>0 THEN d.reported_hours
                                    ELSE [NULL] END) AS h
-                FROM st_daily_track_counts d JOIN daily_map m USING(raw_track_id)
+                FROM st_daily_track_counts d JOIN daily_decided m USING(raw_track_id)
                 JOIN st_observations o ON o.row_id=m.anchor
                 WHERE m.rule IN ('credit_conflict','identifier_conflict')
                    OR (m.rule='daily_only' AND o.title IS NULL)
@@ -166,6 +171,5 @@ def recover(db, utc_end):
                        for eid in evidence)
     insert_rows(db, "recovered_credits", recovered)
     insert_rows(db, "st_field_evidence", support)
-    if updates:
-        db.executemany("UPDATE daily_map SET rule=?,candidate=? WHERE raw_track_id=?", updates)
+    return [(raw, rule, target) for rule, target, raw in updates]
 
