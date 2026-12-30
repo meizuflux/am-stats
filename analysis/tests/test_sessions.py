@@ -10,7 +10,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from amstats.metrics import sessions  # noqa: E402
+from experiments import sessions  # noqa: E402
 
 MIN = 60_000
 

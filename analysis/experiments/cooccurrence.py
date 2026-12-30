@@ -53,7 +53,7 @@ from typing import Any, Iterable, Sequence
 from amstats import common  # noqa: E402
 from amstats.common import EXPECTED_RECORDED_MS, EXPECTED_SEGMENTS  # noqa: E402
 from amstats.ingestion import events as events_module  # noqa: E402
-from amstats.metrics import sessions as sessions_module  # noqa: E402
+from experiments import sessions as sessions_module  # noqa: E402
 
 DAY_MS = 86_400_000
 

@@ -71,15 +71,14 @@ PYTHONPATH=analysis uv run --project analysis python -m amstats.import_pipeline 
 
 | Directory | Modules |
 | --- | --- |
-| `amstats/common.py`, `amstats/eligibility.py` | Shared stdlib-only helpers and playback-row eligibility rules |
-| `amstats/storage/` | `file_io`, `export_cache`, `event_cache`, `demo`; DuckDB helpers (`duckdb_bulk`, `duckdb_library`, `duckdb_library_details`, `duckdb_songs`, `facts`, `songs`, `staged_reports`) and `schema.sql` / `views.sql` |
-| `amstats/ingestion/` | `library`, `events`, `segments`, `recording_sources`, `daily_tracks`, `music_metadata`, `parsing`, `timestamps` |
+| `amstats/common.py` | Shared stdlib-only helpers |
+| `amstats/storage/` | `file_io`, `export_cache`, `demo`; DuckDB helpers (`duckdb_bulk`, `duckdb_library`, `duckdb_library_details`, `facts`, `songs`, `staged_reports`) and `schema.sql` / `views.sql` |
+| `amstats/ingestion/` | `library`, `events`, `segments`, `recording_sources`, `daily_tracks`, `parsing`, `timestamps` |
 | `amstats/identity/` | `recording_identity`, `groups`, `attribution`, `daily_credits`, `evidence`, `supplements` |
-| `amstats/metrics/` | `sessions`, `cooccurrence` (optional analytics) |
 | `amstats/reports/` | `library_insights`, `library_extended` |
 | `amstats/artwork/` | `library_artwork`, `playlist_artwork`, `artist_artwork` |
 | `amstats/validation/` | `snapshot` |
-| `experiments/` | `ml_baselines`, `ml_benchmark`, `ml_lifecycle`, `ml_contract`, `ml_data`, `ml_vectors`, `replication_audit`, `import_index` (outside production import path; see `analysis/experiments/README.md`) |
+| `experiments/` | `cooccurrence`, `event_cache`, `sessions`, `ml_baselines`, `ml_benchmark`, `ml_lifecycle`, `ml_contract`, `ml_data`, `ml_vectors`, `replication_audit`, `import_index` (outside production import path; see `analysis/experiments/README.md`) |
 | `benchmarks/` | `import_latency` standalone import-pipeline benchmark (not part of app path) |
 | `tests/` | All synthetic unit, regression, and package boundary tests (`just test-python`) |
 

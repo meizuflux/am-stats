@@ -8,7 +8,7 @@ from unittest.mock import patch
 import duckdb
 
 from amstats.reports import library_insights as library
-from amstats.storage import duckdb_library
+from amstats.storage import duckdb_library, staged_reports
 from tests.test_library_insights import build_fixture
 
 
@@ -36,7 +36,7 @@ class StagedLibraryTests(unittest.TestCase):
                     self.addCleanup(warm_patch.stop)
                 result = library.run_pipeline_stage(source, output)
                 self.assertEqual(result["exit_code"], 0)
-                library._stage_library(database, result["payload"])
+                staged_reports.insert_report(database, result["payload"], library.write_library_staged)
                 report = json.loads(output.read_bytes())
                 with duckdb.connect(str(database), read_only=True) as con:
                     self.assertEqual(con.execute("SELECT tracks FROM library_summary").fetchone(),
@@ -51,15 +51,15 @@ class StagedLibraryTests(unittest.TestCase):
 
             result = library.run_pipeline_stage(source, output)
             self.assertEqual(result["exit_code"], 0)
-            library._stage_library(database, result["payload"])
+            staged_reports.insert_report(database, result["payload"], library.write_library_staged)
 
             def fail(con, payload):
                 con.execute("DROP TABLE library_summary")
                 raise RuntimeError("synthetic failure")
 
             with patch.object(duckdb_library, "write_library", fail):
-                with self.assertRaises(library.InsightsError):
-                    library._stage_library(database, result["payload"])
+                with self.assertRaises(RuntimeError):
+                    staged_reports.insert_report(database, result["payload"], library.write_library_staged)
             with duckdb.connect(str(database), read_only=True) as con:
                 self.assertEqual(con.execute("SELECT tracks FROM library_summary").fetchall(),
                                  [(report["summary"]["tracks"],)])

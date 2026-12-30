@@ -33,12 +33,10 @@ from typing import Any, Callable, Sequence
 from uuid import uuid4
 
 from amstats import pipeline_stages
-from amstats.pipeline_stages import CORE_PROFILE
 
 # Keep imports explicit and stdlib/lightweight where possible.
 from amstats.ingestion import library  # noqa: E402
 
-DEFAULT_PROFILE = CORE_PROFILE
 PROGRESS_SCHEMA_VERSION = 1
 MAX_ZIP_MEMBERS = 100_000
 MAX_ZIP_TOTAL_BYTES = 8 * 1024 * 1024 * 1024
@@ -803,30 +801,6 @@ FORBIDDEN_V1_TABLES = (
 )
 
 
-def _write_library_staged(connection: Any, report: Mapping[str, Any]) -> None:
-    from amstats.storage import duckdb_bulk, duckdb_library
-
-    if report.get("schemaVersion") != 1:
-        raise ValueError("Unsupported Library schema")
-    duckdb_library.write_library(connection, report)
-    connection.execute(
-        "INSERT OR REPLACE INTO metadata VALUES ('library_playback_available', ?)",
-        ["1" if (report.get("playlists") or {}).get("topByPlayTime") is not None else "0"],
-    )
-    connection.execute(
-        "CREATE OR REPLACE TABLE library_stream_months "
-        "(position INTEGER PRIMARY KEY, month VARCHAR NOT NULL)"
-    )
-    growth = (report.get("extended") or {}).get("growth") or {}
-    months = (growth.get("genreStreamgraph") or {}).get("months") or []
-    if months:
-        duckdb_bulk.insert_rows(
-            connection,
-            "library_stream_months",
-            [(index, str(point["month"])) for index, point in enumerate(months)],
-        )
-
-
 def _load_staged_items(
     output_dir: Path,
     completed_stages: Sequence[pipeline_stages.Stage],
@@ -848,7 +822,9 @@ def _load_staged_items(
                     "The Library insights report is missing for staged database insertion.",
                 )
             report = json.loads(path.read_text(encoding="utf-8"))
-        items.append((stage.id, report, _write_library_staged))
+        from amstats.reports import library_insights
+
+        items.append((stage.id, report, library_insights.write_library_staged))
     return items
 
 
@@ -999,7 +975,7 @@ def run_pipeline(
     output_path = Path(output_dir).expanduser().resolve()
     raw_input = Path(input_path).expanduser()
     resolved_snapshot_id = (snapshot_id or "").strip() or str(uuid4())
-    stages = pipeline_stages.resolve_stages()
+    stages = pipeline_stages.STAGES
 
     stage_weights = {
         stage.id: _STAGE_PROGRESS_WEIGHTS.get(stage.id, 0.05) for stage in stages
@@ -1017,7 +993,7 @@ def run_pipeline(
     try:
         os.makedirs(output_path, exist_ok=True)
         emitter.plan(
-            pipeline_stages.CORE_PROFILE,
+            "core",
             list(pipeline_stages.PHASES),
             pipeline_stages.plan_stages(),
         )
@@ -1280,9 +1256,6 @@ def run_pipeline(
                 except Exception:
                     stage_ok = False
                     error_text = traceback.format_exc()
-            else:
-                stage_ok = True
-
             duration_ms = int((time.perf_counter() - stage_started_at) * 1000)
             if export_cache is not None:
                 hit = export_cache.consume_last_hit()

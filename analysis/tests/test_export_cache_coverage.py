@@ -21,7 +21,8 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from amstats.reports import library_insights  # noqa: E402
-from amstats.storage import demo, event_cache, export_cache  # noqa: E402
+from amstats.storage import demo, export_cache  # noqa: E402
+from experiments import event_cache  # noqa: E402
 
 PLAY_ACTIVITY_CSV = "Apple Music Play Activity.csv"
 

@@ -20,7 +20,6 @@ from __future__ import annotations
 import argparse
 import calendar
 import csv
-import importlib.util
 import json
 import os
 import random
@@ -1688,10 +1687,7 @@ def _run_step(name: str, args: list[str]) -> dict[str, Any]:
 def run_pipeline(
     export_dir: Path,
     data_dir: Path,
-    *,
-    skip_discovery: bool = False,
 ) -> list[dict[str, Any]]:
-    del skip_discovery
     export_dir = validate_output_path(export_dir, "export directory")
     data_dir = validate_output_path(data_dir, "data directory")
     if data_dir.exists() and any(data_dir.iterdir()):
@@ -1708,13 +1704,6 @@ def run_pipeline(
         "--output-dir", str(data_dir),
     ]
     return [_run_step("import", args)]
-
-
-def _safe_json(path: Path) -> Any:
-    try:
-        return json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
 
 
 def summarize_outputs(data_dir: Path) -> dict[str, Any]:
@@ -1752,14 +1741,6 @@ def summarize_outputs(data_dir: Path) -> dict[str, Any]:
                 con.close()
         except Exception:
             pass
-    statistics = _safe_json(data_dir / "statistics.json")
-    if isinstance(statistics, dict):
-        periods = statistics.get("periods")
-        summary["statistics_periods"] = len(periods) if isinstance(periods, list) else 0
-    discovery = _safe_json(data_dir / "discovery.json")
-    if isinstance(discovery, dict):
-        tracks = discovery.get("tracks")
-        summary["discovery_tracks"] = len(tracks) if isinstance(tracks, list) else None
     return summary
 
 
@@ -1795,11 +1776,6 @@ def build_parser() -> argparse.ArgumentParser:
         choices=("demo", "small"),
         default="demo",
         help="demo is the full multi-year dataset; small is a quick test fixture",
-    )
-    parser.add_argument(
-        "--skip-discovery",
-        action="store_true",
-        help="Skip discovery.py even when numpy/scipy are available",
     )
     parser.add_argument(
         "--no-pipeline",
@@ -1850,7 +1826,7 @@ def main(argv: list[str] | None = None) -> int:
             print("Pipeline skipped (--no-pipeline).")
             return 0
 
-        results = run_pipeline(output_dir, data_dir, skip_discovery=args.skip_discovery)
+        results = run_pipeline(output_dir, data_dir)
         total_pipeline = sum(r.get("seconds", 0.0) for r in results)
         for result in results:
             if "skipped" in result:

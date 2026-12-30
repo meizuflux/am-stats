@@ -1934,38 +1934,28 @@ def _cache_input_path(export_dir: Path, name: str) -> Path:
     return path
 
 
-def _stage_library(database: Path | None, payload: dict[str, Any]) -> None:
-    if database is None:
-        return
-    from amstats.storage.duckdb_library import write_library
-    from amstats.storage.staged_reports import insert_report
+def write_library_staged(connection: Any, report: Mapping[str, Any]) -> None:
+    from amstats.storage import duckdb_bulk, duckdb_library
 
-    def write(connection, report):
-        if report["schemaVersion"] != SCHEMA_VERSION:
-            raise ValueError("Unsupported Library schema")
-        write_library(connection, report)
-        # Empty rankings and absent playback coverage have different meanings.
-        connection.execute(
-            "INSERT OR REPLACE INTO metadata VALUES ('library_playback_available', ?)",
-            ["1" if report["playlists"].get("topByPlayTime") is not None else "0"],
+    if report.get("schemaVersion") != SCHEMA_VERSION:
+        raise ValueError("Unsupported Library schema")
+    duckdb_library.write_library(connection, report)
+    connection.execute(
+        "INSERT OR REPLACE INTO metadata VALUES ('library_playback_available', ?)",
+        ["1" if (report.get("playlists") or {}).get("topByPlayTime") is not None else "0"],
+    )
+    connection.execute(
+        "CREATE OR REPLACE TABLE library_stream_months "
+        "(position INTEGER PRIMARY KEY, month VARCHAR NOT NULL)"
+    )
+    growth = (report.get("extended") or {}).get("growth") or {}
+    months = (growth.get("genreStreamgraph") or {}).get("months") or []
+    if months:
+        duckdb_bulk.insert_rows(
+            connection,
+            "library_stream_months",
+            [(index, str(point["month"])) for index, point in enumerate(months)],
         )
-        # An empty counts map produces no genre facts but still represents a month.
-        connection.execute(
-            "CREATE OR REPLACE TABLE library_stream_months "
-            "(position INTEGER PRIMARY KEY, month VARCHAR NOT NULL)"
-        )
-        growth = (report.get("extended") or {}).get("growth") or {}
-        months = (growth.get("genreStreamgraph") or {}).get("months") or []
-        if months:
-            connection.executemany(
-                "INSERT INTO library_stream_months VALUES (?, ?)",
-                [(i, point["month"]) for i, point in enumerate(months)],
-            )
-
-    try:
-        insert_report(database, payload, write)
-    except Exception:
-        raise InsightsError("Could not store library insights in staged snapshot") from None
 
 
 def _stage_cache_key(

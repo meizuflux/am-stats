@@ -13,7 +13,6 @@ __all__ = (
     "artwork",
     "identity",
     "ingestion",
-    "metrics",
     "reports",
     "storage",
     "validation",

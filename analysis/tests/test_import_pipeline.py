@@ -26,7 +26,8 @@ if str(_ANALYSIS_DIR) not in sys.path:
 from amstats import import_pipeline, pipeline_stages  # noqa: E402
 from amstats.ingestion import library  # noqa: E402
 from amstats.reports import library_insights  # noqa: E402
-from amstats.storage import demo, event_cache, export_cache  # noqa: E402
+from amstats.storage import demo, export_cache  # noqa: E402
+from experiments import event_cache  # noqa: E402
 
 _DASHBOARD_HEADER = [
     "Event Type", "Media Type", "Event Start Timestamp", "UTC Offset In Seconds",

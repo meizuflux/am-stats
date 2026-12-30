@@ -19,25 +19,25 @@ import amstats  # noqa: E402
 import experiments  # noqa: E402
 
 EXPECTED_AMSTATS = {
-    "storage": ("demo", "event_cache", "export_cache", "file_io"),
+    "storage": ("demo", "export_cache", "file_io"),
     "ingestion": (
         "daily_tracks",
         "events",
         "library",
-        "music_metadata",
         "parsing",
         "recording_sources",
         "segments",
         "timestamps",
     ),
     "identity": ("recording_identity",),
-    "metrics": ("cooccurrence", "sessions"),
     "reports": ("library_extended", "library_insights"),
     "artwork": ("artist_artwork", "library_artwork", "playlist_artwork"),
     "validation": ("snapshot",),
 }
 
 EXPECTED_EXPERIMENTS = (
+    "cooccurrence",
+    "event_cache",
     "import_index",
     "ml_baselines",
     "ml_benchmark",
@@ -46,6 +46,7 @@ EXPECTED_EXPERIMENTS = (
     "ml_lifecycle",
     "ml_vectors",
     "replication_audit",
+    "sessions",
 )
 
 

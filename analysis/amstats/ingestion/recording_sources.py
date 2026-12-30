@@ -14,7 +14,7 @@ Extraction sources:
   * Apple Music Library Tracks.json.zip (library metadata and catalog IDs)
   * Apple Music Library Import Tracks.json.zip (Spotify-imported ISRCs)
   * Apple Music Play Activity.csv (reliable title/album/full duration history)
-  * Optional Music library snapshot JSON (music_metadata schema v1)
+  * Optional Music library snapshot JSON (schema v1)
   * Optional US iTunes Lookup cache JSON (itunes_lookup schema v1)
 
 The export is read-only. No network access is performed and malformed inputs

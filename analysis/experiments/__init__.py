@@ -9,6 +9,8 @@ import importlib
 from types import ModuleType
 
 __all__ = (
+    "cooccurrence",
+    "event_cache",
     "import_index",
     "ml_baselines",
     "ml_benchmark",
@@ -17,6 +19,7 @@ __all__ = (
     "ml_lifecycle",
     "ml_vectors",
     "replication_audit",
+    "sessions",
 )
 
 

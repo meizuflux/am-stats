@@ -20,7 +20,6 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from amstats.storage import export_cache  # noqa: E402
-from amstats.metrics import statistics_export  # noqa: E402
 
 FIELDS = [
     "Track Identifier",

@@ -15,7 +15,8 @@ final class LibraryDatabaseReaderTests: XCTestCase {
         process.arguments = ["-c", """
             import duckdb, json, sys
             from pathlib import Path
-            from amstats.reports.library_insights import _stage_library, build_insights
+            from amstats.reports.library_insights import build_insights, write_library_staged
+            from amstats.storage.staged_reports import insert_report
             from tests.test_duckdb_library import make_report
             from tests.test_library_insights import build_fixture
             root = Path(sys.argv[1])
@@ -29,7 +30,7 @@ final class LibraryDatabaseReaderTests: XCTestCase {
                 with duckdb.connect(str(database)) as con:
                     con.execute("CREATE TABLE metadata (key VARCHAR PRIMARY KEY, value VARCHAR)")
                     con.execute("INSERT INTO metadata VALUES ('schema_version', '2')")
-                _stage_library(database, payload)
+                insert_report(database, payload, write_library_staged)
                 (folder / "expected.json").write_text(json.dumps(payload))
             """, dir.path]
         try FileManager.default.createDirectory(at: dir.appendingPathComponent("empty"), withIntermediateDirectories: true)

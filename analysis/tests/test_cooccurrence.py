@@ -19,7 +19,7 @@ _THIS_DIR = Path(__file__).resolve().parent.parent
 if str(_THIS_DIR) not in sys.path:
     sys.path.insert(0, str(_THIS_DIR))
 
-from amstats.metrics import cooccurrence  # noqa: E402
+from experiments import cooccurrence  # noqa: E402
 
 DAY_MS = 86_400_000
 HOUR_MS = 3_600_000

@@ -4,10 +4,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-SCHEMA_VERSION = 2
-CORE_PROFILE = "core"
-PROFILES = (CORE_PROFILE,)
-
 PHASES = ("prepare", "read", "merge", "build")
 PHASE_COPY: dict[str, tuple[str, str]] = {
     "prepare": ("Preparing import", "Inspecting export files and caches"),
@@ -23,26 +19,10 @@ class Stage:
     id: str
     phase: str
     title: str
-    tier: str = "core"
     depends_on: tuple[str, ...] = ()
     outputs: tuple[str, ...] = ()
     duckdb_writer: str | None = None
     optional: bool = False
-    requires_ml: bool = False
-
-    @property
-    def enabled_by_default(self) -> bool:
-        return True
-
-    def plan_entry(self, enabled: bool) -> dict[str, object]:
-        return {
-            "id": self.id,
-            "phase": self.phase,
-            "title": self.title,
-            "tier": self.tier,
-            "optional": self.optional,
-            "enabled": enabled,
-        }
 
 
 STAGES: tuple[Stage, ...] = (
@@ -75,33 +55,24 @@ STAGES: tuple[Stage, ...] = (
     ),
 )
 
-STAGE_BY_ID: dict[str, Stage] = {stage.id: stage for stage in STAGES}
-STAGE_INDEX: dict[str, int] = {stage.id: index for index, stage in enumerate(STAGES)}
-
-
-def resolve_stages() -> tuple[Stage, ...]:
-    return STAGES
-
-
-def disabled_wip_ids(enabled_ids: object = ()) -> list[str]:
-    return []
-
 
 def plan_stages() -> list[dict[str, object]]:
-    return [stage.plan_entry(True) for stage in STAGES]
+    return [
+        {
+            "id": stage.id,
+            "phase": stage.phase,
+            "title": stage.title,
+            "optional": stage.optional,
+            "enabled": True,
+        }
+        for stage in STAGES
+    ]
 
 
 __all__ = [
-    "CORE_PROFILE",
     "PHASE_COPY",
     "PHASES",
-    "PROFILES",
-    "SCHEMA_VERSION",
     "STAGES",
-    "STAGE_BY_ID",
-    "STAGE_INDEX",
     "Stage",
-    "disabled_wip_ids",
     "plan_stages",
-    "resolve_stages",
 ]

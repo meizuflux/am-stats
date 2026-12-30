@@ -9,7 +9,8 @@ path**.
 - `ml_baselines.py` — cheap deterministic next-track baselines and session KNN.
 - `ml_benchmark.py` — deterministic next-track evaluation harness CLI.
 - `ml_lifecycle.py` — Kaplan-Meier song lifecycle survival analysis CLI.
-- `replication_audit.py` — independent replication audit of `amstats.metrics.cooccurrence`.
+- `replication_audit.py` — independent replication audit of `experiments.cooccurrence`.
+- `cooccurrence.py`, `sessions.py`, `event_cache.py` — optional co-occurrence/session analytics and the research event cache moved out of production.
 - `import_index.py` — standalone projected-CSV reader prototype and benchmark.
 - `rediscovery.py` — temporal BPR-MLP ranking prototype for dormant (30-day) tracks.
 - `return_risk.py` — 30-day competing-risk survival prototype (`none`, `autoplay`, `manual`, `unknown`).

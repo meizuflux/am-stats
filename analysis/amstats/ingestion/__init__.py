@@ -8,7 +8,6 @@ __all__ = (
     "daily_tracks",
     "events",
     "library",
-    "music_metadata",
     "parsing",
     "recording_sources",
     "segments",

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Independent replication audit of amstats.metrics.cooccurrence.
+"""Independent replication audit of experiments.cooccurrence.
 
 Read-only audit of the committed co-occurrence implementation using the same
 pre-specified rules and fixed chronological split (discovery <= 2025-06-30,
@@ -38,9 +38,9 @@ if str(_THIS_DIR) not in sys.path:
 
 from amstats import common  # noqa: E402
 from amstats.storage import file_io  # noqa: E402
-from amstats.metrics import cooccurrence  # noqa: E402
+from experiments import cooccurrence  # noqa: E402
 from amstats.ingestion import events as events_module  # noqa: E402
-from amstats.metrics import sessions as sessions_module  # noqa: E402
+from experiments import sessions as sessions_module  # noqa: E402
 
 EXPECTED_SEGMENTS = 172_949
 EXPECTED_RECORDED_MS = 13_280_322_659

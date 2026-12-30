@@ -28,9 +28,9 @@ import os
 from pathlib import Path
 from typing import Any
 
-from amstats.storage import event_cache  # noqa: E402
+from experiments import event_cache  # noqa: E402
 from amstats.ingestion import events as events_module  # noqa: E402
-from amstats.metrics import sessions  # noqa: E402
+from experiments import sessions  # noqa: E402
 from experiments.ml_contract import Listen  # noqa: E402
 
 DAY_MS = 86_400_000
