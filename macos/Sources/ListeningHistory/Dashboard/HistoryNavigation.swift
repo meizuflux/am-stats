@@ -778,14 +778,6 @@ final class HistoryNavigation: NSView {
         sectionButtons.filter { !$0.isHidden }
     }
 
-    var visibleSectionTitles: [String] {
-        visibleSectionButtons.map(\.section.title)
-    }
-
-    var visibleGroupTitles: [String] {
-        groupRecords.filter { !$0.stack.isHidden }.compactMap(\.title)
-    }
-
 
     private func applyWorkInProgressVisibility() {
         for record in groupRecords {

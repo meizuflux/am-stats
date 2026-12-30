@@ -3,7 +3,6 @@ import AppKit
 
 final class GenreRowView: NSView {
     private var genre: GenreStat?
-    var genreKey: String? { genre?.key }
     var onSelectGenre: ((GenreStat) -> Void)? {
         didSet {
             updateHoverAppearance()

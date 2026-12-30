@@ -563,10 +563,6 @@ final class AppArtworkCache: @unchecked Sendable {
         directoryURL.appendingPathComponent("playlists", isDirectory: true)
     }
 
-    var artistsDirectoryURL: URL {
-        directoryURL.appendingPathComponent("artists", isDirectory: true)
-    }
-
     var localManifestURL: URL {
         localDirectoryURL.appendingPathComponent("manifest.json", isDirectory: false)
     }

@@ -135,8 +135,6 @@ struct ChartBucket: Sendable, Equatable {
 
 struct UnassignedArtistStat: Sendable, Equatable {
     static let displayName = "Unassigned artist"
-    static let explanation = "Recorded playback with no artist attribution. It counts toward total time and genre shares, but is not a ranked artist or unique artist. Click to filter; Esc or Show All clears."
-
     let index: Int
     let milliseconds: Int64
     let minutes: Int

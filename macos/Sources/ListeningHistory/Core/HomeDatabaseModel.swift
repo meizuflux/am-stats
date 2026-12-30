@@ -461,7 +461,6 @@ struct HomeDatabaseState: Equatable, Sendable {
         }
     }
 
-    var currentCoverage: EffectiveCoverage { EffectiveCoverage(current) }
     var priorCoverage: EffectiveCoverage? { prior.map(EffectiveCoverage.init) }
 
     var priorSuffix: String? { prior == nil ? nil : request.priorSuffix }

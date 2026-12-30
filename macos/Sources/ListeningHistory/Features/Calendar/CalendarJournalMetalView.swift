@@ -112,7 +112,6 @@ final class CalendarJournalMetalView: NSView, MTKViewDelegate {
 
     var reduceMotionOverride: Bool?
     private(set) var lastFocusAnnouncement: String?
-    var hasActiveAnimationTimer: Bool { interactionTimer != nil }
     var isAnimating: Bool { interactionTimer != nil }
     var scrollVelocity: Float { velocityTracker.velocity }
     var isMotionReduced: Bool {

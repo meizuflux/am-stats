@@ -16,7 +16,6 @@ final class HomeActivityChartView: NSView {
     var onSelectBucket: ((HomeActivityBucket) -> Void)? {
         didSet { window?.invalidateCursorRects(for: self) }
     }
-    var onOpenCalendar: (() -> Void)?
     var onToggleTrim: (() -> Void)?
 
     private(set) var series: HomeActivitySeries = .empty
@@ -1429,8 +1428,6 @@ final class HomeChartsPairView: NSView {
     static let chartHeight: CGFloat = HomeLayout.chartsHeight
     static let stackedChartHeight: CGFloat = 196
     static let stackedGap: CGFloat = 20
-    static var stackedHeight: CGFloat { stackedChartHeight * 2 + stackedGap }
-
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         translatesAutoresizingMaskIntoConstraints = false

@@ -155,7 +155,6 @@ struct ListeningMonthSummary: Equatable, Sendable {
     var key: String { monthKey }
     var activeDayCount: Int { activeDays }
     var peakDay: String? { peakDayISO }
-    var peakDayMilliseconds: Int64 { peakMilliseconds }
 }
 
 struct ListeningDaySummary: Equatable, Sendable {
