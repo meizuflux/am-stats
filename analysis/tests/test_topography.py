@@ -185,8 +185,6 @@ class SyntheticParityTests(unittest.TestCase):
                 topography.main(["--input", str(csv_path), "--output", str(output_path)]),
                 0,
             )
-            self.assertEqual(output_path.stat().st_mode & 0o777, 0o600)
-            self.assertEqual(output_path.parent.stat().st_mode & 0o777, 0o700)
             payload = json.loads(output_path.read_text(encoding="utf-8"))
         self.assertEqual(payload["schemaVersion"], 1)
         self.assertEqual(payload["totalMs"], 1000)

@@ -243,16 +243,8 @@ def validate_output_path(path: Path, label: str) -> Path:
     return resolved
 
 
-def _chmod_private(path: Path, directory: bool) -> None:
-    try:
-        os.chmod(path, 0o700 if directory else 0o600)
-    except OSError:
-        pass
-
-
 def _ensure_dir(path: Path) -> Path:
     path.mkdir(parents=True, exist_ok=True)
-    _chmod_private(path, True)
     return path
 
 
@@ -260,7 +252,6 @@ def _write_text(path: Path, text: str) -> None:
     _ensure_dir(path.parent)
     with open(path, "w", encoding="utf-8", newline="\n") as handle:
         handle.write(text)
-    _chmod_private(path, False)
 
 
 def _write_csv(path: Path, header: list[str], rows: Iterable[dict[str, Any]]) -> int:
@@ -272,7 +263,6 @@ def _write_csv(path: Path, header: list[str], rows: Iterable[dict[str, Any]]) ->
         for row in rows:
             writer.writerow({name: row.get(name, "") for name in header})
             count += 1
-    _chmod_private(path, False)
     return count
 
 
@@ -283,9 +273,7 @@ def _write_json_zip(path: Path, payload: Any) -> None:
     with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
         info = zipfile.ZipInfo(inner, date_time=(2026, 1, 1, 0, 0, 0))
         info.compress_type = zipfile.ZIP_DEFLATED
-        info.external_attr = 0o600 << 16
         archive.writestr(info, data)
-    _chmod_private(path, False)
 
 
 def _iso(dt: datetime) -> str:
@@ -1786,10 +1774,6 @@ def run_pipeline(
         result = _run_step(name, args)
         results.append(result)
 
-    # Ensure every pipeline output is private-readable only.
-    for path in data_dir.iterdir():
-        if path.is_file():
-            _chmod_private(path, False)
     if discovery_note:
         results.append({"name": "discovery", "skipped": discovery_note, "seconds": 0.0})
     return results

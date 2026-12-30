@@ -114,7 +114,6 @@ class ArtistArtworkTests(unittest.TestCase):
             self.assertIn("no_portrait=2", stdout.getvalue())
             saved = out / f"{artist_artwork.artist_artwork_key('SecretArtistXYZ')}.jpg"
             self.assertTrue(saved.is_file())
-            self.assertEqual(stat.S_IMODE(saved.stat().st_mode), 0o600)
 
 
 if __name__ == "__main__":

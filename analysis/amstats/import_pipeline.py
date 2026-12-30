@@ -142,11 +142,10 @@ class ProgressEmitter:
             else:
                 destination = Path(target)
                 if destination.parent and str(destination.parent) not in ("", "."):
-                    destination.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                    destination.parent.mkdir(parents=True, exist_ok=True)
                 descriptor = os.open(
                     str(destination),
                     os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_CLOEXEC,
-                    0o600,
                 )
                 self._handle = os.fdopen(
                     descriptor, "w", encoding="utf-8", newline="\n"
@@ -352,7 +351,6 @@ def extract_export_zip(
     """
     destination = Path(tempfile.mkdtemp(prefix="amstats-export-"))
     try:
-        os.chmod(destination, 0o700)
         try:
             archive = zipfile.ZipFile(archive_path)
         except (zipfile.BadZipFile, OSError, ValueError) as exc:
@@ -433,7 +431,7 @@ def extract_export_zip(
                         "The selected export archive contains an unsafe path.",
                     )
                 if info.is_dir() or normalized.endswith("/"):
-                    target.mkdir(mode=0o700, parents=True, exist_ok=True)
+                    target.mkdir(parents=True, exist_ok=True)
                     continue
                 key = str(relative)
                 if key in names_seen:
@@ -449,7 +447,7 @@ def extract_export_zip(
                         "The selected export archive is too large to extract safely.",
                         "Archive expanded size limit exceeded.",
                     )
-                target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                target.parent.mkdir(parents=True, exist_ok=True)
                 if target.is_symlink():
                     raise PipelineError(
                         "invalid_zip_archive",
@@ -461,7 +459,6 @@ def extract_export_zip(
                         descriptor = os.open(
                             str(target),
                             os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_CLOEXEC,
-                            0o600,
                         )
                         with os.fdopen(descriptor, "wb") as sink:
                             while True:
@@ -476,7 +473,6 @@ def extract_export_zip(
                                         "Archive expanded size limit exceeded.",
                                     )
                                 sink.write(chunk)
-                    os.chmod(target, 0o600)
                     timestamp = _zip_member_timestamp(info)
                     if timestamp is not None:
                         try:

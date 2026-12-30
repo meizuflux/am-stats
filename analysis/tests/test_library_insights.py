@@ -749,7 +749,6 @@ class FixtureContractTests(unittest.TestCase):
         self.assertIn("Activity: events=7 addedTracks=2 removedTracks=1 addedPlaylists=5 removedPlaylists=1", printed)
         for private in ("SecretTitleXYZ", "SecretArtistXYZ", "Rock Mix", "987654321", "Album One"):
             self.assertNotIn(private, printed)
-        self.assertEqual(stat.S_IMODE(output.stat().st_mode), 0o600)
         data = json.loads(output.read_text(encoding="utf-8"))
         self.assertEqual(data, self.payload)
         leftover = [path.name for path in output.parent.iterdir() if path.name != output.name]
@@ -760,8 +759,6 @@ class FixtureContractTests(unittest.TestCase):
             root = Path(tmp)
             output = root / "private" / "nested" / "out.json"
             library_insights.write_json_atomic(output, {"name": "Årtist"})
-            self.assertEqual(stat.S_IMODE(output.stat().st_mode), 0o600)
-            self.assertEqual(stat.S_IMODE(output.parent.stat().st_mode), 0o700)
             self.assertEqual(
                 output.read_text(encoding="utf-8"),
                 '{\n  "name": "Årtist"\n}\n',

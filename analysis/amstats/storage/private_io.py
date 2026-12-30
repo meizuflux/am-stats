@@ -1,11 +1,7 @@
-"""Owner-only helpers for private local reports, caches, and JSON artifacts.
+"""Atomic write helpers for local reports, caches, and JSON artifacts.
 
-All generated analysis outputs may contain personal listening metadata and are
-therefore written with owner-only permissions (files ``0600``, directories
-``0700``) using same-directory temporary files, flush/fsync, and atomic
-``os.replace``.  Existing arbitrary caller-supplied directories outside the
-ignored ``analysis/local/`` private tree are never chmod'ed; only newly created
-directories (and the final parent inside ``analysis/local/``) are restricted.
+Writes use same-directory temporary files, flush/fsync, and atomic
+``os.replace``.
 """
 
 from __future__ import annotations
@@ -17,10 +13,6 @@ import tempfile
 import threading
 from pathlib import Path
 from typing import Any
-
-PRIVATE_FILE_MODE = 0o600
-PRIVATE_DIR_MODE = 0o700
-_PRIVATE_ROOT = Path(__file__).resolve().parents[2] / "local"
 
 _DIGEST_CACHE_LOCK = threading.Lock()
 _DIGEST_CACHE_MAX_ENTRIES = 1024
@@ -83,49 +75,15 @@ def file_digest_cached(path: str | os.PathLike[str]) -> tuple[int, str]:
     return size, digest
 
 
-def _inside_private_root(directory: Path) -> bool:
-    try:
-        resolved = directory.resolve(strict=False)
-        root = _PRIVATE_ROOT.resolve(strict=False)
-    except OSError:
-        return False
-    return resolved == root or root in resolved.parents
-
-
-def _missing_directories(parent: Path) -> list[Path]:
-    missing: list[Path] = []
-    cursor = parent
-    while not cursor.exists() and cursor != cursor.parent:
-        missing.append(cursor)
-        cursor = cursor.parent
-    return missing
-
-
 def ensure_private_parent(path: str | os.PathLike[str]) -> Path:
-    """Create missing parents with ``0700`` and harden ``analysis/local`` dirs.
-
-    Newly created directories are always restricted to ``0700``.  An existing
-    final parent is restricted only when it is ``analysis/local/`` or inside
-    it; pre-existing unrelated shared directories are left untouched.
-    """
+    """Create missing parent directories and return the parent path."""
     parent = Path(path).parent
-    missing = _missing_directories(parent)
-    parent.mkdir(mode=PRIVATE_DIR_MODE, parents=True, exist_ok=True)
-    for directory in missing:
-        try:
-            os.chmod(directory, PRIVATE_DIR_MODE)
-        except OSError:
-            pass
-    if not missing and _inside_private_root(parent):
-        try:
-            os.chmod(parent, PRIVATE_DIR_MODE)
-        except OSError:
-            pass
+    parent.mkdir(parents=True, exist_ok=True)
     return parent
 
 
 def write_bytes_atomic(path: str | os.PathLike[str], data: bytes) -> Path:
-    """Atomically write bytes to a ``0600`` file, refusing symlink targets."""
+    """Atomically write bytes, refusing symlink targets."""
     destination = Path(path)
     if destination.is_symlink():
         raise OSError("Refusing to replace a symlink output path")
@@ -136,7 +94,6 @@ def write_bytes_atomic(path: str | os.PathLike[str], data: bytes) -> Path:
     temporary = Path(temp_name)
     try:
         try:
-            os.fchmod(descriptor, PRIVATE_FILE_MODE)
             with os.fdopen(descriptor, "wb") as handle:
                 descriptor = -1
                 handle.write(data)
@@ -158,7 +115,7 @@ def write_bytes_atomic(path: str | os.PathLike[str], data: bytes) -> Path:
 def write_text_atomic(
     path: str | os.PathLike[str], content: str, *, encoding: str = "utf-8"
 ) -> Path:
-    """Atomically write UTF-8 text (no newline translation) to a ``0600`` file."""
+    """Atomically write UTF-8 text (no newline translation)."""
     return write_bytes_atomic(path, content.encode(encoding))
 
 
@@ -197,7 +154,6 @@ def write_outputs_atomic(
             planned.append((destination, temporary, descriptor))
             destinations.append(destination)
             try:
-                os.fchmod(descriptor, PRIVATE_FILE_MODE)
                 with os.fdopen(descriptor, "w", encoding=encoding, newline="\n") as handle:
                     planned[-1] = (destination, temporary, -1)
                     descriptor = -1
@@ -273,7 +229,7 @@ def write_json_atomic(
     allow_nan: bool = True,
     trailing_newline: bool = True,
 ) -> Path:
-    """Atomically write formatted JSON (plus optional newline) to a ``0600`` file."""
+    """Atomically write formatted JSON (plus optional newline)."""
     content = json.dumps(
         payload,
         ensure_ascii=ensure_ascii,

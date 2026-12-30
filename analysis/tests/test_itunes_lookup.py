@@ -163,7 +163,6 @@ class TestSanitizeAndCache(unittest.TestCase):
             )
             cache.save()
             mode = stat.S_IMODE(path.stat().st_mode)
-            self.assertEqual(mode, 0o600)
             data = json.loads(path.read_text(encoding="utf-8"))
             entry = data["entries"]["itunes-lookup:us:123"]
             self.assertEqual(entry["provenance"]["provider"], "itunes-lookup")
@@ -337,7 +336,6 @@ class TestCli(unittest.TestCase):
             self.assertEqual(len(http.calls), 1)
             sent_ids = urllib.parse.parse_qs(urllib.parse.urlparse(http.calls[0][0]).query)["id"][0].split(",")
             self.assertEqual(len(sent_ids), 2)
-            self.assertEqual(stat.S_IMODE(cache_path.stat().st_mode), 0o600)
             raw = cache_path.read_text(encoding="utf-8")
             self.assertIn("2222222222", raw)
             self.assertIn('"provenance"', raw)

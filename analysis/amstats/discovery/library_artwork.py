@@ -130,7 +130,6 @@ def _clone_or_copy_private(source: Path, destination: Path) -> None:
         )
         if cloned.returncode != 0:
             shutil.copyfile(source, tmp)
-        os.chmod(tmp, 0o600)
         os.replace(tmp, destination)
     finally:
         try:

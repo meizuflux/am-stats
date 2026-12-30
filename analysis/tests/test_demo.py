@@ -308,13 +308,6 @@ class DemoFullExportTests(unittest.TestCase):
             self.assertIn(favorite["Item Description"], descriptions)
 
     def test_private_permissions_and_safety_guards(self) -> None:
-        if os.name == "posix":
-            self.assertEqual(stat.S_IMODE(os.stat(self.export_a).st_mode), 0o700)
-            self.assertEqual(stat.S_IMODE(os.stat(self.activity).st_mode), 0o700)
-            for path in self.activity.iterdir():
-                if path.is_file():
-                    self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o600, path.name)
-        self.assertEqual(stat.S_IMODE(os.stat(self.export_a).st_mode), 0o700)
         # Refuse real export / real local output locations.
         with self.assertRaises(demo.DemoError):
             demo.validate_output_path(demo.REPO_ROOT / "temp" / "synthetic-demo", "output directory")
@@ -438,11 +431,6 @@ class DemoSmallPipelineTests(unittest.TestCase):
             for year, period in stat_years.items():
                 self.assertEqual(period["milliseconds"], replay_years[year]["milliseconds"])
             self.assertEqual(stat_years["2024"]["firstDay"], "2024-01-01")
-            if os.name == "posix":
-                self.assertEqual(stat.S_IMODE(os.stat(data_dir).st_mode), 0o700)
-                for path in data_dir.iterdir():
-                    if path.is_file():
-                        self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o600, path.name)
 
     def test_small_export_ingests_into_v2_facts_without_unreadable_sources(self) -> None:
         import duckdb

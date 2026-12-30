@@ -176,7 +176,6 @@ class ExportCacheCoverageTests(unittest.TestCase):
         self.assertEqual(out_b.read_bytes(), cold_bytes)
         self.assertEqual(warm_stdout, cold_stdout)
         self.assertEqual(len(self._entries("topography")), 1)
-        self.assertEqual(stat.S_IMODE(out_b.stat().st_mode), 0o600)
 
     def test_library_insights_reused_across_destination_paths(self) -> None:
         out_a = self.root / "gen-a" / "library_insights.json"
@@ -208,7 +207,6 @@ class ExportCacheCoverageTests(unittest.TestCase):
         self.assertEqual(out_b.read_bytes(), cold_bytes)
         self.assertEqual(warm_stdout, expected_b)
         self.assertEqual(len(self._entries("library_insights")), 1)
-        self.assertEqual(stat.S_IMODE(out_b.stat().st_mode), 0o600)
 
     def test_insights_reused_across_input_and_destination_paths(self) -> None:
         replay_a = self.root / "gen-a" / "replay.json"
@@ -237,7 +235,6 @@ class ExportCacheCoverageTests(unittest.TestCase):
         self.assertEqual(out_b.read_bytes(), cold_bytes)
         self.assertEqual(warm_stdout, cold_stdout)
         self.assertEqual(len(self._entries("insights")), 1)
-        self.assertEqual(stat.S_IMODE(out_b.stat().st_mode), 0o600)
 
     def test_discovery_reused_across_input_and_destination_paths(self) -> None:
         export_b = self.root / "gen-b-export"
@@ -262,7 +259,6 @@ class ExportCacheCoverageTests(unittest.TestCase):
         self.assertEqual(out_b.read_bytes(), cold_bytes)
         self.assertEqual(warm_stdout, cold_stdout)
         self.assertEqual(len(self._entries("discovery")), 1)
-        self.assertEqual(stat.S_IMODE(out_b.stat().st_mode), 0o600)
 
     def test_option_changes_still_separate_cache_entries(self) -> None:
         insights_a = self.root / "lib-a" / "library_insights.json"

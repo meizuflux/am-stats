@@ -210,8 +210,6 @@ class EventCacheTestCase(unittest.TestCase):
         self.assertTrue(events_equal(expected, cold))
         self.assertTrue(events_equal(expected, warm))
         self.assertEqual([type(e) for e in warm], [events.Event] * len(warm))
-        self.assertEqual(stat.S_IMODE(self.cache.stat().st_mode), 0o600)
-        self.assertEqual(stat.S_IMODE(self.cache.parent.stat().st_mode), 0o700)
         self.assertEqual([p.name for p in self.cache.parent.iterdir()], [self.cache.name])
 
         raw = self.cache.read_bytes()
@@ -233,7 +231,6 @@ class EventCacheTestCase(unittest.TestCase):
         cache_path = cache_dir / "events.json.gz"
 
         event_cache.load_events(self.source, cache_path=cache_path)
-        self.assertEqual(stat.S_IMODE(cache_path.stat().st_mode), 0o600)
         # Pre-existing caller-supplied directory outside analysis/local is not chmod'ed.
         self.assertEqual(stat.S_IMODE(cache_dir.stat().st_mode), 0o755)
 
@@ -244,7 +241,6 @@ class EventCacheTestCase(unittest.TestCase):
             loaded = event_cache.load_events(self.source, cache_path=cache_path)
         self.assertEqual(source_loader.call_count, 0)
         self.assertTrue(events_equal(expected, loaded))
-        self.assertEqual(stat.S_IMODE(cache_path.stat().st_mode), 0o600)
 
     def test_ml_integration_parity_and_unfiltered_cache(self) -> None:
         with mock.patch.object(
@@ -316,7 +312,6 @@ class EventCacheTestCase(unittest.TestCase):
         self.assertEqual(source_loader.call_count, 1)
         self.assertEqual(after[0].duration_ms, 70_000)
         self.assertEqual(ml_data.load(self.source, cache_path=self.cache)[0].duration_ms, 70_000)
-        self.assertEqual(stat.S_IMODE(self.cache.stat().st_mode), 0o600)
 
         # A size change also invalidates even if the mtime is restored.
         current_stat = csv_path.stat()
@@ -362,7 +357,6 @@ class EventCacheTestCase(unittest.TestCase):
             self.assertEqual(source_loader.call_count, 1)
             self.assertTrue(events_equal(expected, loaded))
             # Failed cache is atomically replaced by a fresh valid private cache.
-            self.assertEqual(stat.S_IMODE(self.cache.stat().st_mode), 0o600)
             info = event_cache.cache_info(self.source, cache_path=self.cache)
             self.assertTrue(info["valid"])
             self.assertEqual(info["eventCount"], len(expected))

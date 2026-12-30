@@ -10,7 +10,7 @@ recomputation.
 
 Entries live under ignored ``analysis/local/export-cache/`` by default and
 contain only the same private report bytes the command already writes.  Files
-are 0600 inside 0700 directories and replaced atomically.  Stdlib JSON/gzip
+are replaced atomically.  Stdlib JSON/gzip
 only; no pickle, executable formats, network, or raw log output.
 
 Environment controls:
@@ -232,18 +232,13 @@ def _entry_dir(root: Path, component: str, key: str) -> Path:
     return Path(root) / component / key
 
 
-def _atomic_write(path: Path, data: bytes, *, mode: int = 0o600) -> None:
+def _atomic_write(path: Path, data: bytes) -> None:
     try:
         private_io.write_bytes_atomic(path, data)
     except OSError as exc:
         if "symlink" in str(exc).lower():
             raise CacheError("Refusing to replace a symlink cache path") from exc
         raise
-    if mode != 0o600:
-        try:
-            os.chmod(path, mode)
-        except OSError:
-            pass
 
 
 def _fsync_directory(directory: Path) -> None:
@@ -273,7 +268,6 @@ def _store_streamed_entry(
     digest = hashlib.sha256()
     size = 0
     try:
-        os.fchmod(descriptor, 0o600)
         handle = os.fdopen(descriptor, "wb")
         descriptor = -1
         with handle:
@@ -299,12 +293,7 @@ def _store_streamed_entry(
             handle.flush()
             os.fsync(handle.fileno())
         handle = None
-        os.chmod(temporary, 0o600)
         os.replace(temporary, destination)
-        try:
-            os.chmod(destination, 0o600)
-        except OSError:
-            pass
         _fsync_directory(destination.parent)
     except BaseException:
         if handle is not None:
@@ -342,7 +331,6 @@ def _stage_streamed_cache_file(
     digest = hashlib.sha256()
     size = 0
     try:
-        os.fchmod(descriptor, 0o600)
         handle = os.fdopen(descriptor, "wb")
         descriptor = -1
         with handle:
@@ -372,7 +360,6 @@ def _stage_streamed_cache_file(
         handle = None
         if size != expected_size or digest.hexdigest() != expected_sha256:
             raise CacheError("Cached file digest mismatch")
-        os.chmod(temporary, 0o600)
         return temporary
     except BaseException:
         if handle is not None:
@@ -384,9 +371,9 @@ def _stage_streamed_cache_file(
 
 
 def write_atomic_bytes(path: str | os.PathLike[str], data: bytes) -> Path:
-    """Write report bytes atomically, creating new private parent dirs (0700)."""
+    """Write report bytes atomically."""
     destination = Path(path)
-    _atomic_write(destination, data, mode=0o600)
+    _atomic_write(destination, data)
     return destination
 
 
@@ -580,10 +567,6 @@ def restore_cached_files(
             if destination.is_symlink():
                 raise CacheError("Refusing to replace a symlink output path")
             os.replace(temporary, destination)
-            try:
-                os.chmod(destination, 0o600)
-            except OSError:
-                pass
         published = staged
         staged = []
         for directory in {destination.parent for _, destination in published}:
@@ -629,13 +612,7 @@ def store_cached(
         entry = _entry_dir(cache_root, component, key)
         if entry.is_symlink():
             return False
-        entry.mkdir(mode=0o700, parents=True, exist_ok=True)
-        try:
-            os.chmod(cache_root, 0o700)
-            os.chmod(entry.parent, 0o700)
-            os.chmod(entry, 0o700)
-        except OSError:
-            pass
+        entry.mkdir(parents=True, exist_ok=True)
         manifest_files: dict[str, dict[str, Any]] = {}
         names = sorted(set(outputs) | set(streamed))
 
@@ -658,7 +635,6 @@ def store_cached(
             _atomic_write(
                 entry / (name + ".gz"),
                 compressed,
-                mode=0o600,
             )
             return name, {
                 "size": len(data),
@@ -686,7 +662,7 @@ def store_cached(
         encoded = json.dumps(
             manifest, ensure_ascii=True, sort_keys=True, separators=(",", ":")
         ).encode("utf-8")
-        _atomic_write(entry / "manifest.json", encoded, mode=0o600)
+        _atomic_write(entry / "manifest.json", encoded)
         try:
             directory_fd = os.open(str(entry), os.O_RDONLY)
             try:

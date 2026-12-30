@@ -202,7 +202,6 @@ class PlaylistArtworkTests(unittest.TestCase):
             tiff_path = out / f"{playlist_artwork.playlist_artwork_key('Tiff Mix')}.tiff"
             self.assertTrue(jpg_path.is_file())
             self.assertEqual(jpg_path.read_bytes(), TINY_JPEG)
-            self.assertEqual(stat.S_IMODE(jpg_path.stat().st_mode), 0o600)
             self.assertTrue(tiff_path.is_file())
             self.assertEqual(tiff_path.read_bytes(), TINY_TIFF_LE)
 

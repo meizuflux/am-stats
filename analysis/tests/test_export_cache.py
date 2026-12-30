@@ -85,9 +85,6 @@ class ExportCacheTestCase(unittest.TestCase):
         self.assertEqual(loaded, {"out": b"hello\n", "stdout": b"ok\n"})
         entry = self.root / "sample" / key
         manifest = entry / "manifest.json"
-        self.assertEqual(stat.S_IMODE(manifest.stat().st_mode), 0o600)
-        self.assertEqual(stat.S_IMODE((entry / "out.gz").stat().st_mode), 0o600)
-        self.assertEqual(stat.S_IMODE(entry.stat().st_mode), 0o700)
         self.assertEqual(
             json.loads(manifest.read_text(encoding="utf-8"))["key"], key
         )
@@ -130,16 +127,12 @@ class ExportCacheTestCase(unittest.TestCase):
     def test_atomic_write_parent_directory_permissions(self) -> None:
         nested = self.tmp / "fresh" / "nested" / "report.json"
         export_cache.write_atomic_bytes(nested, b"{}\n")
-        self.assertEqual(stat.S_IMODE(nested.stat().st_mode), 0o600)
-        self.assertEqual(stat.S_IMODE(nested.parent.stat().st_mode), 0o700)
-        self.assertEqual(stat.S_IMODE(nested.parent.parent.stat().st_mode), 0o700)
 
         shared = self.tmp / "shared"
         shared.mkdir()
         os.chmod(shared, 0o755)
         target = shared / "report.json"
         export_cache.write_atomic_bytes(target, b"{}\n")
-        self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o600)
         self.assertEqual(stat.S_IMODE(shared.stat().st_mode), 0o755)
 
     def test_store_cached_creates_private_nested_dirs(self) -> None:
@@ -153,9 +146,6 @@ class ExportCacheTestCase(unittest.TestCase):
             )
         )
         entry = root / "sample" / key
-        self.assertEqual(stat.S_IMODE(root.stat().st_mode), 0o700)
-        self.assertEqual(stat.S_IMODE(entry.parent.stat().st_mode), 0o700)
-        self.assertEqual(stat.S_IMODE(entry.stat().st_mode), 0o700)
 
     def test_corrupt_cache_disabled_and_refresh(self) -> None:
         source = self.tmp / "source.csv"

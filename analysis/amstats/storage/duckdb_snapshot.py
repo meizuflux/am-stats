@@ -1229,10 +1229,6 @@ class SnapshotDatabase:
             f".{self.destination.name}.{uuid.uuid4().hex}.tmp"
         )
         self._connection = duckdb.connect(str(self.temp_path))
-        try:
-            os.chmod(self.temp_path, private_io.PRIVATE_FILE_MODE)
-        except OSError:
-            pass
         self._connection.execute(
             "CREATE TABLE metadata (key VARCHAR PRIMARY KEY, value VARCHAR NOT NULL)"
         )
@@ -1794,10 +1790,6 @@ class SnapshotDatabase:
         except BaseException:
             self.abort()
             raise
-        try:
-            os.chmod(self.temp_path, private_io.PRIVATE_FILE_MODE)
-        except OSError:
-            pass
         descriptor = os.open(self.temp_path, os.O_RDONLY)
         try:
             os.fsync(descriptor)
@@ -1843,10 +1835,6 @@ class SnapshotDatabase:
             raise RuntimeError("Snapshot database must be closed before publication")
         try:
             os.replace(self.temp_path, self.destination)
-            try:
-                os.chmod(self.destination, private_io.PRIVATE_FILE_MODE)
-            except OSError:
-                pass
             descriptor = os.open(str(self.destination.parent), os.O_RDONLY)
             try:
                 os.fsync(descriptor)

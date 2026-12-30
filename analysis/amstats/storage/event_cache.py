@@ -184,11 +184,6 @@ def _read_cache(
     if path.is_symlink() or not path.is_file():
         return None
     try:
-        if stat.S_IMODE(path.stat().st_mode) & 0o077:
-            os.chmod(path, 0o600)
-    except OSError:
-        pass
-    try:
         with open(path, "rb") as handle:
             raw = handle.read()
         payload = json.loads(gzip.decompress(raw).decode("utf-8"))

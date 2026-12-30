@@ -150,8 +150,6 @@ class ReplayReconciliationTests(unittest.TestCase):
         env["PYTHONPATH"] = str(THIS_DIR) + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
         result = subprocess.run([sys.executable, "-m", "amstats.validation.replay_reconciliation", "--input", str(export), "--output", str(output)], env=env, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(stat.S_IMODE(output.stat().st_mode), 0o600)
-        self.assertEqual(stat.S_IMODE(output.parent.stat().st_mode), 0o700)
         self.assertEqual([path.name for path in output.parent.iterdir()], ["report.json"])
         text = output.read_text(encoding="utf-8")
         self.assertEqual(json.loads(text)["schemaVersion"], 1)

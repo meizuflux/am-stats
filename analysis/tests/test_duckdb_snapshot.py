@@ -229,7 +229,6 @@ class DuckDBSnapshotTests(unittest.TestCase):
                 ["dashboard-report.json", "dashboard.json", "days.json", "listening.duckdb"],
             )
             db_path = out / "listening.duckdb"
-            self.assertEqual(stat.S_IMODE(db_path.stat().st_mode), 0o600)
             raw = db_path.read_bytes()
             con = duckdb.connect(str(db_path), read_only=True)
             try:
@@ -930,7 +929,6 @@ class DuckDBSnapshotTests(unittest.TestCase):
             builder.add_event({})
         builder.publish()
         self.assertTrue(destination.is_file())
-        self.assertEqual(stat.S_IMODE(destination.stat().st_mode), 0o600)
         self.assertEqual(
             [p.name for p in destination.parent.iterdir()], ["listening.duckdb"]
         )

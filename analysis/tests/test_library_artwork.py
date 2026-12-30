@@ -132,7 +132,6 @@ class LibraryArtworkTests(unittest.TestCase):
             self.assertNotIn("storehash", by_id)
             saved_img = out / by_id["embedhash"]["file"]
             self.assertTrue(saved_img.is_file())
-            self.assertEqual(stat.S_IMODE(saved_img.stat().st_mode), 0o600)
             aa_key = library_artwork.album_artist_key("SecretAlbumXYZ", "SecretArtistXYZ")
             ta_key = library_artwork.title_artist_key("SecretTrackXYZ", "SecretArtistXYZ")
             self.assertEqual(manifest["index"]["albumArtist"][aa_key], "embedhash")

@@ -126,7 +126,6 @@ class ExportCachePerformanceTests(unittest.TestCase):
         entry = self.root / "snapshot" / key
         stored = entry / "duckdb.gz"
         self.assertEqual(stored.read_bytes(), payload)
-        self.assertEqual(stat.S_IMODE(stored.stat().st_mode), 0o600)
         manifest = json.loads(
             (entry / "manifest.json").read_text(encoding="utf-8")
         )
@@ -150,7 +149,6 @@ class ExportCachePerformanceTests(unittest.TestCase):
             {},
         )
         self.assertEqual(destination.read_bytes(), payload)
-        self.assertEqual(stat.S_IMODE(destination.stat().st_mode), 0o600)
         self.assertEqual(
             [p.name for p in destination.parent.iterdir() if p.name.endswith(".tmp")],
             [],

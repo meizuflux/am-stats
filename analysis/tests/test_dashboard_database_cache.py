@@ -183,10 +183,6 @@ class DashboardDatabaseCacheTests(unittest.TestCase):
             metadata = manifest["files"][cache_name]
             self.assertEqual(metadata["size"], len(data))
             self.assertEqual(metadata["sha256"], hashlib.sha256(data).hexdigest())
-            self.assertEqual(
-                stat.S_IMODE((entry / f"{cache_name}.gz").stat().st_mode), 0o600
-            )
-        self.assertEqual(stat.S_IMODE(entry.stat().st_mode), 0o700)
 
     def test_cold_and_warm_restore_are_byte_identical_without_duckdb_read_bytes(
         self,
@@ -201,7 +197,6 @@ class DashboardDatabaseCacheTests(unittest.TestCase):
         with mock.patch.object(Path, "read_bytes", guarded_read_bytes):
             cold_stdout = self.run_dashboard()
         raw = self.output_bytes()
-        self.assertEqual(stat.S_IMODE((self.out / "listening.duckdb").stat().st_mode), 0o600)
         self.assert_cache_digests_match(raw)
         con = duckdb.connect(str(self.out / "listening.duckdb"), read_only=True)
         try:
