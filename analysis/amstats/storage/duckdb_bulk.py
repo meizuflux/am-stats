@@ -14,8 +14,6 @@ import math
 from itertools import islice
 from typing import Any, Iterable
 
-import polars as pl
-
 DEFAULT_CHUNK_SIZE = 500
 # Tiny metadata tables (often one row) are faster with one literal statement;
 # anything at or above this row count goes through the columnar Arrow path.
@@ -61,6 +59,8 @@ def insert_polars(
     copying rows through SQL text or Python tuples.  Non-finite float values
     keep the ``sql_literal`` behavior of becoming SQL NULL.
     """
+    import polars as pl
+
     if not isinstance(frame, pl.DataFrame):
         raise TypeError("insert_polars expects a Polars DataFrame")
     float_columns = [
@@ -99,6 +99,8 @@ def _insert_arrow_rows(
     table: str,
     chunk: list[tuple[Any, ...]],
 ) -> int:
+    import polars as pl
+
     try:
         columns = {
             f"column_{index}": list(values)

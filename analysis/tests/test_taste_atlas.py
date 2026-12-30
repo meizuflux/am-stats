@@ -4,11 +4,25 @@ from __future__ import annotations
 
 import unittest
 
-import numpy as np
-
-from experiments.taste_atlas import TasteAtlas, filter_listens
 from experiments.ml_contract import Listen
-from experiments.ml_vectors import PPMISVD
+
+np = TasteAtlas = filter_listens = PPMISVD = None
+
+
+def _load_heavy() -> None:
+    global np, TasteAtlas, filter_listens, PPMISVD
+    if TasteAtlas is not None:
+        return
+    import numpy as _np
+    from experiments.taste_atlas import TasteAtlas as _TasteAtlas, filter_listens as _filter_listens
+    from experiments.ml_vectors import PPMISVD as _PPMISVD
+    np, TasteAtlas, filter_listens, PPMISVD = _np, _TasteAtlas, _filter_listens, _PPMISVD
+
+
+class _TasteAtlasTestCase(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        _load_heavy()
 
 
 def listen(track: str, session: int, start_ms: int | None = None) -> Listen:
@@ -24,7 +38,7 @@ def listen(track: str, session: int, start_ms: int | None = None) -> Listen:
     )
 
 
-class TasteAtlasValidationTests(unittest.TestCase):
+class TasteAtlasValidationTests(_TasteAtlasTestCase):
     def test_rejects_bad_inputs_and_hyperparameters(self) -> None:
         atlas = TasteAtlas()
         with self.assertRaises(TypeError):
@@ -88,7 +102,7 @@ class TasteAtlasValidationTests(unittest.TestCase):
         self.assertEqual(set(atlas.coordinates()), {"new"})
 
 
-class TasteAtlasCollisionTests(unittest.TestCase):
+class TasteAtlasCollisionTests(_TasteAtlasTestCase):
     def test_identical_vectors_get_stable_bounded_unique_offsets(self) -> None:
         vectors = {f"t{i:02d}": np.array([1.0, 0.0, 0.0]) for i in range(12)}
         atlas = TasteAtlas(grid=4, epochs=2, seed=0)
@@ -109,7 +123,7 @@ class TasteAtlasCollisionTests(unittest.TestCase):
         self.assertEqual(coords, again)
 
 
-class TasteAtlasTrainedPathTests(unittest.TestCase):
+class TasteAtlasTrainedPathTests(_TasteAtlasTestCase):
     def test_trained_ppmisvd_vectors_map_to_unique_normalized_coords(self) -> None:
         sessions = [["a", "b"]] * 20 + [["c", "d"]] * 20 + [["solo"]]
         rows = [listen(track, sid) for sid, tracks in enumerate(sessions)

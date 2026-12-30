@@ -11,8 +11,24 @@ _THIS_DIR = Path(__file__).resolve().parent
 if str(_THIS_DIR) not in sys.path:
     sys.path.insert(0, str(_THIS_DIR))
 
-from experiments.rediscovery import DAY_MS, FORGET_MS, RediscoveryRanker  # noqa: E402
 from experiments.ml_contract import Listen  # noqa: E402
+
+# Kept local so importing this test module does not pull in NumPy at collection time.
+DAY_MS = 86_400_000
+FORGET_MS = 30 * DAY_MS
+RediscoveryRanker = None
+
+
+def _load_heavy() -> None:
+    global DAY_MS, FORGET_MS, RediscoveryRanker
+    if RediscoveryRanker is not None:
+        return
+    from experiments.rediscovery import (
+        DAY_MS as _DAY_MS,
+        FORGET_MS as _FORGET_MS,
+        RediscoveryRanker as _RediscoveryRanker,
+    )
+    DAY_MS, FORGET_MS, RediscoveryRanker = _DAY_MS, _FORGET_MS, _RediscoveryRanker
 
 
 def _listen(track: str, session: int, start_ms: int) -> Listen:
@@ -34,6 +50,10 @@ CUTOFF = 40 * DAY_MS + 10_000
 
 
 class RediscoveryTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        _load_heavy()
+
     def test_fallback_recency_boundary_ties_and_limits(self) -> None:
         ranker = RediscoveryRanker()
         history = _history()

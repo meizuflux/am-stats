@@ -13,7 +13,16 @@ for _p in (_HERE, _HERE / "experiments"):
         sys.path.insert(0, str(_p))
 
 from experiments.ml_contract import Listen  # noqa: E402
-from experiments.return_risk import ReturnRiskModel  # noqa: E402
+
+ReturnRiskModel = None
+
+
+def _load_heavy() -> None:
+    global ReturnRiskModel
+    if ReturnRiskModel is not None:
+        return
+    from experiments.return_risk import ReturnRiskModel as _ReturnRiskModel
+    ReturnRiskModel = _ReturnRiskModel
 
 DAY = 86_400_000
 BASE = 10 * DAY
@@ -33,6 +42,10 @@ def _trained_fixture() -> list[Listen]:
 
 
 class ReturnRiskTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        _load_heavy()
+
     def test_trained_path_deterministic_and_valid(self) -> None:
         data = _trained_fixture()
         cutoff = data[-1].start_ms + 31 * DAY

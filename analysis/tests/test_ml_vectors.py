@@ -4,8 +4,6 @@ from __future__ import annotations
 import random
 import unittest
 
-import numpy as np
-
 import sys
 from pathlib import Path
 _ANALYSIS_DIR = Path(__file__).resolve().parent.parent
@@ -13,7 +11,23 @@ if str(_ANALYSIS_DIR) not in sys.path:
     sys.path.insert(0, str(_ANALYSIS_DIR))
 
 from experiments.ml_contract import Listen
-from experiments.ml_vectors import EASE, PPMISVD
+
+np = EASE = PPMISVD = None
+
+
+def _load_heavy() -> None:
+    global np, EASE, PPMISVD
+    if EASE is not None:
+        return
+    import numpy as _np
+    from experiments.ml_vectors import EASE as _EASE, PPMISVD as _PPMISVD
+    np, EASE, PPMISVD = _np, _EASE, _PPMISVD
+
+
+class _VectorTestCase(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        _load_heavy()
 
 
 def listen(track: str, session: int) -> Listen:
@@ -51,7 +65,7 @@ def planted_sessions() -> list[list[str]]:
     return sessions
 
 
-class RankerContractTests(unittest.TestCase):
+class RankerContractTests(_VectorTestCase):
     def test_construct_no_args_and_attributes(self) -> None:
         svd = PPMISVD()
         ease = EASE()
@@ -120,7 +134,7 @@ class RankerContractTests(unittest.TestCase):
             )
 
 
-class PPMISVDTests(unittest.TestCase):
+class PPMISVDTests(_VectorTestCase):
     def test_vectors_lookup_and_seeded_determinism(self) -> None:
         rows = flat_sessions(planted_sessions())
         first, second = PPMISVD(dimensions=8, seed=11), PPMISVD(dimensions=8, seed=11)
@@ -173,7 +187,7 @@ class PPMISVDTests(unittest.TestCase):
         self.assertEqual(set(recs), {"a", "b"})
 
 
-class EASETests(unittest.TestCase):
+class EASETests(_VectorTestCase):
     def test_planted_affinity_recommended(self) -> None:
         ranker = EASE()
         ranker.fit(flat_sessions(planted_sessions()))
@@ -202,7 +216,7 @@ class EASETests(unittest.TestCase):
 
 
 
-class PPMISVDLargeTests(unittest.TestCase):
+class PPMISVDLargeTests(_VectorTestCase):
     def test_sparse_path_and_cap_on_more_tracks(self) -> None:
         tracks = [f"t{i:03d}" for i in range(150)]
         sessions = [
