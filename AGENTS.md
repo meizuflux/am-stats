@@ -7,7 +7,7 @@ Guidance for coding agents and Orca orchestration workers in `am-stats`.
 - **Layout:** `macos/Sources/ListeningHistory/` (Swift/AppKit + Metal macOS app), `macos/MusicLibraryBridge/` (local artwork bridge), `analysis/amstats/` (offline Python 3.13 pipeline via `uv`), `macos/Tests/`, and `analysis/tests/`.
 - **Gitignore:** Keep `temp/` and `analysis/local/` gitignored.
 - **Commands:**
-  - Focused tests: `env PYTHONPATH=analysis uv run --project analysis --extra ml python -m unittest <module>` or `swift test --package-path macos --filter <TestName>`
+  - Focused tests: `env PYTHONPATH=analysis uv run --project analysis --extra ml python -m pytest <path>` (or `python -m unittest <module>`) or `swift test --package-path macos --filter <TestName>`
   - Suites: `just test-python`, `just test-swift-core` (fast iteration), `just test-swift` (full), `just test-bridge`; cap Swift workers with `SWIFT_TEST_WORKERS`
   - Full offline gate: `just check`
 
