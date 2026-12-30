@@ -72,4 +72,4 @@ Built with Swift/AppKit and Metal under `macos/`, and Python (`polars` + `duckdb
 
 Your export (`temp/`) and generated data (`analysis/local/`) are gitignored. Analysis runs offline. By default, missing album covers can be fetched from Apple using numeric catalog IDs—turn this off in **Settings → Privacy** for strictly offline browsing.
 
-More technical details are in [analysis/README.md](analysis/README.md), [analysis/docs/methods.md](analysis/docs/methods.md), and [macos/README.md](macos/README.md).
+More technical details are in [analysis/README.md](analysis/README.md) and [macos/README.md](macos/README.md).
