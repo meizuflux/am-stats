@@ -4,7 +4,7 @@ from pathlib import Path
 
 import duckdb
 
-from amstats.storage import export_cache, staged_reports
+from amstats.storage import staged_reports
 
 
 class StagedReportsTests(unittest.TestCase):

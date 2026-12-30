@@ -18,7 +18,7 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from amstats.storage import export_cache  # noqa: E402
+from experiments import export_cache  # noqa: E402
 
 FIELDS = [
     "Track Identifier",

@@ -14,6 +14,7 @@ if str(_ANALYSIS_DIR) not in sys.path:
     sys.path.insert(0, str(_ANALYSIS_DIR))
 
 from amstats.ingestion import library
+from experiments import library_profile
 
 
 def write_json_zip(path, payload):
@@ -235,7 +236,7 @@ class LibraryFixtureTest(unittest.TestCase):
         cls.root = Path(cls._tmp.name)
         cls.export_root, cls.activity_dir = build_fixture(cls.root)
         cls.output_dir = cls.root / "private" / "local"
-        cls.result, cls.report_path, cls.json_path = library.run_analysis(
+        cls.result, cls.report_path, cls.json_path = library_profile.run_analysis(
             cls.export_root, output_dir=cls.output_dir, top_n=5
         )
         cls.report_text = cls.report_path.read_text(encoding="utf-8")
@@ -563,7 +564,7 @@ class LibraryFixtureTest(unittest.TestCase):
             make_daily_row("7999", "20240101", "5", "250"),
             make_daily_row("7999", "20240101", "6", "750"),
         ]
-        audit = library.audit_daily_catalog_ids(daily_rows, tracks, playlists)
+        audit = library_profile.audit_daily_catalog_ids(daily_rows, tracks, playlists)
         all_history = audit["all_history"]
         self.assertEqual(all_history["distinct_ids"], 3)
         self.assertEqual(all_history["rows"], 7)
@@ -657,7 +658,7 @@ class LibraryFixtureTest(unittest.TestCase):
             {"Track Duration": "0"},
             {"Track Duration": ""},
         ]
-        profile = library.profile_tracks(tracks)
+        profile = library_profile.profile_tracks(tracks)
         self.assertEqual(profile["track_duration_positive"], 2)
         self.assertEqual(profile["track_duration_missing_or_invalid"], 5)
 
@@ -669,7 +670,7 @@ class LibraryFixtureTest(unittest.TestCase):
             make_daily_row("4", "202401", "1", "1000"),
             make_daily_row("5", "2024-01-02", "1", "1000"),
         ]
-        daily = library.profile_daily_tracks(rows, [])
+        daily = library_profile.profile_daily_tracks(rows, [])
         self.assertEqual(daily["total_rows"], 5)
         self.assertEqual(daily["date_range"]["min"], "2024-01-02")
         self.assertEqual(daily["date_range"]["max"], "2024-01-02")
@@ -684,7 +685,7 @@ class LibraryFixtureTest(unittest.TestCase):
         self.assertIn("no fuzzy guesses", self.report_text)
         self.assertIn("Unknown artist bucket", self.report_text)
         self.assertIn("Local hour breakdown", self.report_text)
-        summary = library.safe_summary_line(self.result)
+        summary = library_profile.safe_summary_line(self.result)
         self.assertIn("AUDIO PLAY_END rows=15", summary)
         self.assertIn("comparable_ms=90005300", summary)
         self.assertNotIn("Artist A", summary)

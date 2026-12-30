@@ -25,8 +25,7 @@ if str(_ANALYSIS_DIR) not in sys.path:
 
 from amstats import import_pipeline, pipeline_stages  # noqa: E402
 from amstats.ingestion import library  # noqa: E402
-from amstats.storage import demo, export_cache  # noqa: E402
-from experiments import event_cache  # noqa: E402
+from amstats.storage import demo  # noqa: E402
 
 _DASHBOARD_HEADER = [
     "Event Type", "Media Type", "Event Start Timestamp", "UTC Offset In Seconds",
@@ -69,23 +68,14 @@ def _run_pipeline_isolated(
     input_path: Path,
     output: Path,
     progress: Path,
-    cache_root: Path,
-    event_cache_path: Path,
     **kwargs,
 ) -> tuple[int, list[dict]]:
-    env = {
-        export_cache.ENV_CACHE: str(cache_root),
-        event_cache.ENV_CACHE: str(event_cache_path),
-    }
-    with mock.patch.dict(os.environ, env, clear=False):
-        os.environ.pop(export_cache.ENV_REFRESH, None)
-        os.environ.pop(event_cache.ENV_REFRESH, None)
-        rc = import_pipeline.run_pipeline(
-            input_path=input_path,
-            output_dir=output,
-            progress_jsonl=str(progress),
-            **kwargs,
-        )
+    rc = import_pipeline.run_pipeline(
+        input_path=input_path,
+        output_dir=output,
+        progress_jsonl=str(progress),
+        **kwargs,
+    )
     return rc, read_events(progress)
 
 
@@ -98,8 +88,6 @@ class UnifiedPipelineTests(unittest.TestCase):
         cls.fixture_summary = demo.generate_export(
             cls.export, seed=demo.DEFAULT_SEED, scale="small"
         )
-        cls.shared_cache = cls.class_root / "shared-cache"
-        cls.zip_cache = cls.class_root / "zip-cache"
         cls.zip_path = make_zip_from_directory(
             cls.export, cls.class_root / "shared-export.zip"
         )
@@ -117,8 +105,6 @@ class UnifiedPipelineTests(unittest.TestCase):
                 input_path=cls.export,
                 output=output,
                 progress=progress,
-                cache_root=cls.shared_cache,
-                event_cache_path=cls.class_root / "cold-event-cache.json.gz",
                 snapshot_id="snap-test-001",
             )
             cls._shared_cold = (rc, output, events, progress)
@@ -136,8 +122,6 @@ class UnifiedPipelineTests(unittest.TestCase):
                         input_path=cls.zip_path,
                         output=output,
                         progress=progress,
-                        cache_root=cls.zip_cache,
-                        event_cache_path=cls.class_root / "zip-event-cache.json.gz",
                     )
                     after = set(Path(private_tmp).glob("amstats-export-*"))
                     cls.zip_leaked_dirs = sorted(str(p) for p in (after - before))
@@ -147,20 +131,6 @@ class UnifiedPipelineTests(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory(prefix="amstats-pipeline-case-")
         self.root = Path(self._tmp.name)
-        self.cache = self.root / "cache"
-        self.event_cache = self.root / "event-cache.json.gz"
-        patcher = mock.patch.dict(
-            os.environ,
-            {
-                export_cache.ENV_CACHE: str(self.cache),
-                event_cache.ENV_CACHE: str(self.event_cache),
-            },
-            clear=False,
-        )
-        patcher.start()
-        self.addCleanup(patcher.stop)
-        os.environ.pop(export_cache.ENV_REFRESH, None)
-        os.environ.pop(event_cache.ENV_REFRESH, None)
 
     def tearDown(self) -> None:
         self._tmp.cleanup()
@@ -170,21 +140,16 @@ class UnifiedPipelineTests(unittest.TestCase):
         *,
         input_path: Path | None = None,
         name: str = "gen",
-        cache_root: Path | None = None,
         **kwargs,
     ):
         output = self.root / name
         progress = self.root / f"{name}.jsonl"
-        env = {}
-        if cache_root is not None:
-            env[export_cache.ENV_CACHE] = str(cache_root)
-        with mock.patch.dict(os.environ, env, clear=False):
-            rc = import_pipeline.run_pipeline(
-                input_path=input_path or self.export,
-                output_dir=output,
-                progress_jsonl=str(progress),
-                **kwargs,
-            )
+        rc = import_pipeline.run_pipeline(
+            input_path=input_path or self.export,
+            output_dir=output,
+            progress_jsonl=str(progress),
+            **kwargs,
+        )
         return rc, output, read_events(progress), progress
 
     def test_core_pipeline_emits_v1_jsonl_and_bulk_stages_duckdb(self) -> None:
@@ -683,12 +648,48 @@ class FailsafeTests(unittest.TestCase):
         (activity / library.DAILY_TRACKS_CSV).write_text("", encoding="utf-8")
         return export
 
-    def setUp(self) -> None:
-        self.tmp = tempfile.TemporaryDirectory()
-        self.root = Path(self.tmp.name)
+    def test_optional_library_insights_failure_skips_and_rolls_back_cleanly(self) -> None:
+        from amstats.reports import library_insights
 
-    def tearDown(self) -> None:
-        self.tmp.cleanup()
+        export = test_events.write_export(
+            self.root / "export-opt-skip",
+            [test_events.make_row()],
+        )
+
+        def failing_library_write(connection, _report=None):
+            connection.execute("CREATE OR REPLACE TABLE library_summary (id INTEGER)")
+            raise RuntimeError("synthetic library_insights failure")
+
+        out_dir = self.root / "out-opt-skip"
+        progress = self.root / "opt-skip.jsonl"
+        with mock.patch.object(
+            library_insights, "write_library_staged", side_effect=failing_library_write
+        ):
+            rc = import_pipeline.run_pipeline(
+                input_path=export,
+                output_dir=out_dir,
+                progress_jsonl=str(progress),
+            )
+        self.assertEqual(rc, 0)
+        events = read_events(progress)
+        self.assertNotIn("error", {event["type"] for event in events})
+        lib_statuses = [
+            event["status"]
+            for event in events
+            if event.get("type") == "stage" and event.get("stage") == "library_insights"
+        ]
+        self.assertEqual(lib_statuses, ["started", "skipped"])
+        complete = [event for event in events if event["type"] == "complete"][-1]
+        self.assertEqual(complete["summary"]["skippedStages"], ["library_insights"])
+        with duckdb.connect(str(out_dir / "listening.duckdb"), read_only=True) as con:
+            tables = {
+                row[0]
+                for row in con.execute(
+                    "SELECT table_name FROM information_schema.tables WHERE table_schema = 'main'"
+                ).fetchall()
+            }
+            self.assertNotIn("library_summary", tables)
+            self.assertIn("activity_events", tables)
 
     def test_shared_candidates_reused_without_global_stale_cache(self) -> None:
         from amstats.ingestion import recording_sources
@@ -722,11 +723,7 @@ class FailsafeTests(unittest.TestCase):
             "1,Artist 1 - Track 1,AUDIO,20240101,1,0,120000\n",
             encoding="utf-8",
         )
-        env = {"AM_STATS_EXPORT_CACHE": str(self.root / "cache")}
-        with (
-            mock.patch.dict(os.environ, env, clear=False),
-            mock.patch.object(facts, "build", wraps=facts.build) as spy,
-        ):
+        with mock.patch.object(facts, "build", wraps=facts.build) as spy:
             rc = import_pipeline.run_pipeline(
                 input_path=export,
                 output_dir=self.root / "out",
@@ -735,7 +732,7 @@ class FailsafeTests(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertEqual(spy.call_count, 1)
 
-    def test_warm_pipeline_preserves_summary_without_stage_cache(self) -> None:
+    def test_repeat_pipeline_runs_preserve_summary(self) -> None:
         export = test_events.write_export(
             self.root / "export",
             [test_events.make_row()],
@@ -748,8 +745,6 @@ class FailsafeTests(unittest.TestCase):
             "1,Artist 1 - Track 1,AUDIO,20240101,1,0,120000\n",
             encoding="utf-8",
         )
-        cache_root = self.root / "cache"
-        env = {"AM_STATS_EXPORT_CACHE": str(cache_root)}
 
         def read_complete(progress_path: Path) -> dict:
             events = [
@@ -759,40 +754,37 @@ class FailsafeTests(unittest.TestCase):
             ]
             return [event for event in events if event["type"] == "complete"][-1]["summary"]
 
-        with mock.patch.dict(os.environ, env, clear=False):
-            p_cold = self.root / "cold.jsonl"
-            p_warm = self.root / "warm.jsonl"
-            self.assertEqual(
-                import_pipeline.run_pipeline(
-                    input_path=export,
-                    output_dir=self.root / "out-cold",
-                    progress_jsonl=str(p_cold),
-                ),
-                0,
-            )
-            cold_summary = read_complete(p_cold)
-            self.assertEqual(cold_summary["cacheHits"], 0)
-            self.assertEqual(list((cache_root / "reconcile").rglob("manifest.json")), [])
+        p_first = self.root / "first.jsonl"
+        p_second = self.root / "second.jsonl"
+        self.assertEqual(
+            import_pipeline.run_pipeline(
+                input_path=export,
+                output_dir=self.root / "out-first",
+                progress_jsonl=str(p_first),
+            ),
+            0,
+        )
+        first_summary = read_complete(p_first)
+        self.assertNotIn("cacheHits", first_summary)
 
-            self.assertEqual(
-                import_pipeline.run_pipeline(
-                    input_path=export,
-                    output_dir=self.root / "out-warm",
-                    progress_jsonl=str(p_warm),
-                ),
-                0,
-            )
-            warm_summary = read_complete(p_warm)
-            self.assertEqual(warm_summary["cacheHits"], 0)
-            for field in (
-                "totalMilliseconds",
-                "distinctArtists",
-                "distinctSongs",
-                "distinctDays",
-                "startDate",
-                "endDate",
-            ):
-                self.assertEqual(warm_summary[field], cold_summary[field])
+        self.assertEqual(
+            import_pipeline.run_pipeline(
+                input_path=export,
+                output_dir=self.root / "out-second",
+                progress_jsonl=str(p_second),
+            ),
+            0,
+        )
+        second_summary = read_complete(p_second)
+        for field in (
+            "totalMilliseconds",
+            "distinctArtists",
+            "distinctSongs",
+            "distinctDays",
+            "startDate",
+            "endDate",
+        ):
+            self.assertEqual(second_summary[field], first_summary[field])
 
     def test_v2_pipeline_records_supplemental_itunes_evidence(self) -> None:
         import duckdb

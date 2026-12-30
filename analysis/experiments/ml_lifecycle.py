@@ -544,7 +544,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
     try:
-        from amstats.storage import export_cache
+        from experiments import export_cache
 
         output = Path(args.output)
         key = None

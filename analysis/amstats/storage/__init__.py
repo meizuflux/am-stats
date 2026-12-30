@@ -6,7 +6,6 @@ from .._lazy import lazy_dir, lazy_getattr
 
 __all__ = (
     "demo",
-    "export_cache",
     "file_io",
 )
 

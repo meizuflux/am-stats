@@ -532,8 +532,7 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     split_name = "test" if args.test else "validation"
     output = args.output or default_output_path(split_name)
-    from amstats.storage import export_cache
-    from experiments import ml_data
+    from experiments import export_cache, ml_data
 
     key = None
     try:

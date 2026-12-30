@@ -75,12 +75,6 @@ OPTIONAL_EXPORT_FILES = (
 )
 EXPECTED_EXPORT_FILES = REQUIRED_EXPORT_FILES + OPTIONAL_EXPORT_FILES
 
-_STAGE_PROGRESS_WEIGHTS = {
-    "preflight": 0.05,
-    "reconcile": 0.65,
-    "songs": 0.12,
-    "library_insights": 0.08,
-}
 _BUILD_PROGRESS_WEIGHT = 0.10
 
 
@@ -221,7 +215,6 @@ class ProgressEmitter:
         overall_fraction: float,
         *,
         metric: Mapping[str, Any] | None = None,
-        cached: bool = False,
         force: bool = False,
     ) -> None:
         now = time.monotonic()
@@ -238,7 +231,6 @@ class ProgressEmitter:
             "stage": stage,
             "fraction": round(min(1.0, max(0.0, float(fraction))), 4),
             "overallFraction": round(overall, 4),
-            "cached": bool(cached),
         }
         if metric is not None:
             event["metric"] = {
@@ -256,7 +248,6 @@ class ProgressEmitter:
         status: str,
         *,
         duration_ms: int | None = None,
-        cached: bool | None = None,
         reason_code: str | None = None,
     ) -> None:
         event: dict[str, Any] = {
@@ -267,8 +258,6 @@ class ProgressEmitter:
         }
         if duration_ms is not None:
             event["durationMs"] = max(0, int(duration_ms))
-        if status == "done":
-            event["cached"] = bool(cached)
         if reason_code:
             event["reasonCode"] = reason_code
         self.emit(event)
@@ -744,22 +733,9 @@ FORBIDDEN_V1_TABLES = (
 )
 
 
-def _load_staged_items(
-    completed_stages: Sequence[pipeline_stages.Stage],
-) -> list[tuple[str, dict[str, Any] | None, Any]]:
-    items: list[tuple[str, dict[str, Any] | None, Any]] = []
-    for stage in completed_stages:
-        if stage.duckdb_writer != "library":
-            continue
-        from amstats.reports import library_insights
-
-        items.append((stage.id, None, library_insights.write_library_staged))
-    return items
-
-
 def _validate_staged_connection(
     connection: Any,
-    items: Sequence[tuple[str, Mapping[str, Any], Any]],
+    completed_stage_ids: set[str] | Sequence[str],
     *,
     expected_snapshot_id: str | None = None,
 ) -> None:
@@ -792,36 +768,32 @@ def _validate_staged_connection(
         if legacy in all_objects:
             raise ValueError(f"Unexpected legacy v1 object {legacy}")
 
-    def count(table: str) -> int:
-        return int(connection.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0])
-
-    for stage_id, report, _writer in items:
-        if stage_id == "library_insights":
-            required = (
-                "library_summary",
-                "library_playlist_summary",
-                "library_listening_summary",
-                "library_limitations",
-                "library_stream_months",
-            )
-            for table in required:
-                if table not in tables:
-                    raise ValueError(f"Missing library table {table}")
-            row = connection.execute(
-                "SELECT tracks FROM library_summary"
-            ).fetchone()
-            expected_tracks = int(
-                connection.execute(
-                    "SELECT COUNT(*) FROM library_items WHERE item_kind = 'track'"
-                ).fetchone()[0]
-            )
-            if row is None or int(row[0]) != expected_tracks:
-                raise ValueError("Library summary row mismatch")
-            playback_flag = connection.execute(
-                "SELECT value FROM metadata WHERE key = 'library_playback_available'"
-            ).fetchone()
-            if playback_flag not in (("0",), ("1",)):
-                raise ValueError("Missing library_playback_available metadata")
+    if "library_insights" in completed_stage_ids:
+        required = (
+            "library_summary",
+            "library_playlist_summary",
+            "library_listening_summary",
+            "library_limitations",
+            "library_stream_months",
+        )
+        for table in required:
+            if table not in tables:
+                raise ValueError(f"Missing library table {table}")
+        row = connection.execute(
+            "SELECT tracks FROM library_summary"
+        ).fetchone()
+        expected_tracks = int(
+            connection.execute(
+                "SELECT COUNT(*) FROM library_items WHERE item_kind = 'track'"
+            ).fetchone()[0]
+        )
+        if row is None or int(row[0]) != expected_tracks:
+            raise ValueError("Library summary row mismatch")
+        playback_flag = connection.execute(
+            "SELECT value FROM metadata WHERE key = 'library_playback_available'"
+        ).fetchone()
+        if playback_flag not in (("0",), ("1",)):
+            raise ValueError("Missing library_playback_available metadata")
 
 
 def _completion_stats_from_v2(connection: Any) -> dict[str, Any]:
@@ -873,7 +845,6 @@ def _completion_summary(
     stats: Mapping[str, Any],
     distinct_songs: int,
     skipped_stages: Sequence[str],
-    cache_hits: int,
 ) -> dict[str, Any]:
     total_milliseconds = int(stats.get("totalMilliseconds") or 0)
     start_date = stats.get("startDate")
@@ -887,9 +858,149 @@ def _completion_summary(
         "distinctDays": int(stats.get("distinctDays") or 0),
         "startDate": start_date if isinstance(start_date, str) else "",
         "endDate": end_date if isinstance(end_date, str) else "",
-        "cacheHits": int(cache_hits),
         "skippedStages": list(skipped_stages),
     }
+
+
+@dataclass
+class _StageContext:
+    resolved_input: Path
+    temp_db: Path
+    snapshot_id: str
+    music_library_path: Path | None
+    itunes_cache_path: Path | None
+    emitter: ProgressEmitter
+    stage: pipeline_stages.Stage
+    stage_start_overall: float
+    stage_end_overall: float
+    inspection: dict[str, Any]
+    distinct_songs_count: int | None = None
+
+
+def _run_preflight_stage(ctx: _StageContext) -> str:
+    inspection = inspect_export(ctx.resolved_input)
+    ctx.inspection.clear()
+    ctx.inspection.update(inspection)
+    preflight_error = _preflight_error(inspection)
+    if preflight_error is not None:
+        raise preflight_error
+    return (
+        f"Export inspection complete: {len(inspection['found'])} expected files found, "
+        f"{len(inspection['missingOptional'])} optional files missing.\n"
+    )
+
+
+def _run_reconcile_stage(ctx: _StageContext) -> str:
+    import duckdb
+    from amstats.storage import facts
+
+    supplements: dict[str, Path | None] = {}
+    if ctx.music_library_path is not None:
+        supplements["music_library"] = ctx.music_library_path
+    if ctx.itunes_cache_path is not None:
+        supplements["itunes_lookup_us"] = ctx.itunes_cache_path
+    last_facts_phase: str | None = None
+    last_facts_fraction = 0.0
+    stage = ctx.stage
+
+    def on_facts_progress(phase: str, fraction: float, detail: str) -> None:
+        nonlocal last_facts_phase, last_facts_fraction
+        try:
+            raw_fraction = float(fraction)
+        except (TypeError, ValueError):
+            raw_fraction = last_facts_fraction
+        if raw_fraction != raw_fraction:
+            raw_fraction = last_facts_fraction
+        clamped = min(1.0, max(0.0, raw_fraction))
+        if clamped < last_facts_fraction:
+            clamped = last_facts_fraction
+        last_facts_fraction = clamped
+        scaled = 0.94 * clamped
+        phase_changed = phase != last_facts_phase
+        last_facts_phase = phase
+        ctx.emitter.progress(
+            stage.phase,
+            stage.id,
+            scaled,
+            ctx.stage_start_overall
+            + scaled * (ctx.stage_end_overall - ctx.stage_start_overall),
+            metric={
+                "label": "percent",
+                "value": int(round(clamped * 100)),
+            },
+            force=phase_changed,
+        )
+        if phase_changed and phase:
+            message = f"{phase}: {detail}" if detail else phase
+            ctx.emitter.log("info", stage.id, message)
+
+    _cleanup_temp_db(ctx.temp_db)
+    with duckdb.connect(str(ctx.temp_db)) as connection:
+        facts_report = facts.build(
+            connection,
+            ctx.resolved_input,
+            ctx.snapshot_id,
+            resolve=True,
+            utc_end=True,
+            supplements=supplements,
+            progress=on_facts_progress,
+        )
+        connection.execute("CHECKPOINT")
+    total_records = sum(
+        int(info.get("rows") or 0)
+        for info in (facts_report.get("sources") or {}).values()
+    )
+    if total_records > 0:
+        ctx.emitter.progress(
+            stage.phase,
+            stage.id,
+            0.95,
+            ctx.stage_start_overall
+            + 0.95 * (ctx.stage_end_overall - ctx.stage_start_overall),
+            metric={
+                "label": "records read",
+                "value": total_records,
+                "total": total_records,
+            },
+            force=True,
+        )
+    return "v2 facts built, resolved, and reconciled.\n"
+
+
+def _run_songs_stage(ctx: _StageContext) -> str:
+    import duckdb
+    from amstats.storage import songs
+
+    with duckdb.connect(str(ctx.temp_db)) as connection:
+        songs.install(connection)
+        ctx.distinct_songs_count = int(
+            connection.execute("SELECT COUNT(*) FROM v_songs_catalog").fetchone()[0]
+        )
+        connection.execute("CHECKPOINT")
+    return "v2 song and report views installed.\n"
+
+
+def _run_library_insights_stage(ctx: _StageContext) -> str:
+    import duckdb
+    from amstats.reports import library_insights
+    from amstats.storage import staged_reports
+
+    with duckdb.connect(str(ctx.temp_db)) as connection:
+        staged_reports.insert_reports(
+            connection,
+            [(None, library_insights.write_library_staged)],
+        )
+        connection.execute("CHECKPOINT")
+    return "Library insights written to staged database.\n"
+
+
+_STAGE_RUNNERS: dict[str, Callable[[_StageContext], str]] = {
+    "preflight": _run_preflight_stage,
+    "reconcile": _run_reconcile_stage,
+    "songs": _run_songs_stage,
+    "library_insights": _run_library_insights_stage,
+}
+assert set(_STAGE_RUNNERS) == {stage.id for stage in pipeline_stages.STAGES}
 
 
 def run_pipeline(
@@ -910,15 +1021,12 @@ def run_pipeline(
     resolved_snapshot_id = (snapshot_id or "").strip() or str(uuid4())
     stages = pipeline_stages.STAGES
 
-    stage_weights = {
-        stage.id: _STAGE_PROGRESS_WEIGHTS.get(stage.id, 0.05) for stage in stages
-    }
-    stage_weight_total = sum(stage_weights.values()) or 1.0
+    stage_weight_total = sum(stage.weight for stage in stages) or 1.0
     stage_scale = (1.0 - _BUILD_PROGRESS_WEIGHT) / stage_weight_total
     stage_ranges: dict[str, tuple[float, float]] = {}
     cursor = 0.0
     for stage in stages:
-        weight = stage_weights[stage.id] * stage_scale
+        weight = stage.weight * stage_scale
         stage_ranges[stage.id] = (cursor, cursor + weight)
         cursor += weight
     build_start_fraction = 1.0 - _BUILD_PROGRESS_WEIGHT
@@ -1008,7 +1116,6 @@ def run_pipeline(
         total_stages = len(stages)
         completed: list[pipeline_stages.Stage] = []
         skipped_stages: list[str] = []
-        cache_hits = 0
         inspection: dict[str, Any] = {}
         stage_position = 0
         completion_stats: dict[str, Any] = {}
@@ -1023,55 +1130,18 @@ def run_pipeline(
             stage_start_overall, stage_end_overall = stage_ranges[stage.id]
             if stage.id == "preflight":
                 stage_start_overall = max(stage_start_overall, extraction_overall)
-            overall_base = stage_start_overall
             emitter.progress(
                 stage.phase,
                 stage.id,
                 0.0,
-                overall_base,
+                stage_start_overall,
                 metric={"label": "stages complete", "value": stage_position - 1, "total": total_stages},
                 force=True,
             )
 
-            if stage.id == "preflight":
-                inspection = inspect_export(resolved_input)
-                preflight_error = _preflight_error(inspection)
-                if preflight_error is not None:
-                    duration_ms = int((time.perf_counter() - stage_started_at) * 1000)
-                    emitter.stage(
-                        stage.id,
-                        stage.phase,
-                        "failed",
-                        duration_ms=duration_ms,
-                        reason_code="error",
-                    )
-                    emitter.error(preflight_error)
-                    return 2
-                duration_ms = int((time.perf_counter() - stage_started_at) * 1000)
-                emitter.stage(
-                    stage.id, stage.phase, "done", duration_ms=duration_ms, cached=False
-                )
-                emitter.log(
-                    "info",
-                    stage.id,
-                    f"Export inspection complete: {len(inspection['found'])} expected files found, "
-                    f"{len(inspection['missingOptional'])} optional files missing.",
-                )
-                completed.append(stage)
-                emitter.progress(
-                    stage.phase,
-                    stage.id,
-                    1.0,
-                    stage_end_overall,
-                    metric={"label": "stages complete", "value": stage_position, "total": total_stages},
-                    force=True,
-                )
-                continue
-
             if stage.depends_on:
-                missing_deps = [
-                    dep for dep in stage.depends_on if dep not in {s.id for s in completed}
-                ]
+                completed_ids = {s.id for s in completed}
+                missing_deps = [dep for dep in stage.depends_on if dep not in completed_ids]
                 if missing_deps and stage.optional:
                     duration_ms = int((time.perf_counter() - stage_started_at) * 1000)
                     emitter.stage(
@@ -1084,121 +1154,43 @@ def run_pipeline(
                     skipped_stages.append(stage.id)
                     continue
 
+            runner = _STAGE_RUNNERS[stage.id]
+            ctx = _StageContext(
+                resolved_input=resolved_input,
+                temp_db=temp_db,
+                snapshot_id=resolved_snapshot_id,
+                music_library_path=music_library_path,
+                itunes_cache_path=itunes_cache_path,
+                emitter=emitter,
+                stage=stage,
+                stage_start_overall=stage_start_overall,
+                stage_end_overall=stage_end_overall,
+                inspection=inspection,
+                distinct_songs_count=distinct_songs_count,
+            )
             stage_ok = True
-            cached = False
             output_text = ""
             error_text = ""
+            structured_error: PipelineError | None = None
+            try:
+                output_text = runner(ctx)
+                distinct_songs_count = ctx.distinct_songs_count
+            except PipelineError as exc:
+                stage_ok = False
+                structured_error = exc
+                error_text = exc.details or exc.message
+            except Exception:
+                stage_ok = False
+                error_text = traceback.format_exc()
 
-            if stage.id == "reconcile":
-                import duckdb
-                from amstats.storage import facts
-
-                supplements: dict[str, Path | None] = {}
-                if music_library_path is not None:
-                    supplements["music_library"] = music_library_path
-                if itunes_cache_path is not None:
-                    supplements["itunes_lookup_us"] = itunes_cache_path
-                last_facts_phase: str | None = None
-                last_facts_fraction = 0.0
-
-                def on_facts_progress(
-                    phase: str, fraction: float, detail: str
-                ) -> None:
-                    nonlocal last_facts_phase, last_facts_fraction
-                    try:
-                        raw_fraction = float(fraction)
-                    except (TypeError, ValueError):
-                        raw_fraction = last_facts_fraction
-                    if raw_fraction != raw_fraction:
-                        raw_fraction = last_facts_fraction
-                    clamped = min(1.0, max(0.0, raw_fraction))
-                    if clamped < last_facts_fraction:
-                        clamped = last_facts_fraction
-                    last_facts_fraction = clamped
-                    scaled = 0.94 * clamped
-                    phase_changed = phase != last_facts_phase
-                    last_facts_phase = phase
-                    emitter.progress(
-                        stage.phase,
-                        stage.id,
-                        scaled,
-                        stage_start_overall
-                        + scaled * (stage_end_overall - stage_start_overall),
-                        metric={
-                            "label": "percent",
-                            "value": int(round(clamped * 100)),
-                        },
-                        force=phase_changed,
-                    )
-                    if phase_changed and phase:
-                        message = f"{phase}: {detail}" if detail else phase
-                        emitter.log("info", stage.id, message)
-
-                try:
-                    _cleanup_temp_db(temp_db)
-                    with duckdb.connect(str(temp_db)) as connection:
-                        facts_report = facts.build(
-                            connection,
-                            resolved_input,
-                            resolved_snapshot_id,
-                            resolve=True,
-                            utc_end=True,
-                            supplements=supplements,
-                            progress=on_facts_progress,
-                        )
-                        connection.execute("CHECKPOINT")
-                    total_records = sum(
-                        int(info.get("rows") or 0)
-                        for info in (facts_report.get("sources") or {}).values()
-                    )
-                    if total_records > 0:
-                        emitter.progress(
-                            stage.phase,
-                            stage.id,
-                            0.95,
-                            stage_start_overall
-                            + 0.95 * (stage_end_overall - stage_start_overall),
-                            metric={
-                                "label": "records read",
-                                "value": total_records,
-                                "total": total_records,
-                            },
-                            force=True,
-                        )
-                    output_text = "v2 facts built, resolved, and reconciled.\n"
-                except Exception:
-                    stage_ok = False
-                    error_text = traceback.format_exc()
-            elif stage.id == "songs":
-                try:
-                    import duckdb
-                    from amstats.storage import songs
-
-                    with duckdb.connect(str(temp_db)) as connection:
-                        songs.install(connection)
-                        distinct_songs_count = int(
-                            connection.execute(
-                                "SELECT COUNT(*) FROM v_songs_catalog"
-                            ).fetchone()[0]
-                        )
-                        connection.execute("CHECKPOINT")
-                    output_text = "v2 song and report views installed.\n"
-                except Exception:
-                    stage_ok = False
-                    error_text = traceback.format_exc()
-            elif stage.id == "library_insights":
-                output_text = "Library insights will be built from v2 facts.\n"
             duration_ms = int((time.perf_counter() - stage_started_at) * 1000)
 
             if stage_ok:
-                if cached:
-                    cache_hits += 1
                 emitter.stage(
                     stage.id,
                     stage.phase,
                     "done",
                     duration_ms=duration_ms,
-                    cached=cached,
                 )
                 _emit_logs(
                     emitter,
@@ -1216,7 +1208,6 @@ def run_pipeline(
                         "value": stage_position,
                         "total": total_stages,
                     },
-                    cached=cached,
                     force=True,
                 )
                 continue
@@ -1246,20 +1237,23 @@ def run_pipeline(
                 duration_ms=duration_ms,
                 reason_code="error",
             )
-            details = "\n".join(
-                line for line in (error_text or output_text).splitlines() if line.strip()
-            )
-            emitter.error(
-                StageFailure(
-                    stage.id,
-                    stage.phase,
-                    f"The {stage.title} step failed.",
-                    details,
+            if structured_error is not None:
+                emitter.error(structured_error)
+            else:
+                details = "\n".join(
+                    line for line in (error_text or output_text).splitlines() if line.strip()
                 )
-            )
+                emitter.error(
+                    StageFailure(
+                        stage.id,
+                        stage.phase,
+                        f"The {stage.title} step failed.",
+                        details,
+                    )
+                )
             return 2
 
-        # Write all enabled staged DuckDB tables over one connection/transaction.
+        # Validate, checkpoint, and atomically publish the staged DuckDB snapshot.
         emitter.phase("build")
         build_span = 1.0 - build_start_fraction
 
@@ -1277,7 +1271,6 @@ def run_pipeline(
         emit_build_progress(0.0, "build steps", 0)
         try:
             import duckdb
-            from amstats.storage import staged_reports
 
             if temp_db is None or not temp_db.is_file() or temp_db.is_symlink():
                 raise StageFailure(
@@ -1287,27 +1280,18 @@ def run_pipeline(
                     code="staged_database_invalid",
                 )
             emit_build_progress(0.25, "build steps", 1)
-            staged_items = _load_staged_items(completed)
-            emit_build_progress(0.45, "build steps", 2)
+            completed_stage_ids = {stage.id for stage in completed}
+            emit_build_progress(0.50, "build steps", 2)
             with duckdb.connect(str(temp_db)) as connection:
-                if staged_items:
-                    staged_reports.insert_reports(
-                        connection,
-                        [
-                            (report, writer)
-                            for _stage_id, report, writer in staged_items
-                        ],
-                    )
-                emit_build_progress(0.65, "build steps", 3)
                 _validate_staged_connection(
                     connection,
-                    staged_items,
+                    completed_stage_ids,
                     expected_snapshot_id=resolved_snapshot_id,
                 )
                 completion_stats = _completion_stats_from_v2(connection)
                 distinct_songs_count = completion_stats["distinctSongs"]
                 connection.execute("CHECKPOINT")
-                emit_build_progress(0.85, "build steps", 4)
+                emit_build_progress(0.85, "build steps", 3)
             database_path = output_path / "listening.duckdb"
             os.replace(temp_db, database_path)
             temp_db = None
@@ -1331,7 +1315,7 @@ def run_pipeline(
             "staged_database",
             "Staged listening database written, checkpointed, and validated.",
         )
-        emit_build_progress(0.95, "build steps", 5)
+        emit_build_progress(0.95, "build steps", 4)
 
         if distinct_songs_count is None:
             distinct_songs_count = 0
@@ -1339,7 +1323,6 @@ def run_pipeline(
             stats=completion_stats,
             distinct_songs=distinct_songs_count,
             skipped_stages=skipped_stages,
-            cache_hits=cache_hits,
         )
         emitter.phase("ready")
         emitter.progress(

@@ -973,7 +973,6 @@ struct ImportService: Sendable {
         title: String,
         module: String,
         arguments: [String],
-        requiresML: Bool,
         isOptional: Bool
     ) -> ImportCommand {
         let analysisDir = repoRoot.appendingPathComponent("analysis")
@@ -995,11 +994,7 @@ struct ImportService: Sendable {
                 isOptional: isOptional
             )
         case .uv(let uvURL):
-            var uvArguments = ["run", "--project", analysisDir.path, "--frozen"]
-            if requiresML {
-                uvArguments.append(contentsOf: ["--extra", "ml"])
-            }
-            uvArguments.append(contentsOf: ["python", "-m", module])
+            var uvArguments = ["run", "--project", analysisDir.path, "--frozen", "python", "-m", module]
             uvArguments.append(contentsOf: arguments)
             return ImportCommand(
                 id: id,
@@ -1038,7 +1033,6 @@ struct ImportService: Sendable {
             title: "Import listening history",
             module: "amstats.import_pipeline",
             arguments: arguments,
-            requiresML: false,
             isOptional: false
         )
     }
@@ -1049,7 +1043,6 @@ struct ImportService: Sendable {
     func commands(
         input: URL,
         dataDir: URL,
-        skipDiscovery: Bool = false,
         snapshotID: UUID? = nil,
         musicLibrary: URL? = nil,
         itunesCache: URL? = nil
@@ -1068,13 +1061,11 @@ struct ImportService: Sendable {
     func runPipeline(
         input: URL,
         dataDir: URL,
-        skipDiscovery: Bool = false,
         runner: any ImportProcessRunning,
         onProgress: (@Sendable (ImportProgress) -> Void)? = nil,
         onOutput: @escaping @Sendable (String) -> Void = { _ in },
         onEvent: (@Sendable (ImportProgressEvent) -> Void)? = nil
     ) throws -> URL {
-        _ = skipDiscovery
         let fm = FileManager.default
         let inputURL = input.standardizedFileURL
         let dataURL = dataDir.standardizedFileURL
@@ -1177,7 +1168,6 @@ struct ImportService: Sendable {
                     title: job.title,
                     module: job.module,
                     arguments: ["--output-dir", outputDir.path],
-                    requiresML: false,
                     isOptional: true
                 )
                 onEvent?(.stage(tsMs: nextTimestampMs(), stage: job.id, phase: .prepare, status: .started))
@@ -1401,7 +1391,6 @@ enum SnapshotPreparer {
         return try service.runPipeline(
             input: inputURL,
             dataDir: dataDir,
-            skipDiscovery: options.skipDiscovery,
             runner: runner,
             onProgress: onProgress,
             onOutput: onOutput

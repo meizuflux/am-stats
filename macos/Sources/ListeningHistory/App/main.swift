@@ -33,7 +33,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private struct ImportJob {
         let input: URL
         let dataDir: URL
-        let skipDiscovery: Bool
     }
 
     init(options: LaunchOptions) {
@@ -443,7 +442,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             return
         }
 
-        let plan = service.commands(input: input, dataDir: dataDir, skipDiscovery: options.skipDiscovery)
+        let plan = service.commands(input: input, dataDir: dataDir)
         let view = ImportView(frame: .zero)
         view.configure(
             steps: plan.map { ImportView.Step(id: $0.id, title: $0.title, isOptional: $0.isOptional) },
@@ -479,7 +478,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         let runner = ProcessImportRunner()
         currentImportRunner?.cancel()
         currentImportRunner = runner
-        let job = ImportJob(input: input, dataDir: dataDir, skipDiscovery: options.skipDiscovery)
+        let job = ImportJob(input: input, dataDir: dataDir)
         currentImportJob = job
         pendingDashboardURL = nil
         openDashboardWhenReady = false
@@ -497,13 +496,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                 self.importView?.apply(event: event)
             }
         }
-        let skipDiscovery = options.skipDiscovery
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let result: Result<URL, ImportFailure>
             do {
                 let dashboard = try SnapshotDataControls.importing(dataDir) { destination in
                     try service.runPipeline(
-                        input: input, dataDir: destination, skipDiscovery: skipDiscovery,
+                        input: input, dataDir: destination,
                         runner: runner, onProgress: nil, onOutput: { _ in }, onEvent: onEvent
                     )
                 }
@@ -916,7 +914,7 @@ private func runImportPipelineHeadless(options: LaunchOptions, force: Bool, toSt
         )
         return try SnapshotDataControls.importing(root) { destination in
             try service.runPipeline(
-                input: input, dataDir: destination, skipDiscovery: options.skipDiscovery,
+                input: input, dataDir: destination,
                 runner: ProcessImportRunner(), onProgress: progress, onOutput: output
             )
         }

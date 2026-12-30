@@ -467,6 +467,28 @@ def _build_norm_map(db, table_name, table_col_pairs):
         insert_rows(db, f"{table_name}_norm", mapped, threshold=64)
 
 
+def _exec_fast_insert(db, table, sql):
+    """Execute one fast-path staged INSERT (isolated seam for failure tests)."""
+    db.execute(sql)
+
+
+def _rollback_fast_ingest(stage, kind, saved_row_id, saved_expected, saved_first, saved_last):
+    """Remove partial staged rows and restore Stage counters after a fast-path failure."""
+    db = stage.db
+    db.execute("DELETE FROM st_source_rows WHERE row_id > ?", [saved_row_id])
+    db.execute("DELETE FROM st_observations WHERE row_id > ?", [saved_row_id])
+    if kind == "activity":
+        db.execute("DELETE FROM st_activity_events WHERE event_id > ?", [saved_row_id])
+    else:
+        db.execute("DELETE FROM st_track_identifiers WHERE row_id > ?", [saved_row_id])
+        db.execute("DELETE FROM st_daily_track_counts WHERE count_id > ?", [saved_row_id])
+    stage.row_id = saved_row_id
+    stage.ordinal = 0
+    stage.expected = saved_expected
+    stage.first = saved_first
+    stage.last = saved_last
+
+
 def _ingest_activity_fast(stage, path):
     """DuckDB-vectorized Play Activity ingest with exact Python parity fallback."""
     header, col_index = _validate_csv_header(path, "activity")
@@ -731,12 +753,12 @@ def _ingest_activity_fast(stage, path):
             FROM parsed
         """)
 
-        db.execute(f"""
+        _exec_fast_insert(db, "st_source_rows", f"""
             INSERT INTO st_source_rows (row_id, source_id, ordinal, subrow, disposition, reason)
             SELECT row_id, {source_id}, ordinal, 0, disposition, row_reason
             FROM temp.{tmp}_out
         """)
-        db.execute(f"""
+        _exec_fast_insert(db, "st_observations", f"""
             INSERT INTO st_observations (
                 row_id, description, title, artist, album, album_artist, genre,
                 version_label, isrc, duration_ms, explicit_flag, disc_no, track_no,
@@ -751,7 +773,7 @@ def _ingest_activity_fast(stage, path):
             LEFT JOIN temp.{tmp}_norm nl ON nl.raw = o.album_raw
             WHERE o.disposition = 'included'
         """)
-        db.execute(f"""
+        _exec_fast_insert(db, "st_activity_events", f"""
             INSERT INTO st_activity_events (
                 event_id, start_utc, end_utc, offset_s, local_start, local_end,
                 duration_ms, event_type, media_type, item_type, end_reason,
@@ -953,12 +975,12 @@ def _ingest_daily_fast(stage, path):
             FROM issues
         """)
 
-        db.execute(f"""
+        _exec_fast_insert(db, "st_source_rows", f"""
             INSERT INTO st_source_rows (row_id, source_id, ordinal, subrow, disposition, reason)
             SELECT row_id, {source_id}, ordinal, 0, disposition, row_reason
             FROM temp.{tmp}_out
         """)
-        db.execute(f"""
+        _exec_fast_insert(db, "st_observations", f"""
             INSERT INTO st_observations (
                 row_id, description, title, artist, album, album_artist, genre,
                 version_label, isrc, duration_ms, explicit_flag, disc_no, track_no,
@@ -970,7 +992,7 @@ def _ingest_daily_fast(stage, path):
             FROM temp.{tmp}_out
             WHERE disposition = 'included'
         """)
-        db.execute(f"""
+        _exec_fast_insert(db, "st_track_identifiers", f"""
             INSERT INTO st_track_identifiers (
                 row_id, namespace, external_id, track_id, match_status, reason
             )
@@ -978,7 +1000,7 @@ def _ingest_daily_fast(stage, path):
             FROM temp.{tmp}_out
             WHERE disposition = 'included' AND raw_track_id IS NOT NULL
         """)
-        db.execute(f"""
+        _exec_fast_insert(db, "st_daily_track_counts", f"""
             INSERT INTO st_daily_track_counts (
                 count_id, source_day, raw_track_id, track_reference,
                 reported_hours, end_reason, source_type, plays, skips, reported_ms,
@@ -1252,6 +1274,9 @@ def ingest(stage, root, supplements=None, progress=None):
         state = "available" if path and path.is_file() else "missing"
         used_fast = False
         if state == "available" and kind in ("activity", "daily"):
+            saved_row_id = stage.row_id
+            saved_expected = Counter(stage.expected)
+            saved_first, saved_last = stage.first, stage.last
             try:
                 if kind == "activity":
                     _ingest_activity_fast(stage, path)
@@ -1259,8 +1284,10 @@ def ingest(stage, root, supplements=None, progress=None):
                     _ingest_daily_fast(stage, path)
                 used_fast = True
             except (duckdb.Error, OSError, ValueError, csv.Error):
-                # Fall back to exact row-by-row reader for malformed/partial/unusual CSVs.
-                stage.ordinal = 0
+                # Clean up any partial fast-path rows before falling back to row-by-row consume().
+                _rollback_fast_ingest(
+                    stage, kind, saved_row_id, saved_expected, saved_first, saved_last
+                )
                 used_fast = False
         if state == "available" and not used_fast:
             rows = supplemental_rows(path, kind) if kind in EVIDENCE_FILES else read_rows(path, kind)

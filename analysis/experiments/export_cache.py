@@ -38,7 +38,7 @@ from amstats.storage import file_io
 CACHE_SCHEMA_VERSION = 1
 ENV_CACHE = "AM_STATS_EXPORT_CACHE"
 ENV_REFRESH = "AM_STATS_EXPORT_CACHE_REFRESH"
-_THIS_DIR = Path(__file__).resolve().parents[2]
+_THIS_DIR = Path(__file__).resolve().parents[1]
 DEFAULT_CACHE_ROOT = _THIS_DIR / "local" / "export-cache"
 _DISABLED_VALUES = frozenset({"0", "off", "false", "no", "none", "disable", "disabled"})
 _TRUE_VALUES = frozenset({"1", "true", "yes", "on"})

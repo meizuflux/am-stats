@@ -626,3 +626,48 @@ class FactImportTests(FactFixture):
         self.assertEqual(report["sources"]["daily"]["availability"], "available")
         self.assertEqual(report["sources"]["daily"]["rows"], 0)
         self.assertIsNone(report["plays"])
+
+    def test_fast_ingest_mid_insert_failure_rolls_back_and_falls_back_cleanly(self):
+        event = {
+            "Event Type": "PLAY_END", "Media Type": "AUDIO",
+            "Event Start Timestamp": "2025-01-01T01:00:00Z",
+            "Event End Timestamp": "2025-01-01T01:03:00Z",
+            "UTC Offset In Seconds": "0", "Play Duration Milliseconds": "180000",
+            "Media Duration In Milliseconds": "180000",
+            "Song Name": "Track One", "Album Name": "Album One",
+        }
+        daily = {
+            "Media type": "AUDIO", "Date Played": "20250101", "Hours": "1",
+            "Track Identifier": "100", "Track Description": "Artist - Track One",
+            "Play Count": "2", "Skip Count": "1", "Play Duration Milliseconds": "360000",
+        }
+        self.csv(library.PLAY_ACTIVITY_CSV, [event])
+        self.csv(library.DAILY_TRACKS_CSV, [daily])
+
+        real_exec = facts._exec_fast_insert
+        for fail_table in ("st_observations", "st_activity_events", "st_daily_track_counts"):
+            with self.subTest(fail_table=fail_table):
+                db = duckdb.connect()
+                self.addCleanup(db.close)
+
+                def failing_exec(con, table, sql):
+                    if table == fail_table:
+                        raise duckdb.InternalException(f"synthetic failure on {table}")
+                    return real_exec(con, table, sql)
+
+                facts._exec_fast_insert = failing_exec
+                try:
+                    report = facts.build(db, self.root, f"rollback-{fail_table}", resolve=False)
+                finally:
+                    facts._exec_fast_insert = real_exec
+
+                self.assertEqual(report["activity_ms"], 180000)
+                self.assertEqual(report["plays"], 2)
+                self.assertEqual(report["skips"], 1)
+                self.assertEqual(report["reported_ms"], 360000)
+                self.assertEqual(
+                    db.execute("SELECT COUNT(*) FROM activity_events").fetchone()[0], 1
+                )
+                self.assertEqual(
+                    db.execute("SELECT COUNT(*) FROM daily_track_counts").fetchone()[0], 1
+                )

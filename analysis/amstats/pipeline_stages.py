@@ -19,9 +19,9 @@ class Stage:
     id: str
     phase: str
     title: str
+    weight: float = 0.05
     depends_on: tuple[str, ...] = ()
     outputs: tuple[str, ...] = ()
-    duckdb_writer: str | None = None
     optional: bool = False
 
 
@@ -30,12 +30,14 @@ STAGES: tuple[Stage, ...] = (
         id="preflight",
         phase="prepare",
         title="Checking export files",
+        weight=0.05,
         outputs=(),
     ),
     Stage(
         id="reconcile",
         phase="read",
         title="Building listening database",
+        weight=0.65,
         depends_on=("preflight",),
         outputs=("listening.duckdb",),
     ),
@@ -43,14 +45,15 @@ STAGES: tuple[Stage, ...] = (
         id="songs",
         phase="read",
         title="Songs",
+        weight=0.12,
         depends_on=("reconcile",),
     ),
     Stage(
         id="library_insights",
         phase="merge",
         title="Library insights (optional)",
-        depends_on=("preflight",),
-        duckdb_writer="library",
+        weight=0.08,
+        depends_on=("songs",),
         optional=True,
     ),
 )

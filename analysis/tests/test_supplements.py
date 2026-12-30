@@ -280,3 +280,108 @@ class SupplementTests(MusicFixture):
             ("release_match_duration_drift", True, True, "Rock"),
             ("metadata_conflict", False, False, None),
         ])
+
+    def test_album_base_match_recovers_deluxe_label_and_vetoes_live(self):
+        self.archive(library.ARTISTS_ZIP, [{"Artist Identifier": "a1", "Artist Name": "Credit"}])
+        self.archive(library.TRACKS_ZIP, [
+            {"Title": "Test", "Artist": "Credit", "Album": "Main Record",
+             "Track Duration": 200000, "Genre": "Rock",
+             "Track Identifier": "lib1", "Apple Music Track Identifier": "100"},
+        ])
+        self.archive(library.IMPORT_TRACKS_ZIP, [])
+        self.csv(library.PLAY_ACTIVITY_CSV, [
+            {
+                "Event Type": "PLAY_END", "Media Type": "AUDIO", "Item Type": "ITUNES_STORE_CONTENT",
+                "Event Start Timestamp": "2026-01-01T12:00:00Z",
+                "Event End Timestamp": "2026-01-01T12:03:20Z",
+                "UTC Offset In Seconds": "0", "Play Duration Milliseconds": "200000",
+                "Song Name": "Test", "Artist Name": "Credit", "Album Name": "Main Record (Deluxe Edition)",
+                "Media Duration In Milliseconds": "200500",
+            },
+            {
+                "Event Type": "PLAY_END", "Media Type": "AUDIO", "Item Type": "ITUNES_STORE_CONTENT",
+                "Event Start Timestamp": "2026-01-01T13:00:00Z",
+                "Event End Timestamp": "2026-01-01T13:03:20Z",
+                "UTC Offset In Seconds": "0", "Play Duration Milliseconds": "200000",
+                "Song Name": "Test", "Artist Name": "Credit", "Album Name": "Main Record (Live)",
+                "Media Duration In Milliseconds": "200500",
+            },
+        ])
+        facts.build(self.db, self.root, "test", resolve=True, utc_end=True)
+        self.assertEqual(self.query("""
+            SELECT match_reason, track_id IS NOT NULL, artist_id IS NOT NULL, resolved_genre
+            FROM activity_events ORDER BY start_utc
+        """), [
+            ("album_base_match", True, True, "Rock"),
+            ("no_release_match", False, False, None),
+        ])
+
+    def test_exact_album_qualifier_match_requires_sole_base_track_and_blocks_risk_conflict(self):
+        self.archive(library.ARTISTS_ZIP, [{"Artist Identifier": "a1", "Artist Name": "Credit"}])
+        self.archive(library.TRACKS_ZIP, [
+            {"Title": "Song (Remastered)", "Artist": "Credit", "Album": "Record",
+             "Track Duration": 200000, "Genre": "Rock",
+             "Track Identifier": "lib1", "Apple Music Track Identifier": "100"},
+            {"Title": "Dup (Part 1)", "Artist": "Credit", "Album": "Record",
+             "Track Duration": 200000, "Genre": "Rock",
+             "Track Identifier": "lib2", "Apple Music Track Identifier": "101"},
+            {"Title": "Dup (Part 2)", "Artist": "Credit", "Album": "Record",
+             "Track Duration": 200000, "Genre": "Rock",
+             "Track Identifier": "lib3", "Apple Music Track Identifier": "102"},
+        ])
+        self.archive(library.IMPORT_TRACKS_ZIP, [])
+        self.csv(library.PLAY_ACTIVITY_CSV, [
+            {
+                "Event Type": "PLAY_END", "Media Type": "AUDIO", "Item Type": "ITUNES_STORE_CONTENT",
+                "Event Start Timestamp": "2026-01-01T12:00:00Z",
+                "Event End Timestamp": "2026-01-01T12:03:20Z",
+                "UTC Offset In Seconds": "0", "Play Duration Milliseconds": "200000",
+                "Song Name": "Song", "Artist Name": "Credit", "Album Name": "Record",
+                "Media Duration In Milliseconds": "200400",
+            },
+            {
+                "Event Type": "PLAY_END", "Media Type": "AUDIO", "Item Type": "ITUNES_STORE_CONTENT",
+                "Event Start Timestamp": "2026-01-01T13:00:00Z",
+                "Event End Timestamp": "2026-01-01T13:03:20Z",
+                "UTC Offset In Seconds": "0", "Play Duration Milliseconds": "200000",
+                "Song Name": "Song (Live)", "Artist Name": "Credit", "Album Name": "Record",
+                "Media Duration In Milliseconds": "200400",
+            },
+            {
+                "Event Type": "PLAY_END", "Media Type": "AUDIO", "Item Type": "ITUNES_STORE_CONTENT",
+                "Event Start Timestamp": "2026-01-01T14:00:00Z",
+                "Event End Timestamp": "2026-01-01T14:03:20Z",
+                "UTC Offset In Seconds": "0", "Play Duration Milliseconds": "200000",
+                "Song Name": "Dup", "Artist Name": "Credit", "Album Name": "Record",
+                "Media Duration In Milliseconds": "200400",
+            },
+        ])
+        facts.build(self.db, self.root, "test", resolve=True, utc_end=True)
+        self.assertEqual(self.query("""
+            SELECT match_reason, track_id IS NOT NULL, artist_id IS NOT NULL, resolved_genre
+            FROM activity_events ORDER BY start_utc
+        """), [
+            ("exact_album_qualifier_match", True, True, "Rock"),
+            ("no_release_match", False, False, None),
+            ("no_release_match", False, False, None),
+        ])
+
+    def test_supplement_credit_only_recovers_unique_artist_id_by_name(self):
+        self.music(["Album"], [20000])
+        self.archive(library.ARTISTS_ZIP, [{"Artist Identifier": "a1", "Artist Name": "Credit"}])
+        self.archive(library.TRACKS_ZIP, [])
+        self.archive(library.IMPORT_TRACKS_ZIP, [])
+        cache = self.root / "cache.json"
+        cache.write_text(json.dumps(dict(schemaVersion=1, provider="itunes-lookup", entries={
+            f"itunes-lookup:us:{i}": dict(provider="itunes-lookup", scope="us",
+                catalogId=str(i), status="ok", attributes=dict(trackId=i, kind="song",
+                    country="USA", trackName="Test", artistName="Credit", collectionName="Album",
+                    trackTimeMillis=20000, primaryGenreName="Rock"))
+            for i in (100, 101)
+        })))
+        facts.build(self.db, self.root, "test", resolve=True, utc_end=True,
+                    supplements={"itunes_lookup_us": cache})
+        self.assertEqual(self.query("""
+            SELECT match_reason, track_id, artist_id IS NOT NULL, resolved_artist, resolved_genre
+            FROM activity_events
+        """), [("supplement_credit_only", None, True, "Credit", "Rock")])

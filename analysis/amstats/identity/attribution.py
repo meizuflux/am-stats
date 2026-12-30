@@ -1,7 +1,9 @@
 """Resolve only in private staging. Candidate joins never carry a measure."""
+import re
+
 from amstats.identity import daily_credits, evidence, supplements
 from amstats.identity.groups import prepare_catalog, reconcile_recordings
-from amstats.identity.recording_identity import DURATION_TOLERANCE_MS
+from amstats.identity.recording_identity import DURATION_TOLERANCE_MS, _album_base
 from amstats.ingestion.library import normalize_text
 from amstats.storage.duckdb_bulk import insert_rows
 
@@ -728,6 +730,194 @@ def resolve_playlist_and_drift_links(db):
     """)
 
 
+_TRAILING_QUAL_RE = re.compile(r"\s*[\(\[]([^)\]]*)[\)\]]\s*$")
+_AUDIO_VERSION_RISK_RE = re.compile(
+    r"\b(?:live|remix(?:es)?|edit|acoustic|instrumental|demo|karaoke|unplugged|sped up|slowed|re-recorded|mix)\b",
+    re.I,
+)
+
+
+def _strip_trailing_qual(title_key):
+    return _TRAILING_QUAL_RE.sub("", title_key or "").strip()
+
+
+def resolve_tail_links(db):
+    """Capture remaining high-precision album-base, exact-album qualifier, and artist_id fills.
+
+    - Rule C (`album_base_match`): exact title, compatible duration <= 1s, same
+      non-empty `_album_base`, no alternate-audio album marker, unique track.
+    - Rule D (`exact_album_qualifier_match`): exact album, compatible duration
+      <= 1s, matching stripped trailing qualifier base title when it is the
+      *only* track on that album sharing that base title (vetoing conflicting
+      audio-version qualifiers on both sides).
+    - Rule E (`supplement_artist_name`): populate `artist_id` on
+      `supplement_credit_only` events when `resolved_artist` uniquely matches
+      one row in `st_artists`.
+    """
+    candidates = db.execute("""
+        SELECT t.track_id, t.source_row, s.source_kind AS origin,
+               t.title_key, coalesce(al.title_key, o.album_key) AS album_key, t.duration_ms,
+               t.explicit_flag, c.artist_id,
+               coalesce(c.credited_as, o.artist) AS artist,
+               o.artist_key, t.genre
+        FROM st_tracks t
+        JOIN st_source_rows sr ON sr.row_id=t.source_row
+        JOIN st_sources s ON s.source_id=sr.source_id
+        LEFT JOIN st_albums al ON al.album_id=t.album_id
+        LEFT JOIN st_observations o ON o.row_id=t.source_row
+        LEFT JOIN st_track_artists c ON c.track_id=t.track_id AND c.credit_no=1
+        WHERE t.title_key IS NOT NULL
+          AND coalesce(al.title_key, o.album_key) IS NOT NULL
+          AND t.duration_ms IS NOT NULL
+          AND t.duration_ms > 0
+    """).fetchall()
+    pending = db.execute("""
+        SELECT a.event_id, o.title_key, o.album_key, o.duration_ms,
+               o.explicit_flag, o.artist_key
+        FROM st_activity_events a
+        JOIN st_observations o ON o.row_id=a.event_id
+        WHERE a.track_id IS NULL
+          AND a.direct_recording_id IS NULL
+          AND a.match_reason='no_release_match'
+          AND coalesce(a.item_type,'ITUNES_STORE_CONTENT')='ITUNES_STORE_CONTENT'
+          AND o.title_key IS NOT NULL
+          AND o.album_key IS NOT NULL
+          AND o.duration_ms IS NOT NULL
+          AND o.duration_ms > 0
+    """).fetchall()
+
+    tail_updates = []
+    tail_evidence = []
+    tail_candidates = []
+    if candidates and pending:
+        by_title_base = {}
+        by_album_base = {}
+        album_base_cache = {}
+
+        def album_base(key):
+            if key not in album_base_cache:
+                album_base_cache[key] = _album_base(key or "")
+            return album_base_cache[key]
+
+        for row in candidates:
+            tid, source_row, origin, t_key, al_key, dur, exp, aid, art, art_key, genre = row
+            ab = album_base(al_key)
+            if ab:
+                by_title_base.setdefault((t_key, ab), []).append(row)
+            bt = _strip_trailing_qual(t_key)
+            if bt:
+                by_album_base.setdefault((al_key, bt), []).append(row)
+
+        for eid, t_key, al_key, dur, exp, art_key in pending:
+            chosen = None
+            rule_code = None
+
+            # Rule C: exact title + same _album_base + no version-risk album label
+            ab = album_base(al_key)
+            if ab and not _AUDIO_VERSION_RISK_RE.search(al_key):
+                hits = [
+                    r for r in by_title_base.get((t_key, ab), ())
+                    if r[4] != al_key
+                    and not _AUDIO_VERSION_RISK_RE.search(r[4] or "")
+                    and abs(r[5] - dur) <= DURATION_TOLERANCE_MS
+                    and (exp is None or r[6] is None or exp == r[6])
+                    and (art_key is None or r[9] is None or art_key == r[9])
+                ]
+                if len({r[0] for r in hits}) == 1:
+                    chosen = hits[0]
+                    rule_code = "album_base_match"
+
+            # Rule D: exact album + stripped trailing qualifier + sole track on album
+            if chosen is None:
+                bt = _strip_trailing_qual(t_key)
+                all_base = by_album_base.get((al_key, bt), ()) if bt else ()
+                if bt and len({r[0] for r in all_base}) == 1:
+                    cand = all_base[0]
+                    if cand[3] != t_key:
+                        ev_q = _TRAILING_QUAL_RE.search(t_key)
+                        cd_q = _TRAILING_QUAL_RE.search(cand[3])
+                        both_risk_diff = (
+                            ev_q is not None
+                            and cd_q is not None
+                            and bool(_AUDIO_VERSION_RISK_RE.search(ev_q.group(1)))
+                            != bool(_AUDIO_VERSION_RISK_RE.search(cd_q.group(1)))
+                        )
+                        if (not both_risk_diff
+                                and abs(cand[5] - dur) <= DURATION_TOLERANCE_MS
+                                and (exp is None or cand[6] is None or exp == cand[6])
+                                and (art_key is None or cand[9] is None or art_key == cand[9])):
+                            chosen = cand
+                            rule_code = "exact_album_qualifier_match"
+
+            if chosen is None:
+                continue
+            tid, source_row, origin, _, _, _, _, aid, art, _, genre = chosen
+            tail_updates.append((tid, aid, art, genre, rule_code, eid))
+            tail_candidates.append((eid, tid, True, False))
+            tail_evidence.append((eid, "track_id", source_row, rule_code, "supports", True, origin, ""))
+            if aid is not None:
+                tail_evidence.append((eid, "artist_id", source_row, rule_code, "supports", True, origin, ""))
+            if art is not None:
+                tail_evidence.append((eid, "resolved_artist", source_row, rule_code, "supports", True, origin, ""))
+            if genre is not None:
+                tail_evidence.append((eid, "resolved_genre", source_row, rule_code, "supports", True, origin, ""))
+
+    if tail_updates:
+        db.executemany(
+            """
+            UPDATE st_activity_events SET
+              track_id=?, artist_id=?, resolved_artist=?, resolved_genre=?, match_reason=?
+            WHERE event_id=?
+            """,
+            tail_updates,
+        )
+        db.executemany(
+            "INSERT INTO event_candidates(event_id,track_id,ok,is_masked) VALUES (?,?,?,?)",
+            tail_candidates,
+        )
+        insert_rows(db, "st_field_evidence", tail_evidence, threshold=1)
+
+    # Rule E: populate artist_id on supplement_credit_only when resolved_artist
+    # uniquely matches one row in st_artists.
+    artist_lookup = {}
+    ambiguous_artists = set()
+    for artist_id, name_key, origin in db.execute("""
+        SELECT a.artist_id, a.name_key, s.source_kind
+        FROM st_artists a
+        JOIN st_source_rows sr ON sr.row_id=a.source_row
+        JOIN st_sources s ON s.source_id=sr.source_id
+        WHERE a.name_key IS NOT NULL
+    """).fetchall():
+        if name_key in artist_lookup:
+            ambiguous_artists.add(name_key)
+        else:
+            artist_lookup[name_key] = (artist_id, origin)
+    for key in ambiguous_artists:
+        artist_lookup.pop(key, None)
+
+    if artist_lookup:
+        credit_rows = db.execute("""
+            SELECT event_id, resolved_artist FROM st_activity_events
+            WHERE match_reason='supplement_credit_only'
+              AND artist_id IS NULL
+              AND resolved_artist IS NOT NULL
+        """).fetchall()
+        art_updates = []
+        art_evidence = []
+        for eid, resolved_artist in credit_rows:
+            match = artist_lookup.get(normalize_text(resolved_artist))
+            if match is not None:
+                aid, origin = match
+                art_updates.append((aid, eid))
+                art_evidence.append((eid, "artist_id", aid, "supplement_artist_name", "supports", True, origin, ""))
+        if art_updates:
+            db.executemany(
+                "UPDATE st_activity_events SET artist_id=? WHERE event_id=?",
+                art_updates,
+            )
+            insert_rows(db, "st_field_evidence", art_evidence, threshold=1)
+
+
 def allocate_days(db, utc_end):
     if not utc_end:
         db.execute("""UPDATE st_daily_track_counts SET day_reason='unverified_clock'
@@ -792,6 +982,8 @@ def resolve(stage, utc_end, progress=None):
     activity_links(stage.db)
     _emit(progress, "resolve:playlist_drift", 0.74)
     resolve_playlist_and_drift_links(stage.db)
+    _emit(progress, "resolve:tail", 0.78)
+    resolve_tail_links(stage.db)
     _emit(progress, "resolve:daily", 0.82)
     daily_links(stage.db, utc_end)
     _emit(progress, "resolve:enrich_daily", 0.90)
