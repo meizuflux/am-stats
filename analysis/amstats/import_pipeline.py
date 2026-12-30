@@ -663,7 +663,10 @@ REQUIRED_V2_TABLES = (
     "track_artists",
     "album_artists",
     "track_identifiers",
-    "library_items",
+    "library_tracks",
+    "library_albums",
+    "library_artists",
+    "import_tracks",
     "playlists",
     "playlist_items",
     "favorites",
@@ -784,7 +787,7 @@ def _validate_staged_connection(
         ).fetchone()
         expected_tracks = int(
             connection.execute(
-                "SELECT COUNT(*) FROM library_items WHERE item_kind = 'track'"
+                "SELECT COUNT(*) FROM library_tracks"
             ).fetchone()[0]
         )
         if row is None or int(row[0]) != expected_tracks:

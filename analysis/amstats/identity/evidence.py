@@ -129,7 +129,7 @@ def _build_obs_match_keys(db):
         WITH needed AS (
             SELECT event_id AS row_id FROM st_activity_events
             UNION
-            SELECT row_id FROM st_library_items WHERE item_kind='track'
+            SELECT row_id FROM st_library_tracks
             UNION
             SELECT row_id FROM ev_supplements
         )
@@ -194,8 +194,7 @@ def _build_masked_title_pairs(db):
                 FROM st_activity_events a JOIN st_observations o ON o.row_id=a.event_id
                 UNION ALL
                 SELECT o.album_key, o.title_key
-                FROM st_library_items i JOIN st_observations o USING(row_id)
-                WHERE i.item_kind='track'
+                FROM st_library_tracks i JOIN st_observations o USING(row_id)
                 UNION ALL
                 SELECT s.album_key, s.title_key
                 FROM ev_supplements s
@@ -216,9 +215,8 @@ def _build_masked_title_pairs(db):
     cand_titles = {}
     for alb, title in db.execute("""
         SELECT DISTINCT o.album_key, o.title_key
-        FROM st_library_items i JOIN st_observations o USING(row_id)
-        WHERE i.item_kind='track'
-          AND o.album_key IN (SELECT unnest(?))
+        FROM st_library_tracks i JOIN st_observations o USING(row_id)
+        WHERE o.album_key IN (SELECT unnest(?))
           AND o.title_key IS NOT NULL
         UNION
         SELECT DISTINCT s.album_key, s.title_key

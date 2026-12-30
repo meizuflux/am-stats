@@ -37,8 +37,8 @@ FILES = {
     "activity": library.PLAY_ACTIVITY_CSV, "daily": library.DAILY_TRACKS_CSV,
 }
 FACTS = {
-    "tracks": "library_items", "imports": "library_items", "albums": "library_items",
-    "artists": "library_items", "playlists": "playlists", "import_playlists": "playlists",
+    "tracks": "library_tracks", "imports": "import_tracks", "albums": "library_albums",
+    "artists": "library_artists", "playlists": "playlists", "import_playlists": "playlists",
     "favorites": "favorites", "transactions": "library_transactions",
     "activity": "activity_events", "daily": "daily_track_counts",
 }
@@ -46,7 +46,8 @@ CHILDREN = {"transactions": "transaction_items", "playlists": "playlist_items",
             "import_playlists": "playlist_items", "imports": "playlist_items"}
 TABLES = ("sources", "source_rows", "observations", "artists", "albums", "recordings",
           "tracks", "track_artists", "album_artists", "track_identifiers",
-          "library_items", "playlists", "playlist_items", "favorites",
+          "library_tracks", "library_albums", "library_artists", "import_tracks",
+          "playlists", "playlist_items", "favorites",
           "library_transactions", "transaction_items", "activity_events", "daily_track_counts",
           "field_evidence", "duplicate_candidates")
 
@@ -299,35 +300,48 @@ def track(stage, rid, row, imported=False, emit_identifiers=True):
         identifier(stage, rid, "tag_matched", get("Tag Matched Track Identifier"))
 
 
-ITEM_FIELDS = {
-    "tracks": ("track", "Track Identifier", "Favorite Status - Track"),
-    "imports": ("import_track", "Imported Library Track ID", "Favorite Status - Track"),
-    "artists": ("artist", "Artist Identifier", "Favorite Artist - Status"),
-    "albums": ("album", "Album ID", "Favorite Album - Status"),
-}
+LIBRARY_KINDS = ("tracks", "imports", "artists", "albums")
 
 
-def library_item(stage, rid, kind, row):
-    get = row.get
-    item, ref, favorite = ITEM_FIELDS[kind]
-    if kind in ("artists", "albums"):
-        observe(stage, rid, artist=get("Artist Name"), album=get("Title"))
-    else:
-        track(stage, rid, row, kind == "imports")
-    added = utc_naive(timestamps.parse_datetime(get("Date Added To Library") or get("Date Created In Library")))
+def _added(stage, row):
+    added = utc_naive(timestamps.parse_datetime(row.get("Date Added To Library") or row.get("Date Created In Library")))
     stage.day(date_of(added))
-    refs = _catalog_refs(get("Catalog Identifiers - " + item.title()))
-    stage.add("library_items", item_id=rid, row_id=rid, item_kind=item, library_ref=text(get(ref)),
-              catalog_ref=refs[0] if len(refs)==1 else None, catalog_refs=refs or None,
-              matched_id_count=len(get("Matched IDs")) if isinstance(get("Matched IDs"), list) else None,
-              match_state=text(get("Match State")), library_state=text(get("Library State")),
-              added_at=added, added_day=date_of(added),
+    return {"added_at": added, "added_day": date_of(added)}
+
+
+def library_track(stage, rid, row):
+    get = row.get
+    track(stage, rid, row)
+    stage.add("library_tracks", item_id=rid, row_id=rid, library_ref=text(get("Track Identifier")),
+              catalog_refs=_catalog_refs(get("Catalog Identifiers - Track")) or None, **_added(stage, row),
               last_played_at=utc_naive(timestamps.parse_datetime(get("Last Played Date"))),
               release_year=number(get("Track Year"), 32), file_format=text(get("Audio File Extension")),
               purchased=flag(get("Is Purchased")), playlist_only=flag(get("Playlist Only Track")),
               compilation=flag(get("Is Part of Compilation")), checked_flag=flag(get("Is Checked")),
-              favorite=flag(get(favorite)), metadata_plays=number(get("Track Play Count")),
+              favorite=flag(get("Favorite Status - Track")), metadata_plays=number(get("Track Play Count")),
               metadata_skips=number(get("Skip Count")))
+
+
+def library_entity(stage, rid, kind, row):
+    get = row.get
+    ref, label, favorite = {
+        "albums": ("Album ID", "Album", "Favorite Album - Status"),
+        "artists": ("Artist Identifier", "Artist", "Favorite Artist - Status"),
+    }[kind]
+    observe(stage, rid, artist=get("Artist Name"), album=get("Title"))
+    refs = _catalog_refs(get("Catalog Identifiers - " + label))
+    stage.add("library_" + kind, item_id=rid, row_id=rid, library_ref=text(get(ref)),
+              catalog_ref=refs[0] if len(refs)==1 else None, catalog_refs=refs or None,
+              favorite=flag(get(favorite)), **_added(stage, row))
+
+
+def import_track(stage, rid, row):
+    get = row.get
+    track(stage, rid, row, imported=True)
+    matched = get("Matched IDs")
+    stage.add("import_tracks", import_item_id=rid, row_id=rid, library_ref=text(get("Imported Library Track ID")),
+              match_state=text(get("Match State")), library_state=text(get("Library State")),
+              matched_id_count=len(matched) if isinstance(matched, list) else None)
 
 
 def playlist(stage, rid, row, imported):
@@ -452,9 +466,13 @@ def consume(stage, kind, row):
         daily(stage, row)
     else:
         rid = stage.source_row()
-        if kind in ITEM_FIELDS:
-            library_item(stage, rid, kind, row)
-            if kind == "imports":
+        if kind in LIBRARY_KINDS:
+            if kind == "tracks":
+                library_track(stage, rid, row)
+            elif kind != "imports":
+                library_entity(stage, rid, kind, row)
+            else:
+                import_track(stage, rid, row)
                 positions = row.get("Track Positions")
                 if isinstance(positions, list):
                     imported_ref = text(row.get("Imported Library Track ID"))
@@ -1341,9 +1359,9 @@ def _finalize_import_positions(stage):
     if not stage.pending_positions:
         return
     plans = []
-    for source_id, ordinal, subrow, item_id, item_ref, entry in stage.pending_positions:
+    for source_id, ordinal, subrow, import_item_id, item_ref, entry in stage.pending_positions:
         plan = {"source_id": source_id, "ordinal": ordinal, "subrow": subrow,
-                "item_id": item_id, "item_ref": item_ref, "status": None}
+                "import_item_id": import_item_id, "item_ref": item_ref, "status": None}
         if not isinstance(entry, dict):
             plan["status"] = "invalid_track_position"
         else:
@@ -1378,7 +1396,7 @@ def _finalize_import_positions(stage):
             row_id = stage.source_row_at(plan["source_id"], plan["ordinal"], plan["subrow"])
             stage.add("playlist_items", row_id=row_id, playlist_id=plan["playlist_id"],
                       position=plan["position"], item_ref=plan["item_ref"],
-                      item_id=plan["item_id"], track_id=None, match_reason="pending")
+                      import_item_id=plan["import_item_id"], track_id=None, match_reason="pending")
         else:
             stage.source_row_at(plan["source_id"], plan["ordinal"], plan["subrow"],
                                 disposition="excluded", reason=plan["status"])

@@ -421,7 +421,7 @@ class LocalMusicTests(LocalMusicFixture):
         def inject_alias_and_prelink(db):
             # Attach an apple_music identifier onto t1's track_id from another row_id.
             t1_row = db.execute(
-                "SELECT row_id, track_id FROM st_library_items WHERE library_ref = 't1'"
+                "SELECT row_id, track_id FROM st_library_tracks WHERE library_ref = 't1'"
             ).fetchone()
             other_row = db.execute("SELECT row_id FROM st_source_rows WHERE row_id <> ? LIMIT 1", [t1_row[0]]).fetchone()[0]
             db.execute(
@@ -430,7 +430,7 @@ class LocalMusicTests(LocalMusicFixture):
             )
             # Prelink event 2 to t2 with a distinct reason so local_music must not overwrite it.
             t2_row = db.execute(
-                "SELECT row_id, track_id FROM st_library_items WHERE library_ref = 't2'"
+                "SELECT row_id, track_id FROM st_library_tracks WHERE library_ref = 't2'"
             ).fetchone()
             ev2 = db.execute("""
                 SELECT a.event_id FROM st_activity_events a JOIN st_observations o ON o.row_id = a.event_id
@@ -642,7 +642,7 @@ class LocalMusicTests(LocalMusicFixture):
             db.execute("""
                 UPDATE st_observations SET explicit_flag = true
                 WHERE row_id IN (
-                    SELECT row_id FROM st_library_items WHERE library_ref IN ('v1', 'v2')
+                    SELECT row_id FROM st_library_tracks WHERE library_ref IN ('v1', 'v2')
                 )
             """)
 
@@ -654,7 +654,7 @@ class LocalMusicTests(LocalMusicFixture):
         songs.install(self.db)
 
         orig_tids = {
-            r[0] for r in self.query("SELECT track_id FROM library_items WHERE item_kind = 'track'")
+            r[0] for r in self.query("SELECT track_id FROM library_tracks")
         }
         self.assertEqual(len(orig_tids), 9)
         self.assertEqual(self.query("SELECT count(*) FROM recordings"), [(0,)])
@@ -823,16 +823,16 @@ class LocalMusicTests(LocalMusicFixture):
 
         def inject_conflicts(db):
             # Inject version_label conflict on 201005 (Remix vs NULL).
-            dv1_row = db.execute("SELECT row_id FROM st_library_items WHERE library_ref = 'dv1'").fetchone()[0]
+            dv1_row = db.execute("SELECT row_id FROM st_library_tracks WHERE library_ref = 'dv1'").fetchone()[0]
             db.execute("UPDATE st_observations SET version_label = 'Remix' WHERE row_id = ?", [dv1_row])
             # Inject explicit_flag conflict on 201006 (True vs False).
-            dx1_row = db.execute("SELECT row_id FROM st_library_items WHERE library_ref = 'dx1'").fetchone()[0]
-            dx2_row = db.execute("SELECT row_id FROM st_library_items WHERE library_ref = 'dx2'").fetchone()[0]
+            dx1_row = db.execute("SELECT row_id FROM st_library_tracks WHERE library_ref = 'dx1'").fetchone()[0]
+            dx2_row = db.execute("SELECT row_id FROM st_library_tracks WHERE library_ref = 'dx2'").fetchone()[0]
             db.execute("UPDATE st_observations SET explicit_flag = true WHERE row_id = ?", [dx1_row])
             db.execute("UPDATE st_observations SET explicit_flag = false WHERE row_id = ?", [dx2_row])
             # Inject rejected duplicate_candidates pair on 201010.
             rj = sorted(r[0] for r in db.execute(
-                "SELECT track_id FROM st_library_items WHERE library_ref IN ('rj1', 'rj2')"
+                "SELECT track_id FROM st_library_tracks WHERE library_ref IN ('rj1', 'rj2')"
             ).fetchall())
             existing_dc = db.execute(
                 "SELECT 1 FROM st_duplicate_candidates WHERE left_track = ? AND right_track = ?",
@@ -967,7 +967,7 @@ class LocalMusicTests(LocalMusicFixture):
 
         def prelink_named(db):
             old_tid = db.execute(
-                "SELECT track_id FROM st_library_items WHERE library_ref = 'old_ios'"
+                "SELECT track_id FROM st_library_tracks WHERE library_ref = 'old_ios'"
             ).fetchone()[0]
             named_ev = db.execute(
                 "SELECT event_id FROM st_activity_events WHERE item_type = 'ITUNES_STORE_CONTENT'"
@@ -1161,7 +1161,7 @@ class LocalMusicTests(LocalMusicFixture):
 
         def prelink_overlap(db):
             ov_tid = db.execute(
-                "SELECT track_id FROM st_library_items WHERE library_ref = 'ov_old'"
+                "SELECT track_id FROM st_library_tracks WHERE library_ref = 'ov_old'"
             ).fetchone()[0]
             ov_ev = db.execute(
                 "SELECT event_id FROM st_activity_events WHERE item_type = 'ITUNES_STORE_CONTENT'"

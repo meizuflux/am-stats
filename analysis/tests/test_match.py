@@ -105,7 +105,7 @@ def test_evidence_builds_obs_match_keys_and_masked_title_pairs():
             );
             CREATE TEMP TABLE st_track_identifiers(row_id BIGINT, namespace VARCHAR, external_id VARCHAR);
             CREATE TEMP TABLE st_activity_events(event_id BIGINT);
-            CREATE TEMP TABLE st_library_items(row_id BIGINT, item_kind VARCHAR);
+            CREATE TEMP TABLE st_library_tracks(row_id BIGINT);
 
             INSERT INTO st_sources VALUES
                 (1, 'activity', 'available'),
@@ -130,7 +130,7 @@ def test_evidence_builds_obs_match_keys_and_masked_title_pairs():
                 (40, 'Unused', 'unused',
                      'X', 'x', 'Unused Alb', 'unused alb', NULL, 1000, NULL, NULL, NULL, NULL, NULL, NULL);
             INSERT INTO st_activity_events VALUES (10), (11);
-            INSERT INTO st_library_items VALUES (20, 'track');
+            INSERT INTO st_library_tracks VALUES (20);
         """)
         evidence.build(db)
 

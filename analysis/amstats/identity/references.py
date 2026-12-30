@@ -61,7 +61,7 @@ def _favorite_entities(db, entity, key, origin):
               SELECT DISTINCT unnest(coalesce(i.catalog_refs, [])) AS external_id,
                      e.{entity}_id AS target, e.{key} AS label
               FROM st_{origin} e
-              JOIN st_library_items i ON i.row_id=e.source_row
+              JOIN st_library_{origin} i ON i.row_id=e.source_row
               WHERE i.catalog_refs IS NOT NULL
             )
             GROUP BY external_id HAVING count(*)=1
@@ -98,13 +98,13 @@ def _item_refs(db):
         CREATE TEMP TABLE item_refs AS
           WITH all_refs AS (
             SELECT library_ref AS ref, 'library_ref' AS reason, item_id, track_id
-            FROM st_library_items WHERE item_kind='track' AND library_ref IS NOT NULL
+            FROM st_library_tracks WHERE library_ref IS NOT NULL
             UNION ALL
             SELECT DISTINCT ti.external_id AS ref,
                    CASE ti.namespace WHEN 'apple_music' THEN 'catalog_ref' ELSE 'purchased_ref' END AS reason,
                    li.item_id, li.track_id
             FROM st_track_identifiers ti
-            JOIN st_library_items li ON li.row_id=ti.row_id AND li.item_kind='track'
+            JOIN st_library_tracks li ON li.row_id=ti.row_id
             WHERE ti.namespace IN ('apple_music','purchased')
           ),
           per_ref AS (
@@ -132,26 +132,28 @@ def _playlist_items(db):
     db.execute("""
         UPDATE st_playlist_items p SET item_id=i.item_id, track_id=i.track_id,
           match_reason=i.reason FROM item_refs i
-          WHERE p.item_ref=i.ref AND p.item_id IS NULL
+          WHERE p.item_ref=i.ref AND p.import_item_id IS NULL
     """)
     db.execute("""
         UPDATE st_playlist_items p SET track_id=i.track_id,
           match_reason=CASE WHEN i.track_id IS NOT NULL THEN 'library_ref'
                             ELSE 'unlinked_import_item' END
-          FROM st_library_items i
-          WHERE p.item_id=i.item_id AND i.item_kind='import_track'
+          FROM st_import_tracks i
+          WHERE p.import_item_id=i.import_item_id
             AND p.match_reason='pending'
     """)
     db.execute("UPDATE st_playlist_items SET match_reason='unknown_or_conflicting_ref' WHERE match_reason='pending'")
     db.execute("""
         INSERT INTO st_field_evidence (row_id, field_name, evidence_row, rule_code, direction, selected, origin, external_id)
           SELECT p.row_id,'item_id',p.item_id,p.match_reason,'supports',true,
-                 CASE WHEN i.item_kind='import_track' THEN 'imports' ELSE 'tracks' END,''
-          FROM st_playlist_items p LEFT JOIN st_library_items i ON i.item_id=p.item_id
-          WHERE p.item_id IS NOT NULL UNION ALL
-          SELECT p.row_id,'track_id',coalesce(p.item_id,p.track_id),p.match_reason,'supports',true,
-                 CASE WHEN i.item_kind='import_track' THEN 'imports' ELSE 'tracks' END,''
-          FROM st_playlist_items p LEFT JOIN st_library_items i ON i.item_id=p.item_id
+                 'tracks',''
+          FROM st_playlist_items p WHERE p.item_id IS NOT NULL UNION ALL
+          SELECT p.row_id,'import_item_id',p.import_item_id,p.match_reason,'supports',true,
+                 'imports',''
+          FROM st_playlist_items p WHERE p.import_item_id IS NOT NULL UNION ALL
+          SELECT p.row_id,'track_id',coalesce(p.item_id,p.import_item_id,p.track_id),p.match_reason,'supports',true,
+                 CASE WHEN p.import_item_id IS NOT NULL THEN 'imports' ELSE 'tracks' END,''
+          FROM st_playlist_items p
           WHERE p.track_id IS NOT NULL
     """)
 

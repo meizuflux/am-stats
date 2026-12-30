@@ -129,7 +129,7 @@ class SupplementTests(MusicFixture):
                     supplements={"itunes_lookup_us": cache})
         self.assertEqual(self.query("""
             SELECT a.match_reason, li.library_ref, a.artist_id IS NOT NULL, a.item_id
-            FROM activity_events a JOIN library_items li ON li.track_id=a.track_id
+            FROM activity_events a JOIN library_tracks li ON li.track_id=a.track_id
         """), [("catalog_saved_track", "1", True, None)])
 
     def test_supplement_saved_rejects_conflicting_nonblank_album_copy(self):
@@ -359,9 +359,9 @@ class SupplementTests(MusicFixture):
         })))
         facts.build(self.db, self.root, "test", resolve=True, utc_end=True,
                     supplements={"itunes_lookup_us": cache})
-        # Two tracks (1 saved library, 1 non-library supplement), zero extra library_items,
+        # Two tracks (1 saved library, 1 non-library supplement), zero extra library_tracks,
         # grouped automatically into ONE shared recording_id!
-        self.assertEqual(self.query("SELECT count(*) FROM library_items WHERE item_kind='track'"), [(1,)])
+        self.assertEqual(self.query("SELECT count(*) FROM library_tracks"), [(1,)])
         self.assertEqual(self.query("""
             SELECT count(*), count(DISTINCT recording_id),
                    count(*) FILTER (WHERE recording_id IS NOT NULL)
@@ -430,7 +430,7 @@ class SupplementTests(MusicFixture):
         facts.build(self.db, self.root, "test", resolve=True, utc_end=True)
         self.assertEqual(self.query("""
             SELECT a.match_reason, li.library_ref
-            FROM activity_events a JOIN library_items li ON li.track_id=a.track_id
+            FROM activity_events a JOIN library_tracks li ON li.track_id=a.track_id
         """), [("playlist_tie_break", "lib2")])
 
     def test_playlist_context_ambiguity_leaves_unlinked(self):

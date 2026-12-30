@@ -15,8 +15,11 @@ def compare_copy(db, table):
 def validate(db):
     required = {
         "tracks": ("source_row", "album_id recording_id"),
-        "library_items": ("row_id", "track_id artist_id album_id"),
-        "playlist_items": ("row_id", "track_id item_id"),
+        "library_tracks": ("row_id", "track_id"),
+        "library_albums": ("row_id", "album_id"),
+        "library_artists": ("row_id", "artist_id"),
+        "import_tracks": ("row_id", "track_id"),
+        "playlist_items": ("row_id", "track_id item_id import_item_id"),
         "favorites": ("row_id", "track_id artist_id album_id playlist_id"),
         "library_transactions": ("row_id", "playlist_id"),
         "transaction_items": ("row_id", "item_id"),
@@ -110,8 +113,10 @@ def validate(db):
     if db.execute("""SELECT 1 FROM track_identifiers WHERE track_id IS NOT NULL
         GROUP BY namespace,external_id HAVING count(DISTINCT track_id)>1""").fetchone():
         raise ValueError("Conflicting identifier targets")
-    if db.execute("""SELECT 1 FROM playlist_items p JOIN library_items i USING(item_id)
-        WHERE p.track_id IS DISTINCT FROM i.track_id""").fetchone():
+    if db.execute("""SELECT 1 FROM playlist_items p
+        LEFT JOIN library_tracks l USING(item_id) LEFT JOIN import_tracks i USING(import_item_id)
+        WHERE (p.item_id IS NOT NULL OR p.import_item_id IS NOT NULL)
+          AND p.track_id IS DISTINCT FROM coalesce(l.track_id, i.track_id)""").fetchone():
         raise ValueError("Inconsistent playlist membership")
     if db.execute("""SELECT 1 FROM field_evidence e
         JOIN source_rows r ON r.row_id=e.evidence_row

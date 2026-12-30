@@ -72,22 +72,38 @@ CREATE TABLE track_identifiers (
   PRIMARY KEY (row_id, namespace, external_id)
 );
 
-CREATE TABLE library_items (
+-- Saved songs. Plays, playlists and transactions link to these.
+CREATE TABLE library_tracks (
   item_id BIGINT PRIMARY KEY,
   row_id BIGINT NOT NULL UNIQUE REFERENCES source_rows(row_id),
-  item_kind VARCHAR NOT NULL CHECK (item_kind IN ('track','album','artist','import_track')),
-  library_ref VARCHAR, catalog_ref VARCHAR, catalog_refs VARCHAR[], match_state VARCHAR, library_state VARCHAR,
-  matched_id_count INTEGER CHECK (matched_id_count >= 0),
-  track_id BIGINT REFERENCES tracks(track_id),
-  artist_id BIGINT REFERENCES artists(artist_id), album_id BIGINT REFERENCES albums(album_id),
+  library_ref VARCHAR, catalog_refs VARCHAR[], track_id BIGINT REFERENCES tracks(track_id),
   added_at TIMESTAMP, added_day DATE, last_played_at TIMESTAMP,
   release_year INTEGER, file_format VARCHAR, purchased BOOLEAN,
   playlist_only BOOLEAN, compilation BOOLEAN, checked_flag BOOLEAN, favorite BOOLEAN,
   metadata_plays BIGINT CHECK (metadata_plays >= 0),
-  metadata_skips BIGINT CHECK (metadata_skips >= 0),
-  CHECK (track_id IS NULL OR item_kind IN ('track','import_track')),
-  CHECK (album_id IS NULL OR item_kind='album'),
-  CHECK (artist_id IS NULL OR item_kind='artist')
+  metadata_skips BIGINT CHECK (metadata_skips >= 0)
+);
+CREATE TABLE library_albums (
+  item_id BIGINT PRIMARY KEY,
+  row_id BIGINT NOT NULL UNIQUE REFERENCES source_rows(row_id),
+  library_ref VARCHAR, catalog_ref VARCHAR, catalog_refs VARCHAR[],
+  album_id BIGINT REFERENCES albums(album_id),
+  added_at TIMESTAMP, added_day DATE, favorite BOOLEAN
+);
+CREATE TABLE library_artists (
+  item_id BIGINT PRIMARY KEY,
+  row_id BIGINT NOT NULL UNIQUE REFERENCES source_rows(row_id),
+  library_ref VARCHAR, catalog_ref VARCHAR, catalog_refs VARCHAR[],
+  artist_id BIGINT REFERENCES artists(artist_id),
+  added_at TIMESTAMP, added_day DATE, favorite BOOLEAN
+);
+-- Songs offered to Apple Music by a library import. Not proof of library membership.
+CREATE TABLE import_tracks (
+  import_item_id BIGINT PRIMARY KEY,
+  row_id BIGINT NOT NULL UNIQUE REFERENCES source_rows(row_id),
+  library_ref VARCHAR, track_id BIGINT REFERENCES tracks(track_id),
+  match_state VARCHAR, library_state VARCHAR,
+  matched_id_count INTEGER CHECK (matched_id_count >= 0)
 );
 CREATE TABLE playlists (
   playlist_id BIGINT PRIMARY KEY,
@@ -100,9 +116,10 @@ CREATE TABLE playlist_items (
   row_id BIGINT PRIMARY KEY REFERENCES source_rows(row_id),
   playlist_id BIGINT NOT NULL REFERENCES playlists(playlist_id),
   position INTEGER NOT NULL CHECK (position >= 1),
-  item_ref VARCHAR, item_id BIGINT REFERENCES library_items(item_id),
+  item_ref VARCHAR, item_id BIGINT REFERENCES library_tracks(item_id),
+  import_item_id BIGINT REFERENCES import_tracks(import_item_id),
   track_id BIGINT REFERENCES tracks(track_id), match_reason VARCHAR NOT NULL,
-  UNIQUE (playlist_id, position)
+  UNIQUE (playlist_id, position), CHECK (item_id IS NULL OR import_item_id IS NULL)
 );
 CREATE TABLE favorites (
   row_id BIGINT PRIMARY KEY REFERENCES source_rows(row_id),
@@ -124,7 +141,7 @@ CREATE TABLE transaction_items (
   transaction_id BIGINT NOT NULL REFERENCES library_transactions(row_id),
   operation VARCHAR NOT NULL, position INTEGER NOT NULL CHECK (position >= 1),
   parent_subrow INTEGER NOT NULL CHECK (parent_subrow >= 0),
-  item_ref VARCHAR, item_id BIGINT REFERENCES library_items(item_id),
+  item_ref VARCHAR, item_id BIGINT REFERENCES library_tracks(item_id),
   UNIQUE (transaction_id, parent_subrow, operation, position)
 );
 
@@ -141,7 +158,7 @@ CREATE TABLE activity_events (
   track_id BIGINT REFERENCES tracks(track_id),
   direct_recording_id BIGINT REFERENCES recordings(recording_id),
   playlist_id BIGINT REFERENCES playlists(playlist_id),
-  item_id BIGINT REFERENCES library_items(item_id),
+  item_id BIGINT REFERENCES library_tracks(item_id),
   library_match VARCHAR NOT NULL CHECK (library_match IN
     ('unique','shared','ambiguous','unmatched','unavailable')),
   match_reason VARCHAR NOT NULL,

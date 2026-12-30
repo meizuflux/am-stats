@@ -14,7 +14,10 @@ enum SnapshotValidator {
         "track_artists",
         "album_artists",
         "track_identifiers",
-        "library_items",
+        "library_tracks",
+        "library_albums",
+        "library_artists",
+        "import_tracks",
         "playlists",
         "playlist_items",
         "favorites",
@@ -177,7 +180,7 @@ enum SnapshotValidator {
                 }
                 let rows = try connection.query("SELECT CAST(tracks AS BIGINT) FROM library_summary")
                 let expectedTracksRows = try connection.query(
-                    "SELECT CAST(COUNT(*) AS BIGINT) FROM library_items WHERE item_kind = 'track'"
+                    "SELECT CAST(COUNT(*) AS BIGINT) FROM library_tracks"
                 )
                 let playbackRows = try connection.query(
                     "SELECT value FROM metadata WHERE key = 'library_playback_available'"

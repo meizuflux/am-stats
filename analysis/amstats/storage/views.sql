@@ -65,8 +65,8 @@ WITH items AS (
          count(*) FILTER (WHERE NOT playlist_only) AS saved_item_count,
          count(*) FILTER (WHERE playlist_only) AS playlist_only_item_count,
          count(*) FILTER (WHERE playlist_only IS NULL) AS unknown_item_count
-  FROM library_items
-  WHERE item_kind = 'track' AND track_id IS NOT NULL
+  FROM library_tracks
+  WHERE track_id IS NOT NULL
   GROUP BY track_id
 ),
 unique_ms AS (
@@ -102,7 +102,7 @@ SELECT i.item_id, i.track_id, i.added_day,
             WHEN NOT i.playlist_only THEN 'saved' ELSE 'unknown' END AS membership,
        a.activity_ms,
        coalesce(s.shared_activity_ms IS NOT NULL, false) AS has_shared_activity
-FROM library_items i
+FROM library_tracks i
 LEFT JOIN (
   SELECT item_id, CAST(sum(duration_ms) AS BIGINT) AS activity_ms FROM activity_events
   WHERE library_match = 'unique' GROUP BY item_id
@@ -110,8 +110,7 @@ LEFT JOIN (
 LEFT JOIN (
   SELECT track_id, shared_activity_ms FROM v_library_track_activity
   WHERE shared_activity_ms IS NOT NULL
-) s USING (track_id)
-WHERE i.item_kind = 'track';
+) s USING (track_id);
 
 CREATE OR REPLACE VIEW v_observed AS
 WITH observations_by_day AS (
@@ -918,10 +917,9 @@ track_isrcs AS (
          CASE WHEN count(DISTINCT isrc) = 1 THEN min(isrc) END AS import_isrc
   FROM (
     SELECT li.track_id, o.isrc
-    FROM library_items li
+    FROM import_tracks li
     JOIN observations o ON o.row_id = li.row_id
-    WHERE li.item_kind = 'import_track'
-      AND li.track_id IS NOT NULL
+    WHERE li.track_id IS NOT NULL
       AND o.isrc IS NOT NULL
     UNION
     SELECT e.row_id AS track_id, o.isrc

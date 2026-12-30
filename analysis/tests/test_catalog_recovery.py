@@ -27,7 +27,7 @@ def _make_staging_db() -> duckdb.DuckDBPyConnection:
         "track_artists",
         "album_artists",
         "track_identifiers",
-        "library_items",
+        "library_tracks",
         "playlists",
         "playlist_items",
         "favorites",
@@ -157,9 +157,8 @@ class _Builder:
         item_id = self.next_item
         self.next_item += 1
         self.db.execute(
-            "INSERT INTO st_library_items (item_id, row_id, item_kind, track_id, album_id, artist_id) "
-            "VALUES (?, ?, 'track', ?, ?, ?)",
-            [item_id, rid, tid, album_id, artist_id],
+            "INSERT INTO st_library_tracks (item_id, row_id, track_id) VALUES (?, ?, ?)",
+            [item_id, rid, tid],
         )
         for cid in cat_ids:
             for ns in namespaces:

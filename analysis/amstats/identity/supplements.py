@@ -15,7 +15,7 @@ def discover_and_promote(stage, state, lib_events_table="lib_matched_events"):
     """Select unique non-library supplement placements BEFORE recording reconciliation.
 
     Candidate selection uses only Play Activity rows without any library candidate
-    and never reads Daily Tracks. Saved library membership (library_items) is never
+    and never reads Daily Tracks. Saved library membership (library_tracks) is never
     modified; promoted rows enter state.tracks with their true source origin.
     """
     db = stage.db
@@ -138,7 +138,7 @@ def discover_and_promote(stage, state, lib_events_table="lib_matched_events"):
         FROM ev_supplements s
         JOIN st_track_identifiers i ON i.external_id=s.catalog_id
           AND i.namespace IN ('apple_music','purchased')
-        JOIN st_library_items l ON l.row_id=i.row_id AND l.item_kind='track'
+        JOIN st_library_tracks l ON l.row_id=i.row_id
         JOIN st_observations o ON o.row_id=l.row_id
         LEFT JOIN st_observations ct ON ct.row_id=l.track_id
         LEFT JOIN st_track_artists c ON c.track_id=l.track_id AND c.credit_no=1
@@ -169,7 +169,7 @@ def discover_and_promote(stage, state, lib_events_table="lib_matched_events"):
             FROM ev_supplements s
             JOIN st_track_identifiers i ON i.external_id=s.catalog_id
               AND i.namespace IN ('apple_music','purchased')
-            JOIN st_library_items l ON l.row_id=i.row_id AND l.item_kind='track'
+            JOIN st_library_tracks l ON l.row_id=i.row_id
             JOIN st_observations o ON o.row_id=l.row_id
             LEFT JOIN st_observations ct ON ct.row_id=l.track_id
             LEFT JOIN st_track_artists c ON c.track_id=l.track_id AND c.credit_no=1
@@ -201,7 +201,7 @@ def discover_and_promote(stage, state, lib_events_table="lib_matched_events"):
         FROM ev_supplements s
         JOIN st_track_identifiers i ON i.external_id=s.catalog_id
           AND i.namespace IN ('apple_music','purchased')
-        JOIN st_library_items l ON l.row_id=i.row_id AND l.item_kind='track'
+        JOIN st_library_tracks l ON l.row_id=i.row_id
         JOIN st_observations o ON o.row_id=l.row_id
         LEFT JOIN st_track_artists c ON c.track_id=l.track_id AND c.credit_no=1
         WHERE s.row_id IN (SELECT evidence_id FROM supplement_choices)

@@ -44,7 +44,7 @@ def prepare_library_candidates(db, state):
                  false AS is_masked
           FROM st_activity_events a JOIN st_observations o ON a.event_id=o.row_id
           JOIN st_observations l ON o.title_key=l.title_key AND o.album_key=l.album_key
-          JOIN st_library_items i ON l.row_id=i.row_id AND i.item_kind='track'
+          JOIN st_library_tracks i ON l.row_id=i.row_id
           LEFT JOIN lib_track_flags lf ON lf.track_id=i.track_id
           LEFT JOIN st_track_artists c ON c.track_id=i.track_id AND c.credit_no=1;
         CREATE TEMP TABLE lib_matched_events AS
@@ -54,7 +54,7 @@ def prepare_library_candidates(db, state):
           FROM st_activity_events a JOIN st_observations o ON a.event_id=o.row_id
           JOIN ev_masked_title_pairs m ON o.album_key=m.album_key AND o.title_key=m.event_title_key
           JOIN st_observations l ON l.album_key=m.album_key AND l.title_key=m.cand_title_key
-          JOIN st_library_items i ON l.row_id=i.row_id AND i.item_kind='track'
+          JOIN st_library_tracks i ON l.row_id=i.row_id
           LEFT JOIN lib_track_flags lf ON lf.track_id=i.track_id
           WHERE NOT EXISTS (SELECT 1 FROM exact_event_candidates e WHERE e.event_id=a.event_id)
             AND {agrees_if_observed('o.artist_key', 'l.artist_key')}
@@ -118,7 +118,7 @@ def resolve_activity(db):
           FROM st_activity_events a JOIN st_observations o ON a.event_id=o.row_id
           JOIN ev_masked_title_pairs m ON o.album_key=m.album_key AND o.title_key=m.event_title_key
           JOIN st_observations l ON l.album_key=m.album_key AND l.title_key=m.cand_title_key
-          JOIN st_library_items i ON l.row_id=i.row_id AND i.item_kind='track'
+          JOIN st_library_tracks i ON l.row_id=i.row_id
           JOIN st_tracks t ON t.track_id=i.track_id
           LEFT JOIN st_track_artists c ON c.track_id=t.track_id AND c.credit_no=1
           WHERE NOT EXISTS (SELECT 1 FROM exact_event_candidates e WHERE e.event_id=a.event_id)
@@ -226,7 +226,7 @@ def resolve_activity(db):
           JOIN st_activity_events a USING(event_id)
           JOIN st_observations o ON o.row_id=a.event_id
           JOIN st_observations l ON o.title_key=l.title_key AND o.album_key=l.album_key
-          JOIN st_library_items i ON l.row_id=i.row_id AND i.item_kind='track'
+          JOIN st_library_tracks i ON l.row_id=i.row_id
           JOIN act_track_pool pt ON pt.track_id=i.track_id
           WHERE p.track_id IS NULL
             AND p.direct_recording_id IS NULL

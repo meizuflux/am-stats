@@ -108,13 +108,13 @@ class FactImportTests(FactFixture):
         ])
         self.build()
         self.assertEqual(self.query("""SELECT library_ref, catalog_ref, catalog_refs
-            FROM library_items WHERE item_kind='album' ORDER BY library_ref"""), [
+            FROM library_albums ORDER BY library_ref"""), [
             ("a1", None, ["100", "200"]),
             ("a2", "300", ["300"]),
             ("a3", None, ["400", "500"]),
         ])
         self.assertEqual(self.query("""SELECT library_ref, catalog_ref, catalog_refs
-            FROM library_items WHERE item_kind='artist' ORDER BY library_ref"""), [
+            FROM library_artists ORDER BY library_ref"""), [
             ("r1", None, ["600", "601"]),
             ("r2", "700", ["700"]),
         ])
@@ -136,13 +136,12 @@ class FactImportTests(FactFixture):
         }])
         self.build()
         self.assertEqual(self.query("""SELECT i.library_ref, o.explicit_flag
-            FROM library_items i JOIN observations o USING(row_id)
-            WHERE i.item_kind='import_track' ORDER BY i.library_ref"""), [
+            FROM import_tracks i JOIN observations o USING(row_id)
+            ORDER BY i.library_ref"""), [
             ("1", True), ("2", False), ("3", None), ("4", None),
         ])
         self.assertEqual(self.query("""SELECT o.explicit_flag
-            FROM library_items i JOIN observations o USING(row_id)
-            WHERE i.item_kind='track'"""), [(None,)])
+            FROM library_tracks i JOIN observations o USING(row_id)"""), [(None,)])
 
     def test_import_track_positions_populate_imported_playlists_with_ambiguity_handling(self):
         self.archive(library.IMPORT_PLAYLISTS_ZIP, [
@@ -185,10 +184,9 @@ class FactImportTests(FactFixture):
             ("p1", 2, "102", "pending"),
             ("p4", 1, "7", "pending"),
         ])
-        self.assertEqual(self.query("""SELECT pi.item_id = i.item_id
+        self.assertEqual(self.query("""SELECT pi.import_item_id = i.import_item_id
             FROM playlist_items pi JOIN playlists p USING(playlist_id)
-            JOIN library_items i ON i.item_kind='import_track'
-              AND i.library_ref=pi.item_ref
+            JOIN import_tracks i ON i.library_ref=pi.item_ref
             WHERE p.playlist_ref='p1' ORDER BY pi.position"""), [(True,), (True,)])
         self.assertEqual(self.query("""SELECT sr.reason, count(*)
             FROM source_rows sr JOIN sources s USING(source_id)
@@ -234,7 +232,7 @@ class FactImportTests(FactFixture):
         report = self.build()
         self.assertEqual(report["sources"]["imports"]["children"], 7)
         self.assertEqual(self.query("""SELECT p.playlist_ref, pi.position, pi.item_ref,
-            pi.item_id IS NOT NULL
+            pi.import_item_id IS NOT NULL
             FROM playlist_items pi JOIN playlists p USING(playlist_id)
             ORDER BY p.playlist_ref, pi.position"""), [
             ("p1", 1, None, True),
@@ -373,8 +371,8 @@ class FactImportTests(FactFixture):
         self.archive(library.ACTIVITY_ZIP, [{"Albums":[{"Album Identifier":"01"}],"UserAgent":"Internal test"}])
         self.build()
         self.assertEqual(self.query("""SELECT album,library_ref,catalog_refs FROM observations
-            JOIN library_items USING(row_id) WHERE item_kind='album'"""), [("Release","01",["001","002"])])
-        self.assertEqual(self.query("SELECT catalog_ref FROM library_items WHERE item_kind='artist'"), [("003",)])
+            JOIN library_albums USING(row_id)"""), [("Release","01",["001","002"])])
+        self.assertEqual(self.query("SELECT catalog_ref FROM library_artists"), [("003",)])
         self.assertEqual(self.query("SELECT item_ref FROM transaction_items"), [("01",)])
         self.assertEqual(self.query("SELECT os_family FROM library_transactions"), [("Internal",)])
 
@@ -469,7 +467,7 @@ class FactImportTests(FactFixture):
         self.archive(library.TRACKS_ZIP, tracks)
         self.build()
         self.assertEqual(self.query("""SELECT o.duration_ms FROM observations o
-            JOIN library_items i USING(row_id) WHERE i.item_kind='track'"""), [(None,)])
+            JOIN library_tracks i USING(row_id)"""), [(None,)])
 
     def test_unreadable_daily(self):
         (self.root / library.DAILY_TRACKS_CSV).write_bytes(b"broken")
@@ -521,7 +519,7 @@ class FactImportTests(FactFixture):
             self.assertEqual(db.execute("SELECT start_utc, end_utc FROM v_activity").fetchall(),
                              [(dt.datetime(2025, 1, 2, 1, 0),
                                dt.datetime(2025, 1, 2, 1, 0, 2))])
-            self.assertEqual(db.execute("SELECT added_at, last_played_at FROM library_items").fetchall(),
+            self.assertEqual(db.execute("SELECT added_at, last_played_at FROM library_tracks").fetchall(),
                              [(dt.datetime(2025, 1, 2, 1, 0),
                                dt.datetime(2025, 1, 3, 2, 30))])
             self.assertEqual(db.execute(
@@ -601,7 +599,7 @@ class FactImportTests(FactFixture):
         self.archive(library.TRACKS_ZIP, [{
             "Title": "Synthetic", "Artist": "Credit", "Album": "Release",
             "Track Duration": "N/A", "Track Play Count": "0",
-            "Match State": "N/A", "Is Purchased": "N/A",
+            "Is Purchased": "N/A",
             "Apple Music Track Identifier": "001"}])
         report = self.build()
         self.assertEqual(report["plays"], 0)
@@ -610,9 +608,9 @@ class FactImportTests(FactFixture):
         self.assertEqual(self.query("SELECT plays, skips, reported_ms FROM daily_track_counts"),
                          [(0, None, None)])
         self.assertEqual(self.query("""SELECT o.duration_ms, i.metadata_plays,
-            i.match_state, i.purchased FROM library_items i
-            JOIN observations o USING(row_id) WHERE i.item_kind='track'"""),
-            [(None, 0, None, None)])
+            i.purchased FROM library_tracks i
+            JOIN observations o USING(row_id)"""),
+            [(None, 0, None)])
 
     def test_coverage_complete_without_evidence_rejected(self):
         self.build()

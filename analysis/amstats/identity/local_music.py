@@ -306,9 +306,7 @@ def _resolve_catalog_tag_replacement(
             and not apple_ids
             and not other_cat_ids
             and c["purchased"] is not True
-            and c["catalog_ref"] is None
             and not c["catalog_refs"]
-            and (c["matched_id_count"] or 0) == 0
         ):
             replacements.append(c)
             shared_ids.update(tag_ids)
@@ -450,8 +448,8 @@ def _resolve_duplicates(db):
                l.resolved_genre, l.explicit_flag, l.version_label,
                l.recording_id, l.recording_status, l.is_eligible,
                l.track_duration_ms, l.item_id, l.library_ref, l.added_at,
-               l.playlist_only, l.purchased, l.catalog_ref, l.catalog_refs,
-               l.matched_id_count, l.disposition, l.source_kind, l.availability
+               l.playlist_only, l.purchased, l.catalog_refs,
+               l.disposition, l.source_kind, l.availability
         FROM lm_lib_all l
         WHERE l.duration_ms IN (SELECT unnest(?::BIGINT[]))
         ORDER BY l.duration_ms, l.row_id
@@ -716,7 +714,7 @@ def resolve(db):
 
     Singletons match only when positive observations.duration_ms (full media
     length, never listened activity_events.duration_ms) equals exactly one
-    exported library_items track with no catalog, purchase, or playlist-only
+    exported library_tracks row with no catalog, purchase, or playlist-only
     evidence, zero competing same-length library tracks of any kind, zero
     conflicting music_library bridge observations (including cloud_only
     uploads), and agreement on title/artist/explicitness whenever present on
@@ -778,9 +776,7 @@ def resolve(db):
                    li.added_at,
                    li.playlist_only,
                    li.purchased,
-                   li.catalog_ref,
                    li.catalog_refs,
-                   li.matched_id_count,
                    sr.disposition,
                    s.source_kind,
                    s.availability,
@@ -792,9 +788,7 @@ def resolve(db):
                        AND sr.disposition = 'included'
                        AND li.playlist_only IS NOT TRUE
                        AND li.purchased IS NOT TRUE
-                       AND li.catalog_ref IS NULL
                        AND (li.catalog_refs IS NULL OR len(li.catalog_refs) = 0)
-                       AND coalesce(li.matched_id_count, 0) = 0
                        AND NOT EXISTS (
                            SELECT 1 FROM st_track_identifiers x
                            WHERE x.row_id = li.row_id
@@ -806,14 +800,13 @@ def resolve(db):
                              AND x.namespace IN {_CATALOG_NAMESPACES_SQL}
                        )
                    ) AS is_eligible
-            FROM st_library_items li
+            FROM st_library_tracks li
             JOIN st_observations o ON o.row_id = li.row_id
             JOIN st_source_rows sr ON sr.row_id = li.row_id
             JOIN st_sources s ON s.source_id = sr.source_id
             LEFT JOIN st_tracks t ON t.track_id = li.track_id
             LEFT JOIN st_track_artists ta ON ta.track_id = li.track_id AND ta.credit_no = 1
-            WHERE li.item_kind = 'track'
-              AND o.duration_ms IS NOT NULL
+            WHERE o.duration_ms IS NOT NULL
               AND o.duration_ms > 0
               AND o.duration_ms IN (SELECT DISTINCT duration_ms FROM lm_targets);
 

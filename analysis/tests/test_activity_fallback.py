@@ -99,7 +99,7 @@ class ActivityFallbackTests(MusicFixture):
         self.assertTrue(single["is_source_only"])
 
         # No library membership or artwork catalog IDs invented.
-        self.assertEqual(self.query("SELECT count(*) FROM library_items WHERE item_kind='track'"), [(1,)])
+        self.assertEqual(self.query("SELECT count(*) FROM library_tracks"), [(1,)])
         self.assertEqual(self.query("SELECT count(*) FROM v_artwork_catalog_ids"), [(1,)])
         # Underlying match_reason preserved and direct_recording_id/item_id stay NULL.
         self.assertEqual(

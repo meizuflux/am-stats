@@ -148,7 +148,7 @@ def import_formatting_equivalent(imp, track):
     return True
 
 
-def entities(stage, items, tracks):
+def entities(stage, albums, artists, tracks):
     artist_ids, album_ids, credits = defaultdict(set), defaultdict(set), defaultdict(set)
     album_compilations = defaultdict(set)
     album_tracks = defaultdict(list)
@@ -156,15 +156,16 @@ def entities(stage, items, tracks):
         if row.album_key:
             credits[row.album_key].add(normalize_text(row.album_artist or row.artist))
             album_compilations[row.album_key].add(row.compilation)
-    for row in items:
+    for row in artists:
         rid = row.row_id
-        if row.item_kind == "artist" and row.artist_key:
+        if row.artist_key:
             artist_ids[row.artist_key].add(rid)
             stage.add("artists", artist_id=rid, source_row=rid, catalog_artist_id=row.catalog_ref,
                       name=row.artist, name_key=row.artist_key)
             evidence(stage, rid, "artist_id", rid, "library_artist", "artists")
-        if row.item_kind == "album" and row.album_key:
-            album_ids[row.album_key].add(rid)
+    for row in albums:
+        if row.album_key:
+            album_ids[row.album_key].add(row.row_id)
     for row in tracks.values():
         rid = row.row_id
         row.artist_id = only(artist_ids[row.artist_key])
@@ -183,20 +184,18 @@ def entities(stage, items, tracks):
         if row.album_id:
             album_tracks[row.album_id].append(row)
             evidence(stage, rid, "album_id", row.album_id, "unique_release_and_credit", "albums")
-    for row in items:
-        if row.item_kind == "album" and row.album_key:
+    for row in albums:
+        if row.album_key:
             rid = row.row_id
             members = album_tracks.get(rid, ())
             years = {x.release_year for x in members if x.release_year is not None}
             dates = {x.release_date for x in members if x.release_date is not None}
             comps = {x.compilation for x in members if x.compilation is not None}
-            year = row.release_year if row.release_year is not None else only(years)
             rel_date = row.release_date if row.release_date is not None else only(dates)
-            comp = row.compilation if row.compilation is not None else only(comps)
             edition = extract_edition(row.album)
             stage.add("albums", album_id=rid, source_row=rid, catalog_album_id=row.catalog_ref,
                       title=row.album, title_key=row.album_key, edition=edition,
-                      release_year=year, release_date=rel_date, compilation=comp)
+                      release_year=only(years), release_date=rel_date, compilation=only(comps))
             evidence(stage, rid, "album_id", rid, "library_album", "albums")
     album_credits = {}
     for row in tracks.values():
@@ -483,16 +482,21 @@ def recordings(stage, tracks, corroboration, observations, placements, excluded,
 
 def prepare_catalog(stage):
     db = stage.db
-    items = rows(db, """SELECT o.*, i.item_kind, i.library_ref, i.catalog_ref, i.match_state,
-        i.library_state, i.matched_id_count, i.release_year, i.compilation FROM st_library_items i
-        JOIN st_observations o USING(row_id) ORDER BY row_id""")
-    library = {x.row_id:x for x in items if x.item_kind == "track"}
+    def observed(table, columns):
+        return rows(db, f"""SELECT o.*, {columns} FROM st_{table} i
+            JOIN st_observations o USING(row_id) ORDER BY row_id""")
+
+    library = {x.row_id:x for x in observed("library_tracks", "i.library_ref, i.release_year, i.compilation")}
+    albums = observed("library_albums", "i.catalog_ref")
+    artists = observed("library_artists", "i.catalog_ref")
+    imports = observed("import_tracks", "i.library_ref, i.match_state, i.library_state, i.matched_id_count")
     ids = defaultdict(set)
     matched = {}
     service_refs = defaultdict(set)
     for rid, namespace, ref in db.execute("""
             SELECT row_id, namespace, external_id FROM st_track_identifiers
-            JOIN st_library_items USING(row_id)""").fetchall():
+            WHERE row_id IN (SELECT row_id FROM st_library_tracks
+                             UNION ALL SELECT row_id FROM st_import_tracks)""").fetchall():
         if rid in library:
             ids[namespace,ref].add(rid)
         if namespace == "service_matched":
@@ -573,11 +577,9 @@ def prepare_catalog(stage):
                 for ev_row in dict.fromkeys(track_release_evidence[tid][field]):
                     evidence(stage, tid, field, ev_row,
                              "catalog_enrichment", "itunes_lookup_us")
-    entities(stage, items, tracks)
+    entities(stage, albums, artists, tracks)
     corroboration, observations = defaultdict(list), defaultdict(list)
-    for row in items:
-        if row.item_kind != "import_track":
-            continue
+    for row in imports:
         rid = row.row_id
         if (row.library_state != "ADDED" or row.match_state != "MATCHED_BY_SERVICE"
                 or row.matched_id_count != 1 or rid not in matched):
@@ -646,9 +648,10 @@ def prepare_catalog(stage):
     insert_rows(db, "placements", targets.items())
     insert_rows(db, "aliases", ((ns, ref, only(tids)) for (ns,ref),tids in aliases.items()))
     db.execute("""
-        UPDATE st_library_items i SET track_id=p.track_id FROM placements p WHERE i.row_id=p.row_id;
-        UPDATE st_library_items i SET artist_id=a.artist_id FROM st_artists a WHERE i.row_id=a.source_row;
-        UPDATE st_library_items i SET album_id=a.album_id FROM st_albums a WHERE i.row_id=a.source_row;
+        UPDATE st_library_tracks i SET track_id=p.track_id FROM placements p WHERE i.row_id=p.row_id;
+        UPDATE st_import_tracks i SET track_id=p.track_id FROM placements p WHERE i.row_id=p.row_id;
+        UPDATE st_library_artists i SET artist_id=a.artist_id FROM st_artists a WHERE i.row_id=a.source_row;
+        UPDATE st_library_albums i SET album_id=a.album_id FROM st_albums a WHERE i.row_id=a.source_row;
         UPDATE st_track_identifiers i SET track_id=p.track_id, match_status='confirmed',
             reason='placement' FROM placements p WHERE i.row_id=p.row_id;
         UPDATE st_track_identifiers i SET track_id=NULL, match_status='ambiguous', reason='identifier_conflict'

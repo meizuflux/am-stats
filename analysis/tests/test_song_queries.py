@@ -150,8 +150,6 @@ class SongTests(fixtures.MusicFixture):
         import duckdb
         self.prepare()
         for statement in [
-            """INSERT INTO library_items(item_id,row_id,item_kind,track_id)
-               SELECT 999,event_id,'album',1 FROM activity_events LIMIT 1""",
             """INSERT INTO favorites(row_id,track_id,album_id,favorite_type)
                SELECT event_id,1,album_id,'song' FROM activity_events CROSS JOIN albums LIMIT 1"""]:
             with self.assertRaises(duckdb.ConstraintException):

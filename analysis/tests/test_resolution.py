@@ -356,7 +356,7 @@ class ResolutionTests(MusicFixture):
         self.resolve()
         self.assertEqual(self.query("SELECT count(*) FROM tracks"), [(1,)])
         self.assertEqual(self.query("""SELECT count(duration_ms) FROM observations
-            JOIN library_items USING(row_id) WHERE item_kind='track'"""), [(1,)])
+            JOIN library_tracks USING(row_id)"""), [(1,)])
 
     def test_unpurchased_shadow_with_large_duration_delta_or_two_purchased_stays_unlinked(self):
         self.music(["Record", "Custom Upload"], [20000, 25000], ids=["100", "100"], codes=[None, None])
@@ -578,8 +578,7 @@ class ResolutionTests(MusicFixture):
         imports[0]["Matched IDs"] = ["100", "100"]
         self.archive(library.IMPORT_TRACKS_ZIP, imports)
         self.resolve()
-        self.assertEqual(self.query("""SELECT matched_id_count, track_id FROM library_items
-            WHERE item_kind='import_track'"""), [(2, None)])
+        self.assertEqual(self.query("""SELECT matched_id_count, track_id FROM import_tracks"""), [(2, None)])
         self.assertEqual(self.query("""SELECT external_id, match_status, track_id
             FROM track_identifiers WHERE namespace='service_matched'"""),
             [("100", "unresolved", None)])
@@ -923,17 +922,22 @@ class ResolutionTests(MusicFixture):
         report = self.resolve()
         self.assertEqual(report["sources"]["imports"]["children"], 2)
         self.assertEqual(self.query("""SELECT p.imported, pi.position, pi.item_ref,
-            pi.item_id IS NOT NULL, pi.track_id IS NOT NULL, pi.match_reason
+            pi.item_id IS NOT NULL, pi.import_item_id IS NOT NULL, pi.track_id IS NOT NULL, pi.match_reason
             FROM playlist_items pi JOIN playlists p USING(playlist_id)
             ORDER BY p.imported, pi.position"""), [
-            (False, 1, "1", True, True, "library_ref"),
-            (False, 2, "1", True, True, "library_ref"),
-            (True, 1, "1", True, True, "library_ref"),
-            (True, 2, "2", True, True, "library_ref"),
+            (False, 1, "1", True, False, True, "library_ref"),
+            (False, 2, "1", True, False, True, "library_ref"),
+            (True, 1, "1", False, True, True, "library_ref"),
+            (True, 2, "2", False, True, True, "library_ref"),
         ])
+        with self.assertRaisesRegex(duckdb.ConstraintException, "CHECK"):
+            self.db.execute("""INSERT INTO playlist_items(row_id,playlist_id,position,item_id,import_item_id,match_reason)
+                SELECT (SELECT min(event_id) FROM activity_events), playlist_id, 99,
+                       (SELECT min(item_id) FROM library_tracks), import_item_id, 'both'
+                FROM playlist_items WHERE import_item_id IS NOT NULL LIMIT 1""")
         self.assertEqual(self.query("""SELECT pi.track_id = i.track_id
             FROM playlist_items pi JOIN playlists p USING(playlist_id)
-            JOIN library_items i ON i.item_id=pi.item_id
+            JOIN import_tracks i USING(import_item_id)
             WHERE p.imported ORDER BY pi.position"""), [(True,), (True,)])
         self.assertEqual(self.query("""SELECT count(*)
             FROM playlist_items pi JOIN source_rows sr ON sr.row_id=pi.row_id
@@ -951,14 +955,14 @@ class ResolutionTests(MusicFixture):
             "Exported Playlist ID": "exp-1",
         }])
         self.resolve()
-        self.assertEqual(self.query("""SELECT pi.item_id IS NOT NULL, pi.track_id,
+        self.assertEqual(self.query("""SELECT pi.import_item_id IS NOT NULL, pi.track_id,
             pi.match_reason FROM playlist_items pi JOIN playlists p USING(playlist_id)
             WHERE p.imported"""), [(True, None, "unlinked_import_item")])
         self.assertEqual(self.query("""SELECT e.field_name, e.rule_code, e.selected, e.origin
             FROM field_evidence e JOIN playlist_items pi ON pi.row_id=e.row_id
             JOIN playlists p USING(playlist_id)
             WHERE p.imported ORDER BY e.field_name"""), [
-            ("item_id", "unlinked_import_item", True, "imports"),
+            ("import_item_id", "unlinked_import_item", True, "imports"),
         ])
         self.assertEqual(self.query("SELECT count(*) FROM field_evidence e JOIN playlist_items pi ON pi.row_id=e.row_id WHERE pi.track_id IS NULL AND e.field_name='track_id'"), [(0,)])
 
@@ -986,9 +990,8 @@ class ResolutionTests(MusicFixture):
                     supplements={"itunes_lookup_us": cache})
         self.assertEqual(self.query("SELECT explicit_flag FROM tracks"), [(True,)])
         self.assertEqual(self.query("""SELECT o.explicit_flag
-            FROM library_items i JOIN observations o USING(row_id)
-            WHERE i.item_kind='import_track'"""), [(False,)])
-        self.assertEqual(self.query("""SELECT pi.item_id IS NOT NULL, pi.track_id,
+            FROM import_tracks i JOIN observations o USING(row_id)"""), [(False,)])
+        self.assertEqual(self.query("""SELECT pi.import_item_id IS NOT NULL, pi.track_id,
             pi.match_reason FROM playlist_items pi JOIN playlists p USING(playlist_id)
             WHERE p.imported"""), [(True, None, "unlinked_import_item")])
 

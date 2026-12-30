@@ -187,15 +187,14 @@ def resolve(db) -> dict[str, Any]:
                o.duration_ms, coalesce(o.explicit_flag, t.explicit_flag) AS explicit_flag,
                c.artist_id, coalesce(c.credited_as, o.artist) AS display_artist,
                t.genre, al.title_key AS album_table_key
-        FROM st_library_items li
+        FROM st_library_tracks li
         JOIN st_tracks t ON t.track_id = li.track_id
         JOIN st_source_rows sr ON sr.row_id = t.source_row
         JOIN st_sources s ON s.source_id = sr.source_id
         JOIN st_observations o ON o.row_id = li.row_id
         LEFT JOIN st_albums al ON al.album_id = t.album_id
         LEFT JOIN st_track_artists c ON c.track_id = t.track_id AND c.credit_no = 1
-        WHERE li.item_kind = 'track'
-          AND s.source_kind = 'tracks'
+        WHERE s.source_kind = 'tracks'
           AND s.availability = 'available'
           AND o.album_key IN (SELECT unnest(?))
           AND o.title_key IS NOT NULL
@@ -241,10 +240,9 @@ def resolve(db) -> dict[str, Any]:
     for tid, ext in db.execute(
         """
         SELECT li.track_id, ti.external_id
-        FROM st_library_items li
+        FROM st_library_tracks li
         JOIN st_track_identifiers ti ON ti.row_id = li.row_id
-        WHERE li.item_kind = 'track'
-          AND li.track_id IN (SELECT unnest(?))
+        WHERE li.track_id IN (SELECT unnest(?))
           AND ti.namespace IN ('apple_music', 'purchased')
           AND ti.external_id IS NOT NULL AND trim(ti.external_id) <> ''
         """,
@@ -262,9 +260,8 @@ def resolve(db) -> dict[str, Any]:
         """
         SELECT ti.external_id, li.track_id
         FROM st_track_identifiers ti
-        JOIN st_library_items li ON li.row_id = ti.row_id
-        WHERE li.item_kind = 'track'
-          AND ti.namespace IN ('apple_music', 'purchased')
+        JOIN st_library_tracks li ON li.row_id = ti.row_id
+        WHERE ti.namespace IN ('apple_music', 'purchased')
           AND ti.external_id IN (SELECT unnest(?))
         """,
         [candidate_cat_ids],

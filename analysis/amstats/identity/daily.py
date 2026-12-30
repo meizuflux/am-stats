@@ -133,7 +133,7 @@ def _propose_fallbacks(db):
                    EXISTS (SELECT 1 FROM st_track_identifiers p
                            WHERE p.row_id=i.row_id AND p.namespace='purchased') AS has_purchased
             FROM st_track_identifiers i
-            JOIN st_library_items l ON l.row_id=i.row_id AND l.item_kind='track'
+            JOIN st_library_tracks l ON l.row_id=i.row_id
             JOIN placements pl ON pl.row_id=i.row_id
             JOIN st_observations o ON o.row_id=i.row_id
             WHERE i.namespace IN ('apple_music','purchased') AND i.external_id=?
@@ -362,7 +362,7 @@ def _write_evidence(db):
           SELECT DISTINCT d.count_id,'track_id',i.row_id,coalesce(rc.original_rule,d.match_reason),
                  'conflicts',false,'tracks',''
           FROM st_daily_track_counts d JOIN st_track_identifiers i ON i.external_id=d.raw_track_id
-          JOIN st_library_items l ON i.row_id=l.row_id
+          JOIN st_library_tracks l ON i.row_id=l.row_id
           LEFT JOIN recovered_credits rc ON rc.anchor=d.track_id
           WHERE (d.track_id IS NULL OR rc.original_rule IN ('credit_conflict','identifier_conflict')
                  OR (d.match_reason LIKE 'purchase_repeated_%' AND l.track_id<>d.track_id))

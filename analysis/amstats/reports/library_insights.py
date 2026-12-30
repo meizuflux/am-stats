@@ -494,9 +494,8 @@ def _tracks(connection: Any) -> list[dict[str, Any]]:
                li.release_year, li.file_format, li.purchased, li.compilation,
                li.checked_flag, li.metadata_plays, li.metadata_skips,
                li.track_id, o.title, o.artist, o.album, o.genre, o.duration_ms
-        FROM library_items li
+        FROM library_tracks li
         LEFT JOIN observations o ON o.row_id = li.row_id
-        WHERE li.item_kind = 'track'
         ORDER BY li.item_id
         """,
     )
@@ -506,7 +505,7 @@ def _tracks(connection: Any) -> list[dict[str, Any]]:
         """
         SELECT ti.row_id, ti.namespace, ti.external_id
         FROM track_identifiers ti
-        JOIN library_items li ON li.row_id = ti.row_id AND li.item_kind = 'track'
+        JOIN library_tracks li ON li.row_id = ti.row_id
         """,
     ):
         identifiers[row["row_id"]][row["namespace"]] = row["external_id"]
@@ -545,8 +544,7 @@ def _albums(connection: Any) -> list[dict[str, Any]]:
         for row in _rows(
             connection,
             """
-            SELECT library_ref, added_at FROM library_items
-            WHERE item_kind = 'album' ORDER BY item_id
+            SELECT library_ref, added_at FROM library_albums ORDER BY item_id
             """,
         )
     ]
@@ -558,8 +556,7 @@ def _artists(connection: Any) -> list[dict[str, Any]]:
         for row in _rows(
             connection,
             """
-            SELECT library_ref, added_at FROM library_items
-            WHERE item_kind = 'artist' ORDER BY item_id
+            SELECT library_ref, added_at FROM library_artists ORDER BY item_id
             """,
         )
     ]
@@ -865,7 +862,7 @@ def build_insights(
     favorites_rows = _favorites(connection)
     imported_tracks = int(
         connection.execute(
-            "SELECT COUNT(*) FROM library_items WHERE item_kind = 'import_track'"
+            "SELECT COUNT(*) FROM import_tracks"
         ).fetchone()[0]
     )
 

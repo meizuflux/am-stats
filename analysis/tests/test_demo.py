@@ -213,15 +213,15 @@ class DemoSmallPipelineTests(unittest.TestCase):
             self.assertGreater(con.execute("SELECT COUNT(*) FROM favorites").fetchone()[0], 0)
             self.assertGreater(
                 con.execute(
-                    "SELECT COUNT(*) FROM library_items WHERE item_kind='album' "
-                    "AND library_ref IS NOT NULL AND catalog_refs IS NOT NULL AND added_day IS NOT NULL"
+                    "SELECT COUNT(*) FROM library_albums "
+                    "WHERE library_ref IS NOT NULL AND catalog_refs IS NOT NULL AND added_day IS NOT NULL"
                 ).fetchone()[0],
                 0,
             )
             self.assertGreater(
                 con.execute(
-                    "SELECT COUNT(*) FROM library_items WHERE item_kind='artist' "
-                    "AND library_ref IS NOT NULL AND catalog_refs IS NOT NULL AND added_day IS NOT NULL"
+                    "SELECT COUNT(*) FROM library_artists "
+                    "WHERE library_ref IS NOT NULL AND catalog_refs IS NOT NULL AND added_day IS NOT NULL"
                 ).fetchone()[0],
                 0,
             )
