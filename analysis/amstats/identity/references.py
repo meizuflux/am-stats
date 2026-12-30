@@ -74,8 +74,9 @@ def _favorite_entities(db, entity, key, origin):
 
 def _favorite_playlists(db):
     playlist_titles = db.execute("""
-        SELECT playlist_id, playlist_ref, title FROM st_playlists
-        WHERE NOT imported AND playlist_ref IS NOT NULL
+        SELECT DISTINCT p.playlist_id, r.ref, p.title FROM st_playlists p,
+          unnest([p.playlist_ref, p.public_ref]) AS r(ref)
+        WHERE NOT p.imported AND r.ref IS NOT NULL
     """).fetchall()
     db.execute("CREATE TEMP TABLE playlist_favorite_labels(playlist_id BIGINT, external_id VARCHAR, label VARCHAR)")
     insert_rows(db, "playlist_favorite_labels",
@@ -84,7 +85,7 @@ def _favorite_playlists(db):
     db.execute("""
         UPDATE st_favorites f SET playlist_id=c.target
           FROM (SELECT external_id, min(playlist_id) AS target, min(label) AS label
-                FROM playlist_favorite_labels GROUP BY external_id HAVING count(*)=1) c
+                FROM playlist_favorite_labels GROUP BY external_id HAVING count(DISTINCT playlist_id)=1) c
           JOIN favorite_labels l ON c.label=l.label
           WHERE f.row_id=l.row_id AND lower(f.favorite_type)='playlist' AND f.target_ref=c.external_id
     """)
@@ -176,11 +177,13 @@ def _transaction_items(db):
 
 
 def _playlist_context(db):
-    # Decide: playlist refs naming exactly one native playlist.
+    # Decide: playlist or public refs naming exactly one native playlist.
     db.execute("""
-        CREATE TEMP TABLE playlist_refs AS SELECT playlist_ref, min(playlist_id) playlist_id
-          FROM st_playlists WHERE NOT imported AND playlist_ref IS NOT NULL
-          GROUP BY playlist_ref HAVING count(*)=1
+        CREATE TEMP TABLE playlist_refs AS SELECT ref AS playlist_ref, min(playlist_id) playlist_id
+          FROM (SELECT DISTINCT p.playlist_id, r.ref FROM st_playlists p,
+                  unnest([p.playlist_ref, p.public_ref]) AS r(ref)
+                WHERE NOT p.imported AND r.ref IS NOT NULL)
+          GROUP BY ref HAVING count(*)=1
     """)
     db.execute("""
         UPDATE st_library_transactions t SET playlist_id=p.playlist_id FROM playlist_refs p

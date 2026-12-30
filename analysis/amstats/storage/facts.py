@@ -376,7 +376,8 @@ def playlist(stage, rid, row, imported):
               ),
               last_played_at=utc_naive(timestamps.parse_datetime(get("Last Played Date"))), favorite=flag(get("Favorite Status - Playlist")),
               shared=flag(get("Playlist Is Shared")), collaboration_type=text(get("Collaboration Type")),
-              items_available=isinstance(refs, list))
+              items_available=isinstance(refs, list),
+              public_ref=None if imported else text(get("Public Playlist Identifier")))
     if isinstance(refs, list):
         for pos, ref in enumerate(refs, 1):
             stage.add("playlist_items", row_id=stage.source_row(pos), playlist_id=rid,

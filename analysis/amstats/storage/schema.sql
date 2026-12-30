@@ -110,7 +110,8 @@ CREATE TABLE playlists (
   row_id BIGINT NOT NULL UNIQUE REFERENCES source_rows(row_id),
   playlist_ref VARCHAR, exported_ref VARCHAR, parent_ref VARCHAR, title VARCHAR, container_type VARCHAR, imported BOOLEAN NOT NULL,
   added_at TIMESTAMP, modified_at TIMESTAMP, last_played_at TIMESTAMP,
-  favorite BOOLEAN, shared BOOLEAN, collaboration_type VARCHAR, items_available BOOLEAN
+  favorite BOOLEAN, shared BOOLEAN, collaboration_type VARCHAR, items_available BOOLEAN,
+  public_ref VARCHAR
 );
 CREATE TABLE playlist_items (
   row_id BIGINT PRIMARY KEY REFERENCES source_rows(row_id),
