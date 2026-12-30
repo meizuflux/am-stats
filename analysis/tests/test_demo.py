@@ -346,39 +346,15 @@ class DemoSmallPipelineTests(unittest.TestCase):
             summary = demo.generate_export(export_dir, seed=41, scale="small")
             self.assertEqual(summary["scale"], "small")
             self.assertLess(summary["play_activity_rows"], 2000)
-            discovery_available = demo._ml_available()
-            results = demo.run_pipeline(export_dir, data_dir, skip_discovery=not discovery_available)
-            names = {r["name"] for r in results}
-            self.assertTrue(
-                {"import", "replay", "insights", "statistics", "song_behavior", "eras"}
-                <= names
-            )
-            for filename in (
-                "listening.duckdb",
-                "replay.json",
-                "insights.json",
-                "statistics.json",
-                "song_behavior.json",
-                "eras.json",
-                "eras.md",
-            ):
-                self.assertTrue((data_dir / filename).is_file(), filename)
-            if discovery_available:
-                self.assertTrue((data_dir / "discovery.json").is_file())
-
-            replay = json.loads((data_dir / "replay.json").read_text(encoding="utf-8"))
-            insights = json.loads((data_dir / "insights.json").read_text(encoding="utf-8"))
-            statistics = json.loads((data_dir / "statistics.json").read_text(encoding="utf-8"))
-            eras = json.loads((data_dir / "eras.json").read_text(encoding="utf-8"))
-            self.assertEqual(replay["schemaVersion"], 1)
-            self.assertEqual(statistics["schemaVersion"], 1)
+            results = demo.run_pipeline(export_dir, data_dir)
+            self.assertEqual([r["name"] for r in results], ["import"])
+            self.assertTrue((data_dir / "listening.duckdb").is_file())
             import duckdb
-
             con = duckdb.connect(str(data_dir / "listening.duckdb"), read_only=True)
             try:
                 metadata = dict(con.execute("SELECT key, value FROM metadata").fetchall())
                 self.assertEqual(metadata["schema_version"], "2")
-                detail_count, detail_ms = con.execute(
+                detail_count, _detail_ms = con.execute(
                     "SELECT COUNT(*), CAST(SUM(duration_ms) AS BIGINT) FROM v_day_detail_events"
                 ).fetchone()
                 self.assertGreater(detail_count, 0)
@@ -392,45 +368,8 @@ class DemoSmallPipelineTests(unittest.TestCase):
                 self.assertGreater(
                     con.execute("SELECT tracks FROM library_summary").fetchone()[0], 0
                 )
-                song_ms = con.execute(
-                    "SELECT CAST(SUM(reported_ms) AS BIGINT) FROM daily_track_counts"
-                ).fetchone()[0]
             finally:
                 con.close()
-            behavior = json.loads((data_dir / "song_behavior.json").read_text(encoding="utf-8"))
-            self.assertEqual(behavior["schemaVersion"], 2)
-            dashboard_ms = int(detail_ms)
-            self.assertGreater(len(statistics["periods"]), 1)
-            self.assertGreater(len(replay["periods"]), 1)
-            self.assertTrue(insights["insights"])
-            self.assertGreaterEqual(eras["primary"]["era_count"], 1)
-            if discovery_available:
-                discovery = json.loads((data_dir / "discovery.json").read_text(encoding="utf-8"))
-                self.assertEqual(discovery["schemaVersion"], 1)
-                self.assertTrue(discovery["tracks"])
-            # Daily-track statistics conservation against the generated CSV.
-            with open(export_dir / ACTIVITY / demo.DAILY_CSV, encoding="utf-8", newline="") as handle:
-                daily_rows = list(csv.DictReader(handle))
-            expected_ms = 0
-            for row in daily_rows:
-                if row["Media type"] != "AUDIO":
-                    continue
-                if row["Track Description"] in RADIO:
-                    continue
-                duration = row["Play Duration Milliseconds"]
-                if not duration.isdigit():
-                    continue
-                expected_ms += int(duration)
-            all_stats = next(period for period in statistics["periods"] if period["key"] == "all")
-            self.assertEqual(all_stats["milliseconds"], expected_ms)
-            # Song explorer monthly sums conserve the same filtered total.
-            self.assertEqual(song_ms, expected_ms)
-            stat_years = {p["key"]: p for p in statistics["periods"] if len(p["key"]) == 4}
-            replay_years = {p["key"]: p for p in replay["periods"] if len(p["key"]) == 4}
-            self.assertEqual(set(stat_years), set(replay_years))
-            for year, period in stat_years.items():
-                self.assertEqual(period["milliseconds"], replay_years[year]["milliseconds"])
-            self.assertEqual(stat_years["2024"]["firstDay"], "2024-01-01")
 
     def test_small_export_ingests_into_v2_facts_without_unreadable_sources(self) -> None:
         import duckdb
@@ -503,7 +442,7 @@ class DemoSmallPipelineTests(unittest.TestCase):
             (data_dir / "stale.txt").write_text("old", encoding="utf-8")
             demo.generate_export(export_dir, seed=7, scale="small", clean=True)
             with self.assertRaises(demo.DemoError):
-                demo.run_pipeline(export_dir, data_dir, skip_discovery=True)
+                demo.run_pipeline(export_dir, data_dir)
             self.assertTrue((data_dir / "stale.txt").is_file())
             sink = io.StringIO()
             with contextlib.redirect_stdout(sink), contextlib.redirect_stderr(sink):

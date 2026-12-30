@@ -641,13 +641,6 @@ private final class PipelineProgressTranslator: @unchecked Sendable {
     static func reportNames(for stage: String) -> Set<String> {
         switch stage {
         case "library_insights": return ["library_insights"]
-        case "replay": return ["replay"]
-        case "insights": return ["insights"]
-        case "statistics": return ["statistics"]
-        case "song_behavior": return ["song_behavior"]
-        case "eras": return ["eras"]
-        case "topography": return ["topography"]
-        case "discovery": return ["discovery"]
         default: return []
         }
     }
@@ -894,7 +887,6 @@ struct ImportService: Sendable {
         var arguments = [
             "--input", input.standardizedFileURL.path,
             "--output-dir", dataDir.standardizedFileURL.path,
-            "--profile", "core",
             "--progress-jsonl", progressPath
         ]
         if let snapshotID {

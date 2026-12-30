@@ -32,14 +32,11 @@ struct SnapshotGeneration {
         let data = try Data(contentsOf: url, options: .mappedIfSafe)
         let expectedVersion = SnapshotFormat.expectedReportSchemaVersion(for: name)
         guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-              (json[name == "eras" ? "schema_version" : "schemaVersion"] as? Int) == expectedVersion else {
+              (json["schemaVersion"] as? Int) == expectedVersion else {
             throw ImportFailure.validationFailed("Invalid \(name) schema.")
         }
-        let arrays = ["dashboard": "rows", "replay": "periods", "statistics": "periods",
-                      "insights": "insights", "songs": "songs", "song_behavior": "songs",
-                      "discovery": "tracks", "topography": "byHour"]
-        let objects = ["days": "days", "eras": "primary", "library_insights": "summary",
-                       "topography": "byYear"]
+        let arrays = ["dashboard": "rows", "songs": "songs"]
+        let objects = ["days": "days", "library_insights": "summary"]
         if let key = arrays[name], !(json[key] is [Any]) {
             throw ImportFailure.validationFailed("Expected \(key) array in \(name).")
         }
@@ -47,7 +44,7 @@ struct SnapshotGeneration {
             throw ImportFailure.validationFailed("Expected \(key) object in \(name).")
         }
         let through = (json["through"] ?? json["throughDate"] ?? json["endDate"]) as? String
-        if ["replay", "insights", "statistics", "songs", "song_behavior"].contains(name) {
+        if ["songs"].contains(name) {
             guard let date = json["through"] as? String, CivilDate.parseISO(date) != nil else {
                 throw ImportFailure.validationFailed("Missing or invalid coverage in \(name).")
             }
@@ -100,16 +97,6 @@ struct SnapshotGeneration {
             } else if fm.fileExists(atPath: file.path) {
                 try fm.removeItem(at: file)
             }
-        }
-        if let replayThrough = reports["replay"]?.through,
-           let insightsThrough = reports["insights"]?.through,
-           replayThrough != insightsThrough {
-            throw ImportFailure.validationFailed("Dependent reports disagree on coverage.")
-        }
-        if let behaviorThrough = reports["song_behavior"]?.through,
-           let songsThrough = songsCoverageThrough(in: databaseURL),
-           songsThrough != behaviorThrough {
-            throw ImportFailure.validationFailed("Dependent reports disagree on coverage.")
         }
         let database = try inspectDatabase(in: directory)
         guard database != nil else {

@@ -244,7 +244,6 @@ private func emitCoreEvents(
         "totalMilliseconds": 1000, "totalHours": 0.0, "distinctArtists": 1, "distinctSongs": 0,
         "distinctDays": 1, "startDate": "2024-03-15", "endDate": through, "cacheHits": 0,
         "skippedStages": libraryInsightsSkipped ? ["library_insights"] : [],
-        "disabledWipStages": ["eras", "replay", "insights", "statistics", "song_behavior", "topography", "discovery"]
     ]], onOutput: onOutput)
 }
 
@@ -603,14 +602,13 @@ final class ImportResolutionTests: XCTestCase {
             #"{"v":1,"type":"phase","tsMs":140,"phase":"read","status":"active","headline":"Reading listening history","detail":"Scanning play activity and library tracks"}"#,
             #"{"v":1,"type":"progress","tsMs":260,"phase":"read","stage":"reconcile","fraction":0.62,"overallFraction":0.41,"metric":{"label":"records read","value":18420,"total":29700},"cached":false}"#,
             #"{"v":1,"type":"stage","tsMs":480,"stage":"library_insights","phase":"merge","status":"done","durationMs":92,"cached":true}"#,
-            #"{"v":1,"type":"stage","tsMs":481,"stage":"discovery","phase":"build","status":"skipped","durationMs":1,"reasonCode":"ml_unavailable"}"#,
             #"{"v":1,"type":"log","tsMs":481,"level":"info","stage":"reconcile","message":"Reconciled 18,420 activity events"}"#,
-            #"{"v":1,"type":"complete","tsMs":840,"summary":{"totalMilliseconds":13280400000,"totalHours":3689,"distinctArtists":2812,"distinctSongs":8328,"distinctDays":1420,"startDate":"2019-06-01","endDate":"2026-12-20","cacheHits":2,"skippedStages":["music_library"],"disabledWipStages":["eras","replay"]}}"#,
+            #"{"v":1,"type":"complete","tsMs":840,"summary":{"totalMilliseconds":13280400000,"totalHours":3689,"distinctArtists":2812,"distinctSongs":8328,"distinctDays":1420,"startDate":"2019-06-01","endDate":"2026-12-20","cacheHits":2,"skippedStages":["music_library"]}}"#,
             #"{"v":1,"type":"error","tsMs":120,"phase":"prepare","stage":"preflight","code":"missing_play_activity","message":"Apple Music Play Activity.csv was not found in this export.","details":"Found: Apple Music Library Tracks.json.zip\nMissing: Apple Music Play Activity.csv","recoverable":true}"#
         ]
         let decoder = JSONDecoder()
         let events = try lines.map { try decoder.decode(ImportProgressEvent.self, from: Data($0.utf8)) }
-        XCTAssertEqual(events.map(\.typeName), ["plan", "phase", "progress", "stage", "stage", "log", "complete", "error"])
+        XCTAssertEqual(events.map(\.typeName), ["plan", "phase", "progress", "stage", "log", "complete", "error"])
         XCTAssertEqual(events[0].type, .plan)
         XCTAssertEqual(events[0].mode, "core")
         XCTAssertEqual(events[0].stages?.first?.id, "preflight")
@@ -621,13 +619,11 @@ final class ImportResolutionTests: XCTestCase {
         XCTAssertEqual(events[2].metric?.total, 29700)
         XCTAssertEqual(events[3].stageStatus, .done)
         XCTAssertEqual(events[3].cached, true)
-        XCTAssertEqual(events[4].stageStatus, .skipped)
-        XCTAssertEqual(events[4].reasonCode, .mlUnavailable)
-        let summary = try XCTUnwrap(events[6].summary)
+        let summary = try XCTUnwrap(events[5].summary)
         XCTAssertEqual(summary.distinctArtists, 2812)
         XCTAssertEqual(summary.cacheHits, 2)
         XCTAssertEqual(summary.skippedStages, ["music_library"])
-        let error = try XCTUnwrap(events[7].structuredError)
+        let error = try XCTUnwrap(events[6].structuredError)
         XCTAssertEqual(error.code, "missing_play_activity")
         XCTAssertTrue(error.recoverable)
         // Encoding round-tripped events stays decodable and preserves the type.
@@ -667,7 +663,6 @@ final class ImportServiceTests: XCTestCase {
         let command = try XCTUnwrap(runner.invocations.first?.command)
         XCTAssertEqual(command.id, "import")
         XCTAssertNil(flagValue("--music-library", in: command))
-        XCTAssertEqual(flagValue("--profile", in: command), "core")
         XCTAssertTrue(output.current.contains("Music library unavailable; continuing with export metadata."))
         try assertPublishedGeneration(dashboard, in: dataDir, matching: input)
         XCTAssertEqual(try manifestVersion(of: dashboard), 3)
@@ -797,7 +792,6 @@ final class ImportServiceTests: XCTestCase {
             "-m", "amstats.import_pipeline",
             "--input", inputPath,
             "--output-dir", dataPath,
-            "--profile", "core",
             "--progress-jsonl", "-"
         ])
 
@@ -808,10 +802,6 @@ final class ImportServiceTests: XCTestCase {
         )
         XCTAssertEqual(flagValue("--music-library", in: withSupplements[0]), music.path)
         XCTAssertEqual(flagValue("--itunes-cache", in: withSupplements[0]), cache.path)
-        // Core profile never invokes optional ML discovery, even when requested to skip it.
-        let withoutDiscovery = service.commands(input: input, dataDir: dataDir, skipDiscovery: true)
-        XCTAssertEqual(withoutDiscovery.map(\.id), ["import"])
-        XCTAssertFalse(withoutDiscovery[0].arguments.contains("--extra"))
     }
 
     func testUVCommandUsesPipelineModuleAndEnvironmentIsOffline() throws {
@@ -838,7 +828,6 @@ final class ImportServiceTests: XCTestCase {
         ])
         XCTAssertEqual(commands[0].executable, uv.path)
         XCTAssertFalse(commands[0].arguments.contains("--extra"))
-        XCTAssertEqual(flagValue("--profile", in: commands[0]), "core")
         let env = service.processEnvironment
         XCTAssertEqual(env["UV_OFFLINE"], "1")
         XCTAssertEqual(env["PYTHONPATH"], analysis)
@@ -1248,7 +1237,6 @@ final class SnapshotPreparerTests: XCTestCase {
             flagValue("--output-dir", in: importCommand),
             generationDir.standardizedFileURL.path
         )
-        XCTAssertEqual(flagValue("--profile", in: importCommand), "core")
         XCTAssertEqual(flagValue("--progress-jsonl", in: importCommand), "-")
     }
 
@@ -1691,7 +1679,6 @@ final class WelcomeImportViewTests: XCTestCase {
             endDate: "2024-03-15",
             cacheHits: 0,
             skippedStages: [],
-            disabledWipStages: []
         )
         view.apply(.running(stepIndex: 0, total: 1, stepTitle: "Import listening history"))
         view.apply(event: .phase(
@@ -1727,7 +1714,6 @@ final class WelcomeImportViewTests: XCTestCase {
             endDate: "2024-03-15",
             cacheHits: 0,
             skippedStages: [],
-            disabledWipStages: []
         )
         view.apply(.running(stepIndex: 0, total: 1, stepTitle: "Import listening history"))
         view.apply(event: .complete(tsMs: 20, summary: summary))

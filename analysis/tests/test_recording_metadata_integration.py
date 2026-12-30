@@ -232,7 +232,6 @@ class PipelineMetadataIntegrationTests(unittest.TestCase):
         rc = import_pipeline.run_pipeline(
             input_path=self.export,
             output_dir=output,
-            profile="core",
             progress_jsonl=str(progress),
         )
         return rc, output

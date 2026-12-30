@@ -210,8 +210,7 @@ class DayDetailDatabaseTests(unittest.TestCase):
             rc = import_pipeline.run_pipeline(
                 input_path=export,
                 output_dir=output,
-                profile="core",
-            )
+                )
         self.assertEqual(rc, 0)
         self.assertFalse((output / "reconciliation.json").exists())
         self.assertTrue((output / "listening.duckdb").is_file())

@@ -20,7 +20,6 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from amstats.storage import demo, event_cache, export_cache  # noqa: E402
-from amstats.reports import eras, replay  # noqa: E402
 from amstats.metrics import song_explorer, statistics_export  # noqa: E402
 
 DAILY_CSV = "Apple Music - Play History Daily Tracks.csv"
@@ -98,61 +97,6 @@ class ExportCacheGenerationPathsTests(unittest.TestCase):
         added[5] = "2022-02-14T01:11:33Z"
         with path.open("a", encoding="utf-8", newline="") as handle:
             csv.writer(handle).writerow(added)
-
-    def test_replay_reused_across_output_generation_paths(self) -> None:
-        out_a = self._snapshot_output("gen-a") / "replay.json"
-        out_b = self._snapshot_output("gen-b") / "replay.json"
-        cold_stdout = self._run(
-            replay.main, ["--input", str(self.export_dir), "--output", str(out_a)]
-        )
-        cold_bytes = out_a.read_bytes()
-        self.assertEqual(len(self._entries("replay")), 1)
-
-        expected_b = (
-            replay.format_summary(json.loads(cold_bytes.decode("utf-8")), out_b)
-            + "\n"
-        )
-        self.assertNotEqual(expected_b, cold_stdout)
-        with mock.patch.object(
-            replay, "build_archive", side_effect=AssertionError("cache miss")
-        ):
-            warm_stdout = self._run(
-                replay.main,
-                ["--input", str(self.export_dir), "--output", str(out_b)],
-            )
-        self.assertEqual(out_b.read_bytes(), cold_bytes)
-        self.assertEqual(warm_stdout, expected_b)
-        self.assertEqual(len(self._entries("replay")), 1)
-
-    def test_eras_reused_across_output_generation_paths(self) -> None:
-        prefix_a = self._snapshot_output("gen-a") / "eras"
-        prefix_b = self._snapshot_output("gen-b") / "eras"
-        json_a = prefix_a.with_suffix(".json")
-        md_a = prefix_a.with_suffix(".md")
-        json_b = prefix_b.with_suffix(".json")
-        md_b = prefix_b.with_suffix(".md")
-        base_args = ["--input", str(self.export_dir), "--skip-sensitivity"]
-        cold_stdout = self._run(
-            eras.main, base_args + ["--output-prefix", str(prefix_a)]
-        )
-        cold_json = json_a.read_bytes()
-        cold_md = md_a.read_bytes()
-        self.assertEqual(len(self._entries("eras")), 1)
-
-        self.assertIn(f"wrote {json_a} and {md_a}", cold_stdout)
-        expected_b = cold_stdout.replace(
-            f"wrote {json_a} and {md_a}", f"wrote {json_b} and {md_b}"
-        )
-        with mock.patch.object(
-            eras, "run_analysis", side_effect=AssertionError("cache miss")
-        ):
-            warm_stdout = self._run(
-                eras.main, base_args + ["--output-prefix", str(prefix_b)]
-            )
-        self.assertEqual(json_b.read_bytes(), cold_json)
-        self.assertEqual(md_b.read_bytes(), cold_md)
-        self.assertEqual(warm_stdout, expected_b)
-        self.assertEqual(len(self._entries("eras")), 1)
 
     def test_statistics_export_reused_across_output_generation_paths(self) -> None:
         out_a = self._snapshot_output("gen-a") / "statistics.json"

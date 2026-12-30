@@ -1658,10 +1658,6 @@ def generate_export(
 
 
 
-def _ml_available() -> bool:
-    return importlib.util.find_spec("numpy") is not None and importlib.util.find_spec("scipy") is not None
-
-
 def _run_step(name: str, args: list[str]) -> dict[str, Any]:
     started = time.perf_counter()
     env = os.environ.copy()
@@ -1689,27 +1685,13 @@ def _run_step(name: str, args: list[str]) -> dict[str, Any]:
     return result
 
 
-def _eras_command(py: str, export_dir: Path, data_dir: Path) -> list[str]:
-    # eras.py validates input-to-output conservation for any export by default.
-    # Demo runs the same production entry point without patching validation.
-    return [
-        py,
-        "-m",
-        "amstats.reports.eras",
-        "--input",
-        str(export_dir),
-        "--output-prefix",
-        str(data_dir / "eras"),
-        "--skip-sensitivity",
-    ]
-
-
 def run_pipeline(
     export_dir: Path,
     data_dir: Path,
     *,
     skip_discovery: bool = False,
 ) -> list[dict[str, Any]]:
+    del skip_discovery
     export_dir = validate_output_path(export_dir, "export directory")
     data_dir = validate_output_path(data_dir, "data directory")
     if data_dir.exists() and any(data_dir.iterdir()):
@@ -1720,65 +1702,12 @@ def run_pipeline(
             )
     _ensure_dir(data_dir)
     _write_text(data_dir / MARKER_NAME, MARKER_TEXT)
-
-    py = sys.executable
-    steps: list[list[str]] = [
-        [
-            py, "-m", "amstats.import_pipeline",
-            "--input", str(export_dir),
-            "--output-dir", str(data_dir),
-            "--profile", "core",
-        ],
-        [
-            py, "-m", "amstats.reports.replay",
-            "--input", str(export_dir),
-            "--output", str(data_dir / "replay.json"),
-        ],
-        [
-            py, "-m", "amstats.reports.insights",
-            "--input", str(data_dir / "replay.json"),
-            "--output", str(data_dir / "insights.json"),
-        ],
-        [
-            py, "-m", "amstats.metrics.statistics_export",
-            "--input", str(export_dir),
-            "--output", str(data_dir / "statistics.json"),
-            "--weekdays",
-        ],
-        [
-            py, "-m", "amstats.metrics.song_behavior",
-            "--database", str(data_dir / "listening.duckdb"),
-            "--output", str(data_dir / "song_behavior.json"),
-        ],
-        _eras_command(py, export_dir, data_dir),
+    args = [
+        sys.executable, "-m", "amstats.import_pipeline",
+        "--input", str(export_dir),
+        "--output-dir", str(data_dir),
     ]
-    discovery_note = ""
-    if skip_discovery:
-        discovery_note = "skipped by flag"
-    elif not _ml_available():
-        discovery_note = "skipped (ml extra unavailable)"
-    else:
-        steps.append(
-            [
-                py, "-m", "amstats.discovery.discovery",
-                "--input", str(export_dir),
-                "--output", str(data_dir / "discovery.json"),
-            ]
-        )
-
-    results: list[dict[str, Any]] = []
-    names = ["import", "replay", "insights", "statistics", "song_behavior", "eras"]
-    if not discovery_note:
-        names.append("discovery")
-    for name, args in zip(names, steps):
-        result = _run_step(name, args)
-        results.append(result)
-
-    if discovery_note:
-        results.append({"name": "discovery", "skipped": discovery_note, "seconds": 0.0})
-    return results
-
-
+    return [_run_step("import", args)]
 
 
 def _safe_json(path: Path) -> Any:
@@ -1823,22 +1752,10 @@ def summarize_outputs(data_dir: Path) -> dict[str, Any]:
                 con.close()
         except Exception:
             pass
-    replay = _safe_json(data_dir / "replay.json")
-    if isinstance(replay, dict):
-        periods = replay.get("periods")
-        summary["replay_periods"] = len(periods) if isinstance(periods, list) else 0
-    insights = _safe_json(data_dir / "insights.json")
-    if isinstance(insights, dict):
-        insight_list = insights.get("insights")
-        summary["insights"] = len(insight_list) if isinstance(insight_list, list) else 0
     statistics = _safe_json(data_dir / "statistics.json")
     if isinstance(statistics, dict):
         periods = statistics.get("periods")
         summary["statistics_periods"] = len(periods) if isinstance(periods, list) else 0
-    eras = _safe_json(data_dir / "eras.json")
-    if isinstance(eras, dict):
-        primary = eras.get("primary")
-        summary["eras"] = primary.get("era_count") if isinstance(primary, dict) else None
     discovery = _safe_json(data_dir / "discovery.json")
     if isinstance(discovery, dict):
         tracks = discovery.get("tracks")
@@ -1950,7 +1867,6 @@ def main(argv: list[str] | None = None) -> int:
         print(f"  macos/run.command {snapshot}")
         print("Headless verification (aggregate output only):")
         print(f"  macos/run.command --verify {snapshot}")
-        print("Optional analysis files (discovery/eras/insights/statistics/song_behavior) load from the same directory.")
         print("Everything here is synthetic and lives under git-ignored analysis/local/demo/.")
         return 0
     except DemoError as exc:

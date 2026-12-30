@@ -88,9 +88,7 @@ enum ImportStageStatus: String, Codable, Equatable, Sendable {
 }
 
 enum ImportReasonCode: String, Codable, Equatable, Sendable {
-    case wipDisabled = "wip_disabled"
     case missingOptionalFile = "missing_optional_file"
-    case mlUnavailable = "ml_unavailable"
     case error
 }
 
@@ -133,7 +131,6 @@ struct ImportSummary: Codable, Equatable, Sendable {
     let endDate: String
     let cacheHits: Int
     let skippedStages: [String]
-    let disabledWipStages: [String]
 
     init(
         totalMilliseconds: Int64,
@@ -145,7 +142,6 @@ struct ImportSummary: Codable, Equatable, Sendable {
         endDate: String,
         cacheHits: Int,
         skippedStages: [String],
-        disabledWipStages: [String]
     ) {
         self.totalMilliseconds = totalMilliseconds
         self.totalHours = totalHours
@@ -156,12 +152,11 @@ struct ImportSummary: Codable, Equatable, Sendable {
         self.endDate = endDate
         self.cacheHits = cacheHits
         self.skippedStages = skippedStages
-        self.disabledWipStages = disabledWipStages
     }
 
     private enum CodingKeys: String, CodingKey {
         case totalMilliseconds, totalHours, distinctArtists, distinctSongs, distinctDays
-        case startDate, endDate, cacheHits, skippedStages, disabledWipStages
+        case startDate, endDate, cacheHits, skippedStages
     }
 
     init(from decoder: Decoder) throws {
@@ -180,7 +175,6 @@ struct ImportSummary: Codable, Equatable, Sendable {
         endDate = try container.decodeIfPresent(String.self, forKey: .endDate) ?? ""
         cacheHits = try container.decodeIfPresent(Int.self, forKey: .cacheHits) ?? 0
         skippedStages = try container.decodeIfPresent([String].self, forKey: .skippedStages) ?? []
-        disabledWipStages = try container.decodeIfPresent([String].self, forKey: .disabledWipStages) ?? []
     }
 }
 

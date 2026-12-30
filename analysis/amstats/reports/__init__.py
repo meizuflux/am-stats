@@ -5,12 +5,9 @@ from .._lazy import lazy_dir, lazy_getattr
 
 __all__ = (
     "dashboard",
-    "eras",
-    "insights",
     "library_extended",
     "library_insights",
     "local_recovery",
-    "replay",
 )
 
 

@@ -578,7 +578,7 @@ def compare(root, db, days, aliases):
     private_io.ensure_private_parent(LOCAL / DEFAULT_REPORT.name)
     with tempfile.TemporaryDirectory(dir=LOCAL) as temp, patch.dict(os.environ, env):
         with open(os.devnull, "w") as sink, redirect_stdout(sink), redirect_stderr(sink):
-            rc = run_pipeline(input_path=root, output_dir=temp, profile="core",
+            rc = run_pipeline(input_path=root, output_dir=temp,
                               itunes_cache=cache if cache.is_file() else None)
         if rc:
             raise RuntimeError("isolated import failed")

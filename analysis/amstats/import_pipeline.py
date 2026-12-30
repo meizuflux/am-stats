@@ -77,13 +77,6 @@ _STAGE_PROGRESS_WEIGHTS = {
     "reconcile": 0.65,
     "songs": 0.12,
     "library_insights": 0.08,
-    "replay": 0.12,
-    "statistics": 0.08,
-    "topography": 0.05,
-    "insights": 0.06,
-    "song_behavior": 0.06,
-    "eras": 0.08,
-    "discovery": 0.04,
 }
 _BUILD_PROGRESS_WEIGHT = 0.10
 
@@ -566,15 +559,6 @@ def _preflight_error(inspection: Mapping[str, Any]) -> PipelineError | None:
     )
 
 
-def _ml_available() -> bool:
-    try:
-        return (
-            importlib.util.find_spec("numpy") is not None
-            and importlib.util.find_spec("scipy") is not None
-        )
-    except (ImportError, ValueError):
-        return False
-
 
 TRACK_PLAY_HISTORY_CSV = "Apple Music - Track Play History.csv"
 RECENTLY_PLAYED_TRACKS_CSV = "Apple Music - Recently Played Tracks.csv"
@@ -754,81 +738,12 @@ def _stage_commands(
     *,
     database_path: Path | None = None,
 ) -> tuple[str, list[str]] | None:
-    if stage_id == "replay":
-        return (
-            "amstats.reports.replay.main",
-            ["--input", str(input_root), "--output", str(output_dir / "replay.json")],
-        )
-    if stage_id == "insights":
-        return (
-            "amstats.reports.insights.main",
-            [
-                "--input",
-                str(output_dir / "replay.json"),
-                "--output",
-                str(output_dir / "insights.json"),
-            ],
-        )
-    if stage_id == "statistics":
-        return (
-            "amstats.metrics.statistics_export.main",
-            [
-                "--input",
-                str(input_root),
-                "--output",
-                str(output_dir / "statistics.json"),
-                "--weekdays",
-            ],
-        )
-    if stage_id == "song_behavior":
-        db_target = database_path if database_path is not None else (output_dir / "listening.duckdb")
-        return (
-            "amstats.metrics.song_behavior.main",
-            [
-                "--database",
-                str(db_target),
-                "--output",
-                str(output_dir / "song_behavior.json"),
-            ],
-        )
-    if stage_id == "eras":
-        return (
-            "amstats.reports.eras.main",
-            [
-                "--input",
-                str(input_root),
-                "--output-prefix",
-                str(output_dir / "eras"),
-            ],
-        )
     if stage_id == "library_insights":
         return (
             "amstats.reports.library_insights.main",
             [
-                "--input",
-                str(input_root),
-                "--output",
-                str(output_dir / "library_insights.json"),
-            ],
-        )
-    if stage_id == "topography":
-        return (
-            "amstats.metrics.topography.main",
-            [
-                "--input",
-                str(input_root),
-                "--output",
-                str(output_dir / "topography.json"),
-            ],
-        )
-    if stage_id == "discovery":
-        return (
-            "amstats.discovery.discovery.main",
-            [
-                "--input",
-                str(input_root),
-                "--output",
-                str(output_dir / "discovery.json"),
+                "--input", str(input_root),
+                "--output", str(output_dir / "library_insights.json"),
             ],
         )
     return None
@@ -964,49 +879,22 @@ def _load_staged_items(
     *,
     in_memory_reports: Mapping[str, Any] | None = None,
 ) -> list[tuple[str, dict[str, Any], Any]]:
-    from amstats.storage import (
-        duckdb_eras,
-        duckdb_replay,
-    )
-
     memory = in_memory_reports or {}
     items: list[tuple[str, dict[str, Any], Any]] = []
     for stage in completed_stages:
-        writer_name = stage.duckdb_writer
-        if not writer_name:
+        if stage.duckdb_writer != "library":
             continue
-        if writer_name == "replay":
-            path = output_dir / "replay.json"
+        path = output_dir / "library_insights.json"
+        report = memory.get("library_insights")
+        if report is None:
             if not path.is_file():
                 raise StageFailure(
                     stage.id,
                     stage.phase,
-                    "The Replay report is missing for staged database insertion.",
+                    "The Library insights report is missing for staged database insertion.",
                 )
             report = json.loads(path.read_text(encoding="utf-8"))
-            items.append((stage.id, report, duckdb_replay.write_replay))
-        elif writer_name == "library":
-            path = output_dir / "library_insights.json"
-            report = memory.get("library_insights")
-            if report is None:
-                if not path.is_file():
-                    raise StageFailure(
-                        stage.id,
-                        stage.phase,
-                        "The Library insights report is missing for staged database insertion.",
-                    )
-                report = json.loads(path.read_text(encoding="utf-8"))
-            items.append((stage.id, report, _write_library_staged))
-        elif writer_name == "eras":
-            path = output_dir / "eras.json"
-            if not path.is_file():
-                raise StageFailure(
-                    stage.id,
-                    stage.phase,
-                    "The Eras report is missing for staged database insertion.",
-                )
-            report = json.loads(path.read_text(encoding="utf-8"))
-            items.append((stage.id, report, duckdb_eras.write_eras))
+        items.append((stage.id, report, _write_library_staged))
     return items
 
 
@@ -1131,7 +1019,6 @@ def _completion_summary(
     stats: Mapping[str, Any],
     distinct_songs: int,
     skipped_stages: Sequence[str],
-    disabled_wip: Sequence[str],
     cache_hits: int,
 ) -> dict[str, Any]:
     total_milliseconds = int(stats.get("totalMilliseconds") or 0)
@@ -1148,7 +1035,6 @@ def _completion_summary(
         "endDate": end_date if isinstance(end_date, str) else "",
         "cacheHits": int(cache_hits),
         "skippedStages": list(skipped_stages),
-        "disabledWipStages": list(disabled_wip),
     }
 
 
@@ -1157,8 +1043,6 @@ def run_pipeline(
     input_path: str | os.PathLike[str],
     output_dir: str | os.PathLike[str],
     snapshot_id: str | None = None,
-    profile: str = DEFAULT_PROFILE,
-    enable_stages: Sequence[str] = (),
     music_library: str | os.PathLike[str] | None = None,
     itunes_cache: str | os.PathLike[str] | None = None,
     progress_jsonl: str | None = None,
@@ -1170,20 +1054,7 @@ def run_pipeline(
     output_path = Path(output_dir).expanduser().resolve()
     raw_input = Path(input_path).expanduser()
     resolved_snapshot_id = (snapshot_id or "").strip() or str(uuid4())
-    try:
-        stages = pipeline_stages.resolve_stages(profile, enable_stages)
-    except (ValueError, pipeline_stages.UnknownStageError) as exc:
-        emitter.error(
-            PipelineError(
-                "invalid_configuration",
-                str(exc),
-                phase="prepare",
-                stage="preflight",
-                recoverable=True,
-            )
-        )
-        emitter.close()
-        return 2
+    stages = pipeline_stages.resolve_stages()
 
     stage_weights = {
         stage.id: _STAGE_PROGRESS_WEIGHTS.get(stage.id, 0.05) for stage in stages
@@ -1201,9 +1072,9 @@ def run_pipeline(
     try:
         os.makedirs(output_path, exist_ok=True)
         emitter.plan(
-            profile,
+            pipeline_stages.CORE_PROFILE,
             list(pipeline_stages.PHASES),
-            pipeline_stages.plan_stages(profile, enable_stages),
+            pipeline_stages.plan_stages(),
         )
         emitter.phase("prepare")
 
@@ -1353,23 +1224,6 @@ def run_pipeline(
                 )
                 continue
 
-            if stage.id in ("replay", "statistics", "insights", "song_behavior") and DAILY_TRACKS_CSV in inspection.get("missingOptional", ()):
-                duration_ms = int((time.perf_counter() - stage_started_at) * 1000)
-                emitter.stage(
-                    stage.id,
-                    stage.phase,
-                    "skipped",
-                    duration_ms=duration_ms,
-                    reason_code="missing_optional_file",
-                )
-                skipped_stages.append(stage.id)
-                emitter.log(
-                    "warn",
-                    stage.id,
-                    "Stage skipped because optional Daily Tracks CSV is missing.",
-                )
-                continue
-
             if stage.depends_on:
                 missing_deps = [
                     dep for dep in stage.depends_on if dep not in {s.id for s in completed}
@@ -1385,23 +1239,6 @@ def run_pipeline(
                     )
                     skipped_stages.append(stage.id)
                     continue
-
-            if stage.requires_ml and not _ml_available():
-                duration_ms = int((time.perf_counter() - stage_started_at) * 1000)
-                emitter.stage(
-                    stage.id,
-                    stage.phase,
-                    "skipped",
-                    duration_ms=duration_ms,
-                    reason_code="ml_unavailable",
-                )
-                skipped_stages.append(stage.id)
-                emitter.log(
-                    "warn",
-                    stage.id,
-                    "Optional ML stage skipped because the ML dependency is unavailable.",
-                )
-                continue
 
             try:
                 from amstats.storage import export_cache
@@ -1519,25 +1356,6 @@ def run_pipeline(
                         stage_ok = exit_code == 0
                         output_text = captured_out.value()
                         error_text = captured_err.value()
-                    except ImportError:
-                        stage_ok = False
-                        error_text = "ImportError\n"
-                        if stage.requires_ml:
-                            duration_ms = int((time.perf_counter() - stage_started_at) * 1000)
-                            emitter.stage(
-                                stage.id,
-                                stage.phase,
-                                "skipped",
-                                duration_ms=duration_ms,
-                                reason_code="ml_unavailable",
-                            )
-                            skipped_stages.append(stage.id)
-                            emitter.log(
-                                "warn",
-                                stage.id,
-                                "Optional ML stage skipped because the ML dependency is unavailable.",
-                            )
-                            continue
                     except Exception:
                         stage_ok = False
                         error_text = traceback.format_exc()
@@ -1702,9 +1520,6 @@ def run_pipeline(
             stats=completion_stats,
             distinct_songs=distinct_songs_count,
             skipped_stages=skipped_stages,
-            disabled_wip=pipeline_stages.disabled_wip_ids(
-                [stage.id for stage in stages]
-            ),
             cache_hits=cache_hits,
         )
         emitter.phase("ready")
@@ -1763,19 +1578,6 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="UUID",
         help="Snapshot generation identifier written to metadata.snapshot_id (default: random UUID4)",
     )
-    parser.add_argument(
-        "--profile",
-        choices=pipeline_stages.PROFILES,
-        default=DEFAULT_PROFILE,
-        help="Stage profile (default: core)",
-    )
-    parser.add_argument(
-        "--enable-stage",
-        action="append",
-        default=[],
-        metavar="ID",
-        help="Enable an additional WIP stage by registry id (repeatable)",
-    )
     parser.add_argument("--music-library", default=None, metavar="PATH")
     parser.add_argument("--itunes-cache", default=None, metavar="PATH")
     parser.add_argument(
@@ -1793,8 +1595,6 @@ def main(argv: list[str] | None = None) -> int:
         input_path=args.input,
         output_dir=args.output_dir,
         snapshot_id=args.snapshot_id,
-        profile=args.profile,
-        enable_stages=args.enable_stage,
         music_library=args.music_library,
         itunes_cache=args.itunes_cache,
         progress_jsonl=args.progress_jsonl,

@@ -10,9 +10,7 @@ from unittest.mock import patch
 import duckdb
 
 from amstats.reports import library_insights as library
-from amstats.storage import duckdb_eras, duckdb_library, duckdb_replay
-from tests.test_duckdb_eras import empty_report
-from tests.test_duckdb_replay import make_report
+from amstats.storage import duckdb_library
 from tests.test_library_insights import build_fixture
 
 
@@ -32,9 +30,6 @@ class StagedLibraryTests(unittest.TestCase):
                 with duckdb.connect(str(database)) as con:
                     con.execute("CREATE TABLE metadata (key VARCHAR PRIMARY KEY, value VARCHAR)")
                     con.execute("INSERT INTO metadata VALUES ('schema_version','2')")
-                    duckdb_replay.write_replay(con, make_report())
-                    duckdb_eras.write_eras(con, empty_report())
-                    previous = con.execute("SELECT * FROM replay_metadata CROSS JOIN eras_report").fetchall()
                 if run == "warm":
                     stack.enter_context(patch.object(library, "build_insights", side_effect=AssertionError("cache miss")))
                 args = ["--input", str(source), "--output", str(output), "--staged-database", str(database)]
@@ -50,8 +45,6 @@ class StagedLibraryTests(unittest.TestCase):
                         "SELECT month, cumulative_tracks FROM library_growth_monthly ORDER BY position"
                     ).fetchall(), [(p["month"], p["cumulativeTracks"])
                                    for p in report["extended"]["growth"]["cumulativeByMonth"]])
-                    self.assertEqual(con.execute(
-                        "SELECT * FROM replay_metadata CROSS JOIN eras_report").fetchall(), previous)
 
             self.assertEqual(library.main(args), 0)
 
@@ -64,4 +57,3 @@ class StagedLibraryTests(unittest.TestCase):
             with duckdb.connect(str(database), read_only=True) as con:
                 self.assertEqual(con.execute("SELECT tracks FROM library_summary").fetchall(),
                                  [(report["summary"]["tracks"],)])
-                self.assertEqual(con.execute("SELECT * FROM replay_metadata CROSS JOIN eras_report").fetchall(), previous)

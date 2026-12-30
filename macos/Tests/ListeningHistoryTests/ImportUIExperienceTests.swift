@@ -45,7 +45,6 @@ final class ImportUIExperienceTests: XCTestCase {
                 status: .done,
                 durationMs: 92,
                 cached: true,
-                reasonCode: .wipDisabled
             ),
             .log(
                 tsMs: 481,
@@ -64,8 +63,7 @@ final class ImportUIExperienceTests: XCTestCase {
                     startDate: "2019-06-01",
                     endDate: "2026-12-20",
                     cacheHits: 2,
-                    skippedStages: ["music_library"],
-                    disabledWipStages: ["eras", "replay", "insights", "statistics", "song_behavior", "topography", "discovery"]
+                    skippedStages: ["music_library"]
                 )
             ),
             .error(

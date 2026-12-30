@@ -90,8 +90,6 @@ class UnifiedPipelineTests(unittest.TestCase):
         rc = import_pipeline.run_pipeline(
             input_path=input_path or self.export,
             output_dir=output,
-            profile=kwargs.pop("profile", "core"),
-            enable_stages=kwargs.pop("enable_stages", ()),
             progress_jsonl=str(progress),
             **kwargs,
         )
@@ -118,10 +116,6 @@ class UnifiedPipelineTests(unittest.TestCase):
         )
         enabled = {stage["id"] for stage in plan["stages"] if stage["enabled"]}
         self.assertEqual(enabled, {"preflight", "reconcile", "songs", "library_insights"})
-        for stage in plan["stages"]:
-            if stage["id"] in pipeline_stages.WIP_SUMMARY_ORDER:
-                self.assertEqual(stage["tier"], "wip")
-                self.assertFalse(stage["enabled"])
 
         phases = [event["phase"] for event in events if event["type"] == "phase"]
         for phase in ("prepare", "read", "merge", "build"):
@@ -164,10 +158,6 @@ class UnifiedPipelineTests(unittest.TestCase):
         fractions = [event["fraction"] for event in read_ticks]
         self.assertEqual(fractions, sorted(fractions))
         self.assertEqual(summary["skippedStages"], [])
-        self.assertEqual(
-            summary["disabledWipStages"],
-            ["eras", "replay", "insights", "statistics", "song_behavior", "topography", "discovery"],
-        )
 
         self.assertTrue((output / "listening.duckdb").is_file())
         self.assertFalse((output / "reconciliation.json").exists())
@@ -259,26 +249,6 @@ class UnifiedPipelineTests(unittest.TestCase):
             self.assertGreater(
                 con.execute("SELECT COUNT(*) FROM v_day_detail_events").fetchone()[0], 0
             )
-
-    def test_cli_snapshot_id_and_enable_song_behavior_v2(self) -> None:
-        output = self.root / "cli-gen"
-        progress = self.root / "cli-gen.jsonl"
-        rc = import_pipeline.main([
-            "--input", str(self.export),
-            "--output-dir", str(output),
-            "--snapshot-id", "cli-uuid-123",
-            "--enable-stage", "song_behavior",
-            "--progress-jsonl", str(progress),
-        ])
-        self.assertEqual(rc, 0)
-        with duckdb.connect(str(output / "listening.duckdb"), read_only=True) as con:
-            self.assertEqual(
-                con.execute("SELECT value FROM metadata WHERE key = 'snapshot_id'").fetchone(),
-                ("cli-uuid-123",),
-            )
-        behavior = json.loads((output / "song_behavior.json").read_text(encoding="utf-8"))
-        self.assertEqual(behavior["schemaVersion"], 2)
-        self.assertEqual(behavior["hoursBasis"], "utc_end")
 
     def test_zip_archive_input_and_safe_extraction_guards(self) -> None:
         zip_path = make_zip_from_directory(self.export, self.root / "export.zip")
@@ -598,69 +568,6 @@ class UnifiedPipelineTests(unittest.TestCase):
         }
         self.assertTrue(stage_status <= {"started", "done", "skipped"})
         self.assertTrue("skipped" in stage_status or (output / "listening.duckdb").is_file())
-
-    def test_full_profile_without_daily_tracks_skips_daily_stages_cleanly(self) -> None:
-        export_copy = self.root / "no-daily-full"
-        shutil.copytree(self.export, export_copy)
-        daily = export_copy / "Apple Music Activity" / library.DAILY_TRACKS_CSV
-        if daily.exists():
-            daily.unlink()
-        rc, output, events, _ = self.run_core(
-            input_path=export_copy, name="no-daily-full", profile="full"
-        )
-        self.assertEqual(rc, 0)
-        self.assertNotIn("error", {event["type"] for event in events})
-        skipped = {
-            event["stage"]
-            for event in events
-            if event.get("type") == "stage" and event.get("status") == "skipped"
-        }
-        self.assertTrue({"replay", "statistics", "insights", "song_behavior"} <= skipped)
-
-    def test_enable_stage_adds_single_wip_stage_without_rewiring(self) -> None:
-        rc, output, events, _ = self.run_core(
-            name="stats-gen", enable_stages=["statistics"]
-        )
-        self.assertEqual(rc, 0)
-        self.assertTrue((output / "statistics.json").is_file())
-        self.assertFalse((output / "eras.json").exists())
-        summary = events[-1]["summary"]
-        self.assertNotIn("statistics", summary["disabledWipStages"])
-        self.assertIn("eras", summary["disabledWipStages"])
-        plan = events[0]
-        enabled = {stage["id"] for stage in plan["stages"] if stage["enabled"]}
-        self.assertIn("statistics", enabled)
-
-
-class StageRegistryTests(unittest.TestCase):
-    def test_core_full_and_enable_stage_selection(self) -> None:
-        core = pipeline_stages.resolve_stages("core")
-        self.assertEqual(
-            [stage.id for stage in core],
-            ["preflight", "reconcile", "songs", "library_insights"],
-        )
-        full = pipeline_stages.resolve_stages("full")
-        self.assertEqual(
-            {stage.id for stage in full},
-            {stage.id for stage in pipeline_stages.STAGES},
-        )
-        self.assertEqual(
-            {stage.id for stage in pipeline_stages.STAGES if stage.tier == "wip"},
-            set(pipeline_stages.WIP_SUMMARY_ORDER),
-        )
-        enabled = pipeline_stages.resolve_stages("core", ["eras"])
-        self.assertEqual(
-            [stage.id for stage in enabled],
-            ["preflight", "reconcile", "songs", "library_insights", "eras"],
-        )
-        with self.assertRaises(pipeline_stages.UnknownStageError):
-            pipeline_stages.resolve_stages("core", ["not-a-stage"])
-        plan = pipeline_stages.plan_stages("core", ["statistics"])
-        statistics = next(item for item in plan if item["id"] == "statistics")
-        self.assertTrue(statistics["enabled"])
-        self.assertEqual(statistics["tier"], "wip")
-        self.assertIn("duckdb_writer", {field.name for field in pipeline_stages.Stage.__dataclass_fields__.values()})
-
 
 class FailsafeTests(unittest.TestCase):
     def setUp(self) -> None:

@@ -10,10 +10,8 @@ __all__ = (
     "inference",
     "listening_cycles",
     "sessions",
-    "song_behavior",
     "song_explorer",
     "statistics_export",
-    "topography",
     "weekly_profile",
 )
 

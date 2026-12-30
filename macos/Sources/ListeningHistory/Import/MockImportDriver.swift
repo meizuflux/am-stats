@@ -29,18 +29,7 @@ final class MockImportDriver {
         ImportStageSpec(id: "reconcile", phase: .merge, title: "Building listening database", tier: "core", optional: false, enabled: true),
         ImportStageSpec(id: "songs", phase: .build, title: "Installing song views", tier: "core", optional: false, enabled: true),
         ImportStageSpec(id: "library_insights", phase: .build, title: "Library insights", tier: "core", optional: false, enabled: true),
-        ImportStageSpec(id: "staged_database", phase: .build, title: "Finalizing listening database", tier: "core", optional: false, enabled: true),
-        ImportStageSpec(id: "replay", phase: .build, title: "Replay archive", tier: "wip", optional: true, enabled: false),
-        ImportStageSpec(id: "statistics", phase: .build, title: "Statistics", tier: "wip", optional: true, enabled: false),
-        ImportStageSpec(id: "topography", phase: .build, title: "Topography", tier: "wip", optional: true, enabled: false),
-        ImportStageSpec(id: "insights", phase: .build, title: "Insights", tier: "wip", optional: true, enabled: false),
-        ImportStageSpec(id: "song_behavior", phase: .build, title: "Song behavior", tier: "wip", optional: true, enabled: false),
-        ImportStageSpec(id: "eras", phase: .build, title: "Eras", tier: "wip", optional: true, enabled: false),
-        ImportStageSpec(id: "discovery", phase: .build, title: "Discovery", tier: "wip", optional: true, enabled: false)
-    ]
-
-    static let disabledWipStageIDs: [String] = [
-        "replay", "statistics", "topography", "insights", "song_behavior", "eras", "discovery"
+        ImportStageSpec(id: "staged_database", phase: .build, title: "Finalizing listening database", tier: "core", optional: false, enabled: true)
     ]
 
     static func events(for scenario: MockImportScenario) -> [ImportProgressEvent] {
@@ -108,7 +97,7 @@ final class MockImportDriver {
 
 
     private static func happyPathEvents() -> [ImportProgressEvent] {
-        var events: [ImportProgressEvent] = [
+        let events: [ImportProgressEvent] = [
             .plan(tsMs: 0, mode: "core", phases: [.prepare, .merge, .build], stages: coreStages),
 
             .phase(
@@ -227,21 +216,11 @@ final class MockImportDriver {
                     startDate: "2019-06-01",
                     endDate: "2026-12-20",
                     cacheHits: 2,
-                    skippedStages: ["music_library"],
-                    disabledWipStages: disabledWipStageIDs
+                    skippedStages: ["music_library"]
                 )
             )
         ]
 
-        // Mark disabled WIP stages explicitly skipped before closing the build phase.
-        let wipSkipEvents = disabledWipStageIDs.map { id in
-            ImportProgressEvent.stage(tsMs: 1900, stage: id, phase: .build, status: .skipped, reasonCode: .wipDisabled)
-        }
-        if let buildDoneIndex = events.firstIndex(where: { $0.type == .phase && $0.phase == .build && $0.phaseStatus == .done }) {
-            events.insert(contentsOf: wipSkipEvents, at: buildDoneIndex)
-        } else {
-            events.insert(contentsOf: wipSkipEvents, at: max(0, events.count - 1))
-        }
         return events
     }
 
@@ -286,8 +265,7 @@ final class MockImportDriver {
                     startDate: "2019-06-01",
                     endDate: "2026-12-20",
                     cacheHits: 4,
-                    skippedStages: ["music_library"],
-                    disabledWipStages: disabledWipStageIDs
+                    skippedStages: ["music_library"]
                 )
             )
         ]

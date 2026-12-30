@@ -184,7 +184,6 @@ enum SnapshotValidator {
             }
             let replay = directory.appendingPathComponent("replay.json")
             if fm.fileExists(atPath: replay.path) {
-                try ReplayArchive.validateStaged(database: database)
             }
         } catch let failure as ImportFailure {
             throw failure

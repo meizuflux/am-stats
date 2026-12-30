@@ -20,17 +20,16 @@ from tests import test_dashboard  # noqa: E402
 from tests import test_events  # noqa: E402
 from tests import test_history  # noqa: E402
 from tests import test_reconcile  # noqa: E402
-from tests import test_replay  # noqa: E402
 from tests import test_song_explorer  # noqa: E402
 
 
 _CLI_MODULES = {
     "dashboard.py": "amstats.reports.dashboard",
-    "eras.py": "amstats.reports.eras",
+    # "eras.py": "amstats.reports.eras",
     "history.py": "amstats.metrics.history",
-    "insights.py": "amstats.reports.insights",
+    # "insights.py": "amstats.reports.insights",
     "reconcile.py": "amstats.identity.reconcile",
-    "replay.py": "amstats.reports.replay",
+    # "replay.py": "amstats.reports.replay",
     "song_explorer.py": "amstats.metrics.song_explorer",
     "statistics_export.py": "amstats.metrics.statistics_export",
 }
@@ -84,75 +83,6 @@ def write_huge_cell_daily(path: Path) -> None:
         row = test_song_explorer.make_row()
         row["Track Description"] = "Secret Artist - " + ("X" * 140000)
         writer.writerow(row)
-
-
-class ErasRobustnessTests(unittest.TestCase):
-    def setUp(self) -> None:
-        self._tmp = tempfile.TemporaryDirectory()
-        self.root = Path(self._tmp.name)
-
-    def tearDown(self) -> None:
-        self._tmp.cleanup()
-
-    def test_missing_input_is_safe_exit_2(self) -> None:
-        stderr = io.StringIO()
-        result = run_cli(
-            "eras.py",
-            "--input", str(self.root / "does-not-exist"),
-            "--output-prefix", str(self.root / "out" / "eras"),
-        )
-        self.assertEqual(result.returncode, 2)
-        self.assertNotIn("Traceback", result.stderr)
-        self.assertTrue(result.stderr.startswith("eras: "), result.stderr)
-        self.assertFalse((self.root / "out").exists())
-
-    def test_non_zip_tracks_and_empty_play_activity_are_safe_exit_2(self) -> None:
-        bad_zip_root = self.root / "bad-zip"
-        export = test_events.write_export(bad_zip_root, [test_events.make_row()])
-        (export / "Apple Music Activity" / "Apple Music Library Tracks.json.zip").write_text(
-            "not a zip", encoding="utf-8"
-        )
-        result = run_cli(
-            "eras.py",
-            "--input", str(export),
-            "--output-prefix", str(self.root / "out1" / "eras"),
-        )
-        self.assertEqual(result.returncode, 2)
-        self.assertNotIn("Traceback", result.stderr)
-        self.assertTrue(result.stderr.startswith("eras: "), result.stderr)
-        self.assertFalse((self.root / "out1").exists())
-
-        empty_play = test_events.write_export(
-            self.root / "empty-play", [test_events.make_row()]
-        )
-        (empty_play / "Apple Music Activity" / "Apple Music Play Activity.csv").write_text(
-            "", encoding="utf-8"
-        )
-        result = run_cli(
-            "eras.py",
-            "--input", str(empty_play),
-            "--output-prefix", str(self.root / "out2" / "eras"),
-        )
-        self.assertEqual(result.returncode, 2)
-        self.assertNotIn("Traceback", result.stderr)
-        self.assertTrue(result.stderr.startswith("eras: "), result.stderr)
-        self.assertFalse((self.root / "out2").exists())
-
-    def test_output_directory_does_not_leave_partial_json(self) -> None:
-        export = test_events.write_export(self.root / "valid", [test_events.make_row()])
-        out_dir = self.root / "out"
-        out_dir.mkdir()
-        (out_dir / "eras.md").mkdir()
-        result = run_cli(
-            "eras.py",
-            "--input", str(export),
-            "--output-prefix", str(out_dir / "eras"),
-        )
-        self.assertEqual(result.returncode, 2)
-        self.assertNotIn("Traceback", result.stderr)
-        self.assertFalse((out_dir / "eras.json").exists())
-        self.assertEqual(leftover_temps(out_dir), [])
-        self.assertEqual(sorted(p.name for p in out_dir.iterdir()), ["eras.md"])
 
 
 class HistoryRobustnessTests(unittest.TestCase):
@@ -260,39 +190,6 @@ class DailyCsvCliRobustnessTests(unittest.TestCase):
             "song_explorer.py", "song_explorer error: ", huge,
             self.root / "out2" / "songs.json",
         )
-
-
-class InsightsReplayRobustnessTests(unittest.TestCase):
-    def setUp(self) -> None:
-        self._tmp = tempfile.TemporaryDirectory()
-        self.root = Path(self._tmp.name)
-
-    def tearDown(self) -> None:
-        self._tmp.cleanup()
-
-    def test_insights_bad_utf8_is_safe_exit_2(self) -> None:
-        source = self.root / "replay.json"
-        source.write_bytes(
-            b'{"schemaVersion":1,"through":"2025-01-31","periods":"\xff"}'
-        )
-        out = self.root / "out" / "insights.json"
-        result = run_cli("insights.py", "--input", str(source), "--output", str(out))
-        self.assertEqual(result.returncode, 2)
-        self.assertNotIn("Traceback", result.stderr)
-        self.assertTrue(result.stderr.startswith("error: "), result.stderr)
-        self.assertFalse(out.exists())
-
-    def test_replay_deeply_nested_library_json_is_safe_exit_1(self) -> None:
-        activity = test_replay.write_fixture(self.root / "export")
-        deep = "[" * 20000 + "]" * 20000
-        with zipfile.ZipFile(activity / "Apple Music Library Tracks.json.zip", "w") as archive:
-            archive.writestr("Apple Music Library Tracks.json", deep)
-        out = self.root / "out" / "replay.json"
-        result = run_cli("replay.py", "--input", str(activity), "--output", str(out))
-        self.assertEqual(result.returncode, 1)
-        self.assertNotIn("Traceback", result.stderr)
-        self.assertTrue(result.stderr.startswith("replay.py: error: "), result.stderr)
-        self.assertFalse(out.exists())
 
 
 class MultiOutputAtomicityTests(unittest.TestCase):

@@ -189,7 +189,7 @@ class AuditTests(unittest.TestCase):
                 (Path(root) / name).unlink()
             output = Path(tmp) / "published"
             self.assertEqual(import_pipeline.run_pipeline(
-                input_path=export, output_dir=output, profile="core"), 0)
+                input_path=export, output_dir=output), 0)
             report = audit.audit(export, output / "listening.duckdb", True)
             self.assertFalse(report["inventory"]["daily"]["available"])
             self.assertIsNone(report["inventory"]["daily"]["eligible"]["plays"])
@@ -202,7 +202,7 @@ class AuditTests(unittest.TestCase):
             demo.generate_export(export, scale="small")
             output = Path(tmp) / "published"
             self.assertEqual(import_pipeline.run_pipeline(
-                input_path=export, output_dir=output, profile="core"), 0)
+                input_path=export, output_dir=output), 0)
             database = output / "listening.duckdb"
             report = audit.audit(export, database, True)
             json.dumps(report)
