@@ -1,7 +1,8 @@
 CREATE OR REPLACE VIEW v_activity AS
 SELECT a.*, a.local_start::DATE AS local_day, t.album_id,
        coalesce(t.recording_id, a.direct_recording_id) AS recording_id,
-       t.recording_status,
+       coalesce(t.recording_status,
+                CASE WHEN a.direct_recording_id IS NOT NULL THEN 'confirmed' END) AS recording_status,
        t.recording_reason
 FROM activity_events a LEFT JOIN tracks t ON t.track_id = a.track_id;
 

@@ -614,7 +614,7 @@ private struct HomeListeningCoveragePopoverView: View {
                 if (breakdown.inferredLocal.milliseconds ?? 0) > 0 {
                     bucketRow(
                         title: "Inferred local music",
-                        subtitle: "Matched by exact unique media length, with no invented play counts",
+                        subtitle: ListeningActivityCoverageBreakdown.inferredLocalRowSubtitle,
                         bucket: breakdown.inferredLocal,
                         share: breakdown.share(of: breakdown.inferredLocal),
                         shareLabel: breakdown.formattedShare(breakdown.inferredLocal),

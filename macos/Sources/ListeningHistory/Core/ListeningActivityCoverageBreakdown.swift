@@ -131,6 +131,8 @@ struct ListeningActivityCoverageBreakdown: Equatable, Sendable {
         return FormatSupport.formatWholePercent(value)
     }
 
+    static let inferredLocalRowSubtitle = "Matched when an exact full media length maps to one song, even across duplicate entries, with no invented play counts"
+
     var explanationText: String {
         guard let total = totalMilliseconds else {
             return "Listening history coverage is unavailable for this period."
@@ -158,7 +160,7 @@ struct ListeningActivityCoverageBreakdown: Equatable, Sendable {
             sentences.append("Named songs with unconfirmed release are kept separate from untitled aggregate listening and are not treated as confirmed.")
         }
         if inferredMs > 0 {
-            sentences.append("Inferred local music (\(Self.formattedDuration(inferredMs)), \(Self.formattedMilliseconds(inferredMs))) is matched by exact unique media length with no invented play counts.")
+            sentences.append("Inferred local music (\(Self.formattedDuration(inferredMs)), \(Self.formattedMilliseconds(inferredMs))) is matched when an exact full media length maps to one song, even across duplicate entries, with no invented play counts.")
         }
         return sentences.joined(separator: " ")
     }

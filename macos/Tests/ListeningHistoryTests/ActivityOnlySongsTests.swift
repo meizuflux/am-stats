@@ -1,4 +1,5 @@
 import AppKit
+import DuckDB
 import XCTest
 @testable import ListeningHistory
 
@@ -225,11 +226,281 @@ final class ActivityOnlySongsTests: XCTestCase {
         XCTAssertEqual(breakdown.totalMilliseconds, summary.durationMilliseconds)
 
         // Zero raw SQL column names or internal enum codes in user-facing copy
-        let copy = [breakdown.explanationText, breakdown.namedMissingMetadataNote ?? ""].joined(separator: " ")
+        let copy = [breakdown.explanationText, breakdown.namedMissingMetadataNote ?? "", ListeningActivityCoverageBreakdown.inferredLocalRowSubtitle].joined(separator: " ")
         for forbidden in ["track_id", "direct_recording_id", "recording_id", "recording_reason", "activity_only", "local_duration_inferred", "AGGREGATE_NON_CATALOG_PLAY_TIME", "TIMED_METADATA_PING"] {
             XCTAssertFalse(copy.contains(forbidden), "User-facing copy leaked internal token: \(forbidden)")
         }
-        XCTAssertTrue(breakdown.explanationText.contains("exact unique media length"))
+        XCTAssertFalse(breakdown.explanationText.contains("exact unique media length"))
+        XCTAssertTrue(breakdown.explanationText.contains("exact full media length"))
+        XCTAssertTrue(breakdown.explanationText.contains("one song"))
+        XCTAssertTrue(breakdown.explanationText.contains("duplicate entries"))
+        XCTAssertFalse(ListeningActivityCoverageBreakdown.inferredLocalRowSubtitle.contains("exact unique media length"))
+        XCTAssertTrue(ListeningActivityCoverageBreakdown.inferredLocalRowSubtitle.contains("exact full media length"))
+        XCTAssertTrue(ListeningActivityCoverageBreakdown.inferredLocalRowSubtitle.contains("duplicate entries"))
         XCTAssertTrue(breakdown.explanationText.contains("unconfirmed release"))
+    }
+
+    func testInferredDirectRecordingAcrossDuplicateTracksAndStandaloneInferred() throws {
+        let dir = try makeTempDir()
+        let url = dir.appendingPathComponent("listening.duckdb")
+
+        // Confirmed recording 42 shared by two same-duration local tracks (10 & 11),
+        // with confirmed playback on track 10 plus inferred aggregate listening linked
+        // directly to recording 42 (track_id = NULL, match_reason = 'local_duration_inferred').
+        // Also includes a standalone inferred track (track 20, recording_id = NULL) with
+        // no confirmed release, plus a standalone inferred track whose recording_reason
+        // is 'activity_only' (track 21) to verify single-counting in inferredLocal.
+        try DuckDBTestFixture.writeV2Database(
+            to: url,
+            activityRows: [
+                // Confirmed play on release 10 of recording 42
+                V2ActivityRow(
+                    date: "2024-03-01",
+                    artist: "Dup Artist",
+                    title: "Shared Song",
+                    album: "Album One",
+                    milliseconds: 100_000,
+                    itemType: "ITUNES_STORE_CONTENT",
+                    matchReason: "release_match",
+                    recordingID: 42,
+                    trackID: 10
+                ),
+                // Confirmed play on release 11 of recording 42 (same duration)
+                V2ActivityRow(
+                    date: "2024-03-01",
+                    artist: "Dup Artist",
+                    title: "Shared Song",
+                    album: "Album Two",
+                    milliseconds: 50_000,
+                    itemType: "ITUNES_STORE_CONTENT",
+                    matchReason: "release_match",
+                    recordingID: 42,
+                    trackID: 11
+                ),
+                // Inferred aggregate listening linked via direct_recording_id (track_id = NULL)
+                V2ActivityRow(
+                    date: "2024-03-02",
+                    artist: "Dup Artist",
+                    title: nil,
+                    milliseconds: 205_000,
+                    itemType: "AGGREGATE_NON_CATALOG_PLAY_TIME",
+                    matchReason: "local_duration_inferred",
+                    recordingID: 42,
+                    forceDirectRecording: true
+                ),
+                // Standalone inferred song without confirmed release (recording_id = NULL)
+                V2ActivityRow(
+                    date: "2024-03-02",
+                    artist: "Solo Artist",
+                    title: "Standalone Inferred",
+                    album: "Local Tape",
+                    milliseconds: 175_000,
+                    itemType: "AGGREGATE_NON_CATALOG_PLAY_TIME",
+                    matchReason: "local_duration_inferred",
+                    trackID: 20,
+                    trackRecordingReason: "standalone"
+                ),
+                // Standalone inferred song that also has recording_reason = 'activity_only'
+                V2ActivityRow(
+                    date: "2024-03-03",
+                    artist: nil,
+                    title: "Activity Only Inferred",
+                    album: "Unknown",
+                    milliseconds: 80_000,
+                    itemType: "AGGREGATE_NON_CATALOG_PLAY_TIME",
+                    matchReason: "local_duration_inferred",
+                    trackID: 21,
+                    trackRecordingReason: "activity_only"
+                )
+            ],
+            countRows: [
+                V2DailyCountRow(
+                    sourceDay: "2024-03-01",
+                    localDay: "2024-03-01",
+                    artist: "Dup Artist",
+                    title: "Shared Song",
+                    plays: 4,
+                    skips: 1,
+                    recordingID: 42,
+                    trackID: 10
+                )
+            ],
+            dailyAvailability: "available"
+        )
+
+        // Ensure raw DB state matches the exact contract:
+        // direct_recording_id=42 with track_id IS NULL, and standalone track_id=20/21 with recording_id IS NULL.
+        let checkDB = try ListeningDatabase.readOnlyDatabase(at: url)
+        let checkCon = try checkDB.connect()
+        let directCheck = try checkCon.query("""
+            SELECT COUNT(*), COUNT(*) FILTER (WHERE track_id IS NULL AND direct_recording_id = 42)
+            FROM activity_events
+            WHERE match_reason = 'local_duration_inferred' AND direct_recording_id IS NOT NULL
+            """)
+        XCTAssertEqual(directCheck[0].cast(to: Int64.self)[0], 1)
+        XCTAssertEqual(directCheck[1].cast(to: Int64.self)[0], 1)
+
+        // 1. SongsDatabaseReader
+        let archive = try XCTUnwrap(SongsDatabaseReader.read(url))
+        let sharedSongs = archive.songs.filter { $0.id == "recording:42" }
+        XCTAssertEqual(sharedSongs.count, 1)
+        let shared = sharedSongs[0]
+        XCTAssertEqual(shared.recordingID, 42)
+        XCTAssertNil(shared.standaloneTrackID)
+        XCTAssertEqual(shared.totalMilliseconds, 355_000)
+        XCTAssertEqual(shared.inferredActivityMilliseconds, 205_000)
+        XCTAssertTrue(shared.hasInferredLocalListening)
+        XCTAssertEqual(shared.totalPlays, 4)
+        XCTAssertFalse(shared.hasUnknownPlayCounts)
+        XCTAssertEqual(shared.listStatusIndicator, "Includes inferred")
+        let sharedExplanation = try XCTUnwrap(shared.inferredLocalExplanation)
+        XCTAssertFalse(sharedExplanation.contains("exact unique media length"))
+        XCTAssertTrue(sharedExplanation.contains("exact full media length"))
+        XCTAssertTrue(sharedExplanation.contains("one song"))
+        XCTAssertTrue(sharedExplanation.contains("duplicate entries"))
+
+        let standalone = try XCTUnwrap(archive.songs.first { $0.id == "track:20" })
+        XCTAssertNil(standalone.recordingID)
+        XCTAssertEqual(standalone.standaloneTrackID, 20)
+        XCTAssertFalse(standalone.isActivityOnly)
+        XCTAssertTrue(standalone.hasInferredLocalListening)
+        XCTAssertEqual(standalone.inferredActivityMilliseconds, 175_000)
+        XCTAssertEqual(standalone.totalMilliseconds, 175_000)
+        XCTAssertTrue(standalone.hasUnknownPlayCounts)
+        XCTAssertEqual(standalone.listStatusIndicator, "Inferred local")
+        let standaloneExplanation = try XCTUnwrap(standalone.inferredLocalExplanation)
+        XCTAssertFalse(standaloneExplanation.contains("exact unique media length"))
+        XCTAssertTrue(standaloneExplanation.contains("exact full media length"))
+        XCTAssertTrue(standaloneExplanation.contains("duplicate entries"))
+
+        let activityOnlyInferred = try XCTUnwrap(archive.songs.first { $0.id == "track:21" })
+        XCTAssertTrue(activityOnlyInferred.isActivityOnly)
+        XCTAssertTrue(activityOnlyInferred.hasInferredLocalListening)
+        XCTAssertEqual(activityOnlyInferred.inferredActivityMilliseconds, 80_000)
+
+        // 2. Scoped queries
+        let selection = HomeSelection(
+            startDate: "2024-03-01",
+            endDate: "2024-03-03",
+            artist: .none,
+            measure: .songs,
+            scope: .allTime,
+            activityCoverage: .full,
+            dailyTracksCoverage: .full
+        )
+        let scoped = try ListeningDatabase.scopedSongs(at: url, selection: selection)
+        let scopedShared = try XCTUnwrap(scoped.first { $0.id == "recording:42" })
+        XCTAssertEqual(scopedShared.totalMilliseconds, 355_000)
+        XCTAssertEqual(scopedShared.inferredActivityMilliseconds, 205_000)
+        XCTAssertTrue(scopedShared.hasInferredLocalListening)
+        let scopedStandalone = try XCTUnwrap(scoped.first { $0.id == "track:20" })
+        XCTAssertEqual(scopedStandalone.totalMilliseconds, 175_000)
+        XCTAssertEqual(scopedStandalone.inferredActivityMilliseconds, 175_000)
+        XCTAssertTrue(scopedStandalone.hasInferredLocalListening)
+
+        // 3. Activity coverage breakdown counts each inferred event exactly once
+        let query = ListeningQuery(startDate: "2024-03-01", endDate: "2024-03-03")
+        let (summary, breakdown) = try ListeningDatabase.withReadOnlySession(at: url) { session in
+            (
+                try session.load(query: query),
+                try session.activityCoverageBreakdown(query: query)
+            )
+        }
+        // Confirmed: track 10 (100k) + track 11 (50k) = 150k (2 events)
+        XCTAssertEqual(breakdown.linked, .init(milliseconds: 150_000, eventCount: 2))
+        // Track 21 is inferred_local, NOT unconfirmed_release
+        XCTAssertEqual(breakdown.unconfirmedRelease, .zero)
+        // Inferred: direct_recording_id 42 (205k) + standalone 20 (175k) + track 21 (80k) = 460k (3 events)
+        XCTAssertEqual(breakdown.inferredLocal, .init(milliseconds: 460_000, eventCount: 3))
+        XCTAssertEqual(breakdown.unlinkedNonCatalog, .zero)
+        XCTAssertEqual(breakdown.unlinkedStream, .zero)
+        XCTAssertEqual(breakdown.unlinkedOther, .zero)
+        XCTAssertEqual(breakdown.totalMilliseconds, 610_000)
+        XCTAssertEqual(breakdown.totalEventCount, 5)
+        XCTAssertEqual(breakdown.totalMilliseconds, summary.durationMilliseconds)
+        XCTAssertFalse(breakdown.explanationText.contains("exact unique media length"))
+        XCTAssertTrue(breakdown.explanationText.contains("exact full media length"))
+        XCTAssertTrue(breakdown.explanationText.contains("duplicate entries"))
+
+        // 4. Legacy v2 view compatibility (no new columns on v_activity or v_songs_catalog)
+        let writeDB = try Database(store: .file(at: url))
+        let writeCon = try writeDB.connect()
+        try writeCon.execute("""
+            CREATE OR REPLACE VIEW v_activity AS
+            SELECT a.*, a.local_start::DATE AS local_day, t.album_id,
+                   coalesce(t.recording_id, a.direct_recording_id) AS recording_id
+            FROM activity_events a LEFT JOIN tracks t ON t.track_id = a.track_id;
+            CREATE OR REPLACE VIEW v_song_activity_months AS
+            WITH scope AS (
+              SELECT * FROM v_month_coverage WHERE basis = 'local' AND measure = 'activity_ms'
+            ), monthly AS (
+              SELECT date_trunc('month', day)::DATE AS month_start, recording_id, standalone_track_id,
+                     CAST(sum(activity_ms) AS BIGINT) AS activity_ms
+              FROM v_song_facts WHERE basis = 'local' AND (recording_id IS NOT NULL OR standalone_track_id IS NOT NULL)
+              GROUP BY ALL
+            ), unresolved AS (
+              SELECT DISTINCT date_trunc('month', local_day)::DATE AS month_start
+              FROM v_activity WHERE recording_id IS NULL AND track_id IS NULL
+            )
+            SELECT m.*,
+                   coalesce(a.complete, false) AS activity_ms_complete,
+                   CASE WHEN coalesce(a.complete, false) THEN 'complete'
+                        WHEN coalesce(a.partial_days, 0) > 0 OR coalesce(a.observed_days, 0) > 0 THEN 'partial'
+                        ELSE 'unknown' END AS activity_ms_state,
+                   coalesce(a.observed_days, 0) AS observed_days,
+                   coalesce(a.unknown_days, 0) AS unknown_days,
+                   coalesce(a.gap_days, 0) AS gap_days,
+                   coalesce(a.outside_range_days, 0) AS outside_range_days,
+                   coalesce(a.partial_days, 0) AS partial_days,
+                   coalesce(a.required_sources_available, false) AS required_sources_available,
+                   u.month_start IS NULL AS attribution_complete
+            FROM monthly m
+            LEFT JOIN scope a ON m.month_start = a.month_start
+            LEFT JOIN unresolved u ON m.month_start = u.month_start;
+            """)
+        try writeCon.execute("CREATE OR REPLACE TABLE _legacy_catalog AS SELECT * EXCLUDE (recording_status, recording_reason, is_source_only, has_inferred_activity, inferred_activity_ms) FROM v_songs_catalog;")
+        try writeCon.execute("DROP VIEW v_songs_catalog; CREATE VIEW v_songs_catalog AS SELECT * FROM _legacy_catalog;")
+        try writeCon.execute("CHECKPOINT")
+        withExtendedLifetime(writeCon) {}
+        withExtendedLifetime(writeDB) {}
+
+        let legacyArchive = try XCTUnwrap(SongsDatabaseReader.read(url))
+        let legacyShared = try XCTUnwrap(legacyArchive.songs.first { $0.id == "recording:42" })
+        XCTAssertEqual(legacyShared.inferredActivityMilliseconds, 205_000)
+        let legacyScoped = try ListeningDatabase.scopedSongs(at: url, selection: selection)
+        XCTAssertEqual(legacyScoped.first { $0.id == "recording:42" }?.inferredActivityMilliseconds, 205_000)
+        let legacyBreakdown = try ListeningDatabase.withReadOnlySession(at: url) {
+            try $0.activityCoverageBreakdown(query: query)
+        }
+        XCTAssertEqual(legacyBreakdown.inferredLocal, .init(milliseconds: 460_000, eventCount: 3))
+        XCTAssertEqual(legacyBreakdown.linked, .init(milliseconds: 150_000, eventCount: 2))
+        XCTAssertEqual(legacyBreakdown.unconfirmedRelease, .zero)
+    }
+
+    func testGroupedByRecordingDoesNotDoubleCountInferredForDuplicateIDs() {
+        let first = SongRecord(
+            id: "recording:42",
+            title: "Shared Song",
+            artist: "Dup Artist",
+            months: [SongMonth(month: "2024-03", plays: 2, skips: 0, milliseconds: 205_000)],
+            recordingKey: "recording:42",
+            identityStatus: "confirmed",
+            recordingID: 42,
+            inferredActivityMilliseconds: 205_000
+        )
+        let duplicate = SongRecord(
+            id: "recording:42",
+            title: "Shared Song",
+            artist: "Dup Artist",
+            months: [SongMonth(month: "2024-03", plays: 2, skips: 0, milliseconds: 205_000)],
+            recordingKey: "recording:42",
+            identityStatus: "confirmed",
+            recordingID: 42,
+            inferredActivityMilliseconds: 205_000
+        )
+        let grouped = SongRecord.groupedByRecording([first, duplicate])
+        XCTAssertEqual(grouped.count, 1)
+        XCTAssertEqual(grouped[0].totalMilliseconds, 205_000)
+        XCTAssertEqual(grouped[0].inferredActivityMilliseconds, 205_000)
     }
 }

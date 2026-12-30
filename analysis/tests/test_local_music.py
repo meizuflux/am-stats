@@ -4,7 +4,7 @@ from unittest import mock
 
 from amstats.identity import local_music
 from amstats.ingestion import library
-from amstats.storage import facts
+from amstats.storage import facts, songs
 from tests import test_facts as fixtures
 
 
@@ -26,9 +26,10 @@ class LocalMusicFixture(fixtures.FactFixture):
         }
 
     def _track(self, *, tid, title, artist="ArtistA", album="Local Album",
-               genre="Local Files", duration_ms=145815, playlist_only=False,
+               album_artist=None, genre="Local Files", duration_ms=145815, playlist_only=False,
                purchased=False, apple_id=None, purchased_id=None,
-               tag_matched_id=None, catalog_refs=None):
+               tag_matched_id=None, catalog_refs=None, disc_no=None,
+               track_no=None, explicit=None):
         row = {
             "Track Identifier": tid,
             "Title": title,
@@ -40,6 +41,8 @@ class LocalMusicFixture(fixtures.FactFixture):
             row["Artist"] = artist
         if album is not None:
             row["Album"] = album
+        if album_artist is not None:
+            row["Album Artist"] = album_artist
         if genre is not None:
             row["Genre"] = genre
         if apple_id is not None:
@@ -50,6 +53,12 @@ class LocalMusicFixture(fixtures.FactFixture):
             row["Tag Matched Track Identifier"] = tag_matched_id
         if catalog_refs is not None:
             row["Catalog Identifiers - Track"] = catalog_refs
+        if disc_no is not None:
+            row["Disc Number Of Album"] = disc_no
+        if track_no is not None:
+            row["Track Number On Album"] = track_no
+        if explicit is not None:
+            row["Track Rating"] = explicit
         return row
 
     def _write_bridge(self, tracks):
@@ -446,6 +455,441 @@ class LocalMusicTests(LocalMusicFixture):
             (160000, False, "no_release_match"),
             (160001, True, "preexisting"),
         ])
+
+    def test_duplicate_confirmed_recording_uses_direct_recording_id_and_views(self):
+        self.archive(library.ARTISTS_ZIP, [{"Artist Identifier": "a1", "Artist Name": "Playboi Carti"}])
+        self.archive(library.TRACKS_ZIP, [
+            self._track(
+                tid="r1",
+                title="Shared Rec Song",
+                artist="Playboi Carti",
+                album="Local Tape",
+                album_artist="Playboi Carti",
+                genre="Local Files",
+                duration_ms=256574,
+                disc_no=1,
+                track_no=1,
+            ),
+            self._track(
+                tid="r2",
+                title="Shared Rec Song",
+                artist="Playboi Carti",
+                album="Local Tape",
+                album_artist="Playboi Carti",
+                genre="Hip Hop/Rap",
+                duration_ms=256574,
+                disc_no=1,
+                track_no=1,
+            ),
+        ])
+        self.archive(library.IMPORT_TRACKS_ZIP, [])
+        self.csv(library.PLAY_ACTIVITY_CSV, [
+            self._event(ts="2026-01-01T10:00:00Z", play_ms=100000, media_ms=256574),
+            self._event(ts="2026-01-01T11:00:00Z", play_ms=256574, media_ms=256574),
+        ])
+        bridge = self._write_bridge([{
+            "title": "Shared Rec Song",
+            "artist": "Playboi Carti",
+            "album": "Local Tape",
+            "durationMs": 256574,
+            "isCloud": True,
+            "hasLocalFile": False,
+        }])
+
+        self._run_staged_local_music(music_library=bridge, resolve_twice=True)
+        songs.install(self.db)
+
+        recs = self.query("""
+            SELECT track_id, recording_id, recording_status
+            FROM tracks
+            WHERE recording_reason <> 'daily_only'
+            ORDER BY track_id
+        """)
+        self.assertEqual(len(recs), 2)
+        self.assertIsNotNone(recs[0][1])
+        self.assertEqual(recs[0][1], recs[1][1])
+        self.assertEqual(recs[0][2], "confirmed")
+        rec_id = recs[0][1]
+
+        ev_rows = self.query("""
+            SELECT a.duration_ms, a.track_id, a.direct_recording_id, a.item_id,
+                   a.library_match, a.artist_id IS NOT NULL, a.resolved_artist,
+                   a.resolved_genre, a.match_reason, o.title, o.artist, o.album
+            FROM activity_events a JOIN observations o ON o.row_id = a.event_id
+            ORDER BY a.start_utc
+        """)
+        self.assertEqual(len(ev_rows), 2)
+        self.assertEqual(sum(r[0] for r in ev_rows), 356574)
+        for r in ev_rows:
+            self.assertIsNone(r[1])  # track_id must remain NULL
+            self.assertEqual(r[2], rec_id)  # direct_recording_id set
+            self.assertIsNone(r[3])  # no library membership claimed
+            self.assertEqual(r[4], "unmatched")
+            self.assertTrue(r[5])  # consensus artist_id
+            self.assertEqual(r[6], "Playboi Carti")
+            self.assertIsNone(r[7])  # genres disagree -> NULL
+            self.assertEqual(r[8], "local_duration_inferred")
+            self.assertIsNone(r[9])  # observation stays immutable
+            self.assertIsNone(r[10])
+            self.assertIsNone(r[11])
+
+        # Selected evidence cites both member tracks for direct_recording_id and artist fields.
+        ev_counts = self.query("""
+            SELECT field_name, direction, selected, origin, count(*)
+            FROM field_evidence
+            WHERE rule_code = 'local_duration_inferred'
+            GROUP BY ALL
+            ORDER BY field_name
+        """)
+        self.assertEqual(ev_counts, [
+            ("artist_id", "supports", True, "tracks", 4),
+            ("direct_recording_id", "supports", True, "tracks", 4),
+            ("resolved_artist", "supports", True, "tracks", 4),
+        ])
+
+        # Views handle direct_recording_id cleanly even with track_id IS NULL.
+        self.assertEqual(
+            self.query("""
+                SELECT recording_id, recording_status, recording_reason, count(*)
+                FROM v_activity GROUP BY ALL
+            """),
+            [(rec_id, "confirmed", None, 2)],
+        )
+        self.assertEqual(
+            self.query("""
+                SELECT recording_id, standalone_track_id, title, artist, release_count,
+                       activity_ms, plays, is_source_only, has_inferred_activity, inferred_activity_ms
+                FROM v_songs_catalog
+                WHERE NOT is_source_only
+            """),
+            [(rec_id, None, "Shared Rec Song", "Playboi Carti", 2, 356574, None, False, True, 356574)],
+        )
+        self.assertEqual(
+            self.query("""
+                SELECT track_id, recording_id, standalone_track_id, title, artist, duration_ms
+                FROM v_day_detail_events ORDER BY start_utc
+            """),
+            [
+                (None, rec_id, None, "Shared Rec Song", "Playboi Carti", 100000),
+                (None, rec_id, None, "Shared Rec Song", "Playboi Carti", 256574),
+            ],
+        )
+        self.assertEqual(self.query("SELECT count(*) FROM v_unattributed"), [(0,)])
+        self.assertEqual(self.query("SELECT count(*) FROM v_home_unattributed_summary"), [(0,)])
+        self.assertEqual(
+            self.query("SELECT recording_id, activity_ms, attribution_complete FROM v_song_activity_months"),
+            [(rec_id, 356574, True)],
+        )
+        self.assertEqual(
+            self.query("SELECT recording_id, activity_ms FROM v_song_artist_facts GROUP BY ALL ORDER BY activity_ms"),
+            [(rec_id, 100000), (rec_id, 256574)],
+        )
+        detail = songs.detail(self.db, recs[0][0])
+        self.assertEqual(detail["without_track"]["activity_ms"], 356574)
+        self.assertEqual(detail["totals"]["activity_ms"], 356574)
+        ranked = songs.rankings(self.db, basis="local", measure="activity_ms")
+        self.assertEqual(len(ranked["rows"]), 1)
+        self.assertEqual(ranked["rows"][0]["recording_id"], rec_id)
+        self.assertEqual(ranked["rows"][0]["activity_ms"], 356574)
+
+    def test_duplicate_unconfirmed_tracks_use_single_inferred_anchor_including_sparse_artist(self):
+        self.archive(library.ARTISTS_ZIP, [
+            {"Artist Identifier": "a1", "Artist Name": "Shinse"},
+            {"Artist Identifier": "a2", "Artist Name": "7_7"},
+            {"Artist Identifier": "a3", "Artist Name": "The Weeknd"},
+        ])
+        self.archive(library.TRACKS_ZIP, [
+            # Sparse 3-row unconfirmed group (like Mayonaka DanceHall!!!: 1/3 rows has artist).
+            self._track(tid="m1", title="Mayonaka DanceHall!!! feat. Hannah Rite", artist="Shinse",
+                        album=None, genre=None, duration_ms=309037),
+            self._track(tid="m2", title="Mayonaka DanceHall!!! feat. Hannah Rite", artist=None,
+                        album=None, genre=None, duration_ms=309037),
+            self._track(tid="m3", title="Mayonaka DanceHall!!! feat. Hannah Rite", artist=None,
+                        album=None, genre=None, duration_ms=309037),
+            # Sparse 2-row group with agreeing bridge row carrying the known artist.
+            self._track(tid="s1", title="signal", artist="7_7", album="IDK", genre=None, duration_ms=274080),
+            self._track(tid="s2", title="signal", artist=None, album=None, genre=None, duration_ms=274080),
+            # Unconfirmed 2-row group with agreeing genre and version suffix.
+            self._track(tid="v1", title="Trust Issues (Remix)", artist="The Weeknd",
+                        album="Single", genre="Local Files", duration_ms=188088, explicit="Explicit"),
+            self._track(tid="v2", title="Trust Issues (Remix)", artist="The Weeknd",
+                        album="Single", genre="Local Files", duration_ms=188088, explicit="Explicit"),
+            # Unconfirmed 2-row group with disagreeing genres -> consensus genre NULL.
+            self._track(tid="g1", title="Dual Genre", artist="The Weeknd",
+                        album="Tape", genre="J-core", duration_ms=188969),
+            self._track(tid="g2", title="Dual Genre", artist="The Weeknd",
+                        album="Tape", genre="Local Files", duration_ms=188969),
+        ])
+        self.archive(library.IMPORT_TRACKS_ZIP, [])
+        self.csv(library.PLAY_ACTIVITY_CSV, [
+            self._event(ts="2026-01-01T10:00:00Z", play_ms=100000, media_ms=309037),
+            # Over-duration event (> media length): must be conserved without clamping.
+            self._event(ts="2026-01-01T11:00:00Z", play_ms=496668, media_ms=309037),
+            self._event(ts="2026-01-01T12:00:00Z", play_ms=50000, media_ms=274080),
+            self._event(ts="2026-01-01T13:00:00Z", play_ms=188088, media_ms=188088),
+            self._event(ts="2026-01-01T14:00:00Z", play_ms=40000, media_ms=188969),
+        ])
+        bridge = self._write_bridge([{
+            "title": "signal",
+            "artist": "7_7",
+            "album": "IDK",
+            "durationMs": 274080,
+            "isCloud": True,
+            "hasLocalFile": False,
+        }])
+
+        def inject_explicit(db):
+            db.execute("""
+                UPDATE st_observations SET explicit_flag = true
+                WHERE row_id IN (
+                    SELECT row_id FROM st_library_items WHERE library_ref IN ('v1', 'v2')
+                )
+            """)
+
+        self._run_staged_local_music(
+            music_library=bridge,
+            pre_stage_hook=inject_explicit,
+            resolve_twice=True,
+        )
+        songs.install(self.db)
+
+        orig_tids = {
+            r[0] for r in self.query("SELECT track_id FROM library_items WHERE item_kind = 'track'")
+        }
+        self.assertEqual(len(orig_tids), 9)
+        self.assertEqual(self.query("SELECT count(*) FROM recordings"), [(0,)])
+
+        # Check events for the 3-row sparse group share one separate inferred song anchor.
+        may_rows = self.query("""
+            SELECT a.track_id, a.direct_recording_id, a.item_id, a.library_match,
+                   a.resolved_artist, a.resolved_genre, a.match_reason, a.duration_ms,
+                   o.title, o.artist, o.album
+            FROM activity_events a JOIN observations o ON o.row_id = a.event_id
+            WHERE o.duration_ms = 309037
+            ORDER BY a.start_utc
+        """)
+        self.assertEqual(len(may_rows), 2)
+        anchor = may_rows[0][0]
+        self.assertIsNotNone(anchor)
+        self.assertEqual(anchor, may_rows[1][0])
+        self.assertNotIn(anchor, orig_tids)
+        for r in may_rows:
+            self.assertIsNone(r[1])
+            self.assertIsNone(r[2])
+            self.assertEqual(r[3], "unmatched")
+            self.assertIsNone(r[4])  # never borrow artist from partial/deleted copy
+            self.assertIsNone(r[5])
+            self.assertEqual(r[6], "local_duration_inferred")
+            self.assertIsNone(r[8])
+            self.assertIsNone(r[9])
+            self.assertIsNone(r[10])
+        self.assertEqual([r[7] for r in may_rows], [100000, 496668])
+
+        # Anchor row has no fabricated release, recording, or artist, and keeps title-only metadata.
+        anchor_row = self.db.execute("""
+            SELECT album_id, recording_id, title, version_label, genre, explicit_flag,
+                   duration_ms, recording_status, recording_reason
+            FROM tracks WHERE track_id = ?
+        """, [anchor]).fetchall()[0]
+        self.assertEqual(anchor_row, (
+            None, None, "Mayonaka DanceHall!!! feat. Hannah Rite",
+            None, None, None, 309037, "unresolved", "local_duration_inferred",
+        ))
+        self.assertEqual(
+            self.db.execute("SELECT count(*) FROM track_artists WHERE track_id = ?", [anchor]).fetchall(),
+            [(0,)],
+        )
+
+        # Evidence cites all 3 candidates for track_id and fabricates no artist evidence.
+        may_ev = self.query("""
+            SELECT e.field_name, e.direction, e.selected, e.origin, count(*)
+            FROM field_evidence e
+            JOIN observations o ON o.row_id = e.row_id
+            WHERE o.duration_ms = 309037 AND e.rule_code = 'local_duration_inferred'
+            GROUP BY ALL ORDER BY e.field_name
+        """)
+        self.assertEqual(may_ev, [
+            ("track_id", "supports", True, "tracks", 6),
+        ])
+
+        # Sparse signal group matches cleanly (agreeing bridge row does not conflict),
+        # and leaves artist NULL because one copy lacks artist.
+        sig = self.query("""
+            SELECT a.track_id, a.artist_id, a.resolved_artist, a.match_reason
+            FROM activity_events a JOIN observations o ON o.row_id = a.event_id
+            WHERE o.duration_ms = 274080
+        """)[0]
+        self.assertNotIn(sig[0], orig_tids)
+        self.assertEqual(sig[1:], (None, None, "local_duration_inferred"))
+
+        # Version + genre + explicit consensus preserved on anchor.
+        ver_tid = self.query("""
+            SELECT a.track_id FROM activity_events a JOIN observations o ON o.row_id = a.event_id
+            WHERE o.duration_ms = 188088
+        """)[0][0]
+        self.assertNotIn(ver_tid, orig_tids)
+        self.assertEqual(
+            self.db.execute("""
+                SELECT title, version_label, genre, explicit_flag, recording_status, recording_reason
+                FROM tracks WHERE track_id = ?
+            """, [ver_tid]).fetchall(),
+            [("Trust Issues (Remix)", "Remix", "Local Files", True, "unresolved", "local_duration_inferred")],
+        )
+
+        # Disagreeing genres produce NULL genre on event and anchor.
+        dg = self.query("""
+            SELECT a.track_id, a.resolved_genre, t.genre
+            FROM activity_events a
+            JOIN observations o ON o.row_id = a.event_id
+            JOIN tracks t ON t.track_id = a.track_id
+            WHERE o.duration_ms = 188969
+        """)[0]
+        self.assertNotIn(dg[0], orig_tids)
+        self.assertIsNone(dg[1])
+        self.assertIsNone(dg[2])
+
+        # v_songs_catalog exposes each inferred anchor once with accurate totals and no fabricated album.
+        cat = self.query("""
+            SELECT title, artist, album, release_count, activity_ms, plays,
+                   is_source_only, has_inferred_activity, inferred_activity_ms, recording_reason
+            FROM v_songs_catalog
+            WHERE recording_reason = 'local_duration_inferred'
+            ORDER BY activity_ms DESC
+        """)
+        self.assertEqual(cat, [
+            ("Mayonaka DanceHall!!! feat. Hannah Rite", None, None, 1, 596668, None, False, True, 596668, "local_duration_inferred"),
+            ("Trust Issues (Remix)", "The Weeknd", None, 1, 188088, None, False, True, 188088, "local_duration_inferred"),
+            ("signal", None, None, 1, 50000, None, False, True, 50000, "local_duration_inferred"),
+            ("Dual Genre", "The Weeknd", None, 1, 40000, None, False, True, 40000, "local_duration_inferred"),
+        ])
+        self.assertEqual(self.query("SELECT sum(duration_ms) FROM activity_events"), [(874756,)])
+        self.assertEqual(self.query("SELECT count(*) FROM v_unattributed"), [(0,)])
+
+    def test_duplicate_abstains_on_metadata_eligibility_bridge_recording_and_rejected_conflicts(self):
+        self.archive(library.ARTISTS_ZIP, [
+            {"Artist Identifier": "a1", "Artist Name": "ArtistA"},
+            {"Artist Identifier": "a2", "Artist Name": "ArtistB"},
+        ])
+        self.archive(library.TRACKS_ZIP, [
+            # 1. Different normalized titles
+            self._track(tid="dt1", title="Title One", artist="ArtistA", duration_ms=201001),
+            self._track(tid="dt2", title="Title Two", artist="ArtistA", duration_ms=201001),
+            # 2. Missing title on one candidate
+            self._track(tid="mt1", title="Titled Song", artist="ArtistA", duration_ms=201002),
+            self._track(tid="mt2", title="", artist="ArtistA", duration_ms=201002),
+            # 3. Conflicting artists
+            self._track(tid="da1", title="Same Title", artist="ArtistA", duration_ms=201003),
+            self._track(tid="da2", title="Same Title", artist="ArtistB", duration_ms=201003),
+            # 4. Mixed eligible + catalog ineligible
+            self._track(tid="el1", title="Mixed Cat", artist="ArtistA", duration_ms=201004),
+            self._track(tid="el2", title="Mixed Cat", artist="ArtistA", duration_ms=201004, apple_id="999"),
+            # 5. Conflicting version labels (same title_key, version_label injected pre-stage)
+            self._track(tid="dv1", title="Same Ver", artist="ArtistA", duration_ms=201005),
+            self._track(tid="dv2", title="Same Ver", artist="ArtistA", duration_ms=201005),
+            # 6. Conflicting explicitness
+            self._track(tid="dx1", title="Same Exp", artist="ArtistA", duration_ms=201006, explicit="Explicit"),
+            self._track(tid="dx2", title="Same Exp", artist="ArtistA", duration_ms=201006, explicit="Not Explicit"),
+            # 7. Conflicting bridge row (cloud_only different song)
+            self._track(tid="br1", title="WICKED", artist="ArtistA", duration_ms=201007),
+            self._track(tid="br2", title="WICKED", artist="ArtistA", duration_ms=201007),
+            # 8. Bridge missing artist when group has known artist
+            self._track(tid="ba1", title="Sparse Bridge", artist="ArtistA", duration_ms=201008),
+            self._track(tid="ba2", title="Sparse Bridge", artist=None, duration_ms=201008),
+            # 9. Mixed confirmed recording_id + unresolved NULL
+            self._track(tid="mr1", title="Mixed Rec", artist="ArtistA", album="Alb1", album_artist="ArtistA", duration_ms=201009, disc_no=1, track_no=1),
+            self._track(tid="mr2", title="Mixed Rec", artist="ArtistA", album="Alb1", album_artist="ArtistA", duration_ms=201009, disc_no=1, track_no=1),
+            self._track(tid="mr3", title="Mixed Rec", artist="ArtistA", album=None, duration_ms=201009),
+            # 10. Explicit rejected duplicate_candidates pair
+            self._track(tid="rj1", title="Rejected Pair", artist="ArtistA", duration_ms=201010),
+            self._track(tid="rj2", title="Rejected Pair", artist="ArtistA", duration_ms=201010),
+            # 11. Valid group, but one event carries wrong artist metadata
+            self._track(tid="ev1", title="Event Check", artist="ArtistA", duration_ms=201011),
+            self._track(tid="ev2", title="Event Check", artist="ArtistA", duration_ms=201011),
+        ])
+        self.archive(library.IMPORT_TRACKS_ZIP, [])
+        events = [
+            self._event(ts=f"2026-01-01T10:0{i}:00Z", play_ms=5000, media_ms=201001 + i)
+            for i in range(10)
+        ] + [
+            self._event(ts="2026-01-01T11:00:00Z", play_ms=5000, media_ms=201011),
+            self._event(ts="2026-01-01T11:01:00Z", play_ms=5000, media_ms=201011, artist="ArtistB"),
+        ]
+        self.csv(library.PLAY_ACTIVITY_CSV, events)
+        bridge = self._write_bridge([
+            {"title": "WICKED", "artist": "ArtistA", "durationMs": 201007, "isCloud": True, "hasLocalFile": False},
+            {"title": "Other Song", "artist": "ArtistB", "durationMs": 201007, "isCloud": True, "hasLocalFile": False},
+            {"title": "Sparse Bridge", "durationMs": 201008, "isCloud": True, "hasLocalFile": False},
+        ])
+
+        def inject_conflicts(db):
+            # Inject version_label conflict on 201005 (Remix vs NULL).
+            dv1_row = db.execute("SELECT row_id FROM st_library_items WHERE library_ref = 'dv1'").fetchone()[0]
+            db.execute("UPDATE st_observations SET version_label = 'Remix' WHERE row_id = ?", [dv1_row])
+            # Inject explicit_flag conflict on 201006 (True vs False).
+            dx1_row = db.execute("SELECT row_id FROM st_library_items WHERE library_ref = 'dx1'").fetchone()[0]
+            dx2_row = db.execute("SELECT row_id FROM st_library_items WHERE library_ref = 'dx2'").fetchone()[0]
+            db.execute("UPDATE st_observations SET explicit_flag = true WHERE row_id = ?", [dx1_row])
+            db.execute("UPDATE st_observations SET explicit_flag = false WHERE row_id = ?", [dx2_row])
+            # Inject rejected duplicate_candidates pair on 201010.
+            rj = sorted(r[0] for r in db.execute(
+                "SELECT track_id FROM st_library_items WHERE library_ref IN ('rj1', 'rj2')"
+            ).fetchall())
+            existing_dc = db.execute(
+                "SELECT 1 FROM st_duplicate_candidates WHERE left_track = ? AND right_track = ?",
+                rj,
+            ).fetchone()
+            if existing_dc:
+                db.execute(
+                    "UPDATE st_duplicate_candidates SET status = 'rejected', reason = 'test_conflict' "
+                    "WHERE left_track = ? AND right_track = ?",
+                    rj,
+                )
+            else:
+                db.execute(
+                    "INSERT INTO st_duplicate_candidates VALUES (?, ?, 'rejected', 'test_conflict', 0)",
+                    rj,
+                )
+
+        self._run_staged_local_music(music_library=bridge, pre_stage_hook=inject_conflicts)
+
+        # First 10 conflict events must stay unattributed.
+        rows = self.query("""
+            SELECT o.duration_ms, a.track_id, a.direct_recording_id, a.match_reason
+            FROM activity_events a JOIN observations o ON o.row_id = a.event_id
+            ORDER BY a.start_utc
+        """)
+        for r in rows[:10]:
+            self.assertIsNone(r[1], f"duration {r[0]} should abstain")
+            self.assertIsNone(r[2], f"duration {r[0]} should abstain")
+            self.assertNotEqual(r[3], "local_duration_inferred")
+
+        # Bridge conflict preserves both tracks and music_library unselected conflict evidence.
+        br_ev = self.query("""
+            SELECT e.origin, e.direction, e.selected, count(*)
+            FROM field_evidence e JOIN observations eo ON eo.row_id = e.row_id
+            WHERE eo.duration_ms = 201007 AND e.rule_code = 'local_duration_inferred'
+            GROUP BY ALL ORDER BY e.origin
+        """)
+        self.assertEqual(br_ev, [
+            ("music_library", "conflicts", False, 1),
+            ("tracks", "conflicts", False, 2),
+        ])
+
+        # Group 201011 matches the anonymous event and abstains on the conflicting-artist event.
+        self.assertIsNotNone(rows[10][1])
+        self.assertEqual(rows[10][3], "local_duration_inferred")
+        self.assertIsNone(rows[11][1])
+        self.assertNotEqual(rows[11][3], "local_duration_inferred")
+        ev_conflict = self.query("""
+            SELECT count(*)
+            FROM field_evidence e JOIN observations eo ON eo.row_id = e.row_id
+            WHERE eo.duration_ms = 201011 AND e.rule_code = 'local_duration_inferred'
+              AND NOT e.selected AND e.direction = 'conflicts'
+        """)
+        self.assertEqual(ev_conflict, [(2,)])
+
+        # Exact ms conservation across all 12 events.
+        self.assertEqual(self.query("SELECT sum(duration_ms) FROM activity_events"), [(60000,)])
 
 
 if __name__ == "__main__":

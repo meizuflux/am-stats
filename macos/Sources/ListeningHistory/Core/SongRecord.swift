@@ -197,7 +197,7 @@ struct SongRecord: Codable, Sendable, Equatable, Identifiable {
         let duration = FormatSupport.formatDuration(milliseconds: inferredActivityMilliseconds)
         let ms = "\(FormatSupport.groupedInteger(Int(clamping: inferredActivityMilliseconds))) ms"
         let prefix = hasUnknownPlayCounts ? "Matched" : "Includes \(duration) (\(ms)) matched"
-        return "\(prefix) by exact unique media length, with no invented play counts."
+        return "\(prefix) when an exact full media length maps to one song, even across duplicate entries, with no invented play counts."
     }
 
     var monthsNewestFirst: [SongMonth] {
@@ -442,6 +442,11 @@ struct SongRecord: Codable, Sendable, Equatable, Identifiable {
         let representativeID = memberIDs.first ?? sortedRecords[0].id
         let base = sortedRecords.first { $0.id == representativeID } ?? sortedRecords[0]
         let months = group.months.sorted { $0.month < $1.month }
+        var seenInferredIDs = Set<String>()
+        var inferredTotal: Int64 = 0
+        for record in sortedRecords where seenInferredIDs.insert(record.id).inserted {
+            inferredTotal = SafeMath.saturatingAdd(inferredTotal, record.inferredActivityMilliseconds)
+        }
         return SongRecord(
             id: representativeID,
             title: base.title,
@@ -457,7 +462,7 @@ struct SongRecord: Codable, Sendable, Equatable, Identifiable {
             metadataSource: coalesceString(sortedRecords.map(\.metadataSource)),
             memberIDs: memberIDs,
             recordingReason: coalesceString(sortedRecords.map(\.recordingReason)),
-            inferredActivityMilliseconds: sortedRecords.reduce(0) { SafeMath.saturatingAdd($0, $1.inferredActivityMilliseconds) }
+            inferredActivityMilliseconds: inferredTotal
         )
     }
 }

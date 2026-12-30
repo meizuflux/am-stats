@@ -19,6 +19,7 @@ struct V2ActivityRow: Sendable {
     let trackID: Int64?
     let extraArtists: [String]
     let forceUnlinked: Bool
+    let forceDirectRecording: Bool
     let trackRecordingReason: String?
 
     init(
@@ -38,6 +39,7 @@ struct V2ActivityRow: Sendable {
         trackID: Int64? = nil,
         extraArtists: [String] = [],
         forceUnlinked: Bool = false,
+        forceDirectRecording: Bool = false,
         trackRecordingReason: String? = nil
     ) {
         self.date = date
@@ -56,6 +58,7 @@ struct V2ActivityRow: Sendable {
         self.trackID = trackID
         self.extraArtists = extraArtists
         self.forceUnlinked = forceUnlinked
+        self.forceDirectRecording = forceDirectRecording
         self.trackRecordingReason = trackRecordingReason
     }
 }
@@ -439,7 +442,7 @@ enum DuckDBTestFixture {
                 recID = try ensureRecording(id: explicitRec, title: row.title ?? "Recording \(explicitRec)")
             }
             var tid: Int64?
-            if !row.forceUnlinked && (row.trackID != nil || row.title != nil || !row.extraArtists.isEmpty) {
+            if !row.forceUnlinked && !row.forceDirectRecording && (row.trackID != nil || row.title != nil || !row.extraArtists.isEmpty) {
                 tid = try ensureTrack(
                     explicitTrackID: row.trackID,
                     recordingID: recID,
@@ -451,7 +454,7 @@ enum DuckDBTestFixture {
                     recordingReason: row.trackRecordingReason
                 )
             }
-            let directRecID: Int64? = (!row.forceUnlinked && tid == nil) ? recID : nil
+            let directRecID: Int64? = (!row.forceUnlinked && (row.forceDirectRecording || tid == nil)) ? recID : nil
             let pid = try ensurePlaylist(ref: row.playlistRef, title: row.playlistTitle)
             let hh = String(format: "%02d", max(0, min(23, row.hour)))
             let localStart = "\(row.date) \(hh):00:00"
