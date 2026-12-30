@@ -75,13 +75,6 @@ final class MusicDetailView: NSView {
     private var contentTrailingConstraint: NSLayoutConstraint?
     private var contentFillConstraint: NSLayoutConstraint?
 
-    private var behaviorWasSet = false
-    private var behaviorFileStamp: MusicDetailFileStamp?
-    private var behaviorLoadGeneration = 0
-    private var behaviorArchive: SongBehaviorArchive?
-    private var behaviorLoadState: SongBehaviorLoadResult = .missing
-    private var behaviorLoadTask: Task<Void, Never>?
-
     init(covers: CoverLibrary? = nil, sourcePath: String? = nil) {
         self.covers = covers
         self.sourcePath = sourcePath
@@ -100,7 +93,6 @@ final class MusicDetailView: NSView {
     }
 
     deinit {
-        behaviorLoadTask?.cancel()
     }
 
 
@@ -296,19 +288,13 @@ final class MusicDetailView: NSView {
             setActivePage(isSong: true)
             entityPageView.reset()
             songPageView.canPop = canPop
-            if songPage.record != nil && activeScope.isAllTime {
-                ensureBehaviorLoaded()
-            }
             songPageView.render(
                 page: songPage,
                 activeScope: activeScope,
                 canGoBack: canGoBack,
                 covers: covers,
                 coverageText: coverageText,
-                coverageHelp: coverageToolTip,
-                behaviorArchive: behaviorArchive,
-                behaviorLoadState: behaviorLoadState,
-                isBehaviorLoading: behaviorLoadTask != nil
+                coverageHelp: coverageToolTip
             )
             setAccessibilityLabel(songPageView.accessibilityLabel() ?? "Song detail")
 
@@ -343,74 +329,6 @@ final class MusicDetailView: NSView {
             setAccessibilityLabel(entityPageView.accessibilityLabel() ?? "Unavailable")
         }
         needsLayout = true
-    }
-
-
-    func cancelPendingBehaviorLoad() {
-        let hadInFlight = behaviorLoadTask != nil
-        behaviorLoadGeneration &+= 1
-        behaviorLoadTask?.cancel()
-        behaviorLoadTask = nil
-        if hadInFlight {
-            behaviorWasSet = false
-            behaviorFileStamp = nil
-        }
-    }
-
-    private func ensureBehaviorLoaded() {
-        guard let sourcePath, ListeningDatabaseLocation.acceptsSourcePath(sourcePath) else {
-            behaviorWasSet = true
-            behaviorFileStamp = nil
-            behaviorArchive = nil
-            behaviorLoadState = .missing
-            return
-        }
-        let currentStamp = SongBehaviorArchive.siblingURL(beside: sourcePath)
-            .flatMap { MusicDetailFileStamp(path: $0.path) }
-        if behaviorWasSet, currentStamp == behaviorFileStamp {
-            return
-        }
-        cancelPendingBehaviorLoad()
-        behaviorWasSet = true
-        behaviorFileStamp = currentStamp
-        behaviorArchive = nil
-        behaviorLoadState = .missing
-        guard currentStamp != nil else { return }
-        let generation = behaviorLoadGeneration
-        let path = sourcePath
-        behaviorLoadTask = Task { [weak self] in
-            let result = await Task.detached(priority: .userInitiated) {
-                SongBehaviorArchive.load(beside: path)
-            }.value
-            guard !Task.isCancelled, let self, self.behaviorLoadGeneration == generation else { return }
-            let latestStamp = SongBehaviorArchive.siblingURL(beside: path)
-                .flatMap { MusicDetailFileStamp(path: $0.path) }
-            guard latestStamp == currentStamp else {
-                self.behaviorLoadTask = nil
-                self.behaviorWasSet = false
-                self.behaviorFileStamp = nil
-                self.applyBehaviorLoadResult(.missing)
-                return
-            }
-            self.behaviorLoadTask = nil
-            self.applyBehaviorLoadResult(result)
-        }
-    }
-
-    private func applyBehaviorLoadResult(_ result: SongBehaviorLoadResult) {
-        behaviorLoadState = result
-        if case .loaded(let archive) = result {
-            behaviorArchive = archive
-        } else {
-            behaviorArchive = nil
-        }
-        if activeScope.isAllTime,
-           let page = currentPage,
-           case .song(let songPage) = page,
-           songPage.record != nil {
-            songPageView.updateBehavior(archive: behaviorArchive, loadState: behaviorLoadState)
-            needsLayout = true
-        }
     }
 
 

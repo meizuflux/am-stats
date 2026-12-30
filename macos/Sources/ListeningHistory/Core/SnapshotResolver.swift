@@ -126,11 +126,7 @@ enum SnapshotResolver {
         return directory.appendingPathComponent(databaseFileName)
     }
 
-    static func verifiedTopography(in directory: URL) -> URL? {
-        guard let manifest = try? validatedManifest(in: directory, matching: nil),
-              manifest.reports["topography"] != nil else { return nil }
-        return directory.appendingPathComponent("topography.json")
-    }
+
 
     /// Returns the verified private DuckDB snapshot URL when listed in the manifest.
     static func verifiedListeningDatabase(in directory: URL) -> URL? {

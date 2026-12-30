@@ -87,13 +87,19 @@ enum MusicRoute: Hashable, Sendable {
         return nil
     }
 
+    static func songKey(recordingID: Int64?, standaloneTrackID: Int64?) -> String? {
+        if let recordingID { return "recording:\(recordingID)" }
+        if let standaloneTrackID { return "track:\(standaloneTrackID)" }
+        return nil
+    }
+
     var canonicalSongKey: String? {
         guard case let .song(recordingID, trackID, id, _, _) = self else { return nil }
-        if let key = SongBehaviorArchive.songKey(recordingID: recordingID, standaloneTrackID: trackID) {
+        if let key = Self.songKey(recordingID: recordingID, standaloneTrackID: trackID) {
             return key
         }
         let parsed = Self.parseCanonicalSongKey(id)
-        return SongBehaviorArchive.songKey(recordingID: parsed.recordingID, standaloneTrackID: parsed.trackID)
+        return Self.songKey(recordingID: parsed.recordingID, standaloneTrackID: parsed.trackID)
     }
 
     var kind: MusicDetailKind {

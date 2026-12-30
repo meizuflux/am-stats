@@ -51,20 +51,12 @@ enum ArtworkPrefetchPlanner {
 
     static func landingYear(
         songs: [SongRecord],
-        statistics: StatisticsArchive?,
         explicitYear: Int? = nil
     ) -> Int? {
         if let explicitYear, explicitYear > 0 {
             return explicitYear
         }
         var years = Set<Int>()
-        if let statistics {
-            for period in statistics.periods {
-                if let year = pureYear(fromPeriodKey: period.key) {
-                    years.insert(year)
-                }
-            }
-        }
         for song in songs {
             for month in song.months where month.plays > 0 {
                 if let year = year(fromMonthKey: month.month) {
@@ -77,11 +69,10 @@ enum ArtworkPrefetchPlanner {
 
     static func plan(
         songs: [SongRecord],
-        statistics: StatisticsArchive? = nil,
         playlists: [ArtworkPrefetchPlaylist] = [],
         landingYear: Int? = nil
     ) -> ArtworkPrefetchPlan {
-        let resolvedYear = Self.landingYear(songs: songs, statistics: statistics, explicitYear: landingYear)
+        let resolvedYear = Self.landingYear(songs: songs, explicitYear: landingYear)
         let allTimeSongs = songs.sorted(by: allTimeSongOrder)
         var tier1: [String] = []
         var tier1Seen = Set<String>()
@@ -305,11 +296,9 @@ final class ArtworkPrefetchCoordinator {
     var isFetchingAllowed: @MainActor () -> Bool = { ArtworkFetchPolicy.isLiveFetchingAllowed() }
 
     func plan(beside sourcePath: String, landingYear: Int? = nil) async -> ArtworkPrefetchPlan {
-        let loaded = await Task.detached(priority: .utility) { () -> (statistics: StatisticsArchive?, songs: [SongRecord], insights: LibraryInsights?) in
-            async let statsTask = StatisticsArchive.loadPrepared(beside: sourcePath)
+        let loaded = await Task.detached(priority: .utility) { () -> (songs: [SongRecord], insights: LibraryInsights?) in
             async let songsTask = SongsArchive.loadPrepared(beside: sourcePath)
             let insights = LibraryInsights.load(beside: sourcePath)
-            let statistics = await statsTask
             let songsResult = await songsTask
             let songs: [SongRecord]
             if case .loaded(let prepared) = songsResult {
@@ -317,7 +306,7 @@ final class ArtworkPrefetchCoordinator {
             } else {
                 songs = []
             }
-            return (statistics, songs, insights)
+            return (songs, insights)
         }.value
         guard !Task.isCancelled else { return .empty }
 
@@ -339,7 +328,6 @@ final class ArtworkPrefetchCoordinator {
         let playlists = Array(mappedPlaylists.prefix(5))
         return ArtworkPrefetchPlanner.plan(
             songs: loaded.songs,
-            statistics: loaded.statistics,
             playlists: playlists,
             landingYear: landingYear
         )

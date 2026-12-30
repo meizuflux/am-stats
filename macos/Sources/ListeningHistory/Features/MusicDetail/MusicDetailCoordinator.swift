@@ -259,7 +259,6 @@ final class MusicDetailCoordinator {
         discardForwardRoutes()
         _ = navigation.close()
         cancelPendingLoad()
-        detailView?.cancelPendingBehaviorLoad()
         hideOverlay(restoreFocus: restoreFocus)
     }
 
@@ -271,7 +270,6 @@ final class MusicDetailCoordinator {
         guard isVisible else { return false }
         guard let current = navigation.current else {
             cancelPendingLoad()
-            detailView?.cancelPendingBehaviorLoad()
             hideOverlay(restoreFocus: true)
             return true
         }
@@ -283,7 +281,6 @@ final class MusicDetailCoordinator {
             render(index, route: route, canGoBack: navigation.canGoBack)
             return true
         case .origin:
-            detailView?.cancelPendingBehaviorLoad()
             hideOverlay(restoreFocus: true)
             return true
         case .none:

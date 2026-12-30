@@ -55,28 +55,7 @@ struct GeneralSettingsSection: View {
 
             SettingsCardDivider()
 
-            SettingsCardRow {
-                HStack(spacing: 12) {
-                    Text("Show work in progress sections")
-                        .font(.system(size: 13))
-                        .foregroundStyle(Color(nsColor: Theme.textPrimary))
-                    Spacer(minLength: 12)
-                    Toggle(
-                        "Show work in progress sections",
-                        isOn: Binding(
-                            get: { settings.showWorkInProgressSections },
-                            set: { settings.showWorkInProgressSections = $0 }
-                        )
-                    )
-                    .labelsHidden()
-                    .toggleStyle(.switch)
-                    .accessibilityLabel("Show work in progress sections")
-                    .accessibilityHint("Shows disabled Timeline, Discovery, Insights, and Replay placeholders in the sidebar.")
-                }
-            }
-        }
 
-        SettingsGlassCard("Accessibility") {
             SettingsCardRow {
                 VStack(alignment: .leading, spacing: 6) {
                     SettingsGlassMenuPicker(

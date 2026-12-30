@@ -28,7 +28,7 @@ extension DashboardWindowController {
                 }
             }
         }
-        if let section = state.resolvedSection, section != .overview, !section.isWorkInProgress {
+        if let section = state.resolvedSection, section != .overview {
             let available: Bool
             switch section {
             case .years:
@@ -41,7 +41,7 @@ extension DashboardWindowController {
             }
         }
         if let savedPeriod = state.overviewPeriod, let period = session.resolvePeriod(savedPeriod, in: store) {
-            let expectedSection: HistorySection = period.kind == .year ? .years : .eras
+            let expectedSection: HistorySection = .years
             if currentSection == .overview, period == homeYear, state.homeUsesLatestYear != false {
                 showingHomeYear = true
                 store.selectPeriod(period)
@@ -64,7 +64,7 @@ extension DashboardWindowController {
         }
         let frame = window.map { SessionState.Frame(rect: $0.frame) }
         var period: SessionState.Period?
-        if let active = store.period, currentSection == .years || currentSection == .eras || currentSection == .overview {
+        if let active = store.period, currentSection == .years || currentSection == .overview {
             let persistable = active.kind == .month ? periodNavigation.drilledParentPeriod : active
             if let persistable {
                 period = SessionState.Period(

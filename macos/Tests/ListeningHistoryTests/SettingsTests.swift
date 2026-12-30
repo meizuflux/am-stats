@@ -356,67 +356,6 @@ final class SettingsTests: XCTestCase {
     }
 
     @MainActor
-    func testShowWorkInProgressSectionsDefaultsPersistenceAndReset() {
-        let (settings, defaults, suite) = makeSettings()
-        defer { cleanup(defaults, suite: suite) }
-
-        XCTAssertFalse(settings.showWorkInProgressSections)
-        XCTAssertFalse(AppSettings.fallbackShowWorkInProgressSections)
-
-        settings.showWorkInProgressSections = true
-        XCTAssertTrue(settings.showWorkInProgressSections)
-        XCTAssertTrue(AppSettings(defaults: defaults).showWorkInProgressSections)
-
-        settings.resetToDefaults()
-        XCTAssertFalse(settings.showWorkInProgressSections)
-
-        defaults.set("maybe", forKey: AppSettings.Key.showWorkInProgressSections)
-        XCTAssertFalse(settings.showWorkInProgressSections)
-    }
-
-    @MainActor
-    func testSidebarHidesWorkInProgressSectionsAndEmptyExploreGroupByDefault() {
-        _ = NSApplication.shared
-        let store = DashboardStore.load(path: fixtureURL.path)
-        XCTAssertNil(store.loadError)
-        let (settings, defaults, suite) = makeSettings()
-        defer { cleanup(defaults, suite: suite) }
-
-        let nav = HistoryNavigation(store: store, settings: settings)
-        XCTAssertEqual(nav.visibleSectionTitles, ["Overview", "Calendar", "Songs", "Artists", "Albums", "Playlists"])
-        XCTAssertEqual(nav.visibleGroupTitles, ["History", "Library"])
-        XCTAssertFalse(nav.isSectionVisible(.eras))
-        XCTAssertFalse(nav.isSectionVisible(.discovery))
-        XCTAssertFalse(nav.isSectionVisible(.insights))
-        XCTAssertFalse(nav.isSectionVisible(.replay))
-
-        settings.showWorkInProgressSections = true
-        XCTAssertEqual(
-            nav.visibleSectionTitles,
-            ["Overview", "Calendar", "Timeline", "Songs", "Artists", "Albums", "Playlists", "Discovery", "Insights", "Replay"]
-        )
-        XCTAssertEqual(nav.visibleGroupTitles, ["History", "Library", "Explore"])
-        XCTAssertTrue(nav.isSectionVisible(.eras))
-        XCTAssertTrue(nav.isSectionVisible(.discovery))
-        XCTAssertTrue(nav.isSectionVisible(.insights))
-        XCTAssertTrue(nav.isSectionVisible(.replay))
-
-        // Selecting a section must not accidentally reveal hidden WIP placeholders.
-        nav.select(.songs)
-        settings.showWorkInProgressSections = false
-        XCTAssertEqual(nav.visibleSectionTitles, ["Overview", "Calendar", "Songs", "Artists", "Albums", "Playlists"])
-        XCTAssertEqual(nav.visibleGroupTitles, ["History", "Library"])
-
-        // Raw values and sidebar order remain compatible for saved sessions and menus.
-        XCTAssertEqual(HistorySection.eras.rawValue, 2)
-        XCTAssertEqual(HistorySection.statistics.rawValue, 5)
-        XCTAssertEqual(
-            HistorySection.sidebarOrder,
-            [.overview, .years, .eras, .songs, .artists, .albums, .library, .discovery, .insights, .replay]
-        )
-    }
-
-    @MainActor
     func testTopBarSearchClearButtonAndEscapeClearEditorText() {
         _ = NSApplication.shared
         let backButton = NSButton()

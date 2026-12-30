@@ -89,12 +89,7 @@ struct SectionMenuSpec {
     static let shortcutBySection: [HistorySection: String] = [
         .overview: "1",
         .years: "2",
-        .eras: "3",
-        .insights: "4",
-        .replay: "5",
-        .statistics: "6",
         .songs: "7",
-        .discovery: "8",
         .library: "9"
     ]
 
@@ -103,7 +98,6 @@ struct SectionMenuSpec {
     }
 
     static let secondary: [SectionMenuSpec] = [
-        SectionMenuSpec(section: .statistics, keyEquivalent: shortcutBySection[.statistics] ?? "")
     ]
 }
 
@@ -225,15 +219,11 @@ enum MainMenuBuilder {
             let item = makeItem(
                 spec.section.title,
                 action: #selector(AppDelegate.navigateToSection(_:)),
-                key: spec.section.isWorkInProgress ? "" : spec.keyEquivalent,
+                key: spec.keyEquivalent,
                 modifiers: shiftCommand,
                 target: target
             )
             item.tag = spec.section.rawValue
-            if spec.section.isWorkInProgress {
-                item.isEnabled = false
-                item.toolTip = "WIP"
-            }
             goMenu.addItem(item)
         }
         goMenu.addItem(.separator())
@@ -241,15 +231,11 @@ enum MainMenuBuilder {
             let item = makeItem(
                 spec.section.title,
                 action: #selector(AppDelegate.navigateToSection(_:)),
-                key: spec.section.isWorkInProgress ? "" : spec.keyEquivalent,
+                key: spec.keyEquivalent,
                 modifiers: shiftCommand,
                 target: target
             )
             item.tag = spec.section.rawValue
-            if spec.section.isWorkInProgress {
-                item.isEnabled = false
-                item.toolTip = "WIP"
-            }
             goMenu.addItem(item)
         }
         goMenuItem.submenu = goMenu

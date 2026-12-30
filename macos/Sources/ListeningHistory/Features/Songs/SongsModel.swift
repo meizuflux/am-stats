@@ -34,7 +34,11 @@ enum SongsPresentation {
     }
 
     static func monthTitle(_ month: String) -> String {
-        StatisticsPresentation.periodTitle(for: month)
+        let parts = month.split(separator: "-")
+        if parts.count == 2, let year = Int(parts[0]), let index = Int(parts[1]), (1...12).contains(index) {
+            return "\(CivilDate.monthNames[index - 1]) \(year)"
+        }
+        return month
     }
 
     static func sourceSummary(sourcePath: String?, through: String?, songCount: Int) -> String {

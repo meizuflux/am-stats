@@ -18,8 +18,6 @@ extension DashboardWindowController {
             if catalog != nil { render(store.snapshot) }
         case .archiveSongCount(let count):
             navigation.updateArchiveSongCount(count)
-        case .topography(let archive):
-            applyTopography(archive)
         case .rankings(let archive):
             homeRankings.load(archive)
             if homeSongsArchive == nil {
@@ -35,27 +33,11 @@ extension DashboardWindowController {
             if let explorer = songsView?.explorer, let data, explorer.archive == nil {
                 explorer.applyPrepared(data)
             }
-        case .statistics(let stats, let data):
-            homeStatsArchive = stats
-            updateHomeMetrics(for: store.snapshot, scope: currentHomeSongScope(for: store.snapshot))
-            sectionLoader.recordPreloadedSongsData(data)
         case .library(let insights):
             homeLibraryInsights = insights
             hasLoadedHomeLibrary = true
             homePlaylistsView.update(insights: insights, covers: covers, resolved: true)
         }
-    }
-
-    func applyTopography(_ archive: TopographyArchive?) {
-        homeChartsPair.topographyArchive = archive
-        let database = currentHomeDatabaseState(for: store.snapshot)
-        homeChartsPair.update(
-            snapshot: store.snapshot,
-            period: effectiveHomePeriod(for: store.snapshot),
-            selectedDayISO: selectedDayISO,
-            database: database,
-            loading: currentSection == .overview && database == nil && homeDatabaseCoordinator.isLoading
-        )
     }
 
     func scheduleTier1ArtworkPrefetch() {

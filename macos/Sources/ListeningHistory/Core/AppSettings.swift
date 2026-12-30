@@ -94,14 +94,12 @@ final class AppSettings: ObservableObject {
         static let defaultRange = prefix + "defaultRange"
         static let reduceMotionPolicy = prefix + "reduceMotionPolicy"
         static let startWithSidebarCollapsed = prefix + "startWithSidebarCollapsed"
-        static let showWorkInProgressSections = prefix + "showWorkInProgressSections"
         static let fetchMissingArtworkFromApple = prefix + "fetchMissingArtworkFromApple"
         static let artworkCacheMaxBytes = prefix + "artworkCacheMaxBytes"
         static let all: [String] = [
             defaultRange,
             reduceMotionPolicy,
             startWithSidebarCollapsed,
-            showWorkInProgressSections,
             fetchMissingArtworkFromApple,
             artworkCacheMaxBytes
         ]
@@ -158,20 +156,6 @@ final class AppSettings: ObservableObject {
         }
         set {
             defaults.set(newValue, forKey: Key.startWithSidebarCollapsed)
-            didChange()
-        }
-    }
-
-    var showWorkInProgressSections: Bool {
-        get {
-            guard let stored = defaults.object(forKey: Key.showWorkInProgressSections) as? NSNumber,
-                  CFGetTypeID(stored) == CFBooleanGetTypeID() else {
-                return Self.fallbackShowWorkInProgressSections
-            }
-            return stored.boolValue
-        }
-        set {
-            defaults.set(newValue, forKey: Key.showWorkInProgressSections)
             didChange()
         }
     }

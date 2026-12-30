@@ -27,7 +27,6 @@ final class SongDetailPageView: NSView {
     let summaryLabel = NSTextField(labelWithString: "")
     let singleMonthSummaryLabel = NSTextField(wrappingLabelWithString: "")
     let patternsHeadingLabel = NSTextField(labelWithString: "Listening patterns")
-    let behaviorSectionView = SongBehaviorSectionView()
     let monthlyTableView = SongMonthlyTableView(contentInset: 0, tableInset: -4, prefersChart: true)
 
     // Day-only hero header (songs observed in listening.duckdb day detail without a songs record).
@@ -275,7 +274,6 @@ final class SongDetailPageView: NSView {
         patternsHeadingLabel.isHidden = true
         patternsHeadingLabel.translatesAutoresizingMaskIntoConstraints = false
 
-        behaviorSectionView.isHidden = true
 
         let monthsHeight = monthlyTableView.monthsScroll.heightAnchor.constraint(equalToConstant: 0)
         monthsHeightConstraint = monthsHeight
@@ -293,7 +291,6 @@ final class SongDetailPageView: NSView {
         recordContentView.setCustomSpacing(10, after: summaryLabel)
         MusicDetailUI.appendFullWidth(patternsHeadingLabel, to: recordContentView)
         recordContentView.setCustomSpacing(6, after: patternsHeadingLabel)
-        MusicDetailUI.appendFullWidth(behaviorSectionView, to: recordContentView)
         MusicDetailUI.appendFullWidth(singleMonthSummaryLabel, to: recordContentView)
         MusicDetailUI.appendFullWidth(monthlyTableView, to: recordContentView)
     }
@@ -365,8 +362,6 @@ final class SongDetailPageView: NSView {
         dayOnlyArtistButton.route = nil
         dayOnlyArtistButton.onClick = nil
         patternsHeadingLabel.isHidden = true
-        behaviorSectionView.isHidden = true
-        behaviorSectionView.clear()
         singleMonthSummaryLabel.isHidden = true
         monthlyTableView.update(song: nil)
         monthlyTableView.isHidden = true
@@ -392,9 +387,6 @@ final class SongDetailPageView: NSView {
         covers: CoverLibrary?,
         coverageText: String,
         coverageHelp: String?,
-        behaviorArchive: SongBehaviorArchive?,
-        behaviorLoadState: SongBehaviorLoadResult,
-        isBehaviorLoading: Bool
     ) {
         reset()
         updateScopeBar(activeScope: activeScope)
@@ -455,17 +447,6 @@ final class SongDetailPageView: NSView {
                 singleMonthSummaryLabel.isHidden = false
             } else {
                 singleMonthSummaryLabel.isHidden = true
-            }
-
-            if activeScope.isAllTime {
-                if isBehaviorLoading {
-                    showBehaviorLoadingPlaceholder(for: record)
-                } else {
-                    updateBehavior(archive: behaviorArchive, loadState: behaviorLoadState)
-                }
-            } else {
-                patternsHeadingLabel.isHidden = true
-                behaviorSectionView.isHidden = true
             }
 
             if page.notes.contains(where: { $0.hasPrefix("Song ID ") }) {
@@ -611,23 +592,6 @@ final class SongDetailPageView: NSView {
         }
         actionButtons.append(openSongsButton)
         MusicDetailUI.appendFullWidth(openSongsButton, to: inspectorStack)
-    }
-
-    func showBehaviorLoadingPlaceholder(for record: SongRecord) {
-        patternsHeadingLabel.isHidden = true
-        behaviorSectionView.isHidden = false
-        behaviorSectionView.showLoading()
-        let artist = record.displayArtist ?? "Artist not listed"
-        recordContentView.setAccessibilityLabel(
-            "Song detail for \(record.title) by \(artist): \(summaryLabel.stringValue). Loading behavior data."
-        )
-    }
-
-    func updateBehavior(archive: SongBehaviorArchive?, loadState: SongBehaviorLoadResult) {
-        guard let song else { return }
-        let hasData = behaviorSectionView.update(song: song, archive: archive, loadState: loadState)
-        patternsHeadingLabel.isHidden = !hasData
-        behaviorSectionView.isHidden = !hasData
     }
 
     func refreshAppearance() {

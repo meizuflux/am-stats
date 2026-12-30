@@ -314,7 +314,6 @@ extension DashboardWindowController {
             snapshot: s,
             effectivePeriod: effectivePeriod,
             scope: scope,
-            statsArchive: homeStatsArchive,
             songsArchive: homeSongsArchive,
             songScopeIndex: homeSongScopeIndex.isEmpty ? nil : homeSongScopeIndex,
             database: activeDatabase,

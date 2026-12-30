@@ -959,24 +959,6 @@ def _validate_staged_connection(
             ).fetchone()
             if playback_flag not in (("0",), ("1",)):
                 raise ValueError("Missing library_playback_available metadata")
-        elif stage_id == "replay":
-            for table in ("replay_metadata", "replay_periods", "replay_daily"):
-                if table not in tables:
-                    raise ValueError(f"Missing replay table {table}")
-            periods = report.get("periods") or []
-            if count("replay_metadata") != 1:
-                raise ValueError("Invalid replay metadata row")
-            if count("replay_periods") != len(periods):
-                raise ValueError("Replay periods row mismatch")
-            expected_daily = sum(len(p.get("daily") or []) for p in periods)
-            if count("replay_daily") != expected_daily:
-                raise ValueError("Replay daily row mismatch")
-        elif stage_id == "eras":
-            for table in ("eras_report", "eras_primary", "eras_coverage"):
-                if table not in tables:
-                    raise ValueError(f"Missing eras table {table}")
-            if count("eras_report") != 1:
-                raise ValueError("Invalid eras report row")
 
 
 def _completion_stats_from_v2(connection: Any) -> dict[str, Any]:

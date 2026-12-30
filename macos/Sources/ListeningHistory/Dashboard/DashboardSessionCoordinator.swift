@@ -40,13 +40,11 @@ final class DashboardSessionCoordinator {
         switch saved.kind {
         case "year":
             periods = ListeningPeriod.years(in: store)
-        case "era":
-            periods = ListeningPeriod.eras(in: store)
         default:
             return nil
         }
         return periods.first {
-            let kind = $0.kind == .year ? "year" : "era"
+            let kind = "year"
             return kind == saved.kind
                 && $0.days.lowerBound == saved.lowerDay
                 && $0.days.upperBound == saved.upperDay

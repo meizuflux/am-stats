@@ -974,32 +974,6 @@ final class ImportServiceTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: pointerURL), initialPointer)
         XCTAssertEqual(generationDirectories(in: dataDir).count, 1)
 
-        // Dependent reports that disagree on coverage fail publication.
-        let coverageMismatchRunner = MockImportRunner { command, onOutput in
-            guard let outputDir = flagValue("--output-dir", in: command) else { return 1 }
-            try writeCoreGeneration(
-                to: URL(fileURLWithPath: outputDir),
-                snapshotID: flagValue("--snapshot-id", in: command)
-            )
-            try writeJSONObject(
-                ["schemaVersion": 2, "through": "2024-03-01", "hoursBasis": "utc_end", "songs": [Any]()],
-                to: URL(fileURLWithPath: outputDir).appendingPathComponent("song_behavior.json").path
-            )
-            emitJSON(["v": 1, "type": "plan", "tsMs": 0, "mode": "core",
-                      "phases": ["prepare", "read", "merge", "build"], "stages": []], onOutput: onOutput)
-            for stage in ["reconcile", "songs", "song_behavior", "library_insights"] {
-                emitJSON(["v": 1, "type": "stage", "tsMs": 1, "stage": stage, "phase": "merge",
-                          "status": "done", "durationMs": 1, "cached": false], onOutput: onOutput)
-            }
-            return 0
-        }
-        XCTAssertThrowsError(try service.runPipeline(input: inputB, dataDir: dataDir, runner: coverageMismatchRunner)) { error in
-            guard case .validationFailed = error as? ImportFailure else {
-                return XCTFail("Expected validationFailed, got \(error)")
-            }
-        }
-        XCTAssertEqual(try Data(contentsOf: pointerURL), initialPointer)
-        XCTAssertEqual(generationDirectories(in: dataDir).count, 1)
         try assertPublishedGeneration(initialDashboard, in: dataDir, matching: inputA)
     }
 

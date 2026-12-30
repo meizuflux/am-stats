@@ -8,7 +8,7 @@ extension DashboardWindowController {
     var canNavigateForward: Bool { navigation.forwardButton.isEnabled }
 
     func canSelectSection(_ section: HistorySection) -> Bool {
-        !section.isWorkInProgress && navigation.button(for: section)?.isEnabled == true
+        navigation.button(for: section)?.isEnabled == true
     }
 
     func selectSection(_ section: HistorySection) {

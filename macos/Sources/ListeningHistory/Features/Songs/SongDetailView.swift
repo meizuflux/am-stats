@@ -13,7 +13,6 @@ final class SongDetailView: AppSurfaceView {
     let behaviorDisclosure = NSButton(title: "", target: nil, action: nil)
 
     let monthlyTableView = SongMonthlyTableView(contentInset: 18, tableInset: 14)
-    let behaviorSectionView = SongBehaviorSectionView()
 
     private(set) var song: SongRecord?
     var showsOpenHistoryAction = true {
@@ -32,15 +31,6 @@ final class SongDetailView: AppSurfaceView {
     var monthsTable: NSTableView { monthlyTableView.monthsTable }
     var monthsScroll: NSScrollView { monthlyTableView.monthsScroll }
     var displayedMonths: [SongMonth] { monthlyTableView.displayedMonths }
-    var behaviorSection: SongBehaviorSectionView { behaviorSectionView }
-    var behaviorArchive: SongBehaviorArchive? { behaviorSectionView.behaviorArchive }
-    var behaviorLoadState: SongBehaviorLoadResult { behaviorSectionView.behaviorLoadState }
-    var behaviorHeatmap: SongBehaviorHeatmap? { behaviorSectionView.behaviorHeatmap }
-    var behaviorMode: SongBehaviorHeatmapMode { behaviorSectionView.behaviorMode }
-    var behaviorSummaryText: String { behaviorSectionView.behaviorSummaryText }
-    var behaviorSummaryLabel: NSTextField { behaviorSectionView.summaryLabel }
-    var behaviorModeControl: SongBehaviorModeControl { behaviorSectionView.modeControl }
-    var behaviorHeatmapView: SongBehaviorHeatmapView { behaviorSectionView.heatmapView }
 
     private let headerStack = NSStackView()
     private let highlightsRow = NSStackView()
@@ -155,8 +145,6 @@ final class SongDetailView: AppSurfaceView {
         patternsRow.addArrangedSubview(behaviorDisclosure)
         patternsRow.addArrangedSubview(patternsLabel)
         headerStack.addArrangedSubview(patternsRow)
-        headerStack.addArrangedSubview(behaviorSectionView)
-        behaviorSectionView.widthAnchor.constraint(equalTo: headerStack.widthAnchor).isActive = true
 
         placeholderLabel.font = Typography.system(12.5, .regular)
         placeholderLabel.textColor = Theme.secondaryInk
@@ -218,8 +206,6 @@ final class SongDetailView: AppSurfaceView {
             openHistoryButton.setAccessibilityLabel("View all history for selected song")
             patternsRow.isHidden = true
             behaviorDisclosure.isHidden = true
-            behaviorSectionView.isHidden = true
-            behaviorSectionView.clear()
             singleMonthSummaryLabel.isHidden = true
             onPatternsHeightChange?(0)
             monthlyTableView.update(song: nil)
@@ -274,7 +260,6 @@ final class SongDetailView: AppSurfaceView {
             singleMonthSummaryLabel.isHidden = true
         }
 
-        updateBehaviorSection()
         setAccessibilityLabel("Song detail for \(song.title) by \(artist): \(summaryLabel.stringValue).")
 
         if changed, window?.isVisible == true, !Motion.systemReduceMotion {
@@ -284,32 +269,8 @@ final class SongDetailView: AppSurfaceView {
         }
     }
 
-    func updateBehavior(archive: SongBehaviorArchive?, loadState: SongBehaviorLoadResult) {
-        behaviorSectionView.setArchive(archive, loadState: loadState)
-        updateBehaviorSection()
-    }
-
     @objc private func togglePatterns() {
-        behaviorSectionView.isHidden = behaviorDisclosure.state != .on
-        onPatternsHeightChange?(behaviorSectionView.isHidden ? 0 : behaviorSectionView.fittingSize.height + headerStack.spacing)
+        onPatternsHeightChange?(0)
     }
 
-    private func updateBehaviorSection() {
-        guard let song else { return }
-        let hasData = behaviorSectionView.update(
-            song: song,
-            archive: behaviorSectionView.behaviorArchive,
-            loadState: behaviorSectionView.behaviorLoadState
-        )
-        if hasData {
-            patternsRow.isHidden = false
-            behaviorDisclosure.isHidden = false
-            togglePatterns()
-        } else {
-            patternsRow.isHidden = true
-            behaviorDisclosure.isHidden = true
-            behaviorSectionView.isHidden = true
-            onPatternsHeightChange?(0)
-        }
-    }
 }

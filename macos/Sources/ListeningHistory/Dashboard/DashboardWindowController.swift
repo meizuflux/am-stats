@@ -30,7 +30,6 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
     var breakdownSplitView: BreakdownSplitView?
     var homeSongsArchive: SongsArchive?
     var homeSongScopeIndex: [HomeSongScope: HomeSongScopeStats] = [:]
-    var homeStatsArchive: StatisticsArchive?
     var calendarNeedsRefresh = false
     var homeOnlyViews: [NSView] = []
     weak var mainStackRef: NSStackView?

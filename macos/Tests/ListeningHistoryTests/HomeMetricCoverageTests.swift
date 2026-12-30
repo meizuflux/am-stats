@@ -25,7 +25,7 @@ final class HomeMetricCoverageTests: XCTestCase {
         let req = request ?? self.request(); let end = try XCTUnwrap(CivilDate.parseISO(req.endDate))
         let store = DashboardStore(rawRows: [DashboardRow(date: req.endDate, artist: "Synthetic", genre: "Pop", milliseconds: 60_000)], endDate: end)
         let state = HomeDatabaseState(request: req, current: current, prior: nil)
-        return HomeMetricsBuilder.build(store: store, snapshot: store.snapshot, effectivePeriod: nil, scope: .all, statsArchive: nil, songsArchive: nil, database: state)
+        return HomeMetricsBuilder.build(store: store, snapshot: store.snapshot, effectivePeriod: nil, scope: .all, songsArchive: nil, database: state)
     }
     func testDatabaseRatioFailsClosedOnCoverageAndScopeMismatch() throws {
         let mismatch = try build(summary(coverage: coverage(dailyStart: "2024-01-22"), plays: 55, songs: 91))
@@ -61,28 +61,6 @@ final class HomeMetricCoverageTests: XCTestCase {
         XCTAssertTrue(activity.listeningHelp.contains("across 30 observed days"))
     }
 
-    func testOnlySongArchiveCountsCanProducePlaysPerSong() throws {
-        let stats = StatisticsTestSupport.archive()
-        let store = DashboardStore(rawRows: [
-            DashboardRow(date: "2023-12-16", artist: "A", genre: nil, milliseconds: 60_000),
-            DashboardRow(date: stats.through, artist: "B", genre: nil, milliseconds: 30_000)
-        ], endDate: try XCTUnwrap(CivilDate.parseISO(stats.through)))
-        store.setRange(.allTime)
-        let songs = SongsArchive(schemaVersion: 2, through: stats.through, songs: [
-            SongTestSupport.song("a", "A", months: [SongTestSupport.month("2024-03", plays: 3, ms: 1000)])
-        ])
-        func metrics(_ statistics: StatisticsArchive?) -> HomeMetricsData {
-            HomeMetricsBuilder.build(store: store, snapshot: store.snapshot, effectivePeriod: nil, scope: .all,
-                statsArchive: statistics, songsArchive: songs, songScopeIndex: HomeMetricsBuilder.buildSongScopeIndex(from: songs))
-        }
-        XCTAssertEqual(metrics(nil).songsFootnote, "3.0 plays / song")
-        XCTAssertEqual(metrics(stats).totalPlays, "150")
-        XCTAssertEqual(metrics(stats).songsFootnote, "Open songs")
-        XCTAssertTrue(store.toggleArtist(named: "B"))
-        XCTAssertFalse(metrics(stats).playsAvailable)
-        XCTAssertFalse(metrics(nil).songsAvailable)
-    }
-
     func testFilteredIndexComparisonUsesOnlyThePriorSelectedArtist() throws {
         let store = DashboardStore(rawRows: [
             DashboardRow(date: "2024-01-01", artist: "A", genre: nil, milliseconds: 60_000),
@@ -92,7 +70,7 @@ final class HomeMetricCoverageTests: XCTestCase {
         store.setCustomRange(days: 2)
         XCTAssertTrue(store.toggleArtist(named: "A"))
         let data = HomeMetricsBuilder.build(store: store, snapshot: store.snapshot, effectivePeriod: nil,
-            scope: nil, statsArchive: nil, songsArchive: nil)
+            scope: nil, songsArchive: nil)
         XCTAssertEqual(data.listeningDelta?.text, "+100% vs prior 2d")
         XCTAssertFalse(data.playsAvailable)
         XCTAssertFalse(data.songsAvailable)

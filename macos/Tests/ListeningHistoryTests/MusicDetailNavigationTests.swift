@@ -224,7 +224,7 @@ final class MusicDetailNavigationTests: XCTestCase {
         XCTAssertEqual(model.close(), origin)
         XCTAssertEqual(model.depth, 0)
 
-        let newerOrigin = MusicOriginState(section: .statistics, timeRange: .allTime, selectionID: "song-s1")
+        let newerOrigin = MusicOriginState(section: .songs, timeRange: .allTime, selectionID: "song-s1")
         model.open(song, from: newerOrigin)
         XCTAssertEqual(model.origin, newerOrigin)
         XCTAssertEqual(model.depth, 1)
@@ -353,7 +353,7 @@ final class MusicDetailNavigationTests: XCTestCase {
         ])
         let index = MusicDetailTestSupport.index(store: store, songs: songs, days: days)
         let origin = MusicOriginState(
-            section: .statistics,
+            section: .songs,
             timeRange: .allTime,
             selectionID: "statistics.song.Shared Title",
             scrollY: 250
@@ -603,48 +603,6 @@ final class MusicDetailNavigationTests: XCTestCase {
     }
 
     @MainActor
-    func testSongBehaviorReloadsWhenFileReplacedAndCancelAllowsRetry() async throws {
-        _ = NSApplication.shared
-        let dir = MusicDetailTestSupport.temporaryDirectory()
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let songs = MusicDetailTestSupport.songs([
-            MusicDetailTestSupport.song("s1", "Track 1", artist: "Artist A", months: [MusicDetailTestSupport.month("2024-03", plays: 5, ms: 2_500)])
-        ])
-        let days = MusicDetailTestSupport.days([
-            (MusicDetailTestSupport.dayISO(0), [
-                MusicDetailTestSupport.dayRow(title: "Track 1", album: "Album", artist: "Artist A", ms: 500)
-            ])
-        ])
-        let snapshot = try MusicDetailTestSupport.writeSnapshot(
-            directory: dir,
-            rows: [MusicDetailTestSupport.row(0, artist: "Artist A", genre: "Pop", milliseconds: 1_000)],
-            songs: songs,
-            days: days
-        )
-        let behaviorURL = dir.appendingPathComponent("song_behavior.json")
-        let v1 = #"{"schemaVersion":2,"through":"2024-03-15","hoursBasis":"utc_end","songs":[{"id":"track:1","recording_id":null,"standalone_track_id":1,"months":[{"month":"2024-03","plays":5,"skips":1,"milliseconds":2500}]}]}"#
-        try Data(v1.utf8).write(to: behaviorURL, options: .atomic)
-
-        let store = DashboardStore.load(path: snapshot.dashboardPath)
-        let index = MusicDetailTestSupport.index(store: store, songs: songs, days: days)
-        let view = MusicDetailView(sourcePath: snapshot.dashboardPath)
-
-        // Cancel immediately after kicking off a load; re-showing must retry and succeed.
-        view.show(index: index, route: .song(recordingID: nil, trackID: nil, id: "s1", title: nil, artist: nil), canGoBack: true)
-        view.cancelPendingBehaviorLoad()
-        view.show(index: index, route: .song(recordingID: nil, trackID: nil, id: "s1", title: nil, artist: nil), canGoBack: true)
-        await waitUntil { view.songPageView.behaviorSectionView.behaviorArchive != nil }
-        XCTAssertEqual(view.songPageView.behaviorSectionView.behaviorArchive?.songs.map(\.id), ["track:1"])
-
-        // Atomic replacement changes inode/stamp and triggers reload on next song render.
-        let v2 = #"{"schemaVersion":2,"through":"2024-03-15","hoursBasis":"utc_end","songs":[{"id":"track:2","recording_id":null,"standalone_track_id":2,"months":[{"month":"2024-03","plays":2,"skips":0,"milliseconds":1000}]}]}"#
-        try Data(v2.utf8).write(to: behaviorURL, options: .atomic)
-        view.show(index: index, route: .song(recordingID: nil, trackID: nil, id: "s1", title: nil, artist: nil), canGoBack: true)
-        await waitUntil { view.songPageView.behaviorSectionView.behaviorArchive?.songs.map(\.id) == ["track:2"] }
-        XCTAssertEqual(view.songPageView.behaviorSectionView.behaviorArchive?.songs.map(\.id), ["track:2"])
-    }
-
-    @MainActor
     func testDetailBackRestoresSourceFocusAndClearsHiddenChildFocus() async throws {
         _ = NSApplication.shared
         let dir = MusicDetailTestSupport.temporaryDirectory()
@@ -730,7 +688,7 @@ final class MusicDetailNavigationTests: XCTestCase {
         window.contentView = root
         defer { window.close() }
 
-        let expectedOrigin = MusicOriginState(section: .statistics, timeRange: .allTime, scrollY: 120)
+        let expectedOrigin = MusicOriginState(section: .songs, timeRange: .allTime, scrollY: 120)
         var originCalls = 0
         var receivedSongsAction: MusicSongsAction?
         let shouldReturnStale = LockedFlag(value: true)

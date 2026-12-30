@@ -54,41 +54,5 @@ struct ListeningPeriod: Equatable {
         }
     }
 
-    struct EraReport: Decodable {
-        struct Validation: Decodable { let actual_recorded_ms: Int64 }
-        struct Primary: Decodable { let eras_compact: [Era] }
-        struct Era: Decodable {
-            let block_start_monday, start_monday, end_sunday: String
-            let confidence: String?
-            let supported_weeks: Int
-        }
-        let validation: Validation
-        let primary: Primary
-    }
 
-    static func eras(in store: DashboardStore) -> [Self] {
-        guard let path = store.sourcePath,
-              ListeningDatabaseLocation.acceptsSourcePath(path) else { return [] }
-        let file = URL(fileURLWithPath: path)
-        guard let report = try? EraPeriodReader.load(beside: file),
-              report.validation.actual_recorded_ms >= 0,
-              report.validation.actual_recorded_ms == store.computeTotalMilliseconds(for: .allTime)
-        else { return [] }
-        var periods: [Self] = []
-        for era in report.primary.eras_compact {
-            guard era.supported_weeks >= 0,
-                  let first = CivilDate.parseISO(era.start_monday),
-                  let last = CivilDate.parseISO(era.end_sunday),
-                  CivilDate.isSupported(first), CivilDate.isSupported(last) else { return [] }
-            let start = max(first.dayNumber, store.allTimeStartDayNumber)
-            let end = min(last.dayNumber, store.endDayNumber)
-            guard start <= end, start > (periods.last?.days.upperBound ?? Int.min) else { return [] }
-            let label = era.start_monday != era.block_start_monday ? "Possible shift" :
-                (periods.isEmpty ? "First period" : "After a gap")
-            let confidence = era.confidence.map { " · \($0) confidence" } ?? ""
-            periods.append(Self(kind: .era, title: "Era \(periods.count + 1)", days: start...end,
-                                note: "\(label) · \(era.supported_weeks) weeks of data\(confidence)"))
-        }
-        return periods
-    }
 }

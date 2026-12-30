@@ -787,7 +787,6 @@ final class HomeHeatmapView: NSView {
     func update(
         snapshot: DashboardSnapshot,
         period: ListeningPeriod?,
-        archive: TopographyArchive?,
         database: HomeDatabaseState? = nil,
         loading: Bool = false
     ) {
@@ -830,41 +829,7 @@ final class HomeHeatmapView: NSView {
                 reason: "Weekday × hour isn’t broken down by artist.",
                 showAllTimeAction: false
             )
-        } else if archiveGridIsApplicable(period: period, snapshot: snapshot),
-                  let archive, archive.hasUsableShape {
-            let grid: [[Int64]]?
-            if let period {
-                grid = archive.weekdayHourGrid(for: period)
-            } else {
-                grid = archive.byWeekdayHour
-            }
-            if let grid, grid.count == 7, grid.allSatisfy({ $0.count == 24 }) {
-                let maxMs = grid.flatMap { $0 }.max() ?? 0
-                if maxMs > 0 {
-                    next = .available(grid.map { $0.map { Optional($0) } }, maxMs: maxMs)
-                } else if let period {
-                    next = .scopedUnavailable(
-                        reason: "No local-hour listening recorded for \(period.title).",
-                        showAllTimeAction: false
-                    )
-                } else if loading {
-                    next = .loading
-                } else {
-                    next = .missingArchive
-                }
-            } else if let period {
-                next = .scopedUnavailable(
-                    reason: "Re-export topography for \(period.title) weekday × hour data.",
-                    showAllTimeAction: true
-                )
-            } else if loading {
-                next = .loading
-            } else {
-                next = .missingArchive
-            }
         } else if loading {
-            // A database or topography read is genuinely in flight for this scope;
-            // keep a quiet obsidian loading well instead of unavailable fallback copy.
             next = .loading
         } else if let period, period.kind == .era {
             next = .scopedUnavailable(
@@ -882,10 +847,7 @@ final class HomeHeatmapView: NSView {
         apply(availability: next, subtitle: nextSubtitle, partial: false)
     }
 
-    private func archiveGridIsApplicable(period: ListeningPeriod?, snapshot: DashboardSnapshot) -> Bool {
-        if let period { return period.kind != .era }
-        return snapshot.range == .allTime
-    }
+
 
     private func apply(availability next: Availability, subtitle nextSubtitle: String, partial: Bool) {
         let baseHelp = "Shows listening activity by weekday and local hour. Use arrow keys to inspect cells."
@@ -1409,7 +1371,6 @@ final class HomeHeatmapView: NSView {
 final class HomeChartsPairView: NSView {
     let activityChart = HomeActivityChartView(frame: .zero)
     let heatmap = HomeHeatmapView(frame: .zero)
-    var topographyArchive: TopographyArchive?
     private(set) var trimLeadingSparse = true
 
     private var openingPending = false
@@ -1603,7 +1564,6 @@ final class HomeChartsPairView: NSView {
         heatmap.update(
             snapshot: snapshot,
             period: period,
-            archive: topographyArchive,
             database: database,
             loading: loading
         )
@@ -1630,7 +1590,6 @@ final class HomeChartsPairView: NSView {
         heatmap.update(
             snapshot: snapshot,
             period: lastPeriod,
-            archive: topographyArchive,
             database: state,
             loading: loading
         )

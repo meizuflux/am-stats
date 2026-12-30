@@ -138,7 +138,6 @@ enum HomeMetricsBuilder {
         snapshot s: DashboardSnapshot,
         effectivePeriod: ListeningPeriod?,
         scope: HomeSongScope?,
-        statsArchive: StatisticsArchive?,
         songsArchive: SongsArchive?,
         songScopeIndex: [HomeSongScope: HomeSongScopeStats]? = nil,
         database: HomeDatabaseState? = nil,
@@ -221,21 +220,7 @@ enum HomeMetricsBuilder {
             let cachedScopeStats = songScopeIndex?[scope]
             let cachedPriorStats = priorScope.flatMap { songScopeIndex?[$0] }
 
-            if let statsPeriod = statsArchive?.periods.first(where: {
-                $0.key == statsKey && $0.firstDay >= startISO && $0.lastDay <= endISO
-            }) {
-                resolvedPlaysCount = statsPeriod.plays
-                resolvedPlaysThrough = statsArchive?.through
-                if let first = CivilDate.parseISO(statsPeriod.firstDay),
-                   let last = CivilDate.parseISO(statsPeriod.lastDay),
-                   last.dayNumber >= first.dayNumber {
-                    resolvedPlaysDays = last.dayNumber - first.dayNumber + 1
-                }
-                playsValue = FormatSupport.groupedInteger(statsPeriod.plays)
-                playsAvailable = true
-                let throughNote = (resolvedPlaysThrough.map { $0 < endISO ? " (through \(CivilDate.parseISO($0)?.monthDayYear ?? $0))" : "" }) ?? ""
-                playsHelp = "Total plays from Daily Tracks for \(statsKey == "all" ? "All Time" : statsKey)\(throughNote). Click to open Statistics."
-            } else if let archive = songsArchive {
+            if let archive = songsArchive {
                 let totalPlays: Int
                 if let cached = cachedScopeStats {
                     totalPlays = cached.plays
@@ -283,9 +268,7 @@ enum HomeMetricsBuilder {
                 }()
                 if monthlyArchiveComplete, let priorKey {
                     let priorPlays: Int?
-                    if !resolvedPlaysFromSongsArchive {
-                        priorPlays = statsArchive?.periods.first(where: { $0.key == priorKey })?.plays
-                    } else if let cached = cachedPriorStats, cached.plays > 0 {
+                    if let cached = cachedPriorStats, cached.plays > 0 {
                         priorPlays = cached.plays
                     } else if let archive = songsArchive, songScopeIndex == nil {
                         let sum = archive.songs.reduce(0) { total, song in

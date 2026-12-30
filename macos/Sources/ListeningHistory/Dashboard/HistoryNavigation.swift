@@ -54,12 +54,6 @@ final class SidebarItemButton: NSButton {
         setAccessibilityRole(.button)
         setAccessibilityLabel(section.title)
         toolTip = section.toolTipText
-        if section.isWorkInProgress {
-            toolTip = "\(section.title) — WIP"
-            setAccessibilityLabel("\(section.title), work in progress")
-            setAccessibilityValue("Work in progress")
-            setAccessibilityEnabled(false)
-        }
 
         let symbol = NSImage(systemSymbolName: section.symbolName, accessibilityDescription: nil)
             ?? NSImage(systemSymbolName: "circle", accessibilityDescription: nil)
@@ -102,11 +96,7 @@ final class SidebarItemButton: NSButton {
     private func updateLayoutMode() {
         captionLabel.isHidden = isCollapsed
         captionLabel.alphaValue = isCollapsed ? 0 : 1
-        if section.isWorkInProgress {
-            toolTip = "\(section.title) — WIP"
-        } else {
-            toolTip = isCollapsed ? section.title : section.toolTipText
-        }
+        toolTip = isCollapsed ? section.title : section.toolTipText
     }
 
     func refreshAppearance() {
@@ -122,14 +112,14 @@ final class SidebarItemButton: NSButton {
 
     private func updateAppearance() {
         let env = interactionEnvironment
-        let interactive = isEnabled && !section.isWorkInProgress
+        let interactive = isEnabled
         let selected = interactive && isSelectedItem
         selectionLayer.frame = bounds; hoverLayer.frame = bounds
         selectionLayer.backgroundColor = resolvedCGColor(env.reduceTransparency ? Theme.sidebarActive : Theme.sidebarGlassSelected)
         setAccessibilitySelected(selected)
         layer?.borderColor = nil; layer?.borderWidth = 0
         if !interactive {
-            let muted = section.isWorkInProgress ? Theme.textTertiary.withAlphaComponent(0.42) : Theme.textTertiary
+            let muted = Theme.textTertiary
             iconView.contentTintColor = muted; captionLabel.textColor = muted
             captionLabel.font = FontSupport.system(size: 13, weight: .regular)
         } else if selected {
@@ -146,7 +136,7 @@ final class SidebarItemButton: NSButton {
     }
 
     private func applyHover() {
-        let active = isEnabled && !section.isWorkInProgress && !isSelectedItem && (isHovered || isPressed)
+        let active = isEnabled && !isSelectedItem && (isHovered || isPressed)
         HoverShine.apply(
             to: hoverLayer,
             in: self,
@@ -177,14 +167,14 @@ final class SidebarItemButton: NSButton {
     }
 
     override func mouseEntered(with event: NSEvent) {
-        guard isEnabled, !section.isWorkInProgress else { return }
+        guard isEnabled else { return }
         isHovered = true
         updateHoverPeak(with: event)
         applyHover()
     }
 
     override func mouseMoved(with event: NSEvent) {
-        guard isHovered, isEnabled, !section.isWorkInProgress, !isSelectedItem else { return }
+        guard isHovered, isEnabled, !isSelectedItem else { return }
         updateHoverPeak(with: event)
     }
 
@@ -195,7 +185,7 @@ final class SidebarItemButton: NSButton {
     }
 
     override func mouseDown(with event: NSEvent) {
-        guard !section.isWorkInProgress else { return }
+        
         isPressed = true; applyHover()
         super.mouseDown(with: event)
         isPressed = false; applyHover()
@@ -219,7 +209,7 @@ final class SidebarItemButton: NSButton {
     }
 
     override func resetCursorRects() {
-        if isEnabled && !section.isWorkInProgress {
+        if isEnabled {
             addCursorRect(bounds, cursor: .pointingHand)
         }
     }
@@ -590,7 +580,6 @@ final class HistoryNavigation: NSView {
     private let store: DashboardStore
     private let settings: AppSettings
     private lazy var years = ListeningPeriod.years(in: store)
-    private lazy var eras = ListeningPeriod.eras(in: store)
 
     init(store: DashboardStore, settings: AppSettings = .shared) {
         self.store = store
@@ -811,17 +800,10 @@ final class HistoryNavigation: NSView {
         return !button.isHidden
     }
 
-    private func sectionIsHidden(_ section: HistorySection) -> Bool {
-        section.isWorkInProgress && !settings.showWorkInProgressSections
-    }
 
     private func applyWorkInProgressVisibility() {
-        let showWorkInProgress = settings.showWorkInProgressSections
-        for button in sectionButtons where button.section.isWorkInProgress {
-            button.isHidden = !showWorkInProgress
-        }
         for record in groupRecords {
-            let hasVisibleSection = record.sections.contains { !$0.isWorkInProgress || showWorkInProgress }
+            let hasVisibleSection = !record.sections.isEmpty
             record.stack.isHidden = !hasVisibleSection
         }
     }
@@ -845,10 +827,7 @@ final class HistoryNavigation: NSView {
     }
 
     func button(for section: HistorySection) -> SidebarItemButton? {
-        if let exact = sectionButtons.first(where: { $0.section == section }) {
-            return exact
-        }
-        return sectionButtons.first { $0.section == section.sidebarParent }
+        sectionButtons.first(where: { $0.section == section })
     }
 
     func select(_ section: HistorySection) {
@@ -856,16 +835,12 @@ final class HistoryNavigation: NSView {
     }
 
     func select(_ section: HistorySection, preferredYear: Int?) {
-        if section.isWorkInProgress {
-            select(.overview, preferredYear: preferredYear)
-            return
-        }
         currentSection = section
         switchSection(preferredYear: preferredYear)
     }
 
     @objc private func sectionButtonPressed(_ sender: SidebarItemButton) {
-        guard sender.isEnabled, !sender.section.isWorkInProgress else { return }
+        guard sender.isEnabled else { return }
         select(sender.section)
     }
 
@@ -990,9 +965,8 @@ final class HistoryNavigation: NSView {
     }
 
     private func syncSelectionHighlight() {
-        let highlighted = currentSection.sidebarParent
+        let highlighted = currentSection
         for button in sectionButtons {
-            button.isHidden = sectionIsHidden(button.section)
             button.isSelectedItem = (button.section == highlighted)
         }
     }
@@ -1006,9 +980,7 @@ final class HistoryNavigation: NSView {
             onPeriod?(nil)
         case .years:
             onPeriod?(years.first { $0.startYear == preferredYear } ?? years.last)
-        case .eras:
-            onPeriod?(eras.last)
-        case .insights, .replay, .statistics, .songs, .discovery, .library, .artists, .albums:
+        case .songs, .library, .artists, .albums:
             break
         }
     }

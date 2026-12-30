@@ -343,7 +343,6 @@ final class ListeningDatabaseTests: XCTestCase {
             snapshot: store.snapshot,
             effectivePeriod: nil,
             scope: .all,
-            statsArchive: nil,
             songsArchive: nil,
             database: state
         )
@@ -366,7 +365,7 @@ final class ListeningDatabaseTests: XCTestCase {
         let overlappingPrior = try ListeningDatabase.load(at: url, query: XCTUnwrap(overlap.priorQuery))
         let rejected = HomeMetricsBuilder.build(
             store: store, snapshot: store.snapshot, effectivePeriod: nil, scope: .all,
-            statsArchive: nil, songsArchive: nil,
+            songsArchive: nil,
             database: HomeDatabaseState(request: overlap, current: current, prior: overlappingPrior))
         XCTAssertEqual(rejected.totalPlays, "25")
         XCTAssertNil(rejected.listeningDelta)
@@ -394,7 +393,6 @@ final class ListeningDatabaseTests: XCTestCase {
             snapshot: store.snapshot,
             effectivePeriod: nil,
             scope: .all,
-            statsArchive: nil,
             songsArchive: nil,
             database: HomeDatabaseState(request: missingRequest, current: missing, prior: nil)
         )

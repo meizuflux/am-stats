@@ -2,7 +2,7 @@ import AppKit
 
 extension DashboardWindowController {
     func show(section requestedSection: HistorySection) {
-        let section = requestedSection.isWorkInProgress ? .overview : requestedSection
+        let section = requestedSection
         defer { updateHistoryButtons() }
         let previousSection = currentSection
         let sectionChanged = previousSection != section
@@ -69,8 +69,6 @@ extension DashboardWindowController {
         case .albums:
             loadAlbumsView()
             if sectionChanged { reveal(albumsHost) } else { Motion.settle(albumsHost) }
-        case .eras, .insights, .replay, .statistics, .discovery:
-            break
         }
         if section == .songs { applyScopedSongsFilterIfReady() }
         if section == .artists { applyScopedArtistsFilterIfReady() }

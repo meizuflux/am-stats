@@ -188,16 +188,6 @@ final class FeatureDatabaseCutoverTests: XCTestCase {
         if case .missing = missingPrepared {} else {
             XCTFail("Expected missing for database without songs tables, got \(missingPrepared)")
         }
-
-        let behavior = SongBehaviorArchive.decode(Data("""
-            {"schemaVersion":2,"through":"2024-03-15","hoursBasis":"utc_end","songs":[]}
-            """.utf8))
-        XCTAssertNotNil(behavior)
-        try Data(#"{"schemaVersion":2,"through":"2024-03-15","hoursBasis":"utc_end","songs":[]}"#.utf8)
-            .write(to: dir.appendingPathComponent("song_behavior.json"))
-        if case .loaded = SongBehaviorArchive.load(beside: dbURL.path) {} else {
-            XCTFail("Expected optional behavior JSON beside listening.duckdb")
-        }
     }
 
     func testLibrarySourceSummaryUsesDatabaseAndDirectDatabasePathGuard() throws {

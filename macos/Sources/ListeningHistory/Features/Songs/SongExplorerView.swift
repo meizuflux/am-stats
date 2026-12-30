@@ -229,8 +229,6 @@ final class SongExplorerView: AppSurfaceView, NSSearchFieldDelegate, NSTableView
     private(set) var displayedSongs: [SongRecord] = []
     private(set) var selectedSongID: String?
     private(set) var isLoading = false
-    private(set) var behaviorArchive: SongBehaviorArchive?
-    private(set) var behaviorLoadState: SongBehaviorLoadResult = .missing
     private(set) var scopedSelection: HomeSelection?
     private var scopedRecords: [SongRecord]?
     private var scopedLoading = false
@@ -304,7 +302,6 @@ final class SongExplorerView: AppSurfaceView, NSSearchFieldDelegate, NSTableView
         if let normalized {
             index = SongExplorerIndex(normalized.songs)
             buildContent()
-            refreshBehaviorArchive()
             refreshResults(selectFirst: true)
         } else {
             let missing = archive == nil && !SongsArchive.hasSource(beside: sourcePath)
@@ -330,7 +327,6 @@ final class SongExplorerView: AppSurfaceView, NSSearchFieldDelegate, NSTableView
 
         if prepared != nil {
             buildContent()
-            refreshBehaviorArchive()
             refreshResults(selectFirst: true)
         } else if loadAsync, SongsArchive.hasSource(beside: sourcePath) {
             buildLoadingState()
@@ -416,16 +412,12 @@ final class SongExplorerView: AppSurfaceView, NSSearchFieldDelegate, NSTableView
         }
         displayedSongs = []
         selectedSongID = nil
-        behaviorArchive = nil
-        behaviorLoadState = .missing
         if hasBuiltContent {
             contentStack.isHidden = true
             countLabel.stringValue = ""
             sourceLabel.stringValue = ""
             onMetadataChanged?()
             detailView.update(song: nil)
-            detailView.updateBehavior(archive: nil, loadState: .missing)
-            refreshOutliersMenu()
             listTable.reloadData()
         }
     }
@@ -446,7 +438,6 @@ final class SongExplorerView: AppSurfaceView, NSSearchFieldDelegate, NSTableView
             contentStack.isHidden = false
             updateSourceLabel()
         }
-        refreshBehaviorArchive()
         refreshResults(selectFirst: selectedSongID == nil)
         Motion.pulse(contentStack, from: 0.86, duration: Motion.quick, curve: .enter, key: "motion.explorerLoaded")
         onArchiveUpdated?(data.archive)
@@ -545,47 +536,6 @@ final class SongExplorerView: AppSurfaceView, NSSearchFieldDelegate, NSTableView
         sourceLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         sourceLabel.setAccessibilityLabel("Song explorer source")
         updateSourceLabel()
-    }
-
-    private func refreshBehaviorArchive() {
-        let result = SongBehaviorArchive.load(beside: sourcePath)
-        behaviorLoadState = result
-        switch result {
-        case .loaded(let archive): behaviorArchive = archive
-        case .missing, .invalid: behaviorArchive = nil
-        }
-        if hasBuiltContent {
-            detailView.updateBehavior(archive: behaviorArchive, loadState: behaviorLoadState)
-            refreshOutliersMenu()
-        }
-    }
-
-    private func refreshOutliersMenu() {
-        outliersMenu.removeAllItems()
-        outliersMenu.isHidden = true
-        guard let behaviorArchive, let archive else { return }
-        outliersMenu.addItem(withTitle: "Song highlights")
-        let categories: [SongBehaviorOutlierCategory] = [.mostSkipped, .mostReplayed, .heldToEnd, .skipBacks]
-        let songs = Dictionary(archive.songs.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        for category in categories {
-            guard let entry = behaviorArchive.outliers(category).first(where: { songs[$0.id] != nil }),
-                  let song = songs[entry.id] else { continue }
-            let item = NSMenuItem(
-                title: "\(category.title) — \(song.title) · \(category.metricText(for: entry))",
-                action: #selector(selectHighlight(_:)), keyEquivalent: ""
-            )
-            item.target = self
-            item.representedObject = song.id
-            item.toolTip = "\(category.detailText(for: entry)). \(category.thresholdCaption(behaviorArchive.thresholds))."
-            outliersMenu.menu?.addItem(item)
-        }
-        outliersMenu.isHidden = outliersMenu.numberOfItems <= 1
-    }
-
-    @objc private func selectHighlight(_ sender: NSMenuItem) {
-        guard let id = sender.representedObject as? String else { return }
-        selectSong(id: id)
-        if bodyView.browser, selectedSongID == id { listTable.onActivate?() }
     }
 
     func beginScopedFilter(_ selection: HomeSelection) {
