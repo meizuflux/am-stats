@@ -40,20 +40,42 @@ def validate(db):
     if db.execute("""SELECT 1 FROM tracks t JOIN recordings r USING(recording_id)
         JOIN observations o ON o.row_id=t.source_row
         WHERE r.isrc IS NULL GROUP BY t.recording_id
-        HAVING count(DISTINCT t.recording_reason)<>1
-            OR (min(t.recording_reason)<>'shared_release_position'
+        HAVING bool_or(t.recording_reason NOT IN ('shared_release_position','exact_credit_duration','aligned_album_editions'))
+            OR (bool_or(t.recording_reason='aligned_album_editions')
+                AND (count(DISTINCT t.recording_reason)<>1 OR count(DISTINCT o.album_key)<>count(*) OR count(DISTINCT t.duration_ms)<>1))
+            OR (count(DISTINCT t.recording_reason)=1 AND min(t.recording_reason)='exact_credit_duration'
                 AND (count(DISTINCT o.album_key)<>count(*) OR count(DISTINCT t.duration_ms)<>1))
-            OR (min(t.recording_reason)='shared_release_position'
+            OR (count(DISTINCT t.recording_reason)>1
+                AND (count(DISTINCT t.duration_ms)<>1
+                     OR count(t.explicit_flag) NOT IN (0,count(*))
+                     OR bool_or(t.recording_reason NOT IN ('shared_release_position','exact_credit_duration'))))
+            OR (count(DISTINCT t.recording_reason)=1 AND min(t.recording_reason)='shared_release_position'
                 AND (count(DISTINCT o.album_key)=count(*)
                      OR (count(DISTINCT o.album_key)>1 AND count(DISTINCT t.duration_ms)>1)
                      OR count(t.explicit_flag) NOT IN (0,count(*))))""").fetchone():
         raise ValueError("Unverified metadata group")
-    from amstats.identity.groups import _same_release_positions, rows
+    from amstats.identity.groups import _artists_same_set, _same_release_positions, rows
+    if db.execute("""WITH rec_albums AS (
+            SELECT t.recording_id, o.album_key, count(*) AS cnt,
+                   bool_or(t.recording_reason='exact_credit_duration') AS has_exact,
+                   bool_or(t.recording_reason='shared_release_position') AS has_shared
+            FROM tracks t JOIN recordings r USING(recording_id)
+            JOIN observations o ON o.row_id=t.source_row
+            WHERE r.isrc IS NULL AND t.recording_reason IN ('shared_release_position','exact_credit_duration')
+            GROUP BY t.recording_id, o.album_key
+        ), mixed_recs AS (
+            SELECT recording_id FROM rec_albums
+            GROUP BY recording_id HAVING bool_or(has_exact) AND bool_or(has_shared)
+        )
+        SELECT 1 FROM rec_albums JOIN mixed_recs USING(recording_id)
+        WHERE (has_exact AND (cnt > 1 OR has_shared))
+           OR (has_shared AND cnt < 2)""").fetchone():
+        raise ValueError("Unverified metadata group")
     positions = {}
     for row in rows(db, """SELECT t.recording_id, t.track_no, t.disc_no, o.album_key, o.album_artist
             FROM tracks t JOIN observations o ON o.row_id=t.source_row
             WHERE t.recording_reason='shared_release_position'"""):
-        positions.setdefault(row.recording_id, []).append(row)
+        positions.setdefault((row.recording_id, row.album_key), []).append(row)
     if any(not _same_release_positions(group) for group in positions.values()):
         raise ValueError("Conflicting release positions")
     if db.execute("""SELECT 1 FROM tracks t JOIN recordings r USING(recording_id)
@@ -72,11 +94,13 @@ def validate(db):
     from amstats.ingestion.library import normalize_text
     rec_artists = {}
     for rec_id, credited_as, artist_key in artist_rows:
-        norm = normalize_text(credited_as) if credited_as is not None else artist_key
+        raw = credited_as if credited_as is not None else artist_key
+        norm = normalize_text(raw)
         if not norm:
             raise ValueError("Incompatible recording members")
-        rec_artists.setdefault(rec_id, set()).add(norm)
-    if any(len(vals) > 1 for vals in rec_artists.values()):
+        rec_artists.setdefault(rec_id, []).append(raw)
+    if any(any(not _artists_same_set(vals[0], other) for other in vals[1:])
+           for vals in rec_artists.values()):
         raise ValueError("Incompatible recording members")
     if db.execute("""SELECT 1 FROM tracks a JOIN tracks b ON a.recording_id=b.recording_id
         AND a.track_id<b.track_id LEFT JOIN duplicate_candidates c

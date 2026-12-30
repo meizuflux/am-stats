@@ -16,6 +16,31 @@ _ARTIST_SPLIT_RE = re.compile(
     r"\s*(?:,|&|\band\b|\bx\b|\bfeat\.?\b|\bft\.?\b|\bwith\b)\s*",
     re.IGNORECASE,
 )
+_MULTI_ARTIST_SEP_RE = re.compile(r"\s*(?:,|&|\band\b)\s*", re.IGNORECASE)
+
+
+def _multi_artist_canonical_tokens(value: str | None) -> tuple[str, ...] | None:
+    """Return sorted tokens only for unambiguous multi-artist credits (>=2 distinct tokens)."""
+    tokens = tuple(
+        token
+        for part in _MULTI_ARTIST_SEP_RE.split(value or "")
+        if (token := normalize_text(part))
+    )
+    if len(tokens) < 2 or len(set(tokens)) < 2:
+        return None
+    return tuple(sorted(tokens))
+
+
+def _artists_same_set(left: str | None, right: str | None) -> bool:
+    """Exact normalized match, or identical sorted multi-artist token set."""
+    nl, nr = normalize_text(left or ""), normalize_text(right or "")
+    if not nl or not nr:
+        return False
+    if nl == nr:
+        return True
+    tl = _multi_artist_canonical_tokens(left)
+    tr = _multi_artist_canonical_tokens(right)
+    return tl is not None and tl == tr
 
 
 def _strip_feature_qualifiers(value: str) -> str:
@@ -98,8 +123,10 @@ def only(values):
     return next(iter(values)) if len(values) == 1 else None
 
 
-def compatible(group, *, release):
-    fields = ["title_key", "artist_key", "explicit_flag"]
+def compatible(group, *, release, order_insensitive_artist=False):
+    fields = ["title_key", "explicit_flag"]
+    if not order_insensitive_artist:
+        fields.append("artist_key")
     albums = {x.album_key for x in group if x.album_key}
     if len(albums) > 1 and any(VERSION_ALBUM.search(album) for album in albums):
         return False
@@ -109,6 +136,10 @@ def compatible(group, *, release):
             return False
     if any(len({getattr(x, k) for x in group if getattr(x, k) is not None}) > 1 for k in fields):
         return False
+    if order_insensitive_artist:
+        artists = [x.artist or x.artist_key for x in group if x.artist or x.artist_key]
+        if artists and any(not _artists_same_set(artists[0], other) for other in artists[1:]):
+            return False
     lengths = [x.duration_ms for x in group if x.duration_ms is not None]
     return not lengths or max(lengths) - min(lengths) <= DURATION_TOLERANCE_MS
 
@@ -291,7 +322,7 @@ _ALTERNATE_AUDIO = re.compile(
 
 
 _EDITION_VERSION = re.compile(
-    r"\b(?:deluxe|expanded|anniversary|bonus|special|standard|digital|international|platinum)"
+    r"\b(?:deluxe|expanded|extended|anniversary|bonus|special|standard|digital|international|platinum)"
     r" (?:edition |album )?version\b", re.I)
 
 def _version_marker(row):
@@ -380,15 +411,18 @@ def _review_reason(a, b, delta, excluded, confirmed):
 def _same_release_positions(rows):
     """Require one complete disc/track position per release and one album artist."""
     positions = {}
-    artists = set()
+    artists = []
     for row in rows:
         if not row.disc_no or not row.track_no or not row.album_key:
             return False
         slot = row.disc_no, row.track_no
         if positions.setdefault(row.album_key, slot) != slot:
             return False
-        artists.add(normalize_text(row.album_artist))
-    return len(artists) == 1 and "" not in artists
+        artist = normalize_text(row.album_artist)
+        if not artist:
+            return False
+        artists.append(row.album_artist)
+    return bool(artists) and all(_artists_same_set(artists[0], other) for other in artists[1:])
 
 
 def _credit_groups(tracks, placements, excluded):
@@ -400,7 +434,8 @@ def _credit_groups(tracks, placements, excluded):
                                    and row.duration_ms and row.duration_ms > 0):
             continue
         buckets[row.artist_key, row.title_key, row.duration_ms].append(tid)
-        slots[row.artist_key, row.title_key, row.album_key, row.disc_no, row.track_no].append(tid)
+        canon_artist = _multi_artist_canonical_tokens(row.artist) or (row.artist_key,)
+        slots[canon_artist, row.title_key, row.album_key, row.disc_no, row.track_no].append(tid)
 
     assigned = set()
     for members in buckets.values():
@@ -418,8 +453,25 @@ def _credit_groups(tracks, placements, excluded):
         elif (not any(_version_marker(x) for x in aliases)
               and len({x.explicit_flag for x in aliases}) == 1):
             if repeated and not _same_release_positions(aliases):
-                continue
-            rule = "shared_release_position" if repeated else "exact_credit_duration"
+                # Allow distinct-album exact-duration peers alongside a verified
+                # same-album shared_release_position subset when every repeated
+                # album independently passes _same_release_positions().
+                by_album = defaultdict(list)
+                for tid in members:
+                    by_album[tracks[tid].album_key].append(tid)
+                repeated_albums = {alb for alb, tids in by_album.items() if len(tids) > 1}
+                if not repeated_albums or not all(
+                    _same_release_positions([x for tid in by_album[alb] for x in placements[tid]])
+                    for alb in repeated_albums
+                ):
+                    continue
+                rule = {
+                    tid: ("shared_release_position" if tracks[tid].album_key in repeated_albums
+                          else "exact_credit_duration")
+                    for tid in members
+                }
+            else:
+                rule = "shared_release_position" if repeated else "exact_credit_duration"
         else:
             continue
         assigned.update(members)
@@ -431,7 +483,8 @@ def _credit_groups(tracks, placements, excluded):
         if len(members) < 2 or not assigned.isdisjoint(members):
             continue
         aliases = [x for tid in members for x in placements[tid]]
-        if (_same_release_positions(aliases) and compatible(aliases, release=False)
+        if (_same_release_positions(aliases)
+                and compatible(aliases, release=False, order_insensitive_artist=True)
                 and len({x.explicit_flag for x in aliases}) == 1
                 and all(x.duration_ms and x.duration_ms > 0 and not x.isrc
                         and not _version_marker(x) for x in aliases)):
@@ -450,12 +503,13 @@ def _library_recordings(stage, tracks, placements, excluded, confirmed, service_
                   title_key=first.title_key, duration_ms=min(tracks[k].duration_ms for k in members),
                   isrc=None)
         for tid in members:
+            member_rule = rule[tid] if isinstance(rule, dict) else rule
             confirmed[tid] = key
-            automatic[tid] = rule
+            automatic[tid] = member_rule
             for peer in members:
                 if peer != tid:
                     origin = origins.get(peer, "tracks") if origins else "tracks"
-                    evidence(stage, tid, "recording_id", peer, rule, origin)
+                    evidence(stage, tid, "recording_id", peer, member_rule, origin)
     return automatic
 
 
@@ -512,6 +566,8 @@ def recordings(stage, tracks, corroboration, observations, placements, excluded,
             buckets["labels", row.artist_key, VERSION.sub("", row.title_key)].add(tid)
     for code, members in codes.items():
         buckets["isrc", code].update(members)
+    for tid, rec_id in confirmed.items():
+        buckets["confirmed", rec_id].add(tid)
     pairs = {pair for bucket in buckets.values() for pair in combinations(sorted(bucket), 2)}
     probable = set()
     for left, right in sorted(pairs):

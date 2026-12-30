@@ -9,6 +9,69 @@ credits back into Play Activity matching.
 from amstats.ingestion.library import normalize_text
 from amstats.storage.duckdb_bulk import insert_rows
 
+PROFANE_WORDS = frozenset({
+    "fuck", "fucks", "fucked", "fucker", "fuckers", "fuckin", "fucking",
+    "motherfuck", "motherfucker", "motherfuckers", "motherfuckin", "motherfucking",
+    "shit", "shits", "shitty", "bullshit",
+    "bitch", "bitches", "bitchin", "bitching",
+    "asshole", "assholes", "bastard", "bastards",
+    "cunt", "cunts", "dick", "dicks", "cock", "cocks", "pussy", "pussies",
+    "nigga", "niggas", "nigger", "niggers", "fag", "fags", "faggot", "faggots",
+    "whore", "whores", "slut", "sluts", "piss", "pissed", "damn", "damned",
+    "dickhead", "dipshit", "dumbass", "jackass", "shithead",
+})
+_EDGE_PUNCT = "()[]{}.,!?;:\"'`’"
+
+
+def masked_title_match(left, right):
+    """True when one normalized title masks interior letters of a known profanity with '*'."""
+    if not left or not right or left == right or len(left) != len(right):
+        return False
+    if "*" not in left and "*" not in right:
+        return False
+
+    def fits(raw, masked):
+        if "*" not in masked:
+            return False
+        raw_tokens, masked_tokens = raw.split(" "), masked.split(" ")
+        if len(raw_tokens) != len(masked_tokens):
+            return False
+        stars = 0
+        for raw_tok, masked_tok in zip(raw_tokens, masked_tokens):
+            if len(raw_tok) != len(masked_tok):
+                return False
+            if "*" not in masked_tok:
+                if raw_tok != masked_tok:
+                    return False
+                continue
+            raw_parts = raw_tok.split("/")
+            masked_parts = masked_tok.split("/")
+            if len(raw_parts) != len(masked_parts):
+                return False
+            for raw_part, masked_part in zip(raw_parts, masked_parts):
+                if len(raw_part) != len(masked_part):
+                    return False
+                if "*" not in masked_part:
+                    if raw_part != masked_part:
+                        return False
+                    continue
+                core_raw = raw_part.strip(_EDGE_PUNCT)
+                core_masked = masked_part.strip(_EDGE_PUNCT)
+                if (len(core_raw) < 4
+                        or core_raw not in PROFANE_WORDS
+                        or len(core_raw) != len(core_masked)
+                        or core_masked[0] != core_raw[0]
+                        or core_masked[-1] != core_raw[-1]
+                        or any(ch != "*" for ch in core_masked[1:-1])):
+                    return False
+                # Surrounding punctuation must still match identically.
+                if raw_part.replace(core_raw, "") != masked_part.replace(core_masked, ""):
+                    return False
+                stars += len(core_masked) - 2
+        return stars >= 2
+
+    return fits(left, right) or fits(right, left)
+
 TABLES = (
     "ev_supplements",
     "ev_itunes_by_id",

@@ -941,3 +941,95 @@ class ResolutionTests(MusicFixture):
             ("300", False, False),
             ("600", False, True),
         ])
+
+    def test_reversed_multi_artist_same_slot_groups_without_merging_different_sets(self):
+        self.archive(library.ARTISTS_ZIP, [])
+        self.archive(library.ALBUMS_ZIP, [{"Title": "Collab", "Album ID": 1}])
+        self.archive(library.TRACKS_ZIP, [
+            {"Title": "Track One", "Artist": "Alpha & Beta", "Album Artist": "Alpha & Beta",
+             "Album": "Collab", "Track Duration": 20000, "Disc Number Of Album": 1, "Track Number On Album": 1,
+             "Track Identifier": "1", "Apple Music Track Identifier": "100"},
+            {"Title": "Track One", "Artist": "Beta & Alpha", "Album Artist": "Beta & Alpha",
+             "Album": "Collab", "Track Duration": 20000, "Disc Number Of Album": 1, "Track Number On Album": 1,
+             "Track Identifier": "2", "Apple Music Track Identifier": "101"},
+            {"Title": "Track Two", "Artist": "Alpha & Gamma", "Album Artist": "Alpha & Gamma",
+             "Album": "Collab", "Track Duration": 20000, "Disc Number Of Album": 1, "Track Number On Album": 2,
+             "Track Identifier": "3", "Apple Music Track Identifier": "102"},
+            {"Title": "Track Two", "Artist": "Beta & Alpha", "Album Artist": "Beta & Alpha",
+             "Album": "Collab", "Track Duration": 20000, "Disc Number Of Album": 1, "Track Number On Album": 2,
+             "Track Identifier": "4", "Apple Music Track Identifier": "103"},
+            {"Title": "Solo", "Artist": "Solo", "Album Artist": "Solo",
+             "Album": "Collab", "Track Duration": 20000, "Disc Number Of Album": 1, "Track Number On Album": 3,
+             "Track Identifier": "5", "Apple Music Track Identifier": "104"},
+            {"Title": "Solo", "Artist": "Solo & Solo", "Album Artist": "Solo & Solo",
+             "Album": "Collab", "Track Duration": 20000, "Disc Number Of Album": 1, "Track Number On Album": 3,
+             "Track Identifier": "6", "Apple Music Track Identifier": "105"},
+        ])
+        self.archive(library.IMPORT_TRACKS_ZIP, [])
+        self.resolve()
+        self.assertEqual(self.query("""
+            SELECT title, count(*), count(DISTINCT recording_id),
+                   count(*) FILTER (WHERE recording_id IS NOT NULL)
+            FROM tracks WHERE title IS NOT NULL GROUP BY title ORDER BY title
+        """), [
+            ("Solo", 2, 0, 0),
+            ("Track One", 2, 1, 2),
+            ("Track Two", 2, 0, 0),
+        ])
+        self.assertEqual(self.query("""
+            SELECT status, reason FROM duplicate_candidates WHERE status='confirmed'
+        """), [("confirmed", "shared_release_position:same_release_label")])
+
+    def test_mixed_shared_position_and_distinct_album_exact_duration_groups(self):
+        import json
+        self.archive(library.ARTISTS_ZIP, [{"Artist Identifier": "a1", "Artist Name": "Credit"}])
+        self.archive(library.ALBUMS_ZIP, [{"Title": "Main", "Album ID": 1}])
+        self.archive(library.TRACKS_ZIP, [
+            {"Title": "Test", "Artist": "Credit", "Album Artist": "Credit",
+             "Album": "Main", "Track Duration": 20000, "Disc Number Of Album": 1, "Track Number On Album": 1,
+             "Track Identifier": "1", "Apple Music Track Identifier": "100"},
+            {"Title": "Test", "Artist": "Credit", "Album Artist": "Credit",
+             "Album": "Main", "Track Duration": 20000, "Disc Number Of Album": 1, "Track Number On Album": 1,
+             "Track Identifier": "2", "Apple Music Track Identifier": "101"},
+        ])
+        self.archive(library.IMPORT_TRACKS_ZIP, [])
+        self.csv(library.PLAY_ACTIVITY_CSV, [{
+            "Event Type": "PLAY_END", "Media Type": "AUDIO", "Item Type": "ITUNES_STORE_CONTENT",
+            "Event Start Timestamp": "2026-01-01T12:00:00Z",
+            "Event End Timestamp": "2026-01-01T12:00:20Z",
+            "UTC Offset In Seconds": "0", "Play Duration Milliseconds": "20000",
+            "Song Name": "Test", "Artist Name": "Credit", "Album Name": "Main (Deluxe)",
+            "Media Duration In Milliseconds": "20000",
+        }])
+        cache = self.root / "cache.json"
+        cache.write_text(json.dumps(dict(schemaVersion=1, provider="itunes-lookup", entries={
+            "itunes-lookup:us:200": dict(provider="itunes-lookup", scope="us",
+                catalogId="200", status="ok", attributes=dict(trackId=200, kind="song",
+                    country="USA", trackName="Test", artistName="Credit",
+                    collectionName="Main (Deluxe)", trackTimeMillis=20000,
+                    primaryGenreName="Hip-Hop")),
+        })))
+        facts.build(self.db, self.root, "test", resolve=True, utc_end=True,
+                    supplements={"itunes_lookup_us": cache})
+        self.assertEqual(self.query("""
+            SELECT count(*), count(DISTINCT recording_id),
+                   count(*) FILTER (WHERE recording_id IS NOT NULL)
+            FROM tracks WHERE title IS NOT NULL
+        """), [(3, 1, 3)])
+        self.assertEqual(sorted(self.query("SELECT recording_reason FROM tracks WHERE title IS NOT NULL")),
+                         [("exact_credit_duration",), ("shared_release_position",), ("shared_release_position",)])
+
+    def test_extended_version_edition_label_groups_exact_duration(self):
+        self.music(["Album", "Album (Extended Version)"], [20000, 20000], codes=[None, None])
+        self.resolve()
+        self.assertEqual(self.query("""
+            SELECT count(*), count(DISTINCT recording_id),
+                   count(*) FILTER (WHERE recording_id IS NOT NULL)
+            FROM tracks
+        """), [(2, 1, 2)])
+        # Negative guard: "Extended Mix" is an alternate-audio mix and must stay ungrouped.
+        self.db = duckdb.connect()
+        self.addCleanup(self.db.close)
+        self.music(["Album", "Album (Extended Mix)"], [20000, 20000], codes=[None, None])
+        self.resolve()
+        self.assertEqual(self.query("SELECT count(recording_id) FROM tracks"), [(0,)])

@@ -47,8 +47,215 @@ class SupplementTests(MusicFixture):
         self.assertEqual(self.query("SELECT count(*) FROM tracks"), [(1,)])
 
     def test_daily_does_not_break_catalog_tie(self):
+        # Conflicting catalog metadata (explicit vs cleaned) must stay unlinked.
+        self.music(["Album"], [20000])
+        self.archive(library.TRACKS_ZIP, [])
+        cache = self.root / "cache.json"
+        cache.write_text(json.dumps(dict(schemaVersion=1, provider="itunes-lookup", entries={
+            "itunes-lookup:us:100": dict(provider="itunes-lookup", scope="us",
+                catalogId="100", status="ok", attributes=dict(trackId=100, kind="song",
+                    country="USA", trackName="Test", artistName="Credit", collectionName="Album",
+                    trackTimeMillis=20000, primaryGenreName="Rock", trackExplicitness="explicit")),
+            "itunes-lookup:us:101": dict(provider="itunes-lookup", scope="us",
+                catalogId="101", status="ok", attributes=dict(trackId=101, kind="song",
+                    country="USA", trackName="Test", artistName="Credit", collectionName="Album",
+                    trackTimeMillis=20000, primaryGenreName="Rock", trackExplicitness="cleaned")),
+        })))
+        facts.build(self.db, self.root, "test", resolve=True, utc_end=True,
+                    supplements={"itunes_lookup_us": cache})
+        self.assertEqual(self.query("""SELECT a.track_id IS NOT NULL, a.track_id=d.track_id,
+            resolved_artist, resolved_genre, day_status, a.item_id
+            FROM activity_events a CROSS JOIN daily_track_counts d"""),
+            [(False, None, "Credit", "Rock", "unmatched", None)])
+
+    def test_identical_metadata_multi_id_tie_breaks_deterministically(self):
         self.assertEqual(self.build_stream([100, 101]),
-                         [(False, None, "Credit", "Rock", "unmatched", None)])
+                         [(True, True, "Credit", "Rock", "unique", None)])
+        self.assertEqual(self.query("SELECT match_reason, library_match, item_id FROM activity_events"),
+                         [("itunes_lookup_us", "unmatched", None)])
+
+    def test_multi_id_explicitness_conflict_stays_blocked(self):
+        self.music(["Album"], [20000])
+        self.archive(library.TRACKS_ZIP, [])
+        cache = self.root / "cache.json"
+        cache.write_text(json.dumps(dict(schemaVersion=1, provider="itunes-lookup", entries={
+            "itunes-lookup:us:100": dict(provider="itunes-lookup", scope="us",
+                catalogId="100", status="ok", attributes=dict(trackId=100, kind="song",
+                    country="USA", trackName="Test", artistName="Credit", collectionName="Album",
+                    trackTimeMillis=20000, primaryGenreName="Rock", trackExplicitness="explicit")),
+            "itunes-lookup:us:101": dict(provider="itunes-lookup", scope="us",
+                catalogId="101", status="ok", attributes=dict(trackId=101, kind="song",
+                    country="USA", trackName="Test", artistName="Credit", collectionName="Album",
+                    trackTimeMillis=20000, primaryGenreName="Rock", trackExplicitness="cleaned")),
+        })))
+        facts.build(self.db, self.root, "test", resolve=True, utc_end=True,
+                    supplements={"itunes_lookup_us": cache})
+        self.assertEqual(self.query("SELECT match_reason, track_id FROM activity_events"),
+                         [("supplement_credit_only", None)])
+
+    def test_supplement_saved_prefers_complete_match_over_blank_album_shadow(self):
+        self.archive(library.ARTISTS_ZIP, [{"Artist Identifier": "a1", "Artist Name": "Credit"}])
+        self.archive(library.TRACKS_ZIP, [
+            {"Title": "Test", "Artist": "Credit", "Album": "Renamed EP", "Track Duration": 20000,
+             "Genre": "Electronic", "Track Identifier": "1",
+             "Apple Music Track Identifier": "100", "Purchased Track Identifier": "100"},
+            {"Title": "Test Demo", "Artist": None, "Album": None, "Track Duration": 20052,
+             "Track Identifier": "2", "Apple Music Track Identifier": "100"},
+        ])
+        self.archive(library.IMPORT_TRACKS_ZIP, [])
+        self.csv(library.PLAY_ACTIVITY_CSV, [{
+            "Event Type": "PLAY_END", "Media Type": "AUDIO", "Item Type": "ITUNES_STORE_CONTENT",
+            "Event Start Timestamp": "2026-01-01T12:00:00Z",
+            "Event End Timestamp": "2026-01-01T12:00:20Z",
+            "UTC Offset In Seconds": "0", "Play Duration Milliseconds": "20000",
+            "Song Name": "Test", "Artist Name": "", "Album Name": "EP",
+            "Media Duration In Milliseconds": "20000",
+        }])
+        cache = self.root / "cache.json"
+        cache.write_text(json.dumps(dict(schemaVersion=1, provider="itunes-lookup", entries={
+            "itunes-lookup:us:100": dict(provider="itunes-lookup", scope="us",
+                catalogId="100", status="ok", attributes=dict(trackId=100, kind="song",
+                    country="USA", trackName="Test", artistName="Credit", collectionName="EP",
+                    trackTimeMillis=20000, primaryGenreName="Electronic")),
+        })))
+        facts.build(self.db, self.root, "test", resolve=True, utc_end=True,
+                    supplements={"itunes_lookup_us": cache})
+        self.assertEqual(self.query("""
+            SELECT a.match_reason, li.library_ref, a.artist_id IS NOT NULL, a.item_id
+            FROM activity_events a JOIN library_items li ON li.track_id=a.track_id
+        """), [("catalog_saved_track", "1", True, None)])
+
+    def test_supplement_saved_rejects_conflicting_nonblank_album_copy(self):
+        self.archive(library.ARTISTS_ZIP, [{"Artist Identifier": "a1", "Artist Name": "Credit"}])
+        self.archive(library.TRACKS_ZIP, [
+            {"Title": "Test", "Artist": "Credit", "Album": "Renamed EP", "Track Duration": 20000,
+             "Track Identifier": "1", "Apple Music Track Identifier": "100"},
+            {"Title": "Test", "Artist": "Credit", "Album": "Other EP", "Track Duration": 20000,
+             "Track Identifier": "2", "Apple Music Track Identifier": "100"},
+        ])
+        self.archive(library.IMPORT_TRACKS_ZIP, [])
+        self.csv(library.PLAY_ACTIVITY_CSV, [{
+            "Event Type": "PLAY_END", "Media Type": "AUDIO", "Item Type": "ITUNES_STORE_CONTENT",
+            "Event Start Timestamp": "2026-01-01T12:00:00Z",
+            "Event End Timestamp": "2026-01-01T12:00:20Z",
+            "UTC Offset In Seconds": "0", "Play Duration Milliseconds": "20000",
+            "Song Name": "Test", "Artist Name": "", "Album Name": "EP",
+            "Media Duration In Milliseconds": "20000",
+        }])
+        cache = self.root / "cache.json"
+        cache.write_text(json.dumps(dict(schemaVersion=1, provider="itunes-lookup", entries={
+            "itunes-lookup:us:100": dict(provider="itunes-lookup", scope="us",
+                catalogId="100", status="ok", attributes=dict(trackId=100, kind="song",
+                    country="USA", trackName="Test", artistName="Credit", collectionName="EP",
+                    trackTimeMillis=20000, primaryGenreName="Electronic")),
+        })))
+        facts.build(self.db, self.root, "test", resolve=True, utc_end=True,
+                    supplements={"itunes_lookup_us": cache})
+        self.assertEqual(self.query("SELECT match_reason, track_id FROM activity_events"),
+                         [("supplement_credit_only", None)])
+
+    def test_supplement_masked_title_promotes_and_links_daily(self):
+        self.archive(library.TRACKS_ZIP, [])
+        self.archive(library.IMPORT_TRACKS_ZIP, [])
+        self.csv(library.DAILY_TRACKS_CSV, [
+            {"Media type": "AUDIO", "Date Played": "20250102", "Hours": "0",
+             "Track Description": "Credit - Fuck Song", "Track Identifier": "200",
+             "Play Count": "2", "Skip Count": "0"},
+            {"Media type": "AUDIO", "Date Played": "20250102", "Hours": "1",
+             "Track Description": "Credit - Extravagant Bullshit//Nunchucks", "Track Identifier": "201",
+             "Play Count": "1", "Skip Count": "0"},
+            {"Media type": "AUDIO", "Date Played": "20250102", "Hours": "2",
+             "Track Description": "Credit - Fukk Song", "Track Identifier": "202",
+             "Play Count": "1", "Skip Count": "0"},
+            {"Media type": "AUDIO", "Date Played": "20250102", "Hours": "3",
+             "Track Description": "Credit - Shot Song", "Track Identifier": "203",
+             "Play Count": "1", "Skip Count": "0"},
+        ])
+        self.csv(library.PLAY_ACTIVITY_CSV, [
+            {"Event Type": "PLAY_END", "Media Type": "AUDIO", "Item Type": "ITUNES_STORE_CONTENT",
+             "Event Start Timestamp": "2025-01-01T23:59:50Z",
+             "Event End Timestamp": "2025-01-02T00:00:10Z", "UTC Offset In Seconds": "0",
+             "Play Duration Milliseconds": "20000", "Song Name": "Fuck Song",
+             "Album Name": "Album", "Media Duration In Milliseconds": "20000"},
+            {"Event Type": "PLAY_END", "Media Type": "AUDIO", "Item Type": "ITUNES_STORE_CONTENT",
+             "Event Start Timestamp": "2025-01-02T00:59:50Z",
+             "Event End Timestamp": "2025-01-02T01:00:10Z", "UTC Offset In Seconds": "0",
+             "Play Duration Milliseconds": "20000", "Song Name": "Extravagant Bullshit//Nunchucks",
+             "Album Name": "Album", "Media Duration In Milliseconds": "20000"},
+            {"Event Type": "PLAY_END", "Media Type": "AUDIO", "Item Type": "ITUNES_STORE_CONTENT",
+             "Event Start Timestamp": "2025-01-02T01:59:50Z",
+             "Event End Timestamp": "2025-01-02T02:00:10Z", "UTC Offset In Seconds": "0",
+             "Play Duration Milliseconds": "20000", "Song Name": "Fukk Song",
+             "Album Name": "Album", "Media Duration In Milliseconds": "20000"},
+            {"Event Type": "PLAY_END", "Media Type": "AUDIO", "Item Type": "ITUNES_STORE_CONTENT",
+             "Event Start Timestamp": "2025-01-02T02:59:50Z",
+             "Event End Timestamp": "2025-01-02T03:00:10Z", "UTC Offset In Seconds": "0",
+             "Play Duration Milliseconds": "20000", "Song Name": "Shot Song",
+             "Album Name": "Album", "Media Duration In Milliseconds": "20000"},
+        ])
+        cache = self.root / "cache.json"
+        cache.write_text(json.dumps(dict(schemaVersion=1, provider="itunes-lookup", entries={
+            "itunes-lookup:us:200": dict(provider="itunes-lookup", scope="us",
+                catalogId="200", status="ok", attributes=dict(trackId=200, kind="song",
+                    country="USA", trackName="F**k Song", artistName="Credit",
+                    collectionName="Album", trackTimeMillis=20000, primaryGenreName="Hip-Hop")),
+            "itunes-lookup:us:201": dict(provider="itunes-lookup", scope="us",
+                catalogId="201", status="ok", attributes=dict(trackId=201, kind="song",
+                    country="USA", trackName="Extravagant B******t//Nunchucks", artistName="Credit",
+                    collectionName="Album", trackTimeMillis=20000, primaryGenreName="Hip-Hop")),
+            "itunes-lookup:us:202": dict(provider="itunes-lookup", scope="us",
+                catalogId="202", status="ok", attributes=dict(trackId=202, kind="song",
+                    country="USA", trackName="F**k Song", artistName="Credit",
+                    collectionName="Album", trackTimeMillis=20000, primaryGenreName="Hip-Hop")),
+            "itunes-lookup:us:203": dict(provider="itunes-lookup", scope="us",
+                catalogId="203", status="ok", attributes=dict(trackId=203, kind="song",
+                    country="USA", trackName="S**t Song", artistName="Credit",
+                    collectionName="Album", trackTimeMillis=20000, primaryGenreName="Hip-Hop")),
+        })))
+        facts.build(self.db, self.root, "test", resolve=True, utc_end=True,
+                    supplements={"itunes_lookup_us": cache})
+        self.assertEqual(self.query("""
+            SELECT raw_track_id, match_reason, day_status
+            FROM daily_track_counts ORDER BY raw_track_id
+        """), [
+            ("200", "itunes_lookup_us", "unique"),
+            ("201", "itunes_lookup_us", "unique"),
+            ("202", "daily_only", "unmatched"),
+            ("203", "daily_only", "unmatched"),
+        ])
+
+    def test_enrich_daily_order_insensitive_multi_artist(self):
+        self.archive(library.TRACKS_ZIP, [])
+        self.archive(library.IMPORT_TRACKS_ZIP, [])
+        self.csv(library.DAILY_TRACKS_CSV, [
+            {"Media type": "AUDIO", "Date Played": "20250102", "Hours": "0",
+             "Track Description": "Alpha & Beta - Score", "Track Identifier": "300",
+             "Play Count": "1", "Skip Count": "0"},
+            {"Media type": "AUDIO", "Date Played": "20250102", "Hours": "1",
+             "Track Description": "Alpha & Gamma - Other", "Track Identifier": "301",
+             "Play Count": "1", "Skip Count": "0"},
+        ])
+        cache = self.root / "cache.json"
+        cache.write_text(json.dumps(dict(schemaVersion=1, provider="itunes-lookup", entries={
+            "itunes-lookup:us:300": dict(provider="itunes-lookup", scope="us",
+                catalogId="300", status="ok", attributes=dict(trackId=300, kind="song",
+                    country="USA", trackName="Score", artistName="Beta & Alpha",
+                    collectionName="OST", trackTimeMillis=20000, primaryGenreName="Soundtrack")),
+            "itunes-lookup:us:301": dict(provider="itunes-lookup", scope="us",
+                catalogId="301", status="ok", attributes=dict(trackId=301, kind="song",
+                    country="USA", trackName="Other", artistName="Beta & Alpha",
+                    collectionName="OST", trackTimeMillis=20000, primaryGenreName="Soundtrack")),
+        })))
+        facts.build(self.db, self.root, "test", resolve=True, utc_end=True,
+                    supplements={"itunes_lookup_us": cache})
+        self.assertEqual(self.query("""
+            SELECT d.raw_track_id, t.genre, t.album_id IS NOT NULL, d.artist_id IS NOT NULL
+            FROM daily_track_counts d JOIN tracks t ON t.track_id=d.track_id
+            ORDER BY d.raw_track_id
+        """), [
+            ("300", "Soundtrack", True, True),
+            ("301", None, False, False),
+        ])
 
     def test_conflicting_artist_vetoes_link(self):
         self.assertEqual(self.build_stream([100], ["Other"]),
@@ -373,11 +580,14 @@ class SupplementTests(MusicFixture):
         self.archive(library.IMPORT_TRACKS_ZIP, [])
         cache = self.root / "cache.json"
         cache.write_text(json.dumps(dict(schemaVersion=1, provider="itunes-lookup", entries={
-            f"itunes-lookup:us:{i}": dict(provider="itunes-lookup", scope="us",
-                catalogId=str(i), status="ok", attributes=dict(trackId=i, kind="song",
+            "itunes-lookup:us:100": dict(provider="itunes-lookup", scope="us",
+                catalogId="100", status="ok", attributes=dict(trackId=100, kind="song",
                     country="USA", trackName="Test", artistName="Credit", collectionName="Album",
-                    trackTimeMillis=20000, primaryGenreName="Rock"))
-            for i in (100, 101)
+                    trackTimeMillis=20000, primaryGenreName="Rock", trackExplicitness="explicit")),
+            "itunes-lookup:us:101": dict(provider="itunes-lookup", scope="us",
+                catalogId="101", status="ok", attributes=dict(trackId=101, kind="song",
+                    country="USA", trackName="Test", artistName="Credit", collectionName="Album",
+                    trackTimeMillis=20000, primaryGenreName="Rock", trackExplicitness="cleaned")),
         })))
         facts.build(self.db, self.root, "test", resolve=True, utc_end=True,
                     supplements={"itunes_lookup_us": cache})

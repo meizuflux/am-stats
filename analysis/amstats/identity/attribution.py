@@ -2,63 +2,11 @@
 import re
 
 from amstats.identity import daily_credits, evidence, supplements
-from amstats.identity.groups import prepare_catalog, reconcile_recordings
+from amstats.identity.evidence import PROFANE_WORDS, _EDGE_PUNCT, masked_title_match
+from amstats.identity.groups import _artists_same_set, prepare_catalog, reconcile_recordings
 from amstats.identity.recording_identity import DURATION_TOLERANCE_MS, _album_base
 from amstats.ingestion.library import normalize_text
 from amstats.storage.duckdb_bulk import insert_rows
-
-
-PROFANE_WORDS = frozenset({
-    "fuck", "fucks", "fucked", "fucker", "fuckers", "fuckin", "fucking",
-    "motherfuck", "motherfucker", "motherfuckers", "motherfuckin", "motherfucking",
-    "shit", "shits", "shitty", "bullshit",
-    "bitch", "bitches", "bitchin", "bitching",
-    "asshole", "assholes", "bastard", "bastards",
-    "cunt", "cunts", "dick", "dicks", "cock", "cocks", "pussy", "pussies",
-    "nigga", "niggas", "nigger", "niggers", "fag", "fags", "faggot", "faggots",
-    "whore", "whores", "slut", "sluts", "piss", "pissed", "damn", "damned",
-    "dickhead", "dipshit", "dumbass", "jackass", "shithead",
-})
-_EDGE_PUNCT = "()[]{}.,!?;:\"'`’"
-
-
-def masked_title_match(left, right):
-    """True when one normalized title masks interior letters of a known profanity with '*'."""
-    if not left or not right or left == right or len(left) != len(right):
-        return False
-    if "*" not in left and "*" not in right:
-        return False
-
-    def fits(raw, masked):
-        if "*" not in masked:
-            return False
-        raw_tokens, masked_tokens = raw.split(" "), masked.split(" ")
-        if len(raw_tokens) != len(masked_tokens):
-            return False
-        stars = 0
-        for raw_tok, masked_tok in zip(raw_tokens, masked_tokens):
-            if len(raw_tok) != len(masked_tok):
-                return False
-            if "*" not in masked_tok:
-                if raw_tok != masked_tok:
-                    return False
-                continue
-            core_raw = raw_tok.strip(_EDGE_PUNCT)
-            core_masked = masked_tok.strip(_EDGE_PUNCT)
-            if (len(core_raw) < 4
-                    or core_raw not in PROFANE_WORDS
-                    or len(core_raw) != len(core_masked)
-                    or core_masked[0] != core_raw[0]
-                    or core_masked[-1] != core_raw[-1]
-                    or any(ch != "*" for ch in core_masked[1:-1])):
-                return False
-            # Surrounding punctuation must still match identically.
-            if raw_tok.replace(core_raw, "") != masked_tok.replace(core_masked, ""):
-                return False
-            stars += len(core_masked) - 2
-        return stars >= 2
-
-    return fits(left, right) or fits(right, left)
 
 
 def _match_daily_credit(d_artist, d_title, d_desc, lib_artist, lib_title):
@@ -300,36 +248,38 @@ def daily_links(db, utc_end):
     shadows = _resolve_daily_fallbacks(db)
     daily_credits.recover(db, utc_end)
     # Link daily_only rows to already-promoted itunes_lookup_us catalog tracks
-    # when the catalog ID, title, and artist credit agree unambiguously.
+    # when the catalog ID, title (exact or profanity-masked), and artist credit
+    # (exact or order-insensitive multi-artist set) agree unambiguously.
     promoted_daily = db.execute("""
-        SELECT m.raw_track_id, min(p.target) AS target
+        SELECT m.raw_track_id, p.target,
+               coalesce(rc.title_key, o.title_key) AS d_title_key,
+               p.title_key AS p_title_key,
+               coalesce(rc.artist, o.artist) AS d_artist,
+               p.artist AS p_artist,
+               p.artist_key AS p_artist_key
         FROM daily_map m
         JOIN st_observations o ON o.row_id=m.anchor
         LEFT JOIN recovered_credits rc USING(anchor)
         JOIN supplement_promoted p ON p.catalog_id=m.raw_track_id
           AND p.origin='itunes_lookup_us'
         WHERE m.rule='daily_only'
-          AND coalesce(rc.title_key, o.title_key)=p.title_key
           AND coalesce(rc.artist, o.artist) IS NOT NULL
-        GROUP BY m.raw_track_id
-        HAVING count(DISTINCT p.target)=1
-           AND count(DISTINCT p.artist_key)=1
     """).fetchall()
     if promoted_daily:
-        promo_meta = dict(db.execute("""
-            SELECT target, artist_key FROM supplement_promoted WHERE origin='itunes_lookup_us'
-        """).fetchall())
-        daily_artists = dict(db.execute("""
-            SELECT m.raw_track_id, coalesce(rc.artist, o.artist)
-            FROM daily_map m JOIN st_observations o ON o.row_id=m.anchor
-            LEFT JOIN recovered_credits rc USING(anchor)
-            WHERE m.rule='daily_only'
-        """).fetchall())
-        link_updates = [
-            ("itunes_lookup_us", target, raw_id)
-            for raw_id, target in promoted_daily
-            if normalize_text(daily_artists.get(raw_id)) == promo_meta.get(target)
-        ]
+        by_raw = {}
+        for raw_id, target, d_tk, p_tk, d_art, p_art, p_ak in promoted_daily:
+            by_raw.setdefault(raw_id, []).append((target, d_tk, p_tk, d_art, p_art, p_ak))
+        link_updates = []
+        for raw_id, cands in by_raw.items():
+            targets = {c[0] for c in cands}
+            artist_keys = {c[5] for c in cands}
+            if len(targets) != 1 or len(artist_keys) != 1:
+                continue
+            target, d_tk, p_tk, d_art, p_art, p_ak = cands[0]
+            if (d_tk == p_tk or masked_title_match(d_tk, p_tk)) and (
+                normalize_text(d_art) == p_ak or _artists_same_set(d_art, p_art or p_ak)
+            ):
+                link_updates.append(("itunes_lookup_us", target, raw_id))
         if link_updates:
             db.executemany(
                 "UPDATE daily_map SET rule=?, candidate=? WHERE raw_track_id=?",
