@@ -1,5 +1,34 @@
 import AppKit
 
+@MainActor
+private final class ImportAnimationCompletionGate {
+    private var continuation: CheckedContinuation<Bool, Never>?
+    private var fallbackTimer: Timer?
+    private var finished = false
+
+    init(_ continuation: CheckedContinuation<Bool, Never>) {
+        self.continuation = continuation
+    }
+
+    func scheduleFallback(after delay: TimeInterval) {
+        fallbackTimer = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.finish(timedOut: true)
+            }
+        }
+    }
+
+    func finish(timedOut: Bool) {
+        guard !finished else { return }
+        finished = true
+        fallbackTimer?.invalidate()
+        fallbackTimer = nil
+        let continuation = self.continuation
+        self.continuation = nil
+        continuation?.resume(returning: timedOut)
+    }
+}
+
 final class DashboardWindowController: NSWindowController, NSWindowDelegate {
     let store: DashboardStore
     let session: DashboardSessionCoordinator
@@ -225,6 +254,23 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
     }
 
 
+    private func runImportAnimationGroup(
+        duration: TimeInterval,
+        animations: @escaping (NSAnimationContext) -> Void
+    ) async -> Bool {
+        let timeout = max(0, duration) + 0.25
+        return await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+            let gate = ImportAnimationCompletionGate(continuation)
+            gate.scheduleFallback(after: timeout)
+            NSAnimationContext.runAnimationGroup({ context in
+                context.duration = duration
+                animations(context)
+            }, completionHandler: {
+                Task { @MainActor in gate.finish(timedOut: false) }
+            })
+        }
+    }
+
     func showDashboard(replacing previous: NSWindow?) {
         guard launchedAfterImport, let window, let previous, previous.isVisible,
               !Motion.reducedMotion(reduceMotionOverride) else {
@@ -251,8 +297,7 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
 
             if previous.frame != window.frame, previous.screen == window.screen,
                !previous.styleMask.contains(.fullScreen) {
-                await NSAnimationContext.runAnimationGroup { context in
-                    context.duration = importMorphDuration ?? 0.38
+                let timedOut = await runImportAnimationGroup(duration: importMorphDuration ?? 0.38) { context in
                     context.timingFunction = Motion.timingFunction(.standard)
                     previous.animator().setFrame(window.frame, display: true)
                     // Recede into the opaque canvas as the edges expand.
@@ -260,11 +305,14 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
                     previous.contentView?.animator().alphaValue = 0.35
                 }
                 guard isImportMorphAnimating else { return }
+                if timedOut {
+                    previous.setFrame(window.frame, display: true)
+                    previous.contentView?.alphaValue = 0.35
+                }
             }
 
             revealOverview()
-            await NSAnimationContext.runAnimationGroup { context in
-                context.duration = importMorphDuration ?? Motion.emphasis
+            let timedOut = await runImportAnimationGroup(duration: importMorphDuration ?? Motion.emphasis) { context in
                 context.timingFunction = Motion.timingFunction(.enter)
                 window.animator().alphaValue = 1
                 // Keep matching frames opaque underneath to avoid a desktop flash.
@@ -273,6 +321,12 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
                 }
             }
             guard isImportMorphAnimating else { return }
+            if timedOut {
+                window.alphaValue = 1
+                if previous.frame != window.frame {
+                    previous.alphaValue = 0
+                }
+            }
             isImportMorphAnimating = false
             saveSessionState()
             onImportMorphFinished?()
