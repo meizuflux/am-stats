@@ -4,7 +4,11 @@ from __future__ import annotations
 
 from .._lazy import lazy_dir, lazy_getattr
 
-__all__ = ()
+__all__ = (
+    "artist_artwork",
+    "library_artwork",
+    "playlist_artwork",
+)
 
 
 def __getattr__(name: str):

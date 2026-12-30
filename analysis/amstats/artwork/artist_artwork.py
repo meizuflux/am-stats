@@ -23,8 +23,8 @@ import sys
 from pathlib import Path
 from typing import Callable, Sequence
 
-from amstats.discovery import playlist_artwork as _shared
-from amstats.storage import private_io
+from amstats.artwork import playlist_artwork as _shared
+from amstats.storage import file_io
 
 DEFAULT_OUTPUT_DIR = Path("analysis/local/artwork/artists")
 SUPPORTED_EXTENSIONS = _shared.SUPPORTED_EXTENSIONS
@@ -166,7 +166,7 @@ def export_artist_artwork(
         "errors": 0,
         "artwork_db_missing": False,
     }
-    private_io.ensure_private_parent(output_dir / ".keep")
+    file_io.ensure_parent(output_dir / ".keep")
 
     try:
         code, stdout, _stderr = active_lister(timeout)
@@ -245,7 +245,7 @@ def export_artist_artwork(
                     except OSError:
                         pass
             try:
-                private_io.write_bytes_atomic(output_dir / f"{key}{ext}", data)
+                file_io.write_bytes_atomic(output_dir / f"{key}{ext}", data)
                 stats["saved"] = int(stats["saved"]) + 1
             except OSError:
                 stats["errors"] = int(stats["errors"]) + 1

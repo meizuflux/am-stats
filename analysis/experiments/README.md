@@ -29,8 +29,7 @@ PYTHONPATH=analysis uv run --project analysis python -m experiments.import_index
 - Production code under `analysis/amstats/` must never import from
   `experiments/`. This boundary is enforced by
   `analysis/tests/test_amstats_package.py`.
-- Production discovery (`amstats.discovery`) keeps `ml_contract`, `ml_data`,
-  and `ml_vectors` lazily isolated behind the optional `ml` extra because
-  `discovery.py` is part of the app's import pipeline.
+- ML helpers (`ml_contract`, `ml_data`, `ml_vectors`) live here alongside the
+experiments and stay outside the production `amstats` package.
 - Private outputs from experiments stay under git-ignored `analysis/local/`.
   Never commit personal listening data, and print only aggregate diagnostics.

@@ -33,7 +33,7 @@ EXPECTED_AMSTATS = {
     "identity": ("recording_identity",),
     "metrics": ("cooccurrence", "sessions"),
     "reports": ("library_extended", "library_insights"),
-    "discovery": (),
+    "artwork": ("artist_artwork", "library_artwork", "playlist_artwork"),
     "validation": ("snapshot",),
 }
 
@@ -59,9 +59,8 @@ class AmstatsPackageStructureTest(unittest.TestCase):
             "import amstats, experiments; "
             f"[importlib.import_module('amstats.' + p) for p in {sorted(EXPECTED_AMSTATS)!r}]; "
             "loaded = [m for m in sys.modules if m in {'numpy', 'scipy'} "
-            "or m.startswith(('amstats.ingestion.library', 'amstats.reports.dashboard', "
-            "'amstats.discovery.discovery', 'experiments.ml_vectors', "
-            "'experiments.ml_benchmark'))]; "
+            "or m.startswith(('amstats.ingestion.library', "
+            "'experiments.ml_vectors', 'experiments.ml_benchmark'))]; "
             "assert not loaded, f'eagerly imported: {loaded}'"
         )
         proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
@@ -75,7 +74,7 @@ class AmstatsPackageStructureTest(unittest.TestCase):
             for name in members:
                 path = ANALYSIS_DIR / "amstats" / subpkg / f"{name}.py"
                 self.assertTrue(path.is_file(), f"missing {path}")
-                if name in {"discovery", "ml_vectors"} and not has_ml:
+                if name in {"ml_vectors"} and not has_ml:
                     continue
                 mod = getattr(pkg, name)
                 self.assertIsInstance(mod, types.ModuleType)

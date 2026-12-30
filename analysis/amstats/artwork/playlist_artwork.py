@@ -30,7 +30,7 @@ import unicodedata
 from pathlib import Path
 from typing import Callable, Sequence
 
-from amstats.storage import private_io
+from amstats.storage import file_io
 
 HASH_VERSION_PREFIX = "artwork-key-v1"
 DEFAULT_OUTPUT_DIR = Path("analysis/local/artwork/playlists")
@@ -256,7 +256,7 @@ def export_playlist_artwork(
         "permission_denied": False,
         "artwork_db_missing": False,
     }
-    private_io.ensure_private_parent(output_dir / ".keep")
+    file_io.ensure_parent(output_dir / ".keep")
 
     try:
         code, stdout, stderr = active_lister(timeout)
@@ -359,7 +359,7 @@ def export_playlist_artwork(
                     except OSError:
                         pass
             try:
-                private_io.write_bytes_atomic(output_dir / f"{key}{ext}", data)
+                file_io.write_bytes_atomic(output_dir / f"{key}{ext}", data)
                 stats["saved"] = int(stats["saved"]) + 1
             except OSError:
                 stats["errors"] = int(stats["errors"]) + 1

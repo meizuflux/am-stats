@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Synthetic tests for amstats.discovery.playlist_artwork (no live Music.app)."""
+"""Synthetic tests for amstats.artwork.playlist_artwork (no live Music.app)."""
 
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ _ANALYSIS_DIR = Path(__file__).resolve().parent.parent
 if str(_ANALYSIS_DIR) not in sys.path:
     sys.path.insert(0, str(_ANALYSIS_DIR))
 
-from amstats.discovery import playlist_artwork
+from amstats.artwork import playlist_artwork
 
 TINY_PNG = (
     b"\x89PNG\r\n\x1a\n"

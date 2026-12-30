@@ -108,7 +108,7 @@ Core app data is read from `listening.duckdb`; explicit paths open the supplied 
 | File | Produced by | Used by |
 | --- | --- | --- |
 | `listening.duckdb` | `amstats.import_pipeline` | Sole core data store for Overview, Calendar/day detail, Songs, Artists/Albums, and Library/Playlists. |
-| `artwork/` | `amstats.discovery.*_artwork` | Local album, playlist, and artist artwork manifests/images. |
+| `artwork/` | `amstats.artwork.*_artwork` | Local album, playlist, and artist artwork manifests/images. |
 
 ## Navigation, shortcuts and sections
 

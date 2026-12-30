@@ -27,9 +27,9 @@ import sys
 from pathlib import Path
 from typing import Callable, Sequence
 
-from amstats.discovery import artist_artwork as _artist
-from amstats.discovery import playlist_artwork as _shared
-from amstats.storage import private_io
+from amstats.artwork import artist_artwork as _artist
+from amstats.artwork import playlist_artwork as _shared
+from amstats.storage import file_io
 
 DEFAULT_OUTPUT_DIR = Path("analysis/local/artwork")
 SCHEMA_VERSION = 1
@@ -186,7 +186,7 @@ def export_library_artwork(
         "artwork_db_missing": False,
     }
     images_dir = output_dir / "images"
-    private_io.ensure_private_parent(images_dir / ".keep")
+    file_io.ensure_parent(images_dir / ".keep")
 
     try:
         code, stdout, _stderr = active_lister(timeout)
@@ -322,7 +322,7 @@ def export_library_artwork(
     stats["entries"] = len(merged["entries"])
     stats["keys_indexed"] = len(album_artist_idx) + len(title_artist_idx) + len(catalog_id_idx)
     payload = json.dumps(merged, indent=2, sort_keys=True).encode("utf-8") + b"\n"
-    private_io.write_bytes_atomic(manifest_path, payload)
+    file_io.write_bytes_atomic(manifest_path, payload)
     return stats
 
 

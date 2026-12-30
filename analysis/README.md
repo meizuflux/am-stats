@@ -59,7 +59,7 @@ SchemaVersion 1 includes `throughDate`, `summary`, `additions`, `playlists`, `fa
 
 ## Local-first artwork
 
-The macOS app extracts local album, playlist, and artist artwork offline during import via `amstats.discovery.library_artwork`, `playlist_artwork`, and `artist_artwork`. `macos/MusicLibraryBridge --export-artwork` remains a standalone CLI for scanning `iTunesLibrary` and `~/Music/Music/Media.localized` (or `--media-dir <path>`) via AVFoundation metadata. Extracted artwork uses a private `schemaVersion` 1 manifest under `<data-dir>/artwork/` with hashed lookup keys (`albumArtist`, `titleArtist`, `catalogId`, `artwork-key-v1`); raw metadata never appears in filenames or manifests. Output is aggregate-only, offline, and skips symlinks.
+The macOS app extracts local album, playlist, and artist artwork offline during import via `amstats.artwork.library_artwork`, `playlist_artwork`, and `artist_artwork`. `macos/MusicLibraryBridge --export-artwork` remains a standalone CLI for scanning `iTunesLibrary` and `~/Music/Music/Media.localized` (or `--media-dir <path>`) via AVFoundation metadata. Extracted artwork uses a private `schemaVersion` 1 manifest under `<data-dir>/artwork/` with hashed lookup keys (`albumArtist`, `titleArtist`, `catalogId`, `artwork-key-v1`); raw metadata never appears in filenames or manifests. Output is aggregate-only, offline, and skips symlinks.
 
 ## Package layout (`analysis/amstats/`, `analysis/tests/`, `analysis/experiments/`)
 
@@ -77,7 +77,7 @@ PYTHONPATH=analysis uv run --project analysis python -m amstats.import_pipeline 
 | `amstats/identity/` | `recording_identity`, `groups`, `attribution`, `daily_credits`, `evidence`, `supplements` |
 | `amstats/metrics/` | `sessions`, `cooccurrence` (optional analytics) |
 | `amstats/reports/` | `library_insights`, `library_extended` |
-| `amstats/discovery/` | `library_artwork`, `playlist_artwork`, `artist_artwork` |
+| `amstats/artwork/` | `library_artwork`, `playlist_artwork`, `artist_artwork` |
 | `amstats/validation/` | `snapshot` |
 | `experiments/` | `ml_baselines`, `ml_benchmark`, `ml_lifecycle`, `ml_contract`, `ml_data`, `ml_vectors`, `replication_audit`, `import_index` (outside production import path; see `analysis/experiments/README.md`) |
 | `benchmarks/` | `import_latency` standalone import-pipeline benchmark (not part of app path) |

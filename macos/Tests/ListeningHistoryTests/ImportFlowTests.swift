@@ -700,7 +700,7 @@ final class ImportServiceTests: XCTestCase {
         let invokedIDs = runner.invocations.map { $0.command.id }
         XCTAssertEqual(invokedIDs, ["library_artwork", "playlist_artwork", "artist_artwork", "import"])
         let artCmd = runner.invocations[1].command
-        XCTAssertTrue(artCmd.arguments.contains("amstats.discovery.playlist_artwork"))
+        XCTAssertTrue(artCmd.arguments.contains("amstats.artwork.playlist_artwork"))
         let outDir = try XCTUnwrap(flagValue("--output-dir", in: artCmd))
         XCTAssertTrue(outDir.hasSuffix("/artwork/playlists"))
         let skipped = events.current.contains { event in

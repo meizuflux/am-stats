@@ -10,7 +10,7 @@ from __future__ import annotations
 from ._lazy import lazy_dir, lazy_getattr
 
 __all__ = (
-    "discovery",
+    "artwork",
     "identity",
     "ingestion",
     "metrics",
