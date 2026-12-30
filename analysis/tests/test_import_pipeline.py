@@ -64,6 +64,31 @@ def make_zip_from_directory(directory: Path, destination: Path) -> Path:
     return destination
 
 
+def _run_pipeline_isolated(
+    *,
+    input_path: Path,
+    output: Path,
+    progress: Path,
+    cache_root: Path,
+    event_cache_path: Path,
+    **kwargs,
+) -> tuple[int, list[dict]]:
+    env = {
+        export_cache.ENV_CACHE: str(cache_root),
+        event_cache.ENV_CACHE: str(event_cache_path),
+    }
+    with mock.patch.dict(os.environ, env, clear=False):
+        os.environ.pop(export_cache.ENV_REFRESH, None)
+        os.environ.pop(event_cache.ENV_REFRESH, None)
+        rc = import_pipeline.run_pipeline(
+            input_path=input_path,
+            output_dir=output,
+            progress_jsonl=str(progress),
+            **kwargs,
+        )
+    return rc, read_events(progress)
+
+
 class UnifiedPipelineTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
@@ -71,12 +96,53 @@ class UnifiedPipelineTests(unittest.TestCase):
         cls.class_root = Path(cls._class_tmp.name)
         cls.export = cls.class_root / "export"
         cls.fixture_summary = demo.generate_export(
-            cls.export, seed=demo.DEFAULT_SEED, scale="demo"
+            cls.export, seed=demo.DEFAULT_SEED, scale="small"
+        )
+        cls.shared_cache = cls.class_root / "shared-cache"
+        cls.zip_cache = cls.class_root / "zip-cache"
+        cls.zip_path = make_zip_from_directory(
+            cls.export, cls.class_root / "shared-export.zip"
         )
 
     @classmethod
     def tearDownClass(cls) -> None:
         cls._class_tmp.cleanup()
+
+    @classmethod
+    def shared_cold(cls):
+        if not hasattr(cls, "_shared_cold"):
+            output = cls.class_root / "cold-out"
+            progress = cls.class_root / "cold.jsonl"
+            rc, events = _run_pipeline_isolated(
+                input_path=cls.export,
+                output=output,
+                progress=progress,
+                cache_root=cls.shared_cache,
+                event_cache_path=cls.class_root / "cold-event-cache.json.gz",
+                snapshot_id="snap-test-001",
+            )
+            cls._shared_cold = (rc, output, events, progress)
+        return cls._shared_cold
+
+    @classmethod
+    def shared_zip(cls):
+        if not hasattr(cls, "_shared_zip"):
+            output = cls.class_root / "zip-out"
+            progress = cls.class_root / "zip.jsonl"
+            with tempfile.TemporaryDirectory(prefix="amstats-zip-tmp-") as private_tmp:
+                with mock.patch.object(tempfile, "tempdir", private_tmp):
+                    before = set(Path(private_tmp).glob("amstats-export-*"))
+                    rc, events = _run_pipeline_isolated(
+                        input_path=cls.zip_path,
+                        output=output,
+                        progress=progress,
+                        cache_root=cls.zip_cache,
+                        event_cache_path=cls.class_root / "zip-event-cache.json.gz",
+                    )
+                    after = set(Path(private_tmp).glob("amstats-export-*"))
+                    cls.zip_leaked_dirs = sorted(str(p) for p in (after - before))
+            cls._shared_zip = (rc, output, events, progress)
+        return cls._shared_zip
 
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory(prefix="amstats-pipeline-case-")
@@ -99,19 +165,30 @@ class UnifiedPipelineTests(unittest.TestCase):
     def tearDown(self) -> None:
         self._tmp.cleanup()
 
-    def run_core(self, *, input_path: Path | None = None, name: str = "gen", **kwargs):
+    def run_core(
+        self,
+        *,
+        input_path: Path | None = None,
+        name: str = "gen",
+        cache_root: Path | None = None,
+        **kwargs,
+    ):
         output = self.root / name
         progress = self.root / f"{name}.jsonl"
-        rc = import_pipeline.run_pipeline(
-            input_path=input_path or self.export,
-            output_dir=output,
-            progress_jsonl=str(progress),
-            **kwargs,
-        )
+        env = {}
+        if cache_root is not None:
+            env[export_cache.ENV_CACHE] = str(cache_root)
+        with mock.patch.dict(os.environ, env, clear=False):
+            rc = import_pipeline.run_pipeline(
+                input_path=input_path or self.export,
+                output_dir=output,
+                progress_jsonl=str(progress),
+                **kwargs,
+            )
         return rc, output, read_events(progress), progress
 
     def test_core_pipeline_emits_v1_jsonl_and_bulk_stages_duckdb(self) -> None:
-        rc, output, events, progress_path = self.run_core(snapshot_id="snap-test-001")
+        rc, output, events, progress_path = self.shared_cold()
         self.assertEqual(rc, 0)
         self.assertTrue(progress_path.is_file())
         expected_types = {"plan", "phase", "progress", "stage", "log", "complete", "error"}
@@ -222,7 +299,7 @@ class UnifiedPipelineTests(unittest.TestCase):
             )
 
     def test_warm_pipeline_caches_library_insights_without_reparsing(self) -> None:
-        cold_rc, _, cold_events, _ = self.run_core(name="cold")
+        cold_rc, _, cold_events, _ = self.shared_cold()
         self.assertEqual(cold_rc, 0)
         self.assertEqual(cold_events[-1]["summary"]["cacheHits"], 0)
         with mock.patch.object(
@@ -230,7 +307,9 @@ class UnifiedPipelineTests(unittest.TestCase):
             "build_insights",
             side_effect=AssertionError("recomputed library"),
         ):
-            warm_rc, _, warm_events, _ = self.run_core(name="warm")
+            warm_rc, _, warm_events, _ = self.run_core(
+                name="warm", cache_root=self.shared_cache
+            )
         self.assertEqual(warm_rc, 0)
         done = {
             event["stage"]: event.get("cached")
@@ -243,8 +322,11 @@ class UnifiedPipelineTests(unittest.TestCase):
         self.assertEqual(warm_events[-1]["summary"]["cacheHits"], 1)
 
     def test_corrupt_library_export_cache_entry_recomputes_transparently(self) -> None:
-        cold_rc, _, _, _ = self.run_core(name="cold-corrupt")
-        self.assertEqual(cold_rc, 0)
+        stage = library_insights.run_pipeline_stage(
+            self.export, self.root / "cold-insights.json", write_json=False
+        )
+        self.assertEqual(stage["exit_code"], 0)
+        self.assertFalse(stage["cached"])
         manifests = list(self.cache.rglob("manifest.json"))
         self.assertGreaterEqual(len(manifests), 1)
         for manifest in manifests:
@@ -266,16 +348,11 @@ class UnifiedPipelineTests(unittest.TestCase):
             )
 
     def test_zip_archive_input_and_safe_extraction_guards(self) -> None:
-        zip_path = make_zip_from_directory(self.export, self.root / "export.zip")
-        with tempfile.TemporaryDirectory(prefix="amstats-zip-tmp-") as private_tmp:
-            with mock.patch.object(tempfile, "tempdir", private_tmp):
-                before = set(Path(private_tmp).glob("amstats-export-*"))
-                rc, output, events, _ = self.run_core(input_path=zip_path, name="zip-gen")
-                self.assertEqual(rc, 0)
-                self.assertTrue((output / "listening.duckdb").is_file())
-                self.assertEqual(events[-1]["type"], "complete")
-                after = set(Path(private_tmp).glob("amstats-export-*"))
-                self.assertEqual(after - before, set(), "ZIP extraction temp dir leaked")
+        rc, output, events, _ = self.shared_zip()
+        self.assertEqual(rc, 0)
+        self.assertTrue((output / "listening.duckdb").is_file())
+        self.assertEqual(events[-1]["type"], "complete")
+        self.assertEqual(self.zip_leaked_dirs, [], "ZIP extraction temp dir leaked")
 
         # Zip-slip traversal is rejected and leaves no outside file.
         traversal = self.root / "traversal.zip"
@@ -340,10 +417,7 @@ class UnifiedPipelineTests(unittest.TestCase):
             shutil.rmtree(extracted_again, ignore_errors=True)
 
     def test_zip_reimport_reuses_library_cache(self) -> None:
-        zip_path = make_zip_from_directory(self.export, self.root / "reimport.zip")
-        cold_rc, _, cold_events, _ = self.run_core(
-            input_path=zip_path, name="zip-cold"
-        )
+        cold_rc, _, cold_events, _ = self.shared_zip()
         self.assertEqual(cold_rc, 0)
         self.assertEqual(cold_events[-1]["summary"]["cacheHits"], 0)
         with mock.patch.object(
@@ -352,7 +426,7 @@ class UnifiedPipelineTests(unittest.TestCase):
             side_effect=AssertionError("recomputed library"),
         ):
             warm_rc, _, warm_events, _ = self.run_core(
-                input_path=zip_path, name="zip-warm"
+                input_path=self.zip_path, name="zip-warm", cache_root=self.zip_cache
             )
         self.assertEqual(warm_rc, 0)
         done = {
@@ -427,8 +501,7 @@ class UnifiedPipelineTests(unittest.TestCase):
         self.assertIsNone(import_pipeline._load_shared_daily_frame(malformed))
 
     def test_progress_uses_weighted_pacing_and_emits_extraction_build_ticks(self) -> None:
-        zip_path = make_zip_from_directory(self.export, self.root / "progress.zip")
-        rc, _, events, _ = self.run_core(input_path=zip_path, name="progress-gen")
+        rc, _, events, _ = self.shared_zip()
         self.assertEqual(rc, 0)
         progress = [event for event in events if event["type"] == "progress"]
         self.assertTrue(progress)
