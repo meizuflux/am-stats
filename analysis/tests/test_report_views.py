@@ -37,6 +37,9 @@ REPORT_VIEWS_BIGINT = {
 
 class ReportViewTests(fixtures.MusicFixture):
     def prepare_report_fixture(self):
+        self.use_prepared_template("report", self._build_report_fixture)
+
+    def _build_report_fixture(self):
         self.music(["Record", "Test - Single"], [20000, 20500])
         self.csv(library.PLAY_ACTIVITY_CSV, [
             dict(self.event, **{

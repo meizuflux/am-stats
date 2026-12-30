@@ -1,3 +1,7 @@
+import shutil
+import tempfile
+from pathlib import Path
+
 import duckdb
 from tests import test_facts as fixtures
 from amstats.storage import facts
@@ -6,6 +10,29 @@ from amstats.reports import library_insights as lib
 
 
 class MusicFixture(fixtures.FactFixture):
+    def use_prepared_template(self, key, build):
+        cls = type(self)
+        templates = cls.__dict__.get("_prepared_templates")
+        if templates is None:
+            templates = {}
+            cls._prepared_templates = templates
+        if key not in templates:
+            original_root, original_db = self.root, self.db
+            tmp = tempfile.TemporaryDirectory(prefix="amstats-fixture-template-")
+            cls.addClassCleanup(tmp.cleanup)
+            self.root = Path(tmp.name)
+            self.db = duckdb.connect(str(self.root / "template.duckdb"))
+            try:
+                build()
+            finally:
+                self.db.close()
+                self.root, self.db = original_root, original_db
+            templates[key] = Path(tmp.name) / "template.duckdb"
+        destination = self.root / "prepared-template.duckdb"
+        shutil.copyfile(templates[key], destination)
+        self.db = duckdb.connect(str(destination))
+        self.addCleanup(self.db.close)
+
     def resolve(self, *, verified=True):
         return facts.build(self.db, self.root, "test", resolve=True, utc_end=verified)
 

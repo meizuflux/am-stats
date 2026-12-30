@@ -7,6 +7,12 @@ from amstats.storage import songs
 
 class SongTests(fixtures.MusicFixture):
     def prepare(self, codes=None):
+        if codes is None:
+            self.use_prepared_template("default", self._build_default_fixture)
+            return
+        self._build_default_fixture(codes=codes)
+
+    def _build_default_fixture(self, codes=None):
         self.music(["Record", "Test - Single"], [20000, 20500], codes=codes)
         self.csv(library.PLAY_ACTIVITY_CSV, [
             self.event, dict(self.event, **{"Album Name": "Test - Single"})])
