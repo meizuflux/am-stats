@@ -1,6 +1,8 @@
 """Order the identity steps. Resolve only in private staging; candidate joins never carry a measure."""
 
-from amstats.identity import activity, daily, evidence, local_music, references, supplements
+from amstats.identity import (
+    activity, activity_credits, catalog_recovery, daily, evidence, local_music, references, supplements,
+)
 from amstats.identity.groups import prepare_catalog, reconcile_recordings
 from amstats.identity.match import normalize_text
 from amstats.storage.duckdb_bulk import insert_rows
@@ -162,6 +164,7 @@ def resolve(stage, utc_end, progress=None):
     references.library_links(stage.db)
     _emit(progress, "resolve:activity", 0.63)
     activity.resolve_activity(stage.db)
+    catalog_recovery.resolve(stage.db)
     _emit(progress, "resolve:daily", 0.82)
     daily.daily_links(stage.db, utc_end)
     _emit(progress, "resolve:enrich_daily", 0.90)
@@ -172,6 +175,8 @@ def resolve(stage, utc_end, progress=None):
     local_music.resolve(stage.db)
     _emit(progress, "resolve:activity_only", 0.97)
     activity_only_songs(stage.db)
+    _emit(progress, "resolve:activity_credits", 0.975)
+    activity_credits.recover(stage.db, utc_end)
     _emit(progress, "resolve:cleanup", 0.98)
     supplements.cleanup(stage.db)
     activity.cleanup(stage.db)
