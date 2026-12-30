@@ -508,13 +508,12 @@ Paths are relative to `analysis/amstats/`. Each current module appears once. Kee
 | Modules | Boundary |
 | --- | --- |
 | `__init__.py`, `_lazy.py`, `common.py`, `eligibility.py` | Package helpers and eligibility rules. Update exports once retired modules disappear. |
-| `ingestion/__init__.py`, `ingestion/catalog_metadata.py`, `ingestion/itunes_metadata.py`, `ingestion/music_metadata.py`, `ingestion/segments.py`, `ingestion/timestamps.py` | Keep local metadata parsing, segment algorithms, and shared timestamp parsing (`timestamps.py`). |
+| `ingestion/__init__.py`, `ingestion/daily_tracks.py`, `ingestion/events.py`, `ingestion/library.py`, `ingestion/parsing.py`, `ingestion/recording_sources.py`, `ingestion/segments.py`, `ingestion/timestamps.py` | Keep export readers, normalization, parsing, segment algorithms, and shared timestamp parsing (`timestamps.py`). |
 | `identity/__init__.py`, `identity/enrichment.py`, `identity/itunes_lookup.py` | Retain optional enrichment tools. No external requests in the import path. |
 | `storage/__init__.py`, `storage/duckdb_bulk.py`, `storage/private_io.py`, `storage/event_cache.py` | Reuse bulk loading, private writes and source caches. Invalidate changed formats. Recompute recording links when source evidence or resolver rules change. |
 | `storage/duckdb_eras.py`, `storage/duckdb_replay.py` | Preserve optional extension writers. |
-| `metrics/__init__.py`, `metrics/history.py`, `metrics/inference.py`, `metrics/statistics_export.py`, `metrics/listening_cycles.py`, `metrics/sessions.py` | Preserve parsing, standalone tools and statistical methods. Do not let them define core attribution. |
-| `metrics/cooccurrence.py`, `metrics/diurnal.py`, `metrics/topography.py`, `metrics/weekly_profile.py` | Leave optional analytics outside the core migration. Use shared inputs when connected to app readers. |
-| `reports/__init__.py`, `reports/eras.py`, `reports/insights.py`, `reports/local_recovery.py`, `reports/replay.py` | Retain optional and standalone outputs. Test the full profile after staging changes. |
+| `experiments/cooccurrence.py`, `experiments/event_cache.py`, `experiments/sessions.py` | Optional analytics moved out of the production package; never imported by production `amstats/` code. |
+| `reports/__init__.py`, `reports/library_insights.py`, `reports/library_extended.py` | Library Insights computes from v2 DuckDB tables and stages `library_*` tables; `library_extended` is pure analytics over v2-mapped rows. |
 | `discovery/__init__.py`, `discovery/artist_artwork.py`, `discovery/library_artwork.py`, `discovery/playlist_artwork.py`, `discovery/discovery.py`, `discovery/ml_contract.py`, `discovery/ml_data.py`, `discovery/ml_vectors.py` | Keep discovery and artwork separate from identity authority. |
 | `validation/__init__.py`, `validation/era_check.py`, `validation/noncatalog_audit.py`, `validation/recording_validation.py`, `validation/replay_reconciliation.py` | Preserve independent checks. Update imports and synthetic fixtures when callers change. |
 
@@ -522,13 +521,11 @@ Paths are relative to `analysis/amstats/`. Each current module appears once. Kee
 
 | Module | Change |
 | --- | --- |
-| `pipeline_stages.py` | Updated to `SCHEMA_VERSION = 2`; `reconcile` emits `listening.duckdb` only, `songs` installs `views.sql` with `duckdb_writer=None`, and `library_insights` remains the core staged writer. |
+| `pipeline_stages.py` | Updated to `SCHEMA_VERSION = 2`; `reconcile` emits `listening.duckdb` only, `songs` installs `views.sql` with `duckdb_writer=None`, and the optional `library_insights` stage uses `duckdb_writer="library"` to call `library_insights.write_library_staged` and write staged `library_*` tables from v2 facts. |
 | `ingestion/events.py` | Preserve eligibility and parsing; shares timestamp parsing with `ingestion/timestamps.py` (no `events.dashboard` dependency). |
 | `ingestion/recording_sources.py` | Retain loaders. Capture original namespaces, row references and independent origin before deduplicating candidate values. |
 | `identity/recording_identity.py` | Preserve conservative checks. Expose evidence, conflict reasons and group compatibility without conflating release and recording confidence. |
-| `metrics/song_behavior.py` | Migrated to v2 (`#12`): reads resolved DuckDB via `--database`, emits `schemaVersion: 2`, `hoursBasis: "utc_end"`, canonical `recording:<id>`/`track:<id>` keys, paired `attempts`/`mostSkipped`, partial counters matching `v_songs_through.daily_through_day`, and non-circular `v_activity` links (`repeatPlaySegments=0` caveat until `Repeat Play` is stored). |
-| `reports/library_extended.py` | Aligns unmatched UA fallback to `"Other"` matching `facts.py`; retains all 7 chart definitions (currently still fed raw export dicts behind `write_library` / `write_library_extended`). |
-| `storage/export_cache.py` | Invalidate changed stage formats; `library_insights` still reuses cache entries while `reconcile`/`songs` build fresh v2 DBs. |
+| `reports/library_extended.py` | Aligns unmatched UA fallback to `"Other"` matching `facts.py`; retains all 7 chart definitions as pure analytics fed from v2-mapped rows (no Play Activity CSV re-read) behind `write_library` / `write_library_extended`. |
 | `storage/staged_reports.py` | Updated schema guard to require `metadata.schema_version == '2'` (rejects `'1'`). |
 | `validation/privacy_check.py` | Covers new writers and private audit destinations. |
 
@@ -536,12 +533,12 @@ Paths are relative to `analysis/amstats/`. Each current module appears once. Kee
 
 | Module | Current status |
 | --- | --- |
-| `import_pipeline.py` | Cut over to v2: accepts `--snapshot-id <UUID>`, builds atomically into `.listening-<hex>.duckdb` (`facts.build` -> `songs.install` -> `library_insights` -> optional `song_behavior --database`), validates 23 tables / 37 views / 12 forbidden v1 objects, chmods `0600`, and replaces `listening.duckdb`. |
+| `import_pipeline.py` | Cut over to v2: accepts `--snapshot-id <UUID>`, builds atomically into `.listening-<hex>.duckdb` (`facts.build` -> `songs.install` -> `library_insights.write_library_staged`), validates 23 tables / 37 views / 12 forbidden v1 objects, chmods `0600`, and replaces `listening.duckdb`. |
 | `ingestion/library.py` | Keep readers, canonical ID parsing and normalization. |
-| `storage/demo.py` | Cut over to v2: invokes `song_behavior --database listening.duckdb` and reads v2 tables only in `summarize_outputs()`. |
+| `storage/demo.py` | Cut over to v2: invokes the unified import pipeline and reads v2 tables only in `summarize_outputs()`. |
 | `identity/song_catalog.py` | Retained for standalone/legacy tests; keeps `metadataSource` as all ID-linked candidate sources (`test_song_catalog_identity`). |
-| `metrics/song_explorer.py`, `identity/reconcile.py`, `reports/dashboard.py`, `storage/duckdb_snapshot.py` | **Legacy standalone callers — no longer called by `import_pipeline.py`.** Retire once remaining standalone CLIs and legacy unit tests are removed. |
-| `reports/library_insights.py` | Still feeds `duckdb_library.write_library` for staged Library Extended tables; core membership and matched activity live in SQL views. |
+| `song_explorer.py`, `identity/reconcile.py`, `reports/dashboard.py`, `storage/duckdb_snapshot.py` | **Legacy standalone callers — removed and no longer called by `import_pipeline.py`.** |
+| `reports/library_insights.py` | Reads v2 tables, exposes `build_insights(connection)` / `write_library_staged(connection)`, and feeds `duckdb_library.write_library` for staged `library_*` tables; core membership and matched activity live in SQL views. |
 | `validation/identity_audit.py` | Reads v2 facts, placement and recording evidence, local projections, source coverage and report views. Compares input coordinates within the same export. |
 
 ### Library Extended ownership
@@ -552,10 +549,10 @@ Retain `storage/duckdb_library.py` and `storage/duckdb_library_details.py` as th
 
 | Module | Remaining callers / removal gate |
 | --- | --- |
-| `identity/reconcile_dashboard.py` | `reconcile.py`, `identity/__init__.py`, `test_reconcile_dashboard.py`, `test_amstats_package.py`. |
-| `storage/duckdb_songs.py` | `song_explorer.py`, `test_duckdb_songs.py`, `test_staged_songs.py`, `test_duckdb_snapshot.py`. |
-| `storage/duckdb_snapshot.py` | `reconcile.py`, `dashboard.py`, `test_duckdb_snapshot.py`, `test_duckdb_day_detail.py`. |
-| `identity/reconcile.py`, `metrics/song_explorer.py`, `reports/dashboard.py` | Check CLI, enrichment, topography, recovery, privacy and audit dependencies before retirement. The core import uses `facts.py`, `songs.py` and `views.sql`. |
+| `identity/reconcile_dashboard.py` | Removed during v2 cutover. |
+| `storage/duckdb_songs.py` | Removed during v2 cutover. |
+| `storage/duckdb_snapshot.py` | Removed during v2 cutover. |
+| `identity/reconcile.py`, `song_explorer.py`, `reports/dashboard.py` | Removed; the core import uses `facts.py`, `songs.py`, and `views.sql`. |
 
 Before deleting any module, remove its imports, lazy exports, cache dependencies and script references, and migrate or retire its legacy tests.
 

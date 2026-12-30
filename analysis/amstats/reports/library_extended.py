@@ -5,23 +5,21 @@ Computes deep, bare-data metrics (playlist growth curves, pairwise playlist
 overlap chord matrix, cumulative growth/churn by month and genre streamgraph,
 release-decade & age composition, true Play Activity engagement vs. dust,
 genre save-vs-play ratios, and curation devices) as an additive ``extended``
-object attached to ``library_insights.json``.
+object that ``library_insights.build_insights`` writes into the staged
+``library_*`` DuckDB tables.
 
-Privacy: writes no stdout row details and stores only private aggregate data
-inside the 0600 ``library_insights.json`` output written by ``library_insights.py``.
+Privacy: writes no stdout row details and stores only private aggregate data.
 """
 
 from __future__ import annotations
 
-import csv
 import datetime as dt
 import re
 from collections import Counter, defaultdict
 from collections.abc import Mapping
-from pathlib import Path
 from typing import Any, Callable
 
-from amstats.ingestion import library, timestamps
+from amstats.ingestion import library
 
 TOP_GENRES_STREAMGRAPH = 7
 TOP_CHORD_PLAYLISTS = 12
@@ -94,59 +92,13 @@ def _parse_user_agent(ua: Any) -> tuple[str, str]:
     return model, os_label
 
 
-def _track_ids_of(row: dict[str, Any]) -> list[str]:
-    out: list[str] = []
-    for key in (
-        "Track Identifier",
-        "Apple Music Track Identifier",
-        "Purchased Track Identifier",
-    ):
-        cid = library.canonical_id(row.get(key))
-        if cid:
-            out.append(cid)
-    return out
-
-
 def _build_play_activity_engagement(
-    play_activity_path: Path,
     tracks: list[dict[str, Any]],
     latest_ref_date: dt.date | None,
     *,
     precomputed: Mapping[str, Any] | None = None,
 ) -> tuple[dict[str, Any], Counter[str]]:
-    missing = object()
-    clean_cache: dict[Any, str] = {}
-    norm_cache: dict[Any, str] = {}
-    normalize_text = library.normalize_text
-    clean_display = library.clean_display
-
-    def _cache_get(cache: dict[Any, str], value: Any, fn: Callable[[Any], str]) -> str:
-        if type(value) not in (str, type(None), int, float, bool):
-            return fn(value)
-        cached = cache.get(value, missing)
-        if cached is missing:
-            cached = fn(value)
-            cache[value] = cached
-        return cached
-
-    def norm(value: Any) -> str:
-        return _cache_get(norm_cache, value, normalize_text)
-
-    def clean(value: Any) -> str:
-        return _cache_get(clean_cache, value, clean_display)
-
-    key_to_indices: dict[tuple[str, str], list[int]] = defaultdict(list)
-    track_genres: list[str] = []
-    track_durations: list[int] = []
-    for idx, t in enumerate(tracks):
-        title = norm(t.get("Title"))
-        album = norm(t.get("Album"))
-        genre = clean(t.get("Genre")) or "Unknown"
-        dur = _int_or_zero(t.get("Track Duration"))
-        track_genres.append(genre)
-        track_durations.append(dur)
-        if title and album:
-            key_to_indices[(title, album)].append(idx)
+    track_durations = [_int_or_zero(t.get("Track Duration")) for t in tracks]
 
     play_counts: list[int] | None = None
     play_ms: list[int] | None = None
@@ -175,129 +127,6 @@ def _build_play_activity_engagement(
         play_ms = [0] * len(tracks)
         last_played = [None] * len(tracks)
         genre_listen_ms = Counter()
-        if play_activity_path.is_file():
-            with play_activity_path.open(
-                "r", encoding="utf-8-sig", newline=""
-            ) as handle:
-                reader = csv.reader(handle)
-                try:
-                    header = next(reader)
-                except StopIteration:
-                    header = None
-                if header is not None:
-                    column_index = {
-                        name: index for index, name in enumerate(header)
-                    }
-                    needed = (
-                        "Event Type",
-                        "Media Type",
-                        "Play Duration Milliseconds",
-                        "Song Name",
-                        "Album Name",
-                        "Event Start Timestamp",
-                        "UTC Offset In Seconds",
-                    )
-                    indices = [column_index.get(name) for name in needed]
-                    all_present = all(index is not None for index in indices)
-                    if all_present:
-                        i0, i1, i2, i3, i4, i5, i6 = indices  # type: ignore[misc]
-                        max_index = max(i0, i1, i2, i3, i4, i5, i6)
-                    else:
-                        i0 = i1 = i2 = i3 = i4 = i5 = i6 = None
-                        max_index = -1
-                    for raw in reader:
-                        if not raw:
-                            continue
-                        if all_present:
-                            if len(raw) <= max_index:
-                                raw = raw + [""] * (max_index + 1 - len(raw))
-                            event_raw = raw[i0]
-                            media_raw = raw[i1]
-                            duration_raw = raw[i2]
-                            song_raw = raw[i3]
-                            album_raw = raw[i4]
-                            timestamp_raw = raw[i5]
-                            offset_raw = raw[i6]
-                        else:
-                            length = len(raw)
-                            event_raw = (
-                                raw[i0]
-                                if i0 is not None and i0 < length
-                                else ""
-                            )
-                            media_raw = (
-                                raw[i1]
-                                if i1 is not None and i1 < length
-                                else ""
-                            )
-                            duration_raw = (
-                                raw[i2]
-                                if i2 is not None and i2 < length
-                                else ""
-                            )
-                            song_raw = (
-                                raw[i3]
-                                if i3 is not None and i3 < length
-                                else ""
-                            )
-                            album_raw = (
-                                raw[i4]
-                                if i4 is not None and i4 < length
-                                else ""
-                            )
-                            timestamp_raw = (
-                                raw[i5]
-                                if i5 is not None and i5 < length
-                                else ""
-                            )
-                            offset_raw = (
-                                raw[i6]
-                                if i6 is not None and i6 < length
-                                else ""
-                            )
-                        if event_raw.strip() != "PLAY_END":
-                            continue
-                        if media_raw.strip() != "AUDIO":
-                            continue
-                        dur_text = duration_raw.strip()
-                        if not dur_text or not dur_text.isascii() or not dur_text.isdigit():
-                            continue
-                        ms = int(dur_text)
-                        if ms <= 0:
-                            continue
-                        title = norm(song_raw)
-                        album = norm(album_raw)
-                        if not title or not album:
-                            continue
-                        matches = key_to_indices.get((title, album))
-                        if not matches:
-                            continue
-                        local_dt, _ = timestamps.parse_local_event_start(
-                            timestamp_raw, offset_raw
-                        )
-                        date_str = local_dt.date().isoformat() if local_dt is not None else ""
-                        if len(matches) == 1:
-                            ti = matches[0]
-                            play_counts[ti] += 1
-                            play_ms[ti] += ms
-                            if date_str and (
-                                last_played[ti] is None
-                                or date_str > last_played[ti]
-                            ):
-                                last_played[ti] = date_str
-                            genre_listen_ms[track_genres[ti]] += ms
-                        else:
-                            genres = {track_genres[ti] for ti in matches}
-                            if len(genres) == 1:
-                                genre_listen_ms[next(iter(genres))] += ms
-                            share, rem = divmod(ms, len(matches))
-                            for offset, ti in enumerate(matches):
-                                play_ms[ti] += share + (1 if offset < rem else 0)
-                                if date_str and (
-                                    last_played[ti] is None
-                                    or date_str > last_played[ti]
-                                ):
-                                    last_played[ti] = date_str
 
     labels = (
         "0 plays",
@@ -646,7 +475,6 @@ def build_extended_insights(
     playlists: list[dict[str, Any]],
     activity_rows: list[dict[str, Any]],
     favorites_section: dict[str, Any],
-    play_activity_path: Path,
     parse_dt: Callable[[Any], dt.datetime | None],
     through_date_str: str | None,
     play_activity_summary: Mapping[str, Any] | None = None,
@@ -904,7 +732,6 @@ def build_extended_insights(
         if isinstance(candidate, Mapping):
             precomputed_engagement = candidate
     engagement, genre_listen_ms = _build_play_activity_engagement(
-        play_activity_path,
         tracks,
         through_date,
         precomputed=precomputed_engagement,

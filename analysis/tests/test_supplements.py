@@ -1,7 +1,6 @@
 import json
 
 from amstats.ingestion import library
-from amstats.reports import library_insights as lib
 from amstats.storage import facts
 from tests.test_resolution import MusicFixture
 
@@ -57,8 +56,8 @@ class SupplementTests(MusicFixture):
 
     def test_lossless_supplement_ingestion_enriches_library_and_provenance(self):
         self.music(["Album"], [20000])
-        self.archive(lib.ARTISTS_ZIP, [{"Artist Identifier": "a1", "Artist Name": "Credit"}])
-        self.archive(lib.ALBUMS_ZIP, [{"Album ID": "al1", "Title": "Album"}])
+        self.archive(library.ARTISTS_ZIP, [{"Artist Identifier": "a1", "Artist Name": "Credit"}])
+        self.archive(library.ALBUMS_ZIP, [{"Album ID": "al1", "Title": "Album"}])
         self.archive(library.TRACKS_ZIP, [{
             "Title": "Test", "Artist": "Credit", "Album": "Album",
             "Album Artist": "Credit", "Track Duration": 20000,
@@ -104,7 +103,7 @@ class SupplementTests(MusicFixture):
 
     def test_supplement_credit_only_recovers_shared_artist_id(self):
         self.music(["Stream Album"], [20000])
-        self.archive(lib.ARTISTS_ZIP, [{"Artist Identifier": "a1", "Artist Name": "Credit"}])
+        self.archive(library.ARTISTS_ZIP, [{"Artist Identifier": "a1", "Artist Name": "Credit"}])
         self.archive(library.TRACKS_ZIP, [
             {"Title": "Test", "Artist": "Credit", "Album": "First", "Track Duration": 20000,
              "Track Identifier": "1", "Apple Music Track Identifier": "100"},
@@ -128,8 +127,8 @@ class SupplementTests(MusicFixture):
 
     def test_promoted_supplement_groups_with_saved_library_track(self):
         self.music(["Test - Single"], [20000])
-        self.archive(lib.IMPORT_TRACKS_ZIP, [])
-        self.archive(lib.ARTISTS_ZIP, [{"Artist Identifier": "a1", "Artist Name": "Credit"}])
+        self.archive(library.IMPORT_TRACKS_ZIP, [])
+        self.archive(library.ARTISTS_ZIP, [{"Artist Identifier": "a1", "Artist Name": "Credit"}])
         self.archive(library.TRACKS_ZIP, [{
             "Title": "Test", "Artist": "Credit", "Album": "Main Album",
             "Track Duration": 20000, "Track Identifier": "1",
@@ -162,7 +161,7 @@ class SupplementTests(MusicFixture):
         """), [("itunes_lookup_us", "unmatched", None, True)])
 
     def test_playlist_context_match_recovers_album_rename(self):
-        self.archive(lib.ARTISTS_ZIP, [{"Artist Identifier": "a1", "Artist Name": "Credit"}])
+        self.archive(library.ARTISTS_ZIP, [{"Artist Identifier": "a1", "Artist Name": "Credit"}])
         self.archive(library.TRACKS_ZIP, [{
             "Title": "Test", "Artist": "Credit", "Album": "Library Album",
             "Track Duration": 20000, "Genre": "Rock",
@@ -172,7 +171,7 @@ class SupplementTests(MusicFixture):
             "Container Identifier": "pl1", "Title": "My Mix", "Container Type": "PLAYLIST",
             "Playlist Item Identifiers": ["lib1"],
         }])
-        self.archive(lib.IMPORT_TRACKS_ZIP, [])
+        self.archive(library.IMPORT_TRACKS_ZIP, [])
         self.csv(library.PLAY_ACTIVITY_CSV, [{
             "Event Type": "PLAY_END", "Media Type": "AUDIO", "Item Type": "ITUNES_STORE_CONTENT",
             "Event Start Timestamp": "2026-01-01T12:00:00Z",
@@ -190,7 +189,7 @@ class SupplementTests(MusicFixture):
         """), [("playlist_context_match", True, True, "Credit", "Rock", None)])
 
     def test_playlist_tie_break_resolves_multiple_placements(self):
-        self.archive(lib.ARTISTS_ZIP, [{"Artist Identifier": "a1", "Artist Name": "Credit"}])
+        self.archive(library.ARTISTS_ZIP, [{"Artist Identifier": "a1", "Artist Name": "Credit"}])
         self.archive(library.TRACKS_ZIP, [
             {"Title": "Test", "Artist": "Credit", "Album": "Album",
              "Track Duration": 20000, "Genre": "Rock",
@@ -203,7 +202,7 @@ class SupplementTests(MusicFixture):
             "Container Identifier": "pl1", "Title": "My Mix", "Container Type": "PLAYLIST",
             "Playlist Item Identifiers": ["lib2"],
         }])
-        self.archive(lib.IMPORT_TRACKS_ZIP, [])
+        self.archive(library.IMPORT_TRACKS_ZIP, [])
         self.csv(library.PLAY_ACTIVITY_CSV, [{
             "Event Type": "PLAY_END", "Media Type": "AUDIO", "Item Type": "ITUNES_STORE_CONTENT",
             "Event Start Timestamp": "2026-01-01T12:00:00Z",
@@ -220,7 +219,7 @@ class SupplementTests(MusicFixture):
         """), [("playlist_tie_break", "lib2")])
 
     def test_playlist_context_ambiguity_leaves_unlinked(self):
-        self.archive(lib.ARTISTS_ZIP, [{"Artist Identifier": "a1", "Artist Name": "Credit"}])
+        self.archive(library.ARTISTS_ZIP, [{"Artist Identifier": "a1", "Artist Name": "Credit"}])
         self.archive(library.TRACKS_ZIP, [
             {"Title": "Test", "Artist": "Credit", "Album": "First",
              "Track Duration": 20000, "Genre": "Rock",
@@ -233,7 +232,7 @@ class SupplementTests(MusicFixture):
             "Container Identifier": "pl1", "Title": "My Mix", "Container Type": "PLAYLIST",
             "Playlist Item Identifiers": ["lib1", "lib2"],
         }])
-        self.archive(lib.IMPORT_TRACKS_ZIP, [])
+        self.archive(library.IMPORT_TRACKS_ZIP, [])
         self.csv(library.PLAY_ACTIVITY_CSV, [{
             "Event Type": "PLAY_END", "Media Type": "AUDIO", "Item Type": "ITUNES_STORE_CONTENT",
             "Event Start Timestamp": "2026-01-01T12:00:00Z",
@@ -248,13 +247,13 @@ class SupplementTests(MusicFixture):
                          [("no_release_match", None)])
 
     def test_exact_album_duration_drift_within_5s_only(self):
-        self.archive(lib.ARTISTS_ZIP, [{"Artist Identifier": "a1", "Artist Name": "Credit"}])
+        self.archive(library.ARTISTS_ZIP, [{"Artist Identifier": "a1", "Artist Name": "Credit"}])
         self.archive(library.TRACKS_ZIP, [{
             "Title": "Test", "Artist": "Credit", "Album": "Album",
             "Track Duration": 200000, "Genre": "Rock",
             "Track Identifier": "lib1", "Apple Music Track Identifier": "100",
         }])
-        self.archive(lib.IMPORT_TRACKS_ZIP, [])
+        self.archive(library.IMPORT_TRACKS_ZIP, [])
         self.csv(library.PLAY_ACTIVITY_CSV, [
             {
                 "Event Type": "PLAY_END", "Media Type": "AUDIO", "Item Type": "ITUNES_STORE_CONTENT",

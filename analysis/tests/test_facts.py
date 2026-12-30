@@ -10,7 +10,6 @@ import duckdb
 
 from amstats.storage import facts, songs
 from amstats.ingestion import library
-from amstats.reports import library_insights as lib
 
 
 class FactFixture(unittest.TestCase):
@@ -71,10 +70,10 @@ class FactImportTests(FactFixture):
             "Track Identifier": 8, "Title": name, "Track Play Count": 500}
             for name in ("First", "Second")])
         self.archive(library.PLAYLISTS_ZIP, [{"Playlist Item Identifiers": [8, 8]}, {}, None])
-        self.archive(lib.ACTIVITY_ZIP, [{"Transaction Type": "addItems",
+        self.archive(library.ACTIVITY_ZIP, [{"Transaction Type": "addItems",
             "Tracks": [{"Track Identifier": 8}], "Track Identifiers": [8, 8],
             "Playlists": [{"Playlist Item Identifiers": [8]}], "UserAgent": "secret"}])
-        self.archive(lib.IMPORT_TRACKS_ZIP, [{"Matched IDs": ["001","002"]}])
+        self.archive(library.IMPORT_TRACKS_ZIP, [{"Matched IDs": ["001","002"]}])
         self.build()
         self.assertEqual(self.query("SELECT position,item_ref FROM playlist_items ORDER BY position"),
                          [(1,"8"), (2,"8")])
@@ -87,13 +86,13 @@ class FactImportTests(FactFixture):
         self.assertEqual(self.query("SELECT count(*) FROM tracks"), [(0,)])
 
     def test_unreadable_optional_input(self):
-        (self.root / lib.ARTISTS_ZIP).write_bytes(b"broken")
+        (self.root / library.ARTISTS_ZIP).write_bytes(b"broken")
         self.build()
         self.assertEqual(self.query("SELECT availability FROM sources WHERE source_kind='artists'"),
                          [("unreadable",)])
 
     def test_historical_playlists_are_separate_and_restart_positions(self):
-        self.archive(lib.ACTIVITY_ZIP, [
+        self.archive(library.ACTIVITY_ZIP, [
             {"Playlist": {"Container Identifier": "x", "Playlist Item Identifiers": [5, 5]},
              "Playlists": [{"Container Identifier": "y", "Playlist Item Identifiers": [8]}]}])
         report = self.build()
@@ -122,7 +121,7 @@ class FactImportTests(FactFixture):
             facts.compare(report, {"inventory": inventory})
 
     def test_only_structured_device_fields_survive(self):
-        self.archive(lib.ACTIVITY_ZIP, [
+        self.archive(library.ACTIVITY_ZIP, [
             {"UserAgent": "secret model/iPhone14,2 iOS/17.1"},
             {"UserAgent": "unparsed-private-token/1.0"},
             {"UserAgent": ""},
@@ -154,10 +153,10 @@ class FactImportTests(FactFixture):
         ])
 
     def test_album_contract_and_array_identifiers(self):
-        self.archive(lib.ALBUMS_ZIP, [{"Title":"Release","Album ID":"01",
+        self.archive(library.ALBUMS_ZIP, [{"Title":"Release","Album ID":"01",
             "Catalog Identifiers - Album":["001","002"]}])
-        self.archive(lib.ARTISTS_ZIP, [{"Artist Name":"Credit","Catalog Identifiers - Artist":["003"]}])
-        self.archive(lib.ACTIVITY_ZIP, [{"Albums":[{"Album Identifier":"01"}],"UserAgent":"Internal test"}])
+        self.archive(library.ARTISTS_ZIP, [{"Artist Name":"Credit","Catalog Identifiers - Artist":["003"]}])
+        self.archive(library.ACTIVITY_ZIP, [{"Albums":[{"Album Identifier":"01"}],"UserAgent":"Internal test"}])
         self.build()
         self.assertEqual(self.query("""SELECT album,library_ref,catalog_refs FROM observations
             JOIN library_items USING(row_id) WHERE item_kind='album'"""), [("Release","01",["001","002"])])
@@ -235,7 +234,7 @@ class FactImportTests(FactFixture):
              ("container-fallback", "container-fallback", "Synthetic Playlist")])
 
     def test_historical_transaction_tracks_do_not_emit_identifier_evidence(self):
-        self.archive(lib.ACTIVITY_ZIP, [{"Transaction Type": "addItems",
+        self.archive(library.ACTIVITY_ZIP, [{"Transaction Type": "addItems",
             "Tracks": [{"Track Identifier": "hist-1",
                         "Apple Music Track Identifier": "hist-am-1",
                         "Title": "Historic", "Artist": "Credit", "Album": "Release",
@@ -284,11 +283,11 @@ class FactImportTests(FactFixture):
             "Playlist Items Modified Date": "2025-01-02T02:00:00Z",
             "Last Played Date": "2025-01-02T03:00:00Z",
             "Playlist Item Identifiers": []}])
-        self.csv(lib.FAVORITES_CSV, [{
+        self.csv(library.FAVORITES_CSV, [{
             "Favorite Type": "Song", "Item Reference": "100",
             "Item Description": "Credit - Test", "Preference": "favorite",
             "Last Modified": "2025-01-02T04:00:00Z"}])
-        self.archive(lib.ACTIVITY_ZIP, [{
+        self.archive(library.ACTIVITY_ZIP, [{
             "Transaction Type": "addItems",
             "Transaction Date": "2025-01-02T05:00:00Z",
             "UserAgent": "Internal"}])

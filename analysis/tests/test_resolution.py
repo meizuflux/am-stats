@@ -6,7 +6,6 @@ import duckdb
 from tests import test_facts as fixtures
 from amstats.storage import facts
 from amstats.ingestion import library
-from amstats.reports import library_insights as lib
 
 
 class MusicFixture(fixtures.FactFixture):
@@ -53,10 +52,10 @@ class MusicFixture(fixtures.FactFixture):
                                 "Library State": "ADDED", "Matched IDs": [catalog],
                                 "Imported Library Track ID": str(i+1)})
         self.archive(library.TRACKS_ZIP, tracks)
-        self.archive(lib.IMPORT_TRACKS_ZIP, imports)
-        self.archive(lib.ALBUMS_ZIP, [{"Title": a, "Album ID": i+1}
+        self.archive(library.IMPORT_TRACKS_ZIP, imports)
+        self.archive(library.ALBUMS_ZIP, [{"Title": a, "Album ID": i+1}
                                      for i,a in enumerate(dict.fromkeys(albums))])
-        self.archive(lib.ARTISTS_ZIP, [{"Artist Name": "Credit", "Artist Identifier": 1}])
+        self.archive(library.ARTISTS_ZIP, [{"Artist Name": "Credit", "Artist Identifier": 1}])
         self.archive(library.PLAYLISTS_ZIP, [{"Playlist Item Identifiers": ["1","1"]}])
         self.csv(library.DAILY_TRACKS_CSV, [{"Media type":"AUDIO", "Date Played":"20250102",
             "Hours":"0", "Track Description":"Credit - Test", "Track Identifier":"100",
@@ -100,7 +99,7 @@ class ResolutionTests(MusicFixture):
         self.music(["Record"], [20000])
         favorite = {"Favorite Type":"Song", "Item Reference":"100",
                     "Item Description":"Credit - Test"}
-        self.csv(lib.FAVORITES_CSV,[favorite,dict(favorite, **{"Favorite Type":"Album"}),
+        self.csv(library.FAVORITES_CSV,[favorite,dict(favorite, **{"Favorite Type":"Album"}),
                                      dict(favorite, **{"Item Description":"Credit - Other"})])
         self.resolve()
         self.assertEqual(self.query("SELECT count(track_id),count(album_id) FROM favorites"), [(1,0)])
@@ -140,10 +139,10 @@ class ResolutionTests(MusicFixture):
 
     def test_conflicting_import_reference_quarantined(self):
         self.music(["Record","Record (Deluxe)"], [20000,20000])
-        data = library.load_json_zip(self.root / lib.IMPORT_TRACKS_ZIP)
+        data = library.load_json_zip(self.root / library.IMPORT_TRACKS_ZIP)
         for row in data:
             row["Track ID"] = "reused"
-        self.archive(lib.IMPORT_TRACKS_ZIP, data)
+        self.archive(library.IMPORT_TRACKS_ZIP, data)
         self.resolve()
         self.assertEqual(self.query("""SELECT count(track_id) FROM track_identifiers
                                       WHERE namespace='import_track'"""), [(0,)])
@@ -191,10 +190,10 @@ class ResolutionTests(MusicFixture):
         self.assertEqual(self.query("SELECT count(recording_id) FROM tracks"), [(2,)])
         self.db = duckdb.connect()
         self.addCleanup(self.db.close)
-        imports = library.load_json_zip(self.root / lib.IMPORT_TRACKS_ZIP)
+        imports = library.load_json_zip(self.root / library.IMPORT_TRACKS_ZIP)
         for row in imports:
             del row["ISRC ID"]
-        self.archive(lib.IMPORT_TRACKS_ZIP, imports)
+        self.archive(library.IMPORT_TRACKS_ZIP, imports)
         self.resolve()
         self.assertEqual(self.query("SELECT count(recording_id) FROM tracks"), [(0,)])
         self.assertEqual(before,measures())
@@ -291,7 +290,7 @@ class ResolutionTests(MusicFixture):
                        "Apple Music Track Identifier":"100", "Track Identifier":"2",
                        "Playlist Only Track":False})
         self.archive(library.TRACKS_ZIP, tracks)
-        self.archive(lib.ALBUMS_ZIP, [{"Title":"Record", "Album ID":1},
+        self.archive(library.ALBUMS_ZIP, [{"Title":"Record", "Album ID":1},
                                       {"Title":"Custom Upload", "Album ID":2}])
         self.csv(library.PLAY_ACTIVITY_CSV, [dict(self.event, **{
             "Artist Name":"Credit", "Album Name":"Record"})])
@@ -315,7 +314,7 @@ class ResolutionTests(MusicFixture):
                   "Apple Music Track Identifier":"100", "Track Identifier":"3",
                   "Playlist Only Track":False}
         self.archive(library.TRACKS_ZIP, [tracks[0], second_catalog, shadow])
-        self.archive(lib.ALBUMS_ZIP, [{"Title":"Record", "Album ID":1},
+        self.archive(library.ALBUMS_ZIP, [{"Title":"Record", "Album ID":1},
                                       {"Title":"Custom Upload", "Album ID":2}])
         self.csv(library.PLAY_ACTIVITY_CSV, [dict(self.event, **{
             "Artist Name":"", "Album Name":"Record"})])
@@ -388,7 +387,7 @@ class ResolutionTests(MusicFixture):
                        "Apple Music Track Identifier":"100", "Track Identifier":"2",
                        "Playlist Only Track":False})
         self.archive(library.TRACKS_ZIP, tracks)
-        self.archive(lib.ALBUMS_ZIP, [{"Title":"Record", "Album ID":1},
+        self.archive(library.ALBUMS_ZIP, [{"Title":"Record", "Album ID":1},
                                       {"Title":"Custom Upload", "Album ID":2}])
         self.resolve()
         self.assertEqual(self.query("""SELECT recording_status, recording_id IS NOT NULL
@@ -444,7 +443,7 @@ class ResolutionTests(MusicFixture):
 
     def test_multiple_distinct_matched_ids_preserve_individual_evidence(self):
         self.music(["Record", "Other"], [20000, 20000], ids=["100", "101"])
-        self.archive(lib.IMPORT_TRACKS_ZIP, [{
+        self.archive(library.IMPORT_TRACKS_ZIP, [{
             "Track Name": "Test", "Track Artist Name": "Credit",
             "Album Name": "Record", "Track Duration": 20000,
             "ISRC ID": "USABC2300001", "Match State": "MATCHED_BY_SERVICE",
@@ -491,7 +490,7 @@ class ResolutionTests(MusicFixture):
 
     def test_evidence_direction_for_unselected_identifier_activity_and_day_rows(self):
         self.music(["Record", "Record"], [20000, 20000], ids=["100", "101"], codes=[None, None])
-        self.archive(lib.IMPORT_TRACKS_ZIP, [{
+        self.archive(library.IMPORT_TRACKS_ZIP, [{
             "Track Name": "Test", "Track Artist Name": "Credit",
             "Album Name": "Record", "Track Duration": 20000,
             "Match State": "NO_MATCH", "Library State": "ADDED",
@@ -564,9 +563,9 @@ class ResolutionTests(MusicFixture):
 
     def test_repeated_matched_id_is_not_treated_as_single_match(self):
         self.music(["Record"], [20000], ids=["100"])
-        imports = library.load_json_zip(self.root / lib.IMPORT_TRACKS_ZIP)
+        imports = library.load_json_zip(self.root / library.IMPORT_TRACKS_ZIP)
         imports[0]["Matched IDs"] = ["100", "100"]
-        self.archive(lib.IMPORT_TRACKS_ZIP, imports)
+        self.archive(library.IMPORT_TRACKS_ZIP, imports)
         self.resolve()
         self.assertEqual(self.query("""SELECT matched_id_count, track_id FROM library_items
             WHERE item_kind='import_track'"""), [(2, None)])
@@ -577,7 +576,7 @@ class ResolutionTests(MusicFixture):
 
     def test_unmatched_or_blank_duration_import_does_not_poison_valid_isrc_bucket(self):
         self.music(["Record", "Record (Deluxe)"], [20000, 20500], ids=["100", "101"])
-        imports = library.load_json_zip(self.root / lib.IMPORT_TRACKS_ZIP)
+        imports = library.load_json_zip(self.root / library.IMPORT_TRACKS_ZIP)
         imports.extend([
             {"Track Name": "Test", "Track Artist Name": "Credit",
              "Album Name": "Record", "Track Duration": "",
@@ -590,7 +589,7 @@ class ResolutionTests(MusicFixture):
              "Library State": "ADDED", "Matched IDs": ["100", "101"],
              "Imported Library Track ID": "91"},
         ])
-        self.archive(lib.IMPORT_TRACKS_ZIP, imports)
+        self.archive(library.IMPORT_TRACKS_ZIP, imports)
         self.resolve()
         self.assertEqual(self.query("SELECT count(DISTINCT recording_id), count(recording_id) FROM tracks"),
                          [(1, 2)])
@@ -604,9 +603,9 @@ class ResolutionTests(MusicFixture):
         tracks[0]["Album"] = "Record - Single"
         tracks[0]["Release Date"] = "2024-01-01T00:00:00Z"
         self.archive(library.TRACKS_ZIP, tracks)
-        self.archive(lib.ALBUMS_ZIP, [{"Title": "Record - Single", "Album ID": 1}])
-        self.archive(lib.ARTISTS_ZIP, [{"Artist Name": "Credit & Guest", "Artist Identifier": 1}])
-        self.archive(lib.IMPORT_TRACKS_ZIP, [{
+        self.archive(library.ALBUMS_ZIP, [{"Title": "Record - Single", "Album ID": 1}])
+        self.archive(library.ARTISTS_ZIP, [{"Artist Name": "Credit & Guest", "Artist Identifier": 1}])
+        self.archive(library.IMPORT_TRACKS_ZIP, [{
             "Track Name": "Test", "Track Artist Name": "Credit",
             "Album Name": "Record", "Track Duration": 20200,
             "Release Date": "2024-01-02T00:00:00Z",
@@ -634,15 +633,15 @@ class ResolutionTests(MusicFixture):
         tracks[1]["Artist"] = "Second Artist"
         tracks[1]["Album Artist"] = "Second Artist"
         self.archive(library.TRACKS_ZIP, tracks)
-        self.archive(lib.ALBUMS_ZIP, [
+        self.archive(library.ALBUMS_ZIP, [
             {"Title": "Record - Single", "Album ID": 1},
             {"Title": "Other", "Album ID": 2},
         ])
-        self.archive(lib.ARTISTS_ZIP, [
+        self.archive(library.ARTISTS_ZIP, [
             {"Artist Name": "Credit & Guest", "Artist Identifier": 1},
             {"Artist Name": "Second Artist", "Artist Identifier": 2},
         ])
-        self.archive(lib.IMPORT_TRACKS_ZIP, [
+        self.archive(library.IMPORT_TRACKS_ZIP, [
             {"Track Name": "Test", "Track Artist Name": "Credit",
              "Album Name": "Record", "Track Duration": 20000,
              "ISRC ID": "USABC2300001", "Match State": "MATCHED_BY_SERVICE",
@@ -670,8 +669,8 @@ class ResolutionTests(MusicFixture):
              "Apple Music Track Identifier": "101", "Track Identifier": "2"},
         ]
         self.archive(library.TRACKS_ZIP, tracks)
-        self.archive(lib.ALBUMS_ZIP, [{"Title": "Sampler", "Album ID": 1}])
-        self.archive(lib.ARTISTS_ZIP, [
+        self.archive(library.ALBUMS_ZIP, [{"Title": "Sampler", "Album ID": 1}])
+        self.archive(library.ARTISTS_ZIP, [
             {"Artist Name": "Alpha", "Artist Identifier": 1},
             {"Artist Name": "Beta", "Artist Identifier": 2},
         ])
@@ -718,11 +717,11 @@ class ResolutionTests(MusicFixture):
             {"Title": "Late   Night\u00a0Mix", "Container Identifier": "p1",
              "Playlist Item Identifiers": ["1"]},
         ])
-        self.archive(lib.IMPORT_PLAYLISTS_ZIP, [
+        self.archive(library.IMPORT_PLAYLISTS_ZIP, [
             {"Playlist Name": "Late Night Mix", "Imported Playlist ID": "p1",
              "Playlist Item Identifiers": ["1"]},
         ])
-        self.csv(lib.FAVORITES_CSV, [
+        self.csv(library.FAVORITES_CSV, [
             {"Favorite Type": "Song", "Item Reference": "555",
              "Item Description": "Credit - Test"},
             {"Favorite Type": "Playlist", "Item Reference": "p1",
@@ -815,11 +814,11 @@ class ResolutionTests(MusicFixture):
              "Apple Music Track Identifier": "103", "Track Identifier": "4"},
         ]
         self.archive(library.TRACKS_ZIP, tracks)
-        self.archive(lib.ALBUMS_ZIP, [
+        self.archive(library.ALBUMS_ZIP, [
             {"Title": "Consistent", "Album ID": 1},
             {"Title": "Conflicting", "Album ID": 2},
         ])
-        self.archive(lib.ARTISTS_ZIP, [{"Artist Name": "Credit", "Artist Identifier": 1}])
+        self.archive(library.ARTISTS_ZIP, [{"Artist Name": "Credit", "Artist Identifier": 1}])
         self.resolve()
         import datetime as dt
         self.assertEqual(self.query("""SELECT title, release_year, release_date, compilation
@@ -848,7 +847,7 @@ class ResolutionTests(MusicFixture):
         self.archive(library.PLAYLISTS_ZIP, [
             {"Playlist Item Identifiers": ["100", "500", "300"]},
         ])
-        self.archive(lib.ACTIVITY_ZIP, [
+        self.archive(library.ACTIVITY_ZIP, [
             {"Transaction Type": "addItems",
              "Track Identifiers": ["100", "200", "500", "300"]},
         ])
@@ -889,7 +888,7 @@ class ResolutionTests(MusicFixture):
         self.archive(library.PLAYLISTS_ZIP, [
             {"Playlist Item Identifiers": ["700", "100"]},
         ])
-        self.archive(lib.ACTIVITY_ZIP, [
+        self.archive(library.ACTIVITY_ZIP, [
             {"Transaction Type": "addItems", "Track Identifiers": ["700"]},
         ])
         self.resolve()
@@ -915,7 +914,7 @@ class ResolutionTests(MusicFixture):
             [("end_before_start", "unmatched", None, "no_matching_end")])
 
     def test_favorites_matches_any_entry_in_catalog_refs_array(self):
-        self.archive(lib.ALBUMS_ZIP, [
+        self.archive(library.ALBUMS_ZIP, [
             {"Title": "Multi Catalog", "Album ID": "a1",
              "Catalog Identifiers - Album": ["100", "200"]},
             {"Title": "Shared Conflict", "Album ID": "a2",
@@ -923,11 +922,11 @@ class ResolutionTests(MusicFixture):
             {"Title": "Shared Conflict", "Album ID": "a3",
              "Catalog Identifiers - Album": ["300"]},
         ])
-        self.archive(lib.ARTISTS_ZIP, [
+        self.archive(library.ARTISTS_ZIP, [
             {"Artist Name": "Multi Artist", "Artist Identifier": "r1",
              "Catalog Identifiers - Artist": ["500", "600"]},
         ])
-        self.csv(lib.FAVORITES_CSV, [
+        self.csv(library.FAVORITES_CSV, [
             {"Favorite Type": "Album", "Item Reference": "200",
              "Item Description": "Multi Catalog"},
             {"Favorite Type": "Album", "Item Reference": "300",

@@ -737,7 +737,7 @@ class SongTests(fixtures.MusicFixture):
 
     def test_songs_catalog_surfaces_unambiguous_import_isrc_on_unconfirmed_track(self):
         self.music(["Record"], [20000], ids=["100"])
-        self.archive(fixtures.lib.IMPORT_TRACKS_ZIP, [{
+        self.archive(library.IMPORT_TRACKS_ZIP, [{
             "Track Name": "Test (feat. Guest)", "Track Artist Name": "Credit",
             "Album Name": "Record", "Track Duration": 20000,
             "ISRC ID": "USABC2300099", "Match State": "MATCHED_BY_SERVICE",

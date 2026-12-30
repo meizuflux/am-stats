@@ -1,7 +1,7 @@
 import Foundation
 
 /// Optional additive `extended` section emitted by `amstats.reports.library_extended`
-/// inside `library_insights.json` (schemaVersion 1).
+/// and stored in the staged `library_*` DuckDB tables.
 struct LibraryExtendedInsights: Codable, Equatable, Sendable {
     let growth: Growth
     let composition: Composition

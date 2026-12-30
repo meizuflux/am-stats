@@ -16,7 +16,27 @@ _ANALYSIS_DIR = Path(__file__).resolve().parent.parent
 if str(_ANALYSIS_DIR) not in sys.path:
     sys.path.insert(0, str(_ANALYSIS_DIR))
 
+from uuid import uuid4
+
+import duckdb
+
+from amstats.ingestion import library, timestamps
 from amstats.reports import library_extended, library_insights
+from amstats.storage import facts
+
+
+def build_payload(root: Path, **kwargs):
+    with duckdb.connect() as connection:
+        facts.build(connection, root, str(uuid4()), resolve=True, utc_end=True)
+        return library_insights.build_insights(connection, **kwargs)
+
+
+def empty_payload(**kwargs):
+    with duckdb.connect() as connection:
+        connection.execute(
+            (Path(__file__).resolve().parent.parent / "amstats" / "storage" / "schema.sql").read_text()
+        )
+        return library_insights.build_insights(connection, **kwargs)
 
 
 def write_json_zip(path: Path, payload) -> None:
@@ -112,13 +132,13 @@ def build_fixture(root: Path, *, include_playlists=True) -> Path:
         {"Album ID": "a1", "Date Created In Library": "2024-02-10T00:00:00Z"},
         {"Album ID": "a2", "Date Created In Library": "2023-06-01T00:00:00Z"},
     ]
-    write_json_zip(activity / library_insights.ALBUMS_ZIP, albums)
+    write_json_zip(activity / library.ALBUMS_ZIP, albums)
 
     artists = [
         {"Artist Identifier": "r1", "Date Created In Library": "2024-02-10T00:00:00Z"},
         {"Artist Identifier": "r2", "Date Created In Library": "2022-01-01T00:00:00Z"},
     ]
-    write_json_zip(activity / library_insights.ARTISTS_ZIP, artists)
+    write_json_zip(activity / library.ARTISTS_ZIP, artists)
 
     if include_playlists:
         playlists = [
@@ -157,8 +177,8 @@ def build_fixture(root: Path, *, include_playlists=True) -> Path:
         {"Track ID": "i1", "Track Name": "SecretTitleXYZ"},
         {"Track ID": "i2", "Track Name": "Other"},
     ]
-    write_json_zip(activity / library_insights.IMPORT_TRACKS_ZIP, imports)
-    write_json_zip(activity / library_insights.IMPORT_PLAYLISTS_ZIP, [{"Playlist Name": "Imp"}])
+    write_json_zip(activity / library.IMPORT_TRACKS_ZIP, imports)
+    write_json_zip(activity / library.IMPORT_PLAYLISTS_ZIP, [{"Playlist Name": "Imp"}])
 
     activity_rows = [
         {"Transaction Type": "addItems", "Transaction Date": "2023-05-01T00:00:00Z",
@@ -175,7 +195,7 @@ def build_fixture(root: Path, *, include_playlists=True) -> Path:
          "Tracks": [{"Track Identifier": 1}, {"Track Identifier": 2}, {"Track Identifier": 3}]},
         {"Transaction Type": "updateContainer", "Transaction Date": ""},
     ]
-    write_json_zip(activity / library_insights.ACTIVITY_ZIP, activity_rows)
+    write_json_zip(activity / library.ACTIVITY_ZIP, activity_rows)
 
     favorites = [
         {"Favorite Type": "Song", "Item Reference": "1", "Last Modified": "2024-01-02T03:04:05Z", "Preference": "LIKE"},
@@ -184,7 +204,7 @@ def build_fixture(root: Path, *, include_playlists=True) -> Path:
         {"Favorite Type": "Playlist", "Item Reference": "4", "Last Modified": "not-a-date", "Preference": "LIKE"},
         {"Favorite Type": "Unknown", "Item Reference": "5", "Last Modified": "", "Preference": "NEUTRAL"},
     ]
-    write_csv(activity / library_insights.FAVORITES_CSV, favorites)
+    write_csv(activity / library.FAVORITES_CSV, favorites)
 
     play_rows = [
         play_row("SecretTitleXYZ", "Album One", 100000, "2024-02-01T10:00:00Z", "0"),
@@ -196,7 +216,7 @@ def build_fixture(root: Path, *, include_playlists=True) -> Path:
         play_row("SecretTitleXYZ", "Album One", 10000, "2024-02-05T10:00:00Z", "0", media="VIDEO"),
         play_row("SecretTitleXYZ", "Album One", 10000, "2024-02-06T10:00:00Z", "0", event="PLAY_START"),
     ]
-    write_play_activity(activity / library_insights.PLAY_ACTIVITY_CSV, play_rows)
+    write_play_activity(activity / library.PLAY_ACTIVITY_CSV, play_rows)
     return activity
 
 
@@ -230,7 +250,7 @@ class PlaylistTimelineTests(unittest.TestCase):
             append("2024-07-01"),
         ]
         result = library_extended._build_playlist_ecosystem(
-            playlists, rows, library_insights.parse_datetime, None)
+            playlists, rows, timestamps.parse_datetime, None)
         curves = {p["id"]: p for p in result["growth"]["playlists"]}
         self.assertEqual(len(curves), 27)
         self.assertEqual(curves["1"]["monthlyPoints"], [])
@@ -259,7 +279,7 @@ class PlaylistTimelineTests(unittest.TestCase):
             },
         ]
         result = library_extended._build_playlist_ecosystem(
-            playlists, [], library_insights.parse_datetime, dt.date(2027, 3, 1)
+            playlists, [], timestamps.parse_datetime, dt.date(2027, 3, 1)
         )
         by_title = {p["title"]: p for p in result["growth"]["playlists"]}
         self.assertEqual(len(by_title), 2)
@@ -270,30 +290,22 @@ class PlaylistTimelineTests(unittest.TestCase):
         self.assertEqual(result["freshness"]["modifiedIn2026"], 1)
         self.assertEqual(result["freshness"]["dormantBefore2025"], 1)
 
-    def test_extended_engagement_conservation_ascii_digits_and_local_date(self):
+    def test_extended_engagement_conservation(self):
         tracks = [
             {"Title": "Dup", "Album": "Alb", "Genre": "Rock", "Track Duration": 1000},
             {"Title": "Dup", "Album": "Alb", "Genre": "Rock", "Track Duration": 1000},
             {"Title": "Dup", "Album": "Alb", "Genre": "Rock", "Track Duration": 1000},
             {"Title": "Solo", "Album": "Alb", "Genre": "Pop", "Track Duration": 1000},
         ]
-        with tempfile.TemporaryDirectory() as tmp:
-            csv_path = Path(tmp) / "activity.csv"
-            with csv_path.open("w", encoding="utf-8", newline="") as handle:
-                writer = csv.writer(handle)
-                writer.writerow([
-                    "Event Type", "Media Type", "Play Duration Milliseconds",
-                    "Song Name", "Album Name", "Event Start Timestamp", "UTC Offset In Seconds",
-                ])
-                # 100 ms matching 3 duplicate rows must conserve all 100 ms without inflating playedTracks.
-                writer.writerow(["PLAY_END", "AUDIO", "100", "Dup", "Alb", "2024-01-02T01:00:00Z", "-18000"])
-                # Non-ASCII digit must be skipped without crashing.
-                writer.writerow(["PLAY_END", "AUDIO", "²", "Solo", "Alb", "2024-01-02T01:00:00Z", "0"])
-                # Local date 2024-01-01 (UTC 2024-01-02T01:00Z - 5h) is 180 days before 2024-06-29.
-                writer.writerow(["PLAY_END", "AUDIO", "50", "Solo", "Alb", "2024-01-02T01:00:00Z", "-18000"])
-            eng, genre_ms = library_extended._build_play_activity_engagement(
-                csv_path, tracks, dt.date(2024, 6, 29)
-            )
+        precomputed = {
+            "playCounts": [0, 0, 0, 1],
+            "playMs": [34, 33, 33, 50],
+            "lastPlayed": [None, None, None, "2024-01-01"],
+            "genreListenMs": {"Rock": 100, "Pop": 50},
+        }
+        eng, genre_ms = library_extended._build_play_activity_engagement(
+            tracks, dt.date(2024, 6, 29), precomputed=precomputed
+        )
         self.assertEqual(eng["totalMatchedListenMs"], 150)
         self.assertEqual(eng["playedTracks"], 1)
         self.assertEqual(eng["playedNotTouched180Days"], 1)
@@ -333,8 +345,8 @@ class PlaylistTimelineTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             ext = library_extended.build_extended_insights(
                 tracks=tracks, playlists=[], activity_rows=activity_rows,
-                favorites_section={}, play_activity_path=Path(tmp) / "missing.csv",
-                parse_dt=library_insights.parse_datetime, through_date_str="2024-06-01",
+                favorites_section={}, parse_dt=timestamps.parse_datetime,
+                through_date_str="2024-06-01", play_activity_summary={},
             )
         jan = ext["growth"]["cumulativeByMonth"][0]
         self.assertEqual(jan["txAdded"], 3)
@@ -345,7 +357,7 @@ class PlaylistTimelineTests(unittest.TestCase):
 
 class DateParsingTests(unittest.TestCase):
     def test_variants(self):
-        parse = library_insights.parse_datetime
+        parse = timestamps.parse_datetime
         expected = "2024-01-15T10:20:30Z"
         for raw in (
             "2024-01-15T10:20:30Z",
@@ -373,7 +385,7 @@ class DateParsingTests(unittest.TestCase):
         self.assertEqual(library_insights.iso_utc(parse("2024-01-15T10:20:30Z")), expected)
 
     def test_invalid_values(self):
-        parse = library_insights.parse_datetime
+        parse = timestamps.parse_datetime
         for raw in (None, "", "  ", True, False, "not-a-date", "2024-13-99", [], {}):
             self.assertIsNone(parse(raw), raw)
 
@@ -385,15 +397,13 @@ class DateParsingTests(unittest.TestCase):
             self.assertFalse(nb(falsy))
 
     def test_local_event_start_semantics(self):
-        parse = library_insights._parse_local_event_start
-        self.assertEqual(
-            parse("2024-01-01T02:00:00.000Z", "-14400").isoformat(),
-            "2023-12-31T22:00:00",
-        )
-        self.assertEqual(
-            parse("2024-01-01T00:00:00-05:00", "-18000").isoformat(),
-            "2024-01-01T00:00:00",
-        )
+        parse = timestamps.parse_local_event_start
+        local, status = parse("2024-01-01T02:00:00.000Z", "-14400")
+        self.assertEqual(status, "ok")
+        self.assertEqual(local.isoformat(), "2023-12-31T22:00:00")
+        local, status = parse("2024-01-01T00:00:00-05:00", "-18000")
+        self.assertEqual(status, "ok")
+        self.assertEqual(local.isoformat(), "2024-01-01T00:00:00")
         for timestamp, offset in (
             ("2024-01-01T00:00:00", "0"),
             ("bad-timestamp", "0"),
@@ -402,68 +412,58 @@ class DateParsingTests(unittest.TestCase):
             ("2024-01-01T00:00:00Z", "50401"),
         ):
             with self.subTest(timestamp=timestamp, offset=offset):
-                self.assertIsNone(parse(timestamp, offset))
+                local, status = parse(timestamp, offset)
+                self.assertIsNone(local)
+                self.assertNotEqual(status, "ok")
 
-
-class MissingAndMalformedTests(unittest.TestCase):
     def test_empty_directory_graceful(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            payload = library_insights.build_insights(tmp)
-            self.assertEqual(payload["schemaVersion"], 1)
-            self.assertIsNone(payload["throughDate"])
-            self.assertEqual(payload["summary"]["tracks"], 0)
-            self.assertEqual(payload["summary"]["albums"], 0)
-            self.assertEqual(payload["summary"]["artists"], 0)
-            self.assertEqual(payload["summary"]["playlists"], 0)
-            self.assertEqual(payload["summary"]["importedTracks"], 0)
-            self.assertEqual(payload["summary"]["favorites"], 0)
-            self.assertEqual(payload["additions"]["tracksByYear"], [])
-            self.assertEqual(payload["additions"]["playlistsByYear"], [])
-            self.assertEqual(payload["additions"]["playlistsByMonth"], [])
-            self.assertIsNone(payload["additions"]["earliestTrackAdded"])
-            self.assertIsNone(payload["additions"]["latestAlbumAdded"])
-            self.assertEqual(payload["playlists"]["total"], 0)
-            self.assertEqual(payload["playlists"]["averageItems"], 0.0)
-            self.assertEqual(payload["playlists"]["largest"], [])
-            self.assertEqual(payload["favorites"]["total"], 0)
-            self.assertEqual(payload["favorites"]["byYear"], [])
-            self.assertEqual(payload["favorites"]["byMonth"], [])
-            self.assertEqual(payload["activity"]["byYear"], [])
-            self.assertEqual(payload["activity"]["byMonth"], [])
-            for key in ("addedTracks", "removedTracks", "addedPlaylists", "removedPlaylists"):
-                self.assertEqual(payload["activity"][key], 0, key)
-            self.assertIsNone(payload["activity"]["firstDate"])
-            self.assertEqual(payload["listening"]["includedMs"], 0)
-            self.assertEqual(payload["listening"]["inLibraryShare"], 0.0)
-            self.assertEqual(payload["listening"]["topArtists"], [])
-            self.assertTrue(payload["limitations"])
+        payload = empty_payload()
+        self.assertEqual(payload["schemaVersion"], 1)
+        self.assertIsNone(payload["throughDate"])
+        self.assertEqual(payload["summary"]["tracks"], 0)
+        self.assertEqual(payload["summary"]["albums"], 0)
+        self.assertEqual(payload["summary"]["artists"], 0)
+        self.assertEqual(payload["summary"]["playlists"], 0)
+        self.assertEqual(payload["summary"]["importedTracks"], 0)
+        self.assertEqual(payload["summary"]["favorites"], 0)
+        self.assertEqual(payload["additions"]["tracksByYear"], [])
+        self.assertEqual(payload["additions"]["playlistsByYear"], [])
+        self.assertEqual(payload["additions"]["playlistsByMonth"], [])
+        self.assertIsNone(payload["additions"]["earliestTrackAdded"])
+        self.assertIsNone(payload["additions"]["latestAlbumAdded"])
+        self.assertEqual(payload["playlists"]["total"], 0)
+        self.assertEqual(payload["playlists"]["averageItems"], 0.0)
+        self.assertEqual(payload["playlists"]["largest"], [])
+        self.assertEqual(payload["favorites"]["total"], 0)
+        self.assertEqual(payload["favorites"]["byYear"], [])
+        self.assertEqual(payload["favorites"]["byMonth"], [])
+        self.assertEqual(payload["activity"]["byYear"], [])
+        self.assertEqual(payload["activity"]["byMonth"], [])
+        for key in ("addedTracks", "removedTracks", "addedPlaylists", "removedPlaylists"):
+            self.assertEqual(payload["activity"][key], 0, key)
+        self.assertIsNone(payload["activity"]["firstDate"])
+        self.assertEqual(payload["listening"]["includedMs"], 0)
+        self.assertEqual(payload["listening"]["inLibraryShare"], 0.0)
+        self.assertEqual(payload["listening"]["topArtists"], [])
+        self.assertTrue(payload["limitations"])
 
-    def test_unreadable_zip_and_csv(self):
+    def test_unreadable_required_input_rejected(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             activity = root / "Apple Music Activity"
             activity.mkdir()
-            (activity / library_insights.library.TRACKS_ZIP).write_text("not a zip", encoding="utf-8")
-            (activity / library_insights.library.PLAYLISTS_ZIP).write_text("bad", encoding="utf-8")
-            (activity / library_insights.ALBUMS_ZIP).write_text("bad", encoding="utf-8")
-            (activity / library_insights.ARTISTS_ZIP).write_text("bad", encoding="utf-8")
-            (activity / library_insights.IMPORT_TRACKS_ZIP).write_text("bad", encoding="utf-8")
-            (activity / library_insights.IMPORT_PLAYLISTS_ZIP).write_text("bad", encoding="utf-8")
-            (activity / library_insights.ACTIVITY_ZIP).write_text("bad", encoding="utf-8")
-            (activity / library_insights.FAVORITES_CSV).write_bytes(b"\xff\xfe\x00")
-            (activity / library_insights.PLAY_ACTIVITY_CSV).write_text(
+            (activity / library.TRACKS_ZIP).write_text("not a zip", encoding="utf-8")
+            (activity / library.PLAY_ACTIVITY_CSV).write_text(
                 "Event Type,Media Type\nPLAY_END,AUDIO\n", encoding="utf-8"
             )
-            payload = library_insights.build_insights(root)
-            self.assertEqual(payload["summary"]["tracks"], 0)
-            self.assertEqual(payload["listening"]["includedMs"], 0)
-            self.assertGreaterEqual(len(payload["limitations"]), 7)
+            with self.assertRaises(ValueError):
+                build_payload(root)
 
     def test_missing_playlists_archive(self):
         with tempfile.TemporaryDirectory() as tmp:
             activity = build_fixture(Path(tmp), include_playlists=False)
             (activity / library_insights.library.PLAYLISTS_ZIP).unlink()
-            payload = library_insights.build_insights(tmp)
+            payload = build_payload(Path(tmp))
             self.assertEqual(payload["summary"]["playlists"], 0)
             self.assertEqual(payload["summary"]["tracksInNoPlaylist"], 4)
             self.assertTrue(any("Playlists" in item for item in payload["limitations"]))
@@ -483,7 +483,7 @@ class MissingAndMalformedTests(unittest.TestCase):
                 {"Container Identifier": 4, "Title": "Missing", "Container Type": "Playlist"},
             ]
             write_json_zip(activity / library_insights.library.PLAYLISTS_ZIP, playlists)
-            payload = library_insights.build_insights(tmp)
+            payload = build_payload(Path(tmp))
             self.assertEqual(payload["summary"]["playlists"], 4)
             self.assertEqual(payload["additions"]["playlistsByYear"], [{"year": "2024", "count": 1}])
             self.assertEqual(payload["additions"]["playlistsByMonth"], [{"month": "2024-02", "count": 1}])
@@ -495,9 +495,9 @@ class MissingAndMalformedTests(unittest.TestCase):
     def test_missing_favorites_and_activity_files_degrade_zero(self):
         with tempfile.TemporaryDirectory() as tmp:
             activity = build_fixture(Path(tmp))
-            (activity / library_insights.FAVORITES_CSV).unlink()
-            (activity / library_insights.ACTIVITY_ZIP).unlink()
-            payload = library_insights.build_insights(tmp)
+            (activity / library.FAVORITES_CSV).unlink()
+            (activity / library.ACTIVITY_ZIP).unlink()
+            payload = build_payload(Path(tmp))
             self.assertEqual(payload["favorites"]["byMonth"], [])
             self.assertEqual(payload["favorites"]["byYear"], [])
             self.assertEqual(payload["activity"]["byMonth"], [])
@@ -512,7 +512,7 @@ class FixtureContractTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name)
         self.activity = build_fixture(self.root)
-        self.payload = library_insights.build_insights(self.root)
+        self.payload = build_payload(self.root)
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -688,15 +688,14 @@ class FixtureContractTests(unittest.TestCase):
     def test_container_only_activity_does_not_claim_underivable_track_deltas(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            activity = root / "Apple Music Activity"
-            activity.mkdir()
+            activity = build_fixture(root)
             rows = [
                 {"Transaction Type": "addContainer", "Transaction Date": "2024-04-05T00:00:00Z",
                  "Playlist": {"Container Identifier": 10}},
                 {"Transaction Type": "subscribeToPlaylist", "Transaction Date": "2024-05-02T00:00:00Z"},
             ]
-            write_json_zip(activity / library_insights.ACTIVITY_ZIP, rows)
-            payload = library_insights.build_insights(root)
+            write_json_zip(activity / library.ACTIVITY_ZIP, rows)
+            payload = build_payload(root)
             self.assertEqual(payload["activity"]["addedTracks"], 0)
             self.assertEqual(payload["activity"]["removedTracks"], 0)
             self.assertEqual(payload["activity"]["addedPlaylists"], 2)
@@ -707,20 +706,19 @@ class FixtureContractTests(unittest.TestCase):
     def test_unrecognized_activity_type_reports_underivable_track_deltas(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            activity = root / "Apple Music Activity"
-            activity.mkdir()
+            activity = build_fixture(root)
             rows = [
                 {"Transaction Type": "unexpectedTransaction", "Transaction Date": "2024-04-05T00:00:00Z"},
             ]
-            write_json_zip(activity / library_insights.ACTIVITY_ZIP, rows)
-            payload = library_insights.build_insights(root)
+            write_json_zip(activity / library.ACTIVITY_ZIP, rows)
+            payload = build_payload(root)
             self.assertTrue(
                 any("not derivable" in item for item in payload["limitations"])
             )
 
     def test_determinism(self):
-        first = library_insights.build_insights(self.root)
-        second = library_insights.build_insights(self.root)
+        first = build_payload(self.root)
+        second = build_payload(self.root)
         self.assertEqual(first, second)
         self.assertEqual(
             json.dumps(first, ensure_ascii=False, sort_keys=True),
@@ -728,44 +726,9 @@ class FixtureContractTests(unittest.TestCase):
         )
 
     def test_top_artists_cap(self):
-        payload = library_insights.build_insights(self.root, top_artists=1)
+        payload = build_payload(self.root, top_artists=1)
         self.assertEqual(len(payload["listening"]["topArtists"]), 1)
         self.assertEqual(payload["listening"]["topArtists"][0]["listenedMs"], 100000)
-
-    def test_private_atomic_output_and_stdout_privacy(self):
-        output = self.root / "local" / "library_insights.json"
-        result = library_insights.run_pipeline_stage(self.root, output)
-        self.assertEqual(result["exit_code"], 0)
-        self.assertEqual(result["stderr"], "")
-        printed = result["stdout"]
-        self.assertIn("schemaVersion 1", printed)
-        self.assertIn("inLibraryShare=0.75", printed)
-        self.assertIn("Timelines: playlistYears=2 playlistMonths=3 favoriteYears=2 favoriteMonths=2 activityYears=2 activityMonths=3", printed)
-        self.assertIn("Activity: events=7 addedTracks=2 removedTracks=1 addedPlaylists=5 removedPlaylists=1", printed)
-        for private in ("SecretTitleXYZ", "SecretArtistXYZ", "Rock Mix", "987654321", "Album One"):
-            self.assertNotIn(private, printed)
-        data = json.loads(output.read_text(encoding="utf-8"))
-        self.assertEqual(data, self.payload)
-        leftover = [path.name for path in output.parent.iterdir() if path.name != output.name]
-        self.assertEqual(leftover, [])
-
-    def test_write_json_atomic_hardens_output_and_refuses_symlink(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            output = root / "private" / "nested" / "out.json"
-            library_insights.write_json_atomic(output, {"name": "Årtist"})
-            self.assertEqual(
-                output.read_text(encoding="utf-8"),
-                '{\n  "name": "Årtist"\n}\n',
-            )
-            target = root / "target.json"
-            target.write_text("original", encoding="utf-8")
-            link = root / "link.json"
-            link.symlink_to(target)
-            with self.assertRaises(OSError):
-                library_insights.write_json_atomic(link, {"name": "changed"})
-            self.assertTrue(link.is_symlink())
-            self.assertEqual(target.read_text(encoding="utf-8"), "original")
 
     def test_top_by_play_time_deduplicates_excludes_folders_and_picks_cover(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -782,7 +745,7 @@ class FixtureContractTests(unittest.TestCase):
                 },
                 {
                     "Track Identifier": 2,
-                    "Apple Music Track Identifier": 1002,
+                    "Apple Music Track Identifier": 1001,
                     "Title": "Alpha",
                     "Album": "A1",
                     "Artist": "Artist One",
@@ -834,9 +797,9 @@ class FixtureContractTests(unittest.TestCase):
             ]
             write_json_zip(activity / library_insights.library.TRACKS_ZIP, tracks)
             write_json_zip(activity / library_insights.library.PLAYLISTS_ZIP, playlists)
-            write_play_activity(activity / library_insights.PLAY_ACTIVITY_CSV, play_rows)
+            write_play_activity(activity / library.PLAY_ACTIVITY_CSV, play_rows)
 
-            payload = library_insights.build_insights(root)
+            payload = build_payload(root)
             top = payload["playlists"]["topByPlayTime"]
             self.assertEqual([item["title"] for item in top], ["Short Heavy", "Huge Quiet"])
             self.assertEqual(top[0]["listenedMs"], 300000)
@@ -854,62 +817,147 @@ class FixtureContractTests(unittest.TestCase):
                 any("playlists.topByPlayTime" in item for item in payload["limitations"])
             )
 
-    def test_play_activity_polars_fast_path_matches_csv_path(self) -> None:
-        try:
-            import polars  # noqa: F401
-        except ImportError:  # pragma: no cover - dependency is part of the project
-            self.skipTest("polars unavailable")
-        from unittest.mock import patch
 
-        baseline = library_insights.build_insights(self.root)
-        with patch.object(library_insights, "POLARS_ACTIVITY_MIN_BYTES", 0):
-            fast = library_insights.build_insights(self.root)
-        self.assertEqual(fast, baseline)
-
-    def test_preloaded_tracks_and_play_activity_summary_parity(self) -> None:
-        import csv as _csv
-
-        baseline = library_insights.build_insights(self.root)
-        activity = self.activity
-        tracks = library_insights.library.load_json_zip(
-            activity / library_insights.library.TRACKS_ZIP
-        )
-        tracks = [row for row in tracks if isinstance(row, dict)]
-        csv_path = activity / library_insights.PLAY_ACTIVITY_CSV
-        summary = library_insights.summarize_play_activity(csv_path, tracks)
-        with open(csv_path, "r", encoding="utf-8-sig", newline="") as handle:
-            loaded_rows = list(_csv.DictReader(handle))
-        (activity / library_insights.library.TRACKS_ZIP).unlink()
-        csv_path.unlink()
-
-        for kwargs in (
-            {"tracks": tracks, "play_activity": summary},
-            {"tracks": tracks, "play_activity_summary": summary},
-            {"tracks": tracks, "play_activity_rows": loaded_rows},
-        ):
-            with self.subTest(kwargs=tuple(sorted(kwargs))):
-                payload = library_insights.build_insights(self.root, **kwargs)
-                self.assertEqual(payload, baseline)
-
-    def test_unicode_decimal_duration_is_included_in_listening(self) -> None:
+class V2AttributionParityTests(unittest.TestCase):
+    def test_shared_tracks_and_no_title_album_leak_match_v2_activity_events(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            activity = build_fixture(root)
-            play_rows = [
-                play_row("SecretTitleXYZ", "Album One", "１２３", "2024-02-01T10:00:00Z", "0")
+            activity = root / "Apple Music Activity"
+            activity.mkdir()
+            tracks = [
+                # Two library items sharing the exact same Apple Music Track ID -> shared track_id.
+                {
+                    "Track Identifier": 1,
+                    "Apple Music Track Identifier": 5001,
+                    "Title": "Same Track",
+                    "Album": "Shared Album",
+                    "Artist": "Shared Artist",
+                    "Genre": "Indie",
+                },
+                {
+                    "Track Identifier": 2,
+                    "Apple Music Track Identifier": 5001,
+                    "Title": "Same Track",
+                    "Album": "Shared Album",
+                    "Artist": "Shared Artist",
+                    "Genre": "Indie",
+                },
+                # Two distinct releases sharing Title+Album -> ambiguous Play Activity row.
+                {
+                    "Track Identifier": 3,
+                    "Apple Music Track Identifier": 6001,
+                    "Title": "Collision",
+                    "Album": "Dup Album",
+                    "Artist": "Artist One",
+                    "Genre": "Pop",
+                },
+                {
+                    "Track Identifier": 4,
+                    "Apple Music Track Identifier": 6002,
+                    "Title": "Collision",
+                    "Album": "Dup Album",
+                    "Artist": "Artist Two",
+                    "Genre": "Rock",
+                },
+                # Unique track for baseline + playlist check.
+                {
+                    "Track Identifier": 5,
+                    "Apple Music Track Identifier": 7001,
+                    "Title": "Unique Song",
+                    "Album": "Solo Album",
+                    "Artist": "Solo Artist",
+                    "Genre": "Jazz",
+                },
             ]
-            write_play_activity(activity / library_insights.PLAY_ACTIVITY_CSV, play_rows)
-            payload = library_insights.build_insights(root)
-            self.assertEqual(payload["listening"]["includedMs"], 123)
-            self.assertEqual(payload["listening"]["libraryMatchingRows"], 1)
+            playlists = [
+                {
+                    "Container Identifier": 10,
+                    "Title": "Shared Playlist",
+                    "Container Type": "Playlist",
+                    "Playlist Item Identifiers": [1, 2],
+                },
+                {
+                    "Container Identifier": 11,
+                    "Title": "Ambiguous Only",
+                    "Container Type": "Playlist",
+                    "Playlist Item Identifiers": [3, 4],
+                },
+                {
+                    "Container Identifier": 12,
+                    "Title": "Solo List",
+                    "Container Type": "Playlist",
+                    "Playlist Item Identifiers": [5],
+                },
+            ]
+            play_rows = [
+                play_row("Same Track", "Shared Album", 120001),
+                play_row("Collision", "Dup Album", 90000),
+                play_row("Unique Song", "Solo Album", 60000),
+                play_row("Missing", "Nowhere", 30000),
+            ]
+            write_json_zip(activity / library_insights.library.TRACKS_ZIP, tracks)
+            write_json_zip(activity / library_insights.library.PLAYLISTS_ZIP, playlists)
+            write_play_activity(activity / library.PLAY_ACTIVITY_CSV, play_rows)
 
-    def test_missing_input_is_safe(self):
-        with self.assertRaises(library_insights.InsightsError) as raised:
-            library_insights.run_pipeline_stage(
-                self.root / "does-not-exist",
-                self.root / "out.json",
+            with duckdb.connect() as con:
+                facts.build(con, root, str(uuid4()), resolve=True, utc_end=True)
+                sql_rows = {
+                    row[0]: (row[1], row[2])
+                    for row in con.execute(
+                        "SELECT library_match, count(*), sum(duration_ms) "
+                        "FROM activity_events GROUP BY 1"
+                    ).fetchall()
+                }
+                # Sanity check: fixture truly produces unique, shared, ambiguous, unmatched.
+                self.assertEqual(sql_rows["shared"], (1, 120001))
+                self.assertEqual(sql_rows["ambiguous"], (1, 90000))
+                self.assertEqual(sql_rows["unique"], (1, 60000))
+                self.assertEqual(sql_rows["unmatched"], (1, 30000))
+
+                payload = library_insights.build_insights(con)
+
+            listening = payload["listening"]
+            self.assertEqual(listening["inLibraryMs"], 180001)
+            self.assertEqual(listening["libraryMatchingRows"], 2)
+            self.assertEqual(listening["ambiguousMs"], 90000)
+            self.assertEqual(listening["ambiguousRows"], 1)
+            self.assertEqual(listening["unmatchedMs"], 30000)
+            self.assertEqual(listening["unmatchedRows"], 1)
+            self.assertEqual(listening["notInLibraryMs"], 120000)
+            self.assertEqual(listening["includedMs"], 300001)
+            self.assertEqual(listening["libraryTracksPlayed"], 3)
+            self.assertEqual(listening["libraryTracksUnplayed"], 2)
+            self.assertEqual(
+                listening["topArtists"],
+                [
+                    {"name": "Shared Artist", "listenedMs": 120001},
+                    {"name": "Solo Artist", "listenedMs": 60000},
+                ],
             )
-        self.assertIn("does not exist", str(raised.exception))
+
+            engagement = payload["extended"]["health"]["playActivityEngagement"]
+            self.assertEqual(engagement["totalMatchedListenMs"], 180001)
+            self.assertEqual(engagement["playedTracks"], 3)
+            self.assertEqual(engagement["unplayedTracks"], 2)
+            self.assertEqual(engagement["source"], "v2_activity_events_track_match")
+
+            genres = {
+                item["genre"]: item["listenMs"]
+                for item in payload["extended"]["health"]["genreListeningVsLibrary"]
+            }
+            self.assertEqual(genres["Indie"], 120001)
+            self.assertEqual(genres["Jazz"], 60000)
+            self.assertEqual(genres["Pop"], 0)
+            self.assertEqual(genres["Rock"], 0)
+
+            top_playlists = {
+                item["title"]: item["listenedMs"]
+                for item in payload["playlists"]["topByPlayTime"]
+            }
+            self.assertEqual(
+                top_playlists,
+                {"Shared Playlist": 120001, "Solo List": 60000},
+            )
 
 
 if __name__ == "__main__":

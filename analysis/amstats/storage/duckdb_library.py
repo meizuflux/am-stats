@@ -9,9 +9,8 @@ Contract (#7):
   by ``duckdb_library.write_library(connection, report)`` (delegating the
   ``extended`` and detail tables to ``duckdb_library_details``) — never live
   Swift reconstruction.
-- ``write_library_extended(connection, extended)`` exposes the extended-only
-  entrypoint for v2 cutover (#8/#14) while preserving the full
-  ``write_library`` entrypoint until ``LibraryDatabaseReader.swift`` migrates.
+- ``write_library(connection, report)`` is the single staged-table entrypoint
+  consumed by the v2 pipeline and ``LibraryDatabaseReader.swift``.
 
 Dated per-bucket additions stay separate from reconstructed cumulative growth
 (``library_growth_monthly``, only when ``extended.growth`` exists). Playlist
@@ -206,11 +205,6 @@ def _rows(report: Mapping[str, Any]) -> list[list[tuple[Any, ...]]]:
         growth_monthly_rows, playlist_summary_rows, type_rows, largest_rows,
         recent_rows, playback_rows,
     ]
-def write_library_extended(connection: Any, extended: Mapping[str, Any] | None) -> None:
-    """Single entrypoint for the 7 Python-computed Library Extended chart families."""
-    duckdb_library_details.write_extended(connection, extended)
-
-
 def write_library(connection: Any, report: Mapping[str, Any]) -> None:
     batches = _rows(report)
     extra = _extra_rows(report)
@@ -222,4 +216,4 @@ def write_library(connection: Any, report: Mapping[str, Any]) -> None:
     duckdb_library_details.write_specs(
         connection, [(name, columns, extra[name]) for name, columns in _EXTRA_SCHEMA]
     )
-    write_library_extended(connection, report.get("extended"))
+    duckdb_library_details.write_extended(connection, report.get("extended"))

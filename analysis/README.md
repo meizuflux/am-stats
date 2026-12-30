@@ -48,14 +48,16 @@ Local report, JSON, cache, and artwork writers use `analysis/amstats/storage/fil
 
 ## Library insights
 
-`analysis/amstats/reports/library_insights.py` builds an offline snapshot of library additions, playlists, favorites, activity, and listening attribution from export files. It is called by the import pipeline as a stage; its payload is staged into `listening.duckdb` through `duckdb_library.write_library` and `library_insights.json` is not published.
+`analysis/amstats/reports/library_insights.py` computes the offline Library Insights snapshot from v2 DuckDB tables and exposes `build_insights(connection)` and `write_library_staged(connection)`. The import pipeline's `library_insights` stage calls `write_library_staged` during the build phase; it builds the payload from v2 facts and writes the staged `library_*` tables directly into `listening.duckdb` through `duckdb_library.write_library`. No standalone JSON payload or cache entry is produced for imports.
 
-SchemaVersion 1 includes `throughDate`, `summary`, `additions`, `playlists`, `favorites`, `activity`, `listening`, and `limitations`:
+`library_extended.py` is pure analytics fed from the same v2-mapped rows; it does not re-read Play Activity CSV or other export files. Shared export filename constants live in `amstats.ingestion.library`, and `parse_datetime`, `iso_utc`, and `date_utc` live in `amstats.ingestion.timestamps`.
 
-- **summary/additions**: current track/album/artist/playlist/favorite/membership counts; additions by UTC year/month plus earliest/latest dates using `Date Added To Library`, `Date Created In Library`, and playlist `Added Date` (valid ISO-8601/date-only/epoch forms; invalid dates omitted and noted).
-- **playlists/favorites**: container counts by type, item references (resolved via Track Identifier / Apple Music Track Identifier / Purchased Track Identifier; duplicates kept in raw totals), largest/recent playlists, favorite totals by type/year/month/preference.
-- **activity/listening**: per-year/month library events and added/removed deltas with transaction-type counts; listening streams `Apple Music Play Activity.csv` with the same inclusion rules as the import pipeline, attributing to the current library only via conservative unique exact normalized title + album matches. `inLibraryMs + notInLibraryMs == includedMs` is asserted; `topArtists` is capped (default 10) and sorted deterministically.
-- Missing/unreadable/empty export files degrade to zero/null counts plus explicit `limitations` notes; output is aggregate-only.
+The internal payload (schemaVersion 1) includes `throughDate`, `summary`, `additions`, `playlists`, `favorites`, `activity`, `listening`, `extended`, and `limitations`:
+
+- **summary/additions**: current track/album/artist/playlist/favorite/membership counts from v2 `library_items`, `observations`, and `playlists`; additions by UTC year/month plus earliest/latest dates using stored `added_at` values (invalid dates omitted and noted).
+- **playlists/favorites**: container counts by type, item references from `playlist_items` (resolved via Track Identifier / Apple Music Track Identifier / Purchased Track Identifier; duplicates kept in raw totals), largest/recent playlists, favorite totals by type/year/month/preference from `favorites`.
+- **activity/listening**: per-year/month library events and added/removed deltas with transaction-type counts from v2 `library_transactions`; listening reads v2 `activity_events` joined to `observations`, attributing to the current library via the event `library_match` state and normalized title + album keys. `inLibraryMs + notInLibraryMs == includedMs` is asserted; `topArtists` is capped (default 10) and sorted deterministically.
+- Missing or partial sources from the v2 `sources` table degrade to zero/null counts plus explicit `limitations` notes; output is aggregate-only.
 
 ## Local-first artwork
 
@@ -72,7 +74,7 @@ PYTHONPATH=analysis uv run --project analysis python -m amstats.import_pipeline 
 | Directory | Modules |
 | --- | --- |
 | `amstats/common.py` | Shared stdlib-only helpers |
-| `amstats/storage/` | `file_io`, `export_cache`, `demo`; DuckDB helpers (`duckdb_bulk`, `duckdb_library`, `duckdb_library_details`, `facts`, `songs`, `staged_reports`) and `schema.sql` / `views.sql` |
+| `amstats/storage/` | `file_io`, `demo`; DuckDB helpers (`duckdb_bulk`, `duckdb_library`, `duckdb_library_details`, `facts`, `songs`, `staged_reports`) and `schema.sql` / `views.sql` |
 | `amstats/ingestion/` | `library`, `events`, `segments`, `recording_sources`, `daily_tracks`, `parsing`, `timestamps` |
 | `amstats/identity/` | `recording_identity`, `groups`, `attribution`, `daily_credits`, `evidence`, `supplements` |
 | `amstats/reports/` | `library_insights`, `library_extended` |

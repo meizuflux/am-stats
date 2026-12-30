@@ -15,7 +15,6 @@ generation manifest atomically afterwards.
 from __future__ import annotations
 
 import argparse
-import csv
 import datetime as dt
 import json
 import os
@@ -538,165 +537,6 @@ def _preflight_error(inspection: Mapping[str, Any]) -> PipelineError | None:
 
 
 
-TRACK_PLAY_HISTORY_CSV = "Apple Music - Track Play History.csv"
-RECENTLY_PLAYED_TRACKS_CSV = "Apple Music - Recently Played Tracks.csv"
-CONTAINER_DETAILS_CSV = "Apple Music - Container Details.csv"
-_SHARED_EXTRA_FILES = (
-    TRACK_PLAY_HISTORY_CSV,
-    RECENTLY_PLAYED_TRACKS_CSV,
-    CONTAINER_DETAILS_CSV,
-)
-_UNSET = object()
-
-
-def _collect_source_digests(
-    activity_dir: Path | None,
-    extra_paths: Sequence[Path | None] = (),
-) -> dict[Any, tuple[int, str]]:
-    digests: dict[Any, tuple[int, str]] = {}
-    if activity_dir is None:
-        return digests
-    candidates: list[tuple[Path, bool]] = [
-        (activity_dir / name, False)
-        for name in (*EXPECTED_EXPORT_FILES, *_SHARED_EXTRA_FILES)
-    ]
-    candidates.extend((path, True) for path in extra_paths if path is not None)
-    for path, content_digest in candidates:
-        try:
-            if not path.is_file() or path.is_symlink():
-                continue
-            if content_digest:
-                from amstats.storage import file_io
-
-                size, digest = file_io.file_digest_cached(path)
-                entry = (size, digest)
-            else:
-                status = path.stat()
-                entry = (int(status.st_size), str(int(status.st_mtime_ns)))
-        except OSError:
-            continue
-        digests[path] = entry
-        digests[str(path)] = entry
-        digests[path.name] = entry
-    return digests
-
-
-def _load_shared_activity_frame(path: Path) -> Any | None:
-    try:
-        import polars as pl
-    except ImportError:
-        return None
-    try:
-        if not path.is_file():
-            return None
-        with open(path, "r", encoding="utf-8-sig", newline="") as handle:
-            reader = csv.reader(handle)
-            try:
-                header = next(reader)
-            except (StopIteration, csv.Error, UnicodeDecodeError):
-                return None
-    except (OSError, UnicodeError):
-        return None
-    if not header or len(set(header)) != len(header):
-        return None
-    required = (*library.PLAY_ACTIVITY_REQUIRED_COLUMNS, "Item Type", "Media Duration In Milliseconds")
-    if any(name not in header for name in required):
-        return None
-    needed = [name for name in header if name in library.PLAY_ACTIVITY_COLUMNS]
-    try:
-        frame = pl.read_csv(
-            path,
-            columns=needed,
-            schema_overrides={name: pl.String for name in needed},
-            infer_schema=False,
-            empty_string_is_null=False,
-            encoding="utf8",
-        )
-    except Exception:
-        return None
-    if list(frame.columns) != needed:
-        return None
-    return frame
-
-
-def _load_shared_daily_frame(path: Path) -> Any | None:
-    try:
-        import polars as pl
-    except ImportError:
-        return None
-    needed = [
-        "Media type",
-        "Track Description",
-        "Date Played",
-        "Play Count",
-        "Skip Count",
-        "Play Duration Milliseconds",
-        "Track Identifier",
-    ]
-    try:
-        if not path.is_file():
-            return None
-        with open(path, "r", encoding="utf-8-sig", newline="") as handle:
-            reader = csv.reader(handle)
-            try:
-                header = next(reader)
-            except (StopIteration, csv.Error, UnicodeDecodeError):
-                return None
-    except (OSError, UnicodeError):
-        return None
-    if not header or len(set(header)) != len(header):
-        return None
-    if any(name not in header for name in needed):
-        return None
-    try:
-        frame = pl.read_csv(
-            path,
-            columns=needed,
-            schema_overrides={name: pl.String for name in needed},
-            infer_schema=False,
-            empty_string_is_null=False,
-            encoding="utf8",
-        )
-    except Exception:
-        return None
-    if list(frame.columns) != needed:
-        return None
-    return frame
-
-
-class _SharedSources:
-
-    def __init__(self, activity_dir: Path | None) -> None:
-        self.activity_dir = Path(activity_dir) if activity_dir is not None else None
-        self._tracks: Any = _UNSET
-        self._play_activity: Any = _UNSET
-
-    def tracks(self) -> Any:
-        if self._tracks is _UNSET:
-            value: Any = None
-            if self.activity_dir is not None:
-                path = self.activity_dir / TRACKS_ZIP
-                try:
-                    if path.is_file():
-                        loaded = library.load_json_zip(path)
-                        if isinstance(loaded, list):
-                            value = loaded
-                except (OSError, ValueError, UnicodeError, zipfile.BadZipFile, RuntimeError):
-                    value = None
-            self._tracks = value
-        return self._tracks
-
-    def play_activity(self) -> Any:
-        if self._play_activity is _UNSET:
-            value: Any = None
-            if self.activity_dir is not None:
-                value = _load_shared_activity_frame(
-                    self.activity_dir / PLAY_ACTIVITY_CSV
-                )
-            self._play_activity = value
-        return self._play_activity
-
-
 def _emit_logs(
     emitter: ProgressEmitter,
     stage_id: str,
@@ -802,29 +642,15 @@ FORBIDDEN_V1_TABLES = (
 
 
 def _load_staged_items(
-    output_dir: Path,
     completed_stages: Sequence[pipeline_stages.Stage],
-    *,
-    in_memory_reports: Mapping[str, Any] | None = None,
-) -> list[tuple[str, dict[str, Any], Any]]:
-    memory = in_memory_reports or {}
-    items: list[tuple[str, dict[str, Any], Any]] = []
+) -> list[tuple[str, dict[str, Any] | None, Any]]:
+    items: list[tuple[str, dict[str, Any] | None, Any]] = []
     for stage in completed_stages:
         if stage.duckdb_writer != "library":
             continue
-        path = output_dir / "library_insights.json"
-        report = memory.get("library_insights")
-        if report is None:
-            if not path.is_file():
-                raise StageFailure(
-                    stage.id,
-                    stage.phase,
-                    "The Library insights report is missing for staged database insertion.",
-                )
-            report = json.loads(path.read_text(encoding="utf-8"))
         from amstats.reports import library_insights
 
-        items.append((stage.id, report, library_insights.write_library_staged))
+        items.append((stage.id, None, library_insights.write_library_staged))
     return items
 
 
@@ -881,7 +707,11 @@ def _validate_staged_connection(
             row = connection.execute(
                 "SELECT tracks FROM library_summary"
             ).fetchone()
-            expected_tracks = int((report.get("summary") or {}).get("tracks", 0))
+            expected_tracks = int(
+                connection.execute(
+                    "SELECT COUNT(*) FROM library_items WHERE item_kind = 'track'"
+                ).fetchone()[0]
+            )
             if row is None or int(row[0]) != expected_tracks:
                 raise ValueError("Library summary row mismatch")
             playback_flag = connection.execute(
@@ -1076,15 +906,10 @@ def run_pipeline(
         completed: list[pipeline_stages.Stage] = []
         skipped_stages: list[str] = []
         cache_hits = 0
-        activity_dir: Path | None = None
         inspection: dict[str, Any] = {}
         stage_position = 0
-        file_digests: dict[Any, tuple[int, str]] = {}
-        shared_sources = _SharedSources(None)
         completion_stats: dict[str, Any] = {}
         distinct_songs_count: int | None = None
-        library_payload: Any = None
-        library_reload: Any = None
         temp_db = output_path / f".listening-{uuid4().hex}.duckdb"
 
         for stage in stages:
@@ -1119,11 +944,6 @@ def run_pipeline(
                     )
                     emitter.error(preflight_error)
                     return 2
-                activity_dir = inspection["activity_dir"]
-                file_digests = _collect_source_digests(
-                    activity_dir, (music_library_path, itunes_cache_path)
-                )
-                shared_sources = _SharedSources(activity_dir)
                 duration_ms = int((time.perf_counter() - stage_started_at) * 1000)
                 emitter.stage(
                     stage.id, stage.phase, "done", duration_ms=duration_ms, cached=False
@@ -1160,13 +980,6 @@ def run_pipeline(
                     )
                     skipped_stages.append(stage.id)
                     continue
-
-            try:
-                from amstats.storage import export_cache
-
-                export_cache.clear_last_hit()
-            except Exception:
-                export_cache = None  # type: ignore[assignment]
 
             stage_ok = True
             cached = False
@@ -1234,32 +1047,8 @@ def run_pipeline(
                     stage_ok = False
                     error_text = traceback.format_exc()
             elif stage.id == "library_insights":
-                try:
-                    from amstats.reports import library_insights
-
-                    result = library_insights.run_pipeline_stage(
-                        resolved_input,
-                        output_path / "library_insights.json",
-                        tracks_provider=shared_sources.tracks,
-                        play_activity_provider=shared_sources.play_activity,
-                        precomputed_digests=file_digests,
-                        write_json=False,
-                        load_payload=True,
-                    )
-                    stage_ok = result["exit_code"] == 0
-                    output_text = result.get("stdout", "")
-                    error_text = result.get("stderr", "")
-                    cached = bool(result.get("cached"))
-                    if stage_ok:
-                        library_payload = result.get("payload")
-                        library_reload = result.get("reload_payload")
-                except Exception:
-                    stage_ok = False
-                    error_text = traceback.format_exc()
+                output_text = "Library insights will be built from v2 facts.\n"
             duration_ms = int((time.perf_counter() - stage_started_at) * 1000)
-            if export_cache is not None:
-                hit = export_cache.consume_last_hit()
-                cached = bool(hit) if hit is not None else False
 
             if stage_ok:
                 if cached:
@@ -1358,13 +1147,7 @@ def run_pipeline(
                     code="staged_database_invalid",
                 )
             emit_build_progress(0.25, "build steps", 1)
-            if library_payload is None and library_reload is not None:
-                library_payload = library_reload()
-            staged_items = _load_staged_items(
-                output_path,
-                completed,
-                in_memory_reports={"library_insights": library_payload},
-            )
+            staged_items = _load_staged_items(completed)
             emit_build_progress(0.45, "build steps", 2)
             with duckdb.connect(str(temp_db)) as connection:
                 if staged_items:

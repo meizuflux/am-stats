@@ -373,7 +373,7 @@ final class LibraryInsightsView: NSView {
         self.store = LibraryInsightsStore(insights: loaded)
         if loaded == nil {
             let hasDatabase = ListeningDatabaseLocation.url(beside: snapshotPath) != nil
-            let unreadable = hasDatabase || HandoffContract.siblingExists(LibraryInsights.fileName, beside: snapshotPath)
+            let unreadable = hasDatabase
             missingStateView = LibraryMissingStateView(
                 title: unreadable ? "Library insights unavailable" : "Library insights not found",
                 message: unreadable

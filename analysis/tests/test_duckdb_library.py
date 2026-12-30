@@ -459,8 +459,11 @@ class DuckDbLibraryTests(unittest.TestCase):
                    "FROM library_playlist_top_by_play_time", [(0, None, None)])
     def test_actual_emitted_report_and_optional_extended(self):
         from amstats.reports import library_insights
-        with tempfile.TemporaryDirectory() as tmp:
-            payload = library_insights.build_insights(tmp)
+        with duckdb.connect() as source:
+            source.execute(
+                (Path(__file__).resolve().parent.parent / "amstats" / "storage" / "schema.sql").read_text()
+            )
+            payload = library_insights.build_insights(source)
         duckdb_library.write_library(self.con, payload)
         self.check("SELECT tracks, playlists FROM library_summary", [(0, 0)])
         self.check("SELECT COUNT(*) FROM library_favorites_summary", [(1,)])

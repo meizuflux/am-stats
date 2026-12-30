@@ -25,7 +25,6 @@ if str(_ANALYSIS_DIR) not in sys.path:
 
 from amstats import import_pipeline, pipeline_stages  # noqa: E402
 from amstats.ingestion import library  # noqa: E402
-from amstats.reports import library_insights  # noqa: E402
 from amstats.storage import demo, export_cache  # noqa: E402
 from experiments import event_cache  # noqa: E402
 
@@ -299,55 +298,6 @@ class UnifiedPipelineTests(unittest.TestCase):
                 con.execute("SELECT COUNT(*) FROM activity_events").fetchone()[0], 0
             )
 
-    def test_warm_pipeline_caches_library_insights_without_reparsing(self) -> None:
-        cold_rc, _, cold_events, _ = self.shared_cold()
-        self.assertEqual(cold_rc, 0)
-        self.assertEqual(cold_events[-1]["summary"]["cacheHits"], 0)
-        with mock.patch.object(
-            library_insights,
-            "build_insights",
-            side_effect=AssertionError("recomputed library"),
-        ):
-            warm_rc, _, warm_events, _ = self.run_core(
-                name="warm", cache_root=self.shared_cache
-            )
-        self.assertEqual(warm_rc, 0)
-        done = {
-            event["stage"]: event.get("cached")
-            for event in warm_events
-            if event["type"] == "stage" and event["status"] == "done"
-        }
-        self.assertFalse(done["reconcile"])
-        self.assertFalse(done["songs"])
-        self.assertTrue(done["library_insights"])
-        self.assertEqual(warm_events[-1]["summary"]["cacheHits"], 1)
-
-    def test_corrupt_library_export_cache_entry_recomputes_transparently(self) -> None:
-        stage = library_insights.run_pipeline_stage(
-            self.export, self.root / "cold-insights.json", write_json=False
-        )
-        self.assertEqual(stage["exit_code"], 0)
-        self.assertFalse(stage["cached"])
-        manifests = list(self.cache.rglob("manifest.json"))
-        self.assertGreaterEqual(len(manifests), 1)
-        for manifest in manifests:
-            entry = manifest.parent
-            for gz in entry.glob("*.gz"):
-                gz.write_bytes(b"corrupt cache bytes")
-            manifest.write_text("{not json", encoding="utf-8")
-
-        rc, output, events, _ = self.run_core(name="warm-corrupt")
-        self.assertEqual(rc, 0)
-        self.assertEqual(events[-1]["summary"]["cacheHits"], 0)
-        self.assertTrue((output / "listening.duckdb").is_file())
-        with duckdb.connect(str(output / "listening.duckdb"), read_only=True) as con:
-            self.assertGreater(
-                con.execute("SELECT COUNT(*) FROM activity_events").fetchone()[0], 0
-            )
-            self.assertGreater(
-                con.execute("SELECT COUNT(*) FROM v_day_detail_events").fetchone()[0], 0
-            )
-
     def test_zip_archive_input_and_safe_extraction_guards(self) -> None:
         rc, output, events, _ = self.shared_zip()
         self.assertEqual(rc, 0)
@@ -416,90 +366,6 @@ class UnifiedPipelineTests(unittest.TestCase):
             )
         finally:
             shutil.rmtree(extracted_again, ignore_errors=True)
-
-    def test_zip_reimport_reuses_library_cache(self) -> None:
-        cold_rc, _, cold_events, _ = self.shared_zip()
-        self.assertEqual(cold_rc, 0)
-        self.assertEqual(cold_events[-1]["summary"]["cacheHits"], 0)
-        with mock.patch.object(
-            library_insights,
-            "build_insights",
-            side_effect=AssertionError("recomputed library"),
-        ):
-            warm_rc, _, warm_events, _ = self.run_core(
-                input_path=self.zip_path, name="zip-warm", cache_root=self.zip_cache
-            )
-        self.assertEqual(warm_rc, 0)
-        done = {
-            event["stage"]: event.get("cached")
-            for event in warm_events
-            if event["type"] == "stage" and event["status"] == "done"
-        }
-        self.assertTrue(done["library_insights"])
-        self.assertEqual(warm_events[-1]["summary"]["cacheHits"], 1)
-
-    def test_shared_csv_loaders_accept_crlf_and_reject_malformed(self) -> None:
-        try:
-            import polars  # noqa: F401
-        except ImportError:
-            self.skipTest("polars unavailable")
-        activity = self.root / "crlf-export" / "Apple Music Activity"
-        activity.mkdir(parents=True)
-        activity_header = list(library.PLAY_ACTIVITY_REQUIRED_COLUMNS) + [
-            "Media Duration In Milliseconds",
-            "Item Type",
-        ]
-        activity_row = {
-            "Event Type": "PLAY_END",
-            "Media Type": "AUDIO",
-            "Event Start Timestamp": "2025-01-10T10:00:00Z",
-            "UTC Offset In Seconds": "0",
-            "Play Duration Milliseconds": "1000",
-            "Song Name": "Synthetic Song",
-            "Album Name": "Synthetic Album",
-            "Media Duration In Milliseconds": "2000",
-            "Item Type": "STREAM",
-        }
-        activity_csv = activity / library.PLAY_ACTIVITY_CSV
-        activity_csv.write_bytes(
-            (
-                ",".join(activity_header)
-                + "\r\n"
-                + ",".join(activity_row[name] for name in activity_header)
-                + "\r\n"
-            ).encode("utf-8")
-        )
-        frame = import_pipeline._load_shared_activity_frame(activity_csv)
-        self.assertIsNotNone(frame)
-        self.assertEqual(frame.height, 1)
-
-        daily_header = [
-            "Media type",
-            "Track Description",
-            "Date Played",
-            "Play Count",
-            "Skip Count",
-            "Play Duration Milliseconds",
-            "Track Identifier",
-        ]
-        daily_csv = activity / library.DAILY_TRACKS_CSV
-        daily_csv.write_bytes(
-            (
-                ",".join(daily_header)
-                + "\r\n"
-                + "AUDIO,Artist - Song,20250110,1,0,1000,1\r\n"
-            ).encode("utf-8")
-        )
-        daily_frame = import_pipeline._load_shared_daily_frame(daily_csv)
-        self.assertIsNotNone(daily_frame)
-        self.assertEqual(daily_frame.height, 1)
-
-        malformed = activity / "malformed.csv"
-        malformed.write_bytes(
-            b"Event Type,Event Type\r\nPLAY_END,PLAY_END\r\n"
-        )
-        self.assertIsNone(import_pipeline._load_shared_activity_frame(malformed))
-        self.assertIsNone(import_pipeline._load_shared_daily_frame(malformed))
 
     def test_progress_uses_weighted_pacing_and_emits_extraction_build_ticks(self) -> None:
         rc, _, events, _ = self.shared_zip()
@@ -722,7 +588,7 @@ class FailsafeTests(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertEqual(spy.call_count, 1)
 
-    def test_warm_pipeline_preserves_summary_and_caches_library_only(self) -> None:
+    def test_warm_pipeline_preserves_summary_without_stage_cache(self) -> None:
         export = test_events.write_export(
             self.root / "export",
             [test_events.make_row()],
@@ -770,7 +636,7 @@ class FailsafeTests(unittest.TestCase):
                 0,
             )
             warm_summary = read_complete(p_warm)
-            self.assertEqual(warm_summary["cacheHits"], 1)
+            self.assertEqual(warm_summary["cacheHits"], 0)
             for field in (
                 "totalMilliseconds",
                 "distinctArtists",

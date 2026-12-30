@@ -78,7 +78,7 @@ macos/run.command --input temp --data-dir local/demo --capture-dir /tmp/captures
 The import runs offline, writing `<data-dir>/snapshots/<UUID>/`, validating the staged database, and publishing `manifest.json` + `current.json`:
 
 1. Optional local artwork extraction (`library_artwork`, `playlist_artwork`, `artist_artwork`) into `<generation>/artwork/` (best-effort; skipped on failure).
-2. One `amstats.import_pipeline` process stages the export, resolves identity and playback links, installs the v2 song/report views, stages Library Insights tables, validates the database, and replaces `listening.duckdb`. Local Music library metadata (including synchronized iCloud items) and an existing `itunes-lookup/cache.json` under the data directory are passed as optional offline inputs.
+2. One `amstats.import_pipeline` process stages the export, resolves identity and playback links, installs the v2 song/report views, computes Library Insights from the v2 tables and stages the `library_*` tables, validates the database, and replaces `listening.duckdb`. Local Music library metadata (including synchronized iCloud items) and an existing `itunes-lookup/cache.json` under the data directory are passed as optional offline inputs.
 3. Swift validates the generation and atomically publishes `manifest.json` and `current.json`.
 
 Python resolution prefers `analysis/.venv/bin/python` when executable; otherwise it finds `uv` on `PATH` (plus `~/.local/bin`, `/opt/homebrew/bin`, `/usr/local/bin`) and runs `uv run --project analysis [--extra ml] python -m <module>` with `PYTHONPATH=analysis`. The repo root resolves from `AM_STATS_ROOT`, by walking up from cwd, or from the executable/bundle location looking for `analysis/` and `justfile`.
@@ -95,7 +95,7 @@ Python resolution prefers `analysis/.venv/bin/python` when executable; otherwise
   listening.duckdb             # manual flat database, only resolved when current.json is absent
 ```
 
-The manifest records a SHA-256 digest of the export folder's canonical path. Use `--generate` when replacing data in the same folder. There is one active manifest format (version 3): each managed import requires `listening.duckdb` with schema version 2; core reports (`dashboard`, `days`, `songs`, `library_insights`) are not required or published. Optional WIP sibling reports are verified when present and discovered automatically; legacy manifest versions 1 and 2 are not supported pre-1.0. On managed lookup the app checks generation ID, optional report membership, schema versions, file existence, and positive byte counts; it does not verify per-file SHA-256 digests on open. Prior generations are retained for Open Recent; artwork stays under `<data-dir>/artwork/`.
+The manifest records a SHA-256 digest of the export folder's canonical path. Use `--generate` when replacing data in the same folder. There is one active manifest format (version 3): each managed import requires `listening.duckdb` with schema version 2; no standalone core JSON reports (`dashboard`, `days`, `songs`, `library_insights`) are required or published, and Library Insights lives in the staged `library_*` tables inside `listening.duckdb`. Optional WIP sibling reports are verified when present and discovered automatically; legacy manifest versions 1 and 2 are not supported pre-1.0. On managed lookup the app checks generation ID, optional report membership, schema versions, file existence, and positive byte counts; it does not verify per-file SHA-256 digests on open. Prior generations are retained for Open Recent; artwork stays under `<data-dir>/artwork/`.
 
 ### Snapshot handoff contract
 
@@ -128,7 +128,7 @@ Global shortcuts: `⌘1`/`⌘2`/`⌘3`/`⌘4` select 7/30/90 days/All Time; `⌘
 
 ### Playlists and library history
 
-The Playlists section loads available library tables from `listening.duckdb` (plus extended growth data when present): totals, playlist history/overlap, growth by month/year, genre/composition breakdowns, favorites/activity, and listening attribution, with honest empty/unavailable states.
+The Playlists section loads the staged `library_*` tables from `listening.duckdb`, computed from v2 facts during import (including extended growth data when present): totals, playlist history/overlap, growth by month/year, genre/composition breakdowns, favorites/activity, and listening attribution, with honest empty/unavailable states.
 
 ### Calendar and Timeline
 

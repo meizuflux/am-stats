@@ -153,8 +153,6 @@ struct LibraryListening: Codable, Equatable, Sendable {
 }
 
 struct LibraryInsights: Codable, Equatable, Sendable {
-    static let fileName = "library_insights.json"
-
     let schemaVersion: Int
     let throughDate: String?
     let summary: LibrarySummary
