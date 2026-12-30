@@ -59,9 +59,7 @@ class DemoFullExportTests(unittest.TestCase):
         cls._tmp = tempfile.TemporaryDirectory()
         cls.root = Path(cls._tmp.name)
         cls.export_a = cls.root / "demo-a" / "export"
-        cls.export_b = cls.root / "demo-b" / "export"
         cls.summary = demo.generate_export(cls.export_a, seed=demo.DEFAULT_SEED, scale="demo")
-        demo.generate_export(cls.export_b, seed=demo.DEFAULT_SEED, scale="demo")
         cls.activity = cls.export_a / ACTIVITY
         cls.tracks = read_zip_json(cls.activity / demo.TRACKS_ZIP)
         cls.playlists = read_zip_json(cls.activity / demo.PLAYLISTS_ZIP)
@@ -109,7 +107,9 @@ class DemoFullExportTests(unittest.TestCase):
 
     def test_deterministic_for_same_seed_and_differs_for_other_seed(self) -> None:
         hashes_a = export_tree_hashes(self.export_a)
-        hashes_b = export_tree_hashes(self.export_b)
+        export_b = self.root / "demo-b" / "export"
+        demo.generate_export(export_b, seed=demo.DEFAULT_SEED, scale="demo")
+        hashes_b = export_tree_hashes(export_b)
         self.assertEqual(hashes_a, hashes_b)
         other = self.root / "other-seed" / "export"
         demo.generate_export(other, seed=demo.DEFAULT_SEED + 1, scale="demo")
@@ -338,15 +338,35 @@ class DemoFullExportTests(unittest.TestCase):
 
 
 class DemoSmallPipelineTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        import duckdb
+        from amstats.storage import facts
+
+        cls._tmp = tempfile.TemporaryDirectory()
+        cls.root = Path(cls._tmp.name)
+        cls.export_dir = cls.root / "shared-export"
+        cls.summary = demo.generate_export(cls.export_dir, seed=41, scale="small")
+        cls.data_dir = cls.root / "shared-data"
+        cls.data_dir.mkdir()
+        con = duckdb.connect(str(cls.data_dir / "listening.duckdb"))
+        try:
+            cls.facts_report = facts.build(
+                con, cls.export_dir, "demo-v2", resolve=True, utc_end=True
+            )
+        finally:
+            con.close()
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        cls._tmp.cleanup()
+
     def test_small_pipeline_core_and_output_conservation(self) -> None:
+        self.assertEqual(self.summary["scale"], "small")
+        self.assertLess(self.summary["play_activity_rows"], 2000)
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            export_dir = root / "export"
-            data_dir = root / "data"
-            summary = demo.generate_export(export_dir, seed=41, scale="small")
-            self.assertEqual(summary["scale"], "small")
-            self.assertLess(summary["play_activity_rows"], 2000)
-            results = demo.run_pipeline(export_dir, data_dir)
+            data_dir = Path(tmp) / "data"
+            results = demo.run_pipeline(self.export_dir, data_dir)
             self.assertEqual([r["name"] for r in results], ["import"])
             self.assertTrue((data_dir / "listening.duckdb").is_file())
             import duckdb
@@ -373,65 +393,47 @@ class DemoSmallPipelineTests(unittest.TestCase):
 
     def test_small_export_ingests_into_v2_facts_without_unreadable_sources(self) -> None:
         import duckdb
-        from amstats.storage import facts
 
-        with tempfile.TemporaryDirectory() as tmp:
-            export_dir = Path(tmp) / "export"
-            demo.generate_export(export_dir, seed=41, scale="small")
-            con = duckdb.connect()
-            try:
-                report = facts.build(con, export_dir, "demo-v2", resolve=True, utc_end=True)
-                self.assertFalse(
-                    [kind for kind, info in report["sources"].items() if info["availability"] == "unreadable"]
-                )
-                self.assertTrue(
-                    all(info["availability"] in ("available", "partial") for info in report["sources"].values())
-                )
-                self.assertGreater(con.execute("SELECT COUNT(*) FROM albums").fetchone()[0], 0)
-                self.assertGreater(con.execute("SELECT COUNT(*) FROM artists").fetchone()[0], 0)
-                self.assertGreater(con.execute("SELECT COUNT(*) FROM favorites").fetchone()[0], 0)
-                self.assertGreater(
-                    con.execute(
-                        "SELECT COUNT(*) FROM library_items WHERE item_kind='album' "
-                        "AND library_ref IS NOT NULL AND catalog_refs IS NOT NULL AND added_day IS NOT NULL"
-                    ).fetchone()[0],
-                    0,
-                )
-                self.assertGreater(
-                    con.execute(
-                        "SELECT COUNT(*) FROM library_items WHERE item_kind='artist' "
-                        "AND library_ref IS NOT NULL AND catalog_refs IS NOT NULL AND added_day IS NOT NULL"
-                    ).fetchone()[0],
-                    0,
-                )
-                favorite_total, linked_total = con.execute(
-                    "SELECT COUNT(*), COUNT(track_id) FROM favorites"
-                ).fetchone()
-                self.assertGreater(favorite_total, 0)
-                self.assertGreater(linked_total, 0)
-            finally:
-                con.close()
+        report = self.facts_report
+        self.assertFalse(
+            [kind for kind, info in report["sources"].items() if info["availability"] == "unreadable"]
+        )
+        self.assertTrue(
+            all(info["availability"] in ("available", "partial") for info in report["sources"].values())
+        )
+        con = duckdb.connect(str(self.data_dir / "listening.duckdb"), read_only=True)
+        try:
+            self.assertGreater(con.execute("SELECT COUNT(*) FROM albums").fetchone()[0], 0)
+            self.assertGreater(con.execute("SELECT COUNT(*) FROM artists").fetchone()[0], 0)
+            self.assertGreater(con.execute("SELECT COUNT(*) FROM favorites").fetchone()[0], 0)
+            self.assertGreater(
+                con.execute(
+                    "SELECT COUNT(*) FROM library_items WHERE item_kind='album' "
+                    "AND library_ref IS NOT NULL AND catalog_refs IS NOT NULL AND added_day IS NOT NULL"
+                ).fetchone()[0],
+                0,
+            )
+            self.assertGreater(
+                con.execute(
+                    "SELECT COUNT(*) FROM library_items WHERE item_kind='artist' "
+                    "AND library_ref IS NOT NULL AND catalog_refs IS NOT NULL AND added_day IS NOT NULL"
+                ).fetchone()[0],
+                0,
+            )
+            favorite_total, linked_total = con.execute(
+                "SELECT COUNT(*), COUNT(track_id) FROM favorites"
+            ).fetchone()
+            self.assertGreater(favorite_total, 0)
+            self.assertGreater(linked_total, 0)
+        finally:
+            con.close()
 
     def test_summarize_outputs_reads_v2_database(self) -> None:
-        import duckdb
-        from amstats.storage import facts
-
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            export_dir = root / "export"
-            data_dir = root / "data"
-            data_dir.mkdir()
-            demo.generate_export(export_dir, seed=41, scale="small")
-            con = duckdb.connect(str(data_dir / "listening.duckdb"))
-            try:
-                facts.build(con, export_dir, "demo-v2", resolve=True, utc_end=True)
-            finally:
-                con.close()
-            summary = demo.summarize_outputs(data_dir)
-            self.assertGreater(summary["day_detail_rows"], 0)
-            self.assertGreater(summary["days"], 0)
-            self.assertGreater(summary["songs"], 0)
-            self.assertTrue(summary["dashboard_end_date"])
+        summary = demo.summarize_outputs(self.data_dir)
+        self.assertGreater(summary["day_detail_rows"], 0)
+        self.assertGreater(summary["days"], 0)
+        self.assertGreater(summary["songs"], 0)
+        self.assertTrue(summary["dashboard_end_date"])
 
     def test_clean_replaces_only_target_directory(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
