@@ -1,13 +1,10 @@
-
 from __future__ import annotations
 
 from .._lazy import lazy_dir, lazy_getattr
 
 __all__ = (
-    "dashboard",
     "library_extended",
     "library_insights",
-    "local_recovery",
 )
 
 

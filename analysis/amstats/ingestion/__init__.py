@@ -5,13 +5,14 @@ from __future__ import annotations
 from .._lazy import lazy_dir, lazy_getattr
 
 __all__ = (
-    "catalog_metadata",
+    "daily_tracks",
     "events",
-    "itunes_metadata",
     "library",
     "music_metadata",
+    "parsing",
     "recording_sources",
     "segments",
+    "timestamps",
 )
 
 

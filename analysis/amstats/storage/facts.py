@@ -10,9 +10,8 @@ from pathlib import Path
 from amstats import common
 from amstats.ingestion import recording_sources as rs
 from amstats.ingestion import daily_tracks, events, library, segments, timestamps
-from amstats.metrics import statistics_export as stats
 from amstats.reports import library_insights as lib
-from amstats.storage import private_io
+from amstats.storage import file_io
 from amstats.storage.duckdb_bulk import insert_rows
 
 FILES = {
@@ -109,7 +108,7 @@ def flag(value):
 
 
 def number(value, bits=64):
-    n = stats.parse_nonnegative_int(value)
+    n = daily_tracks.parse_nonnegative_int(value)
     return n if n is not None and n < 2**(bits - 1) else None
 
 
@@ -200,7 +199,7 @@ def daily(stage, row):
             stage.expected[key] += fact[key]
             stage.expected[key + "_rows"] += 1
     desc = text(row.get("Track Description"))
-    artist, title = stats.split_description(desc) or (None, None)
+    artist, title = daily_tracks.split_description(desc) or (None, None)
     observe(stage, rid, title, artist, description=desc)
     raw = text(row.get("Track Identifier"))
     identifier(stage, rid, "daily_unknown", raw)
@@ -494,23 +493,25 @@ def supplemental_rows(path, kind):
 
 
 def supplemental_observation(stage, kind, row):
-    if kind in ("music_library","itunes_lookup_us"):
-        rid = stage.source_row()
-        observe(stage,rid,text(row.get("title")),text(row.get("artist")),text(row.get("album")),
-                genre=text(row.get("genre")),duration_ms=duration(row.get("duration_ms")),
-                isrc=text(row.get("isrc")))
-        identifier(stage,rid,kind,row.get("catalog_id"))
+    if kind in ("music_library", "itunes_lookup_us"):
+        rid = stage.source_row(reason=row.get("file_provenance") if kind == "music_library" else None)
+        observe(stage, rid, text(row.get("title")), text(row.get("artist")), text(row.get("album")),
+                genre=text(row.get("genre")), duration_ms=duration(row.get("duration_ms")),
+                isrc=text(row.get("isrc")), explicit_flag=row.get("explicit_flag"),
+                disc_no=row.get("disc_no"), track_no=row.get("track_no"),
+                release_date=row.get("release_date"))
+        identifier(stage, rid, kind, row.get("catalog_id"))
         return
     if kind == "container_details_album":
         if (text(row.get("Container Type")) or "").upper() != "ALBUM":
             stage.source_row(disposition="excluded", reason="non_album")
             return
         desc = text(row.get("Container Description"))
-        artist, album = stats.split_description(desc) or (None,None)
+        artist, album = daily_tracks.split_description(desc) or (None,None)
         observe(stage,stage.source_row(),artist=artist,album=album,description=desc)
         return
     desc = text(row.get("Track Name" if kind=="track_play_history" else "Track Description"))
-    artist, title = stats.split_description(desc) or (None,None)
+    artist, title = daily_tracks.split_description(desc) or (None,None)
     rid = stage.source_row()
     observe(stage,rid,title,artist,description=desc,duration_ms=duration(row.get("Media duration in millis")))
     if kind == "track_play_history":

@@ -36,7 +36,7 @@ import numpy as np
 _ANALYSIS_DIR = Path(__file__).resolve().parent.parent
 if str(_ANALYSIS_DIR) not in sys.path:
     sys.path.insert(0, str(_ANALYSIS_DIR))
-from amstats.discovery.ml_contract import Listen  # noqa: E402
+from experiments.ml_contract import Listen  # noqa: E402
 
 _DAY_MS, _HOUR_MS = 86_400_000, 3_600_000
 _HORIZON_MS, _BIN_MS, _NB = 30 * _DAY_MS, 2 * _DAY_MS, 15

@@ -8,7 +8,7 @@ __all__ = (
     "demo",
     "event_cache",
     "export_cache",
-    "private_io",
+    "file_io",
 )
 
 

@@ -42,7 +42,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from amstats.discovery.ml_contract import Listen
+from experiments.ml_contract import Listen
 
 DAY_MS = 86_400_000
 FORGET_MS = 30 * DAY_MS

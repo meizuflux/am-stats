@@ -18,7 +18,7 @@ from unittest import mock
 _THIS_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(_THIS_DIR))
 from experiments import ml_benchmark  # noqa: E402
-from amstats.discovery.ml_contract import Listen  # noqa: E402
+from experiments.ml_contract import Listen  # noqa: E402
 
 
 def listen(
@@ -428,7 +428,7 @@ class LazyAndCliTests(unittest.TestCase):
         result = subprocess.run(
             [sys.executable, "-c",
              "import sys; from experiments import ml_benchmark; "
-             "loaded = sorted(set(sys.modules) & {'amstats.discovery.ml_data','experiments.ml_baselines','amstats.discovery.ml_vectors','ml_data','ml_baselines','ml_vectors'}); "
+             "loaded = sorted(set(sys.modules) & {'experiments.ml_data','experiments.ml_baselines','experiments.ml_vectors','ml_data','ml_baselines','ml_vectors'}); "
              "print(loaded)"],
             cwd=_THIS_DIR, check=True, capture_output=True, text=True,
         )
@@ -471,9 +471,9 @@ class LazyAndCliTests(unittest.TestCase):
         for name in ("PPMISVD", "EASE"):
             setattr(vectors, name, type(name, (SimpleRanker,), {}))
         return {
-            "amstats.discovery.ml_data": data,
+            "experiments.ml_data": data,
             "experiments.ml_baselines": baselines,
-            "amstats.discovery.ml_vectors": vectors,
+            "experiments.ml_vectors": vectors,
         }
 
     def test_cli_lazy_registry_validation_and_test_deterministic_aggregate(self) -> None:

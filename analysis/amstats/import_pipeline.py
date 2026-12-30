@@ -568,9 +568,9 @@ def _collect_source_digests(
             if not path.is_file() or path.is_symlink():
                 continue
             if content_digest:
-                from amstats.storage import private_io
+                from amstats.storage import file_io
 
-                size, digest = private_io.file_digest_cached(path)
+                size, digest = file_io.file_digest_cached(path)
                 entry = (size, digest)
             else:
                 status = path.stat()

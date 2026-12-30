@@ -24,12 +24,27 @@ if str(_ANALYSIS_DIR) not in sys.path:
     sys.path.insert(0, str(_ANALYSIS_DIR))
 
 from amstats import import_pipeline, pipeline_stages  # noqa: E402
-from amstats.identity import reconcile  # noqa: E402
 from amstats.ingestion import library  # noqa: E402
-from amstats.metrics import song_explorer  # noqa: E402
-from amstats.reports import dashboard, library_insights  # noqa: E402
+from amstats.reports import library_insights  # noqa: E402
 from amstats.storage import demo, event_cache, export_cache  # noqa: E402
-from tests import test_dashboard  # noqa: E402
+
+_DASHBOARD_HEADER = [
+    "Event Type", "Media Type", "Event Start Timestamp", "UTC Offset In Seconds",
+    "Play Duration Milliseconds", "Media Duration In Milliseconds", "Song Name",
+    "Album Name", "Item Type",
+]
+
+
+def _write_json_zip(path: Path, payload: object) -> None:
+    with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr(path.name[: -len(".zip")], json.dumps(payload))
+
+
+def _write_rows(path: Path, rows: list[dict[str, str]]) -> None:
+    with open(path, "w", encoding="utf-8", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=_DASHBOARD_HEADER)
+        writer.writeheader()
+        writer.writerows(rows)
 from tests import test_events  # noqa: E402
 
 
@@ -252,13 +267,15 @@ class UnifiedPipelineTests(unittest.TestCase):
 
     def test_zip_archive_input_and_safe_extraction_guards(self) -> None:
         zip_path = make_zip_from_directory(self.export, self.root / "export.zip")
-        before = set(Path(tempfile.gettempdir()).glob("amstats-export-*"))
-        rc, output, events, _ = self.run_core(input_path=zip_path, name="zip-gen")
-        self.assertEqual(rc, 0)
-        self.assertTrue((output / "listening.duckdb").is_file())
-        self.assertEqual(events[-1]["type"], "complete")
-        after = set(Path(tempfile.gettempdir()).glob("amstats-export-*"))
-        self.assertEqual(after - before, set(), "ZIP extraction temp dir leaked")
+        with tempfile.TemporaryDirectory(prefix="amstats-zip-tmp-") as private_tmp:
+            with mock.patch.object(tempfile, "tempdir", private_tmp):
+                before = set(Path(private_tmp).glob("amstats-export-*"))
+                rc, output, events, _ = self.run_core(input_path=zip_path, name="zip-gen")
+                self.assertEqual(rc, 0)
+                self.assertTrue((output / "listening.duckdb").is_file())
+                self.assertEqual(events[-1]["type"], "complete")
+                after = set(Path(private_tmp).glob("amstats-export-*"))
+                self.assertEqual(after - before, set(), "ZIP extraction temp dir leaked")
 
         # Zip-slip traversal is rejected and leaves no outside file.
         traversal = self.root / "traversal.zip"
@@ -346,23 +363,6 @@ class UnifiedPipelineTests(unittest.TestCase):
         self.assertTrue(done["library_insights"])
         self.assertEqual(warm_events[-1]["summary"]["cacheHits"], 1)
 
-    def test_unified_stat_digest_matches_export_cache_fingerprint(self) -> None:
-        activity = self.root / "digest-export" / "Apple Music Activity"
-        activity.mkdir(parents=True)
-        (activity / library.PLAY_ACTIVITY_CSV).write_text("header\n", encoding="utf-8")
-        (activity / library.TRACKS_ZIP).write_bytes(b"synthetic tracks")
-        inputs = [
-            ("play_activity", activity / library.PLAY_ACTIVITY_CSV),
-            ("tracks", activity / library.TRACKS_ZIP),
-            ("playlists", activity / library.PLAYLISTS_ZIP),
-            ("daily_tracks", activity / library.DAILY_TRACKS_CSV),
-        ]
-        digests = import_pipeline._collect_source_digests(activity)
-        self.assertEqual(
-            reconcile._fingerprint_inputs_with_file_hashes(inputs, digests),
-            export_cache.fingerprint_inputs(inputs),
-        )
-
     def test_shared_csv_loaders_accept_crlf_and_reject_malformed(self) -> None:
         try:
             import polars  # noqa: F401
@@ -370,7 +370,7 @@ class UnifiedPipelineTests(unittest.TestCase):
             self.skipTest("polars unavailable")
         activity = self.root / "crlf-export" / "Apple Music Activity"
         activity.mkdir(parents=True)
-        activity_header = list(dashboard.REQUIRED_COLUMNS) + [
+        activity_header = list(library.PLAY_ACTIVITY_REQUIRED_COLUMNS) + [
             "Media Duration In Milliseconds",
             "Item Type",
         ]
@@ -581,7 +581,7 @@ class FailsafeTests(unittest.TestCase):
         export = self.root / "export"
         activity = export / "Apple Music Activity"
         activity.mkdir(parents=True, exist_ok=True)
-        test_dashboard.write_json_zip(
+        _write_json_zip(
             activity / library.TRACKS_ZIP,
             [
                 {
@@ -592,156 +592,9 @@ class FailsafeTests(unittest.TestCase):
                 }
             ],
         )
-        test_dashboard.write_rows(activity / library.PLAY_ACTIVITY_CSV, rows)
+        _write_rows(activity / library.PLAY_ACTIVITY_CSV, rows)
         (activity / library.DAILY_TRACKS_CSV).write_text("", encoding="utf-8")
         return export
-
-    def test_dashboard_malformed_inputs_and_single_or_zero_row_exports(self) -> None:
-        row = test_dashboard.make_row()
-
-        # Single valid row export works end-to-end through reconciliation.
-        export = self._minimal_export([row])
-        payload, report = dashboard.analyze_export(export)
-        self.assertEqual(len(payload["rows"]), 1)
-        self.assertEqual(report["includedRows"], 1)
-        out_dir = self.root / "reconcile-out"
-        out_dir.mkdir()
-        result = reconcile.run_reconciliation(
-            export,
-            out_dir / "reconciliation.json",
-            dashboard_output_path=out_dir / "dashboard.json",
-            days_output_path=out_dir / "days.json",
-            database_output_path=out_dir / "listening.duckdb",
-        )
-        self.assertTrue((out_dir / "dashboard.json").is_file())
-        self.assertEqual(result["dashboardSummary"]["conservation"]["rowsAfter"], 1)
-
-        # Zero-row export raises the safe DashboardError, never ZeroDivisionError.
-        zero_export = self._minimal_export([])
-        with self.assertRaises(dashboard.DashboardError):
-            dashboard.analyze_export(zero_export)
-
-        # Negative, non-numeric, non-finite and absurdly large durations are excluded.
-        edge_rows = [
-            row,
-            test_dashboard.make_row(duration="-500"),
-            test_dashboard.make_row(duration="abc"),
-            test_dashboard.make_row(duration="NaN"),
-            test_dashboard.make_row(duration="1" + "0" * 40),
-        ]
-        edge_export = self._minimal_export(edge_rows)
-        edge_payload, edge_report = dashboard.analyze_export(edge_export)
-        self.assertEqual(
-            sum(item["milliseconds"] for item in edge_payload["rows"]), 1000
-        )
-        self.assertEqual(edge_report["includedRows"], 1)
-        self.assertEqual(edge_report["excludedDurationByCategory"]["negative"], 1)
-        self.assertEqual(edge_report["excludedDurationByCategory"]["non_numeric"], 1)
-        self.assertEqual(edge_report["excludedDurationByCategory"]["non_finite"], 2)
-
-        # NUL bytes and BOM-encoded CSV headers are tolerated safely.
-        nul_export = self._minimal_export([test_dashboard.make_row(song="Alpha\x00Song")])
-        csv_path = nul_export / "Apple Music Activity" / library.PLAY_ACTIVITY_CSV
-        csv_path.write_bytes(b"\xef\xbb\xbf" + csv_path.read_bytes())
-        nul_payload, _ = dashboard.analyze_export(nul_export)
-        self.assertEqual(len(nul_payload["rows"]), 1)
-
-        # Non-UTF8 bytes and truncated CSV rows yield safe DashboardError/exclusion.
-        bad_export = self._minimal_export([row])
-        bad_csv = bad_export / "Apple Music Activity" / library.PLAY_ACTIVITY_CSV
-        bad_csv.write_bytes(
-            (",".join(test_dashboard.HEADER) + "\n").encode("utf-8")
-            + b"PLAY_END,AUDIO,2024-01-01T12:00:00Z,0,1000,,Alpha Song,Album One\n"
-            + b"PLAY_END,AUDIO,2024-01-01T12:00:00Z,0,1000,,B\xffd Song,Album One\n"
-        )
-        with self.assertRaises(dashboard.DashboardError):
-            dashboard.analyze_export(bad_export)
-
-        truncated_export = self._minimal_export([row])
-        truncated_csv = truncated_export / "Apple Music Activity" / library.PLAY_ACTIVITY_CSV
-        truncated_csv.write_text(
-            ",".join(test_dashboard.HEADER) + "\n"
-            "PLAY_END,AUDIO,2024-01-01T12:00:00Z\n",
-            encoding="utf-8",
-        )
-        with self.assertRaises(dashboard.DashboardError):
-            dashboard.analyze_export(truncated_export)
-
-        # Renamed/missing required columns fail safely.
-        missing_column_export = self._minimal_export([row])
-        missing_csv = missing_column_export / "Apple Music Activity" / library.PLAY_ACTIVITY_CSV
-        header = [name for name in test_dashboard.HEADER if name != "Song Name"]
-        fields = [row.get(name, "") for name in test_dashboard.HEADER if name != "Song Name"]
-        missing_csv.write_text(
-            ",".join(header) + "\n" + ",".join(fields) + "\n", encoding="utf-8"
-        )
-        with self.assertRaises(dashboard.DashboardError) as ctx:
-            dashboard.analyze_export(missing_column_export)
-        self.assertIn("Missing required CSV column", str(ctx.exception))
-
-        # Bad/malformed tracks ZIP fails safely.
-        bad_zip_export = self._minimal_export([row])
-        (bad_zip_export / "Apple Music Activity" / library.TRACKS_ZIP).write_bytes(
-            b"not a zip archive"
-        )
-        with self.assertRaises(dashboard.DashboardError):
-            dashboard.analyze_export(bad_zip_export)
-
-    def test_songs_missing_columns_and_corrupt_event_cache_fallback(self) -> None:
-        export = self._minimal_export([])
-        daily = export / "Apple Music Activity" / library.DAILY_TRACKS_CSV
-        daily.write_text(
-            "Track Identifier,Media type,Date Played\n1,AUDIO,20240101\n",
-            encoding="utf-8",
-        )
-        output = self.root / "songs.json"
-        stderr = io.StringIO()
-        with contextlib.redirect_stderr(stderr), contextlib.redirect_stdout(io.StringIO()):
-            rc = song_explorer.main(
-                ["--input", str(export), "--output", str(output)]
-            )
-        self.assertEqual(rc, 1)
-        self.assertFalse(output.exists())
-        self.assertIn("missing required column", stderr.getvalue())
-
-        # Corrupt event-cache entries transparently recompute from the source.
-        cached_export = test_events.write_export(
-            self.root / "event-export", [test_events.make_row()]
-        )
-        event_export = cached_export / "Apple Music Activity"
-        cache_path = self.root / "events.json.gz"
-        expected = event_cache.load_events(event_export, cache_path=cache_path)
-        self.assertTrue(cache_path.is_file())
-        cache_path.write_bytes(b"corrupt event cache")
-        recomputed = event_cache.load_events(event_export, cache_path=cache_path)
-        self.assertEqual(len(recomputed), len(expected))
-        self.assertTrue(event_cache.cache_info(event_export, cache_path=cache_path)["valid"])
-
-        # Corrupt export_cache metadata is a transparent miss.
-        source = self.root / "source.bin"
-        source.write_bytes(b"source")
-        key = export_cache.compute_key(
-            "failsafe",
-            1,
-            inputs=[("source", source)],
-            options={},
-            modules=[],
-        )
-        self.assertTrue(
-            export_cache.store_cached(
-                "failsafe", 1, key, {"out": b"bytes"}, root=self.root / "export-cache"
-            )
-        )
-        manifest = self.root / "export-cache" / "failsafe" / key / "manifest.json"
-        manifest.write_text("{corrupt", encoding="utf-8")
-        self.assertIsNone(
-            export_cache.load_cached(
-                "failsafe", 1, key, ["out"], root=self.root / "export-cache"
-            )
-        )
-
-
-class PerformanceRegressionTests(unittest.TestCase):
 
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
@@ -833,7 +686,6 @@ class PerformanceRegressionTests(unittest.TestCase):
             cold_summary = read_complete(p_cold)
             self.assertEqual(cold_summary["cacheHits"], 0)
             self.assertEqual(list((cache_root / "reconcile").rglob("manifest.json")), [])
-            self.assertEqual(list((cache_root / "song_explorer").rglob("manifest.json")), [])
 
             self.assertEqual(
                 import_pipeline.run_pipeline(

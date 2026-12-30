@@ -1,14 +1,10 @@
-"""Recording identity resolution, offline reconciliation, and opt-in lookup overlays."""
+"""Recording identity resolution helpers."""
 
 from __future__ import annotations
 
 from .._lazy import lazy_dir, lazy_getattr
 
 __all__ = (
-    "enrichment",
-    "itunes_lookup",
-    "reconcile",
-    "reconcile_dashboard",
     "recording_identity",
 )
 

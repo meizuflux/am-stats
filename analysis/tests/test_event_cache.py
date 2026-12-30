@@ -22,7 +22,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from amstats.storage import event_cache  # noqa: E402
 from amstats.ingestion import events  # noqa: E402
-from amstats.discovery import ml_data  # noqa: E402
+from experiments import ml_data  # noqa: E402
 
 FIELDS = [
     "Event Type",

@@ -12,8 +12,8 @@ _ANALYSIS_DIR = Path(__file__).resolve().parent.parent
 if str(_ANALYSIS_DIR) not in sys.path:
     sys.path.insert(0, str(_ANALYSIS_DIR))
 
-from amstats.discovery.ml_contract import Listen
-from amstats.discovery.ml_vectors import EASE, PPMISVD
+from experiments.ml_contract import Listen
+from experiments.ml_vectors import EASE, PPMISVD
 
 
 def listen(track: str, session: int) -> Listen:

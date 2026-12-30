@@ -12,7 +12,7 @@ for _p in (_HERE, _HERE / "experiments"):
     if str(_p) not in sys.path:
         sys.path.insert(0, str(_p))
 
-from amstats.discovery.ml_contract import Listen  # noqa: E402
+from experiments.ml_contract import Listen  # noqa: E402
 from experiments.return_risk import ReturnRiskModel  # noqa: E402
 
 DAY = 86_400_000

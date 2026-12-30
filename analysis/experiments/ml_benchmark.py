@@ -18,7 +18,7 @@ _ANALYSIS_DIR = Path(__file__).resolve().parent.parent
 if str(_ANALYSIS_DIR) not in sys.path:
     sys.path.insert(0, str(_ANALYSIS_DIR))
 
-from amstats.storage import private_io
+from amstats.storage import file_io
 import sys
 import tempfile
 from collections import Counter, defaultdict
@@ -26,7 +26,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable, Protocol
 
-from amstats.discovery.ml_contract import Listen
+from experiments.ml_contract import Listen
 
 TRAIN_FRACTION = 0.70
 VALIDATION_FRACTION = 0.15
@@ -465,7 +465,7 @@ def evaluate(
 def _load_listens(root: Path) -> list[Listen]:
     import importlib
 
-    ml_data = importlib.import_module("amstats.discovery.ml_data")
+    ml_data = importlib.import_module("experiments.ml_data")
 
     return list(ml_data.load(root))
 
@@ -474,7 +474,7 @@ def load_rankers() -> dict[str, Model]:
     import importlib
 
     ml_baselines = importlib.import_module("experiments.ml_baselines")
-    ml_vectors = importlib.import_module("amstats.discovery.ml_vectors")
+    ml_vectors = importlib.import_module("experiments.ml_vectors")
 
     return {
         "Popularity": ml_baselines.Popularity(),
@@ -506,7 +506,7 @@ def default_output_path(split: str) -> Path:
 
 
 def write_report(report: dict[str, Any], path: Path) -> None:
-    private_io.write_json_atomic(
+    file_io.write_json_atomic(
         path,
         report,
         sort_keys=True,
@@ -533,7 +533,7 @@ def main(argv: list[str] | None = None) -> int:
     split_name = "test" if args.test else "validation"
     output = args.output or default_output_path(split_name)
     from amstats.storage import export_cache
-    from amstats.discovery import ml_data
+    from experiments import ml_data
 
     key = None
     try:
@@ -543,8 +543,8 @@ def main(argv: list[str] | None = None) -> int:
         modules = [sys.modules[__name__], ml_data]
         for fq_name in (
             "experiments.ml_baselines",
-            "amstats.discovery.ml_vectors",
-            "amstats.discovery.ml_contract",
+            "experiments.ml_vectors",
+            "experiments.ml_contract",
             "amstats.metrics.sessions",
             "amstats.storage.event_cache",
             "amstats.ingestion.events",

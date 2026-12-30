@@ -13,7 +13,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from experiments import ml_lifecycle as lc  # noqa: E402
-from amstats.discovery.ml_contract import Listen  # noqa: E402
+from experiments.ml_contract import Listen  # noqa: E402
 
 DAY_MS = 86_400_000
 

@@ -1,7 +1,7 @@
 """Typed DuckDB tables for the private Songs archive (``songs.json`` v1).
 
 ``write_songs(connection, report)`` accepts an open DuckDB connection and the
-decoded mapping produced by ``amstats.metrics.song_explorer.build_songs``.  It
+decoded mapping for the Songs archive. It
 replaces only the three ``songs_``-prefixed tables below; the caller owns the
 connection and transaction, and this module performs no file IO and does not
 import ``duckdb``.

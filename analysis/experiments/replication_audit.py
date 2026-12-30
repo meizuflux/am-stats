@@ -37,7 +37,7 @@ if str(_THIS_DIR) not in sys.path:
     sys.path.insert(0, str(_THIS_DIR))
 
 from amstats import common  # noqa: E402
-from amstats.storage import private_io  # noqa: E402
+from amstats.storage import file_io  # noqa: E402
 from amstats.metrics import cooccurrence  # noqa: E402
 from amstats.ingestion import events as events_module  # noqa: E402
 from amstats.metrics import sessions as sessions_module  # noqa: E402
@@ -603,7 +603,7 @@ def render_report(res: dict[str, Any]) -> str:
 
 
 def _atomic_write(path: Path, text: str) -> None:
-    private_io.write_text_atomic(path, text)
+    file_io.write_text_atomic(path, text)
 
 
 def main(argv: Sequence[str] | None = None) -> int:

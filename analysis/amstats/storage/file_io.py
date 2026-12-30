@@ -75,7 +75,7 @@ def file_digest_cached(path: str | os.PathLike[str]) -> tuple[int, str]:
     return size, digest
 
 
-def ensure_private_parent(path: str | os.PathLike[str]) -> Path:
+def ensure_parent(path: str | os.PathLike[str]) -> Path:
     """Create missing parent directories and return the parent path."""
     parent = Path(path).parent
     parent.mkdir(parents=True, exist_ok=True)
@@ -87,7 +87,7 @@ def write_bytes_atomic(path: str | os.PathLike[str], data: bytes) -> Path:
     destination = Path(path)
     if destination.is_symlink():
         raise OSError("Refusing to replace a symlink output path")
-    parent = ensure_private_parent(destination)
+    parent = ensure_parent(destination)
     descriptor, temp_name = tempfile.mkstemp(
         prefix=f".{destination.name}.", suffix=".tmp", dir=str(parent)
     )
@@ -117,106 +117,6 @@ def write_text_atomic(
 ) -> Path:
     """Atomically write UTF-8 text (no newline translation)."""
     return write_bytes_atomic(path, content.encode(encoding))
-
-
-def write_outputs_atomic(
-    outputs: list[tuple[str | os.PathLike[str], str]],
-    *,
-    encoding: str = "utf-8",
-) -> list[Path]:
-    """Atomically write a set of UTF-8 text outputs, all-or-nothing.
-
-    Every payload is staged to a unique owner-only same-directory temporary
-    file, flushed and fsynced. Destinations are replaced only after all temps
-    are ready; any pre-existing destinations are first moved to unique
-    same-directory backups. On failure, already-replaced destinations are
-    restored from their backups (or unlinked when newly created) and all
-    temps/backups are cleaned up, so the previous output set is preserved and
-    no partial private output set remains. Backups are removed only after the
-    entire replace phase succeeds.
-    """
-    planned: list[tuple[Path, Path, int]] = []
-    destinations: list[Path] = []
-    try:
-        for path, content in outputs:
-            destination = Path(path)
-            if destination.is_symlink():
-                raise OSError("Refusing to replace a symlink output path")
-            parent = ensure_private_parent(destination)
-            if destination.exists() and destination.is_dir():
-                raise IsADirectoryError(
-                    f"Output path is a directory: {destination.name}"
-                )
-            descriptor, temp_name = tempfile.mkstemp(
-                prefix=f".{destination.name}.", suffix=".tmp", dir=str(parent)
-            )
-            temporary = Path(temp_name)
-            planned.append((destination, temporary, descriptor))
-            destinations.append(destination)
-            try:
-                with os.fdopen(descriptor, "w", encoding=encoding, newline="\n") as handle:
-                    planned[-1] = (destination, temporary, -1)
-                    descriptor = -1
-                    handle.write(content)
-                    handle.flush()
-                    os.fsync(handle.fileno())
-            finally:
-                if descriptor != -1:
-                    os.close(descriptor)
-        committed: list[tuple[Path, Path | None]] = []
-        try:
-            for destination, temporary, _ in planned:
-                backup: Path | None = None
-                if destination.exists():
-                    backup_fd, backup_name = tempfile.mkstemp(
-                        prefix=f".{destination.name}.",
-                        suffix=".bak",
-                        dir=str(destination.parent),
-                    )
-                    os.close(backup_fd)
-                    backup = Path(backup_name)
-                    try:
-                        os.replace(destination, backup)
-                    except BaseException:
-                        try:
-                            backup.unlink()
-                        except OSError:
-                            pass
-                        raise
-                try:
-                    os.replace(temporary, destination)
-                except BaseException:
-                    if backup is not None:
-                        try:
-                            os.replace(backup, destination)
-                        except OSError:
-                            pass
-                    raise
-                committed.append((destination, backup))
-        except BaseException:
-            for destination, backup in reversed(committed):
-                try:
-                    if backup is not None:
-                        os.replace(backup, destination)
-                    else:
-                        destination.unlink()
-                except OSError:
-                    pass
-            raise
-        for _, backup in committed:
-            if backup is not None:
-                try:
-                    backup.unlink()
-                except OSError:
-                    pass
-    except BaseException:
-        for _, temporary, _ in planned:
-            try:
-                temporary.unlink()
-            except OSError:
-                pass
-        raise
-    return destinations
 
 
 def write_json_atomic(

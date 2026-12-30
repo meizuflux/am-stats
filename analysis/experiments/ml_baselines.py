@@ -17,7 +17,7 @@ _ANALYSIS_DIR = Path(__file__).resolve().parent.parent
 if str(_ANALYSIS_DIR) not in sys.path:
     sys.path.insert(0, str(_ANALYSIS_DIR))
 
-from amstats.discovery.ml_contract import Listen
+from experiments.ml_contract import Listen
 
 _DAY_MS = 86_400_000
 

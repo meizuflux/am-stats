@@ -19,57 +19,32 @@ import amstats  # noqa: E402
 import experiments  # noqa: E402
 
 EXPECTED_AMSTATS = {
-    "storage": ("demo", "event_cache", "export_cache", "private_io"),
+    "storage": ("demo", "event_cache", "export_cache", "file_io"),
     "ingestion": (
-        "catalog_metadata",
+        "daily_tracks",
         "events",
-        "itunes_metadata",
         "library",
         "music_metadata",
+        "parsing",
         "recording_sources",
         "segments",
+        "timestamps",
     ),
-    "identity": (
-        "enrichment",
-        "itunes_lookup",
-        "reconcile",
-        "reconcile_dashboard",
-        "recording_identity",
-    ),
-    "metrics": (
-        "cooccurrence",
-        "diurnal",
-        "history",
-        "inference",
-        "listening_cycles",
-        "sessions",
-        "song_explorer",
-        "statistics_export",
-        "weekly_profile",
-    ),
-    "reports": (
-        "dashboard",
-        "library_extended",
-        "library_insights",
-        "local_recovery",
-    ),
-    "discovery": (
-        "ml_contract",
-        "ml_data",
-        "ml_vectors",
-    ),
-    "validation": (
-        "era_check",
-        "noncatalog_audit",
-        "recording_validation",
-    ),
+    "identity": ("recording_identity",),
+    "metrics": ("cooccurrence", "sessions"),
+    "reports": ("library_extended", "library_insights"),
+    "discovery": (),
+    "validation": ("snapshot",),
 }
 
 EXPECTED_EXPERIMENTS = (
     "import_index",
     "ml_baselines",
     "ml_benchmark",
+    "ml_contract",
+    "ml_data",
     "ml_lifecycle",
+    "ml_vectors",
     "replication_audit",
 )
 
@@ -85,7 +60,7 @@ class AmstatsPackageStructureTest(unittest.TestCase):
             f"[importlib.import_module('amstats.' + p) for p in {sorted(EXPECTED_AMSTATS)!r}]; "
             "loaded = [m for m in sys.modules if m in {'numpy', 'scipy'} "
             "or m.startswith(('amstats.ingestion.library', 'amstats.reports.dashboard', "
-            "'amstats.discovery.discovery', 'amstats.discovery.ml_vectors', "
+            "'amstats.discovery.discovery', 'experiments.ml_vectors', "
             "'experiments.ml_benchmark'))]; "
             "assert not loaded, f'eagerly imported: {loaded}'"
         )

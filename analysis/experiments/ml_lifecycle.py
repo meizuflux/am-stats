@@ -48,9 +48,9 @@ _THIS_DIR = Path(__file__).resolve().parent.parent
 if str(_THIS_DIR) not in sys.path:
     sys.path.insert(0, str(_THIS_DIR))
 
-from amstats.storage import private_io  # noqa: E402
-from amstats.discovery import ml_data  # noqa: E402
-from amstats.discovery.ml_contract import Listen  # noqa: E402
+from amstats.storage import file_io  # noqa: E402
+from experiments import ml_data  # noqa: E402
+from experiments.ml_contract import Listen  # noqa: E402
 
 DAY_MS = 86_400_000
 DEFAULT_INPUT = "temp"
@@ -500,7 +500,7 @@ def render_markdown(report: Mapping[str, Any]) -> str:
 
 
 def write_atomic(path: Path, content: str) -> None:
-    private_io.write_text_atomic(path, content)
+    file_io.write_text_atomic(path, content)
 
 
 def run(

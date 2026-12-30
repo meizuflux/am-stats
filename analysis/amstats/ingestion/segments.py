@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Any, Iterable
 
 from amstats import common
-from amstats.metrics import history
+from amstats.ingestion import parsing as history
 
 DAY_MS = 86_400_000
 HOUR_MS = 3_600_000

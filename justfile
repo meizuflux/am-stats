@@ -1,9 +1,10 @@
-# Analysis stays offline except for the explicit itunes-fetch recipe.
+# Analysis stays offline.
 
 set shell := ["fish", "-c"]
 
 py := "env PYTHONPATH=analysis UV_OFFLINE=1 uv run --project analysis --frozen python"
 py_ml := "env PYTHONPATH=analysis UV_OFFLINE=1 uv run --project analysis --frozen --extra ml python"
+py_test := "env PYTHONPATH=analysis UV_OFFLINE=1 uv run --project analysis --frozen --extra ml python -m pytest"
 
 xcode_dir := if env("DEVELOPER_DIR", "") != "" {
     env("DEVELOPER_DIR")
@@ -69,10 +70,6 @@ dmg *args:
 duckdb-build:
     bash scripts/build_local_duckdb.sh
 
-# Send eligible numeric song IDs to the US iTunes Lookup service (opt-in network).
-[group('metadata')]
-itunes-fetch:
-    {{py}} -m amstats.identity.itunes_lookup --enable-network
 
 # Run all offline checks: Python tests, Swift tests, and bridge tests.
 [group('tests')]
@@ -82,10 +79,10 @@ check: test test-bridge
 [group('tests')]
 test: test-python test-swift
 
-# Run all Python tests (synthetic fixtures only).
+# Run all Python tests in parallel with pytest-xdist (set PYTEST_WORKERS to cap; default auto).
 [group('tests')]
 test-python:
-    {{py_ml}} -m unittest discover -s analysis/tests
+    {{py_test}} analysis/tests -n {{ if env("PYTEST_WORKERS", "") != "" { env("PYTEST_WORKERS") } else { "auto" } }}
 
 # Run the Swift package tests in parallel (uses SwiftPM's CPU-count default; set SWIFT_TEST_WORKERS to cap).
 [group('tests')]

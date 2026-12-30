@@ -12,7 +12,7 @@ if str(_THIS_DIR) not in sys.path:
     sys.path.insert(0, str(_THIS_DIR))
 
 from experiments.ml_baselines import Popularity, Recency, SessionKNN  # noqa: E402
-from amstats.discovery.ml_contract import Listen  # noqa: E402
+from experiments.ml_contract import Listen  # noqa: E402
 
 HOUR_MS = 3_600_000
 DAY_MS = 86_400_000

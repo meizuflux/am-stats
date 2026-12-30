@@ -13,7 +13,7 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from amstats.storage import export_cache, private_io  # noqa: E402
+from amstats.storage import export_cache, file_io  # noqa: E402
 
 
 class ExportCachePerformanceTests(unittest.TestCase):
@@ -21,8 +21,8 @@ class ExportCachePerformanceTests(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self.tmp = Path(self._tmp.name)
         self.root = self.tmp / "cache"
-        private_io.clear_digest_cache()
-        self.addCleanup(private_io.clear_digest_cache)
+        file_io.clear_digest_cache()
+        self.addCleanup(file_io.clear_digest_cache)
 
     def tearDown(self) -> None:
         self._tmp.cleanup()
@@ -35,7 +35,7 @@ class ExportCachePerformanceTests(unittest.TestCase):
         inputs = [("daily", source)]
 
         with mock.patch.object(
-            private_io,
+            file_io,
             "file_digest_cached",
             side_effect=AssertionError("input stat fingerprint must not hash"),
         ), mock.patch.object(
@@ -80,7 +80,7 @@ class ExportCachePerformanceTests(unittest.TestCase):
         )
 
         with mock.patch.object(
-            private_io,
+            file_io,
             "file_digest_cached",
             side_effect=AssertionError("code fingerprint must not hash"),
         ), mock.patch.object(

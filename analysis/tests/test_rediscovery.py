@@ -12,7 +12,7 @@ if str(_THIS_DIR) not in sys.path:
     sys.path.insert(0, str(_THIS_DIR))
 
 from experiments.rediscovery import DAY_MS, FORGET_MS, RediscoveryRanker  # noqa: E402
-from amstats.discovery.ml_contract import Listen  # noqa: E402
+from experiments.ml_contract import Listen  # noqa: E402
 
 
 def _listen(track: str, session: int, start_ms: int) -> Listen:

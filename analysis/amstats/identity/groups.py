@@ -4,13 +4,82 @@ from collections import defaultdict
 from itertools import combinations
 from types import SimpleNamespace
 
-from amstats.identity.recording_identity import DURATION_TOLERANCE_MS, normalize_isrc
-from amstats.identity.song_catalog import (
-    _albums_formatting_equivalent,
-    _artists_formatting_equivalent,
-    _titles_formatting_equivalent,
-)
+from amstats.identity.recording_identity import DURATION_TOLERANCE_MS, _album_base, normalize_album, normalize_isrc
 from amstats.ingestion.library import normalize_text
+
+_FEATURE_QUALIFIER_RE = re.compile(
+    r"\s*[\(\[]\s*(?:feat\.?|ft\.?|featuring|with)\b[^\)\]]*[\)\]]",
+    re.IGNORECASE,
+)
+_SINGLE_EP_SUFFIX_RE = re.compile(r"\s*-\s*(?:single|ep)\s*$", re.IGNORECASE)
+_ARTIST_SPLIT_RE = re.compile(
+    r"\s*(?:,|&|\band\b|\bx\b|\bfeat\.?\b|\bft\.?\b|\bwith\b)\s*",
+    re.IGNORECASE,
+)
+
+
+def _strip_feature_qualifiers(value: str) -> str:
+    return normalize_text(_FEATURE_QUALIFIER_RE.sub("", value or ""))
+
+
+def _artist_credit_tokens(value: str) -> tuple[str, ...]:
+    return tuple(
+        token
+        for part in _ARTIST_SPLIT_RE.split(value or "")
+        if (token := normalize_text(part))
+    )
+
+
+def _titles_formatting_equivalent(
+    left: object, right: object
+) -> bool:
+    if not left.n_title or not right.n_title:
+        return True
+    if left.n_title == right.n_title:
+        return True
+    base_left = _strip_feature_qualifiers(left.title)
+    base_right = _strip_feature_qualifiers(right.title)
+    return bool(base_left) and base_left == base_right
+
+
+def _artists_formatting_equivalent(
+    left: object, right: object
+) -> bool:
+    if not left.n_artist or not right.n_artist:
+        return True
+    if left.n_artist == right.n_artist:
+        return True
+    left_tokens = _artist_credit_tokens(left.artist)
+    right_tokens = _artist_credit_tokens(right.artist)
+    if not left_tokens or not right_tokens:
+        return False
+    if left_tokens[0] != right_tokens[0]:
+        return False
+    left_set = set(left_tokens)
+    right_set = set(right_tokens)
+    return left_set <= right_set or right_set <= left_set
+
+
+def _albums_formatting_equivalent(
+    left: object, right: object
+) -> bool:
+    if not left.n_album or not right.n_album:
+        return True
+    if left.n_album == right.n_album:
+        return True
+    clean_left = normalize_album(
+        _FEATURE_QUALIFIER_RE.sub("", _SINGLE_EP_SUFFIX_RE.sub("", left.album))
+    )
+    clean_right = normalize_album(
+        _FEATURE_QUALIFIER_RE.sub("", _SINGLE_EP_SUFFIX_RE.sub("", right.album))
+    )
+    if clean_left and clean_left == clean_right:
+        return True
+    base_left = _album_base(left.album)
+    base_right = _album_base(right.album)
+    return bool(base_left) and base_left == base_right
+
+
 from amstats.storage.duckdb_bulk import insert_rows
 
 EDITION = re.compile(r"\b(deluxe|expanded|anniversary|reissue|remaster(?:ed)?|single|bonus|edition)\b", re.I)

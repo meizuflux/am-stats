@@ -35,9 +35,9 @@ from typing import Any
 _THIS_DIR = Path(__file__).resolve().parents[2]
 
 from amstats.ingestion import events as events_module  # noqa: E402
-from amstats.metrics import history  # noqa: E402
+from amstats.ingestion import parsing as history  # noqa: E402
 from amstats.ingestion import library  # noqa: E402
-from amstats.storage import private_io  # noqa: E402
+from amstats.storage import file_io  # noqa: E402
 from amstats.ingestion import segments  # noqa: E402
 from amstats.ingestion import timestamps  # noqa: E402
 
@@ -234,7 +234,7 @@ def _write_cache(
 
     if path.is_symlink():
         raise CacheError("Refusing to replace a symlink cache path")
-    private_io.write_bytes_atomic(path, compressed)
+    file_io.write_bytes_atomic(path, compressed)
 
 
 def load_events(

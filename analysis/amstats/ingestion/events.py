@@ -18,7 +18,7 @@ Semantics are reused from the existing analysis modules:
 - crossfade is marked by segments.is_crossfade_marked.
 
 The ``Event`` dataclass contract is unchanged for ``sessions.py`` and
-``era_check.py``.
+the synthetic tests.
 
 Device and track identities are opaque SHA-256 keys of conservative exact
 inputs, never raw identifiers or titles. Unknown shuffle/autoplay flags stay
@@ -42,13 +42,12 @@ from typing import Any
 
 from amstats import common  # noqa: E402
 from amstats.common import EXPECTED_RECORDED_MS, EXPECTED_SEGMENTS  # noqa: E402
-from amstats.metrics import history  # noqa: E402
+from amstats.ingestion import parsing as history  # noqa: E402
 from amstats.ingestion import library  # noqa: E402
 from amstats.ingestion import segments  # noqa: E402
 from amstats.ingestion import timestamps  # noqa: E402
 
 DEFAULT_INPUT = "temp"
-DEFAULT_OUTPUT = "analysis/local/events.md"
 
 DAY_MS = 86_400_000
 WEEK_MS = 7 * DAY_MS

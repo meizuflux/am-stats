@@ -1,14 +1,10 @@
-"""Optional ML helpers and local artwork extraction."""
+"""Local artwork extraction helpers."""
 
 from __future__ import annotations
 
 from .._lazy import lazy_dir, lazy_getattr
 
-__all__ = (
-    "ml_contract",
-    "ml_data",
-    "ml_vectors",
-)
+__all__ = ()
 
 
 def __getattr__(name: str):

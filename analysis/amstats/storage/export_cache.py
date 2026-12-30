@@ -33,7 +33,7 @@ import zlib
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
 
-from amstats.storage import private_io
+from amstats.storage import file_io
 
 CACHE_SCHEMA_VERSION = 1
 ENV_CACHE = "AM_STATS_EXPORT_CACHE"
@@ -234,7 +234,7 @@ def _entry_dir(root: Path, component: str, key: str) -> Path:
 
 def _atomic_write(path: Path, data: bytes) -> None:
     try:
-        private_io.write_bytes_atomic(path, data)
+        file_io.write_bytes_atomic(path, data)
     except OSError as exc:
         if "symlink" in str(exc).lower():
             raise CacheError("Refusing to replace a symlink cache path") from exc
@@ -320,7 +320,7 @@ def _stage_streamed_cache_file(
         raise CacheError("Cached stream is missing")
     if destination.is_symlink():
         raise CacheError("Refusing to replace a symlink output path")
-    private_io.ensure_private_parent(destination)
+    file_io.ensure_parent(destination)
     descriptor, temp_name = tempfile.mkstemp(
         prefix=f".{destination.name}.",
         suffix=".tmp",

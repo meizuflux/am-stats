@@ -3,7 +3,7 @@
 
 Reads the local export read-only and writes a private schemaVersion 1 JSON
 summary (0600, atomic replace) under analysis/local/ by default. Uses standard
-library plus local analysis helpers (library, private_io, timestamps). No network
+library plus local analysis helpers (library, file_io, timestamps). No network
 access is used.
 Stdout prints aggregate counts and diagnostics only; never titles, names, IDs,
 or row values.
@@ -27,7 +27,7 @@ from typing import Any
 
 from amstats.reports import library_extended  # noqa: E402
 from amstats.ingestion import library, timestamps  # noqa: E402
-from amstats.storage import private_io  # noqa: E402
+from amstats.storage import file_io  # noqa: E402
 
 SCHEMA_VERSION = 1
 
@@ -1874,7 +1874,7 @@ def build_insights(
 
 
 
-write_json_atomic = private_io.write_json_atomic
+write_json_atomic = file_io.write_json_atomic
 
 
 def format_summary(payload: dict[str, Any], output_path: str | os.PathLike[str]) -> str:
@@ -2002,7 +2002,7 @@ def _stage_cache_key(
             library_extended,
             library,
             timestamps,
-            private_io,
+            file_io,
         ],
         precomputed_digests=precomputed_digests,
     )

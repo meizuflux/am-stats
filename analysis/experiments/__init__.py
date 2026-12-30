@@ -12,7 +12,10 @@ __all__ = (
     "import_index",
     "ml_baselines",
     "ml_benchmark",
+    "ml_contract",
+    "ml_data",
     "ml_lifecycle",
+    "ml_vectors",
     "replication_audit",
 )
 

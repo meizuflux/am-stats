@@ -7,8 +7,8 @@ import unittest
 import numpy as np
 
 from experiments.taste_atlas import TasteAtlas, filter_listens
-from amstats.discovery.ml_contract import Listen
-from amstats.discovery.ml_vectors import PPMISVD
+from experiments.ml_contract import Listen
+from experiments.ml_vectors import PPMISVD
 
 
 def listen(track: str, session: int, start_ms: int | None = None) -> Listen:
