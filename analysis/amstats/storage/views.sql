@@ -178,14 +178,15 @@ GROUP BY basis, measure;
 -- (plus any candidate event local_start dates for ambiguous rows) as potentially affected.
 CREATE OR REPLACE VIEW v_unallocated_local_days AS
 WITH back_span AS (
-  SELECT CAST(greatest(1, coalesce((
+  SELECT CAST(least(greatest(1, coalesce((
     SELECT max(coalesce(
-      datediff('day', local_start::DATE, local_end::DATE),
-      CAST(duration_ms / 86400000 AS BIGINT) + 1
+      least(greatest(0, datediff('day', local_start::DATE, local_end::DATE)), 14),
+      least(greatest(0, CAST(duration_ms // 86400000 AS BIGINT) + 1), 14)
     ))
     FROM activity_events
-    WHERE local_end IS NULL OR local_end >= local_start
-  ), 0)) + 1 AS INTEGER) AS back_days
+    WHERE duration_ms <= 86400000
+      AND (local_end IS NULL OR local_end >= local_start)
+  ), 0)), 14) + 1 AS INTEGER) AS back_days
 ),
 unalloc_days AS (
   SELECT DISTINCT source_day, 'plays' AS measure FROM daily_track_counts
@@ -324,7 +325,10 @@ SELECT day, basis, measure,
               CASE WHEN cov_state = 'complete' AND ev_valid AND src_ok
                         AND NOT unalloc_unbounded AND NOT unalloc_bounded
                    THEN 'complete' ELSE 'partial' END
-            WHEN coalesce(missing, 0) > 0 AND cov_state = 'complete' THEN 'partial'
+            WHEN coalesce(missing, 0) > 0 AND cov_state = 'complete' THEN
+              CASE WHEN NOT ev_valid THEN 'unknown'
+                   WHEN unalloc_unbounded OR unalloc_bounded THEN 'partial'
+                   ELSE 'partial' END
             WHEN unalloc_unbounded OR unalloc_bounded THEN 'partial'
             WHEN cov_state = 'complete' THEN
               CASE WHEN ev_valid AND src_ok THEN 'complete'
@@ -338,10 +342,11 @@ SELECT day, basis, measure,
             WHEN subtotal IS NOT NULL AND cov_state = 'complete' AND NOT src_ok
             THEN 'incomplete_required_sources'
             WHEN subtotal IS NOT NULL THEN coalesce(cov_reason, 'observed_subtotal')
-            WHEN coalesce(missing, 0) > 0 AND cov_state = 'complete'
-            THEN CASE WHEN unalloc_unbounded OR unalloc_bounded
-                      THEN 'observed_subtotal_with_unallocated'
-                      ELSE 'missing_values' END
+            WHEN coalesce(missing, 0) > 0 AND cov_state = 'complete' THEN
+              CASE WHEN NOT ev_valid THEN 'invalid_coverage_evidence'
+                   WHEN NOT src_ok THEN 'incomplete_required_sources'
+                   WHEN unalloc_unbounded OR unalloc_bounded THEN 'observed_subtotal_with_unallocated'
+                   ELSE 'missing_values' END
             WHEN unalloc_unbounded THEN 'unallocated_unbounded'
             WHEN unalloc_bounded THEN 'unallocated_local_day'
             WHEN cov_state = 'complete' AND NOT ev_valid THEN 'invalid_coverage_evidence'
@@ -846,12 +851,13 @@ WITH song_members AS (
          t.title,
          t.genre,
          o.title AS obs_title,
-         o.artist AS obs_artist,
+         coalesce(o.artist, credit.credited_as) AS obs_artist,
          o.album AS obs_album,
          o.genre AS obs_genre,
          o.isrc AS obs_isrc
   FROM tracks t
   JOIN observations o ON o.row_id = t.source_row
+  LEFT JOIN track_artists credit ON credit.track_id=t.track_id AND credit.credit_no=1
 ),
 primary_track AS (
   SELECT m.recording_id, m.standalone_track_id,
@@ -885,6 +891,26 @@ dup_flags AS (
   JOIN duplicate_candidates dc ON dc.left_track = m.track_id OR dc.right_track = m.track_id
   GROUP BY m.recording_id, m.standalone_track_id
 ),
+track_isrcs AS (
+  SELECT track_id,
+         CASE WHEN count(DISTINCT isrc) = 1 THEN min(isrc) END AS import_isrc
+  FROM (
+    SELECT li.track_id, o.isrc
+    FROM library_items li
+    JOIN observations o ON o.row_id = li.row_id
+    WHERE li.item_kind = 'import_track'
+      AND li.track_id IS NOT NULL
+      AND o.isrc IS NOT NULL
+    UNION
+    SELECT e.row_id AS track_id, o.isrc
+    FROM field_evidence e
+    JOIN observations o ON o.row_id = e.evidence_row
+    WHERE e.rule_code = 'import_formatting_equivalent'
+      AND e.field_name = 'recording_id'
+      AND o.isrc IS NOT NULL
+  )
+  GROUP BY track_id
+),
 multi AS (
   SELECT recording_id, standalone_track_id,
          coalesce(bool_or(non_additive_across_artists), false) AS non_additive_across_artists
@@ -908,7 +934,7 @@ SELECT pt.recording_id,
        coalesce(ar.name, pt.obs_artist) AS artist,
        coalesce(al.title, pt.obs_album) AS album,
        coalesce(pt.genre, pt.obs_genre) AS genre,
-       coalesce(r.isrc, pt.obs_isrc) AS isrc,
+       coalesce(r.isrc, pt.obs_isrc, ti.import_isrc) AS isrc,
        rc.release_count,
        coalesce(pc.playlist_position_count, 0) AS playlist_position_count,
        st.plays, st.skips, st.reported_ms, st.activity_ms,
@@ -938,7 +964,8 @@ LEFT JOIN multi mu
 LEFT JOIN recordings r ON r.recording_id = pt.recording_id
 LEFT JOIN albums al ON al.album_id = pt.album_id
 LEFT JOIN track_artists ta ON ta.track_id = pt.track_id AND ta.credit_no = 1
-LEFT JOIN artists ar ON ar.artist_id = ta.artist_id;
+LEFT JOIN artists ar ON ar.artist_id = ta.artist_id
+LEFT JOIN track_isrcs ti ON ti.track_id = pt.track_id;
 
 CREATE OR REPLACE VIEW v_artwork_catalog_ids AS
 SELECT DISTINCT t.track_id,

@@ -697,3 +697,50 @@ class SongTests(fixtures.MusicFixture):
             SELECT amount, state, reason FROM day_measures('2025-01-01'::DATE, '2025-01-01'::DATE)
             WHERE basis='source' AND measure='plays'
         """), expected)
+        # Invalid coverage_evidence on the same NULL-measure day must stay unknown.
+        self._certify(2, "source", "skips", "2025-01-01", "2025-01-01")
+        self._set_coverage("2025-01-01", "source", "plays", "complete", "wrong", 2)
+        self.assertEqual(self.query("""
+            SELECT amount, state, reason FROM day_measures('2025-01-01'::DATE, '2025-01-01'::DATE)
+            WHERE basis='source' AND measure='plays'
+        """), [(None, "unknown", "invalid_coverage_evidence")])
+
+    def test_back_span_caps_anomalies_and_avoids_int32_overflow(self):
+        self.music(["Record"], [20000])
+        self.csv(library.PLAY_ACTIVITY_CSV, [
+            {"Event Type": "PLAY_END", "Media Type": "AUDIO",
+             "Event Start Timestamp": "2024-01-01T00:00:00Z",
+             "Event End Timestamp": "2025-02-04T00:00:00Z",
+             "UTC Offset In Seconds": "0", "Play Duration Milliseconds": str(400 * 86400000)},
+            {"Event Type": "PLAY_END", "Media Type": "AUDIO",
+             "Event Start Timestamp": "2024-01-01T00:00:00Z",
+             "Event End Timestamp": "",
+             "UTC Offset In Seconds": "0", "Play Duration Milliseconds": str(10**18)},
+        ])
+        self.csv(library.DAILY_TRACKS_CSV, [{
+            "Media type": "AUDIO", "Date Played": "20240105", "Hours": "2",
+            "Track Description": "Credit - Test", "Track Identifier": "100",
+            "Play Count": "1", "Skip Count": "0",
+        }])
+        self.resolve(verified=True)
+        songs.install(self.db)
+        min_day = self.query("SELECT min(day) FROM v_day_measures")[0][0]
+        self.assertGreaterEqual(min_day, dt.date(2024, 1, 1))
+        impact = songs._unallocated_summary(self.db, "2024-01-01", "2024-01-10")
+        self.assertEqual(impact["scope"], "window_potentially_affected")
+
+    def test_songs_catalog_surfaces_unambiguous_import_isrc_on_unconfirmed_track(self):
+        self.music(["Record"], [20000], ids=["100"])
+        self.archive(fixtures.lib.IMPORT_TRACKS_ZIP, [{
+            "Track Name": "Test (feat. Guest)", "Track Artist Name": "Credit",
+            "Album Name": "Record", "Track Duration": 20000,
+            "ISRC ID": "USABC2300099", "Match State": "MATCHED_BY_SERVICE",
+            "Library State": "ADDED", "Matched IDs": ["100"],
+            "Imported Library Track ID": "1",
+        }])
+        self.resolve()
+        songs.install(self.db)
+        self.assertEqual(
+            self.query("SELECT recording_id, isrc FROM v_songs_catalog"),
+            [(None, "USABC2300099")],
+        )

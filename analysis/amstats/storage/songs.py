@@ -160,14 +160,15 @@ def _unallocated_summary(db, first=None, last=None):
         return row
     row = query(db, """
         WITH back_span AS (
-          SELECT CAST(greatest(1, coalesce((
+          SELECT CAST(least(greatest(1, coalesce((
             SELECT max(coalesce(
-              datediff('day', local_start::DATE, local_end::DATE),
-              CAST(duration_ms / 86400000 AS BIGINT) + 1
+              least(greatest(0, datediff('day', local_start::DATE, local_end::DATE)), 14),
+              least(greatest(0, CAST(duration_ms // 86400000 AS BIGINT) + 1), 14)
             ))
             FROM activity_events
-            WHERE local_end IS NULL OR local_end >= local_start
-          ), 0)) + 1 AS INTEGER) AS back_days
+            WHERE duration_ms <= 86400000
+              AND (local_end IS NULL OR local_end >= local_start)
+          ), 0)), 14) + 1 AS INTEGER) AS back_days
         )
         SELECT count(*) AS row_count,
                CAST(sum(d.plays) AS BIGINT) AS plays,

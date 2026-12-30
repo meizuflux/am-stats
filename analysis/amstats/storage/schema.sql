@@ -136,7 +136,7 @@ CREATE TABLE activity_events (
   duration_ms BIGINT NOT NULL CHECK (duration_ms > 0),
   event_type VARCHAR, media_type VARCHAR, item_type VARCHAR, end_reason VARCHAR,
   context_type VARCHAR, container_ref VARCHAR, container_title VARCHAR, playlist_ref VARCHAR, playlist_title VARCHAR, device_class VARCHAR,
-  shuffle BOOLEAN, autoplay BOOLEAN, crossfade BOOLEAN,
+  shuffle BOOLEAN, autoplay BOOLEAN, crossfade BOOLEAN, repeat_play VARCHAR,
   artist_id BIGINT REFERENCES artists(artist_id), resolved_artist VARCHAR, resolved_genre VARCHAR,
   track_id BIGINT REFERENCES tracks(track_id),
   direct_recording_id BIGINT REFERENCES recordings(recording_id),

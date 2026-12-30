@@ -148,3 +148,38 @@ class Decisions(unittest.TestCase):
         result = d.replay(store, idx, library_id=uid(1), machine_groups=dict.fromkeys("abc", 1))
         self.assertEqual(result.effective_groups, {k: (k,) for k in "abc"})
         self.assertEqual(result.store_id, store.store_id)
+
+    def test_move_track_out_of_separated_or_split_machine_group(self):
+        idx = d.AnchorIndex((member(k).anchor, k, member(k).expected) for k in "abcd")
+        # Repro A: separate(a, b) + group(b, c) on machine {a, b}
+        store_a = create(create(self.empty, 2, "ab", "separate"), 3, "bc", "group")
+        res_a = d.replay(store_a, idx, library_id=uid(1), machine_groups={"a": 1, "b": 1})
+        self.assertEqual(res_a.outcomes[1].status, "applied")
+        self.assertEqual(res_a.effective_groups["a"], ("a",))
+        self.assertEqual(res_a.effective_groups["b"], ("b", "c"))
+        # Repro B: split([a, b] | [c]) + group(c, d) on machine {a, b, c}
+        store_b = create(create(self.empty, 2, "abc", "split", partition=((0, 1), (2,))), 3, "cd", "group")
+        res_b = d.replay(store_b, idx, library_id=uid(1), machine_groups=dict.fromkeys("abc", 1))
+        self.assertEqual(res_b.outcomes[1].status, "applied")
+        self.assertEqual(res_b.effective_groups["a"], ("a", "b"))
+        self.assertEqual(res_b.effective_groups["c"], ("c", "d"))
+
+    def test_conflicting_splits_report_conflict_status(self):
+        idx = d.AnchorIndex((member(k).anchor, k, member(k).expected) for k in "abc")
+        s1 = create(self.empty, 2, "abc", "split", partition=((0, 1), (2,)))
+        s2 = create(s1, 3, "abc", "split", partition=((0,), (1, 2)))
+        res = d.replay(s2, idx, library_id=uid(1), machine_groups=dict.fromkeys("abc", 1))
+        self.assertEqual([(o.kind, o.status, o.reason) for o in res.outcomes], [
+            ("split", "conflict", "conflicting_splits"),
+            ("split", "conflict", "conflicting_splits"),
+        ])
+        self.assertEqual(res.effective_groups, {k: (k,) for k in "abc"})
+
+    def test_anchor_strips_whitespace(self):
+        a = d.Anchor("playlist_item", "playlist_container", " p1 ", 1, " 999 ")
+        self.assertEqual(a.external_id, "p1")
+        self.assertEqual(a.item_ref, "999")
+        selected = d.select_anchor("playlist_item", {"playlist_container": " p2 "},
+                                   position=2, item_ref=" 888 ")
+        self.assertEqual(selected.external_id, "p2")
+        self.assertEqual(selected.item_ref, "888")

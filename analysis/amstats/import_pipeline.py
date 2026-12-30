@@ -1377,6 +1377,23 @@ def run_pipeline(
                 )
                 continue
 
+            if stage.id in ("replay", "statistics", "insights", "song_behavior") and DAILY_TRACKS_CSV in inspection.get("missingOptional", ()):
+                duration_ms = int((time.perf_counter() - stage_started_at) * 1000)
+                emitter.stage(
+                    stage.id,
+                    stage.phase,
+                    "skipped",
+                    duration_ms=duration_ms,
+                    reason_code="missing_optional_file",
+                )
+                skipped_stages.append(stage.id)
+                emitter.log(
+                    "warn",
+                    stage.id,
+                    "Stage skipped because optional Daily Tracks CSV is missing.",
+                )
+                continue
+
             if stage.depends_on:
                 missing_deps = [
                     dep for dep in stage.depends_on if dep not in {s.id for s in completed}

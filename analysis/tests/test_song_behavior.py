@@ -219,6 +219,33 @@ class SongBehaviorV2Tests(unittest.TestCase):
         self.assertEqual(payload["songs"][0]["summary"]["playActivity"]["segments"], 1)
         self.assertEqual(payload["playActivity"]["matchedRows"], 1)
 
+    def test_repeat_play_segments_counts_repeat_one_only(self) -> None:
+        tracks = [
+            {"Title": "Looped", "Album": "Solo", "Artist": "Delta",
+             "Album Artist": "Delta", "Track Duration": 200000,
+             "Apple Music Track Identifier": "400", "Track Identifier": "1"},
+        ]
+        daily = [
+            {"Media type": "AUDIO", "Date Played": "20240102", "Hours": "1",
+             "Track Description": "Delta - Looped", "Track Identifier": "400",
+             "Play Count": "4", "Skip Count": "0", "Play Duration Milliseconds": "800000"},
+        ]
+        activity = [
+            {"Event Type": "PLAY_END", "Media Type": "AUDIO",
+             "Event Start Timestamp": "2024-01-02T00:55:00Z",
+             "Event End Timestamp": "2024-01-02T01:00:00Z",
+             "UTC Offset In Seconds": "0", "Play Duration Milliseconds": "200000",
+             "Media Duration In Milliseconds": "200000", "End Reason Type": "NATURAL_END_OF_TRACK",
+             "Repeat Play": token,
+             "Song Name": "Looped", "Artist Name": "Delta", "Album Name": "Solo"}
+            for token in ("REPEAT_ONE", "REPEAT_ALL", "REPEAT_OFF", "REPEAT_UNKNOWN")
+        ]
+        db = self._build_db(tracks=tracks, imports=[], daily=daily, activity=activity)
+        payload, _ = song_behavior.build_behavior_from_db(db)
+        pa = payload["songs"][0]["summary"]["playActivity"]
+        self.assertEqual(pa["segments"], 4)
+        self.assertEqual(pa["repeatPlaySegments"], 1)
+
     def test_cli_reads_v2_db_and_prints_aggregate_only(self) -> None:
         tracks = [
             {"Title": "PrivateSong", "Album": "PrivateAlbum", "Artist": "PrivateArtist",

@@ -206,7 +206,7 @@ def build_behavior_from_db(db: duckdb.DuckDBPyConnection) -> tuple[dict[str, Any
     act_rows = db.execute("""
         SELECT a.recording_id,
                CASE WHEN a.recording_id IS NULL THEN a.track_id END AS standalone_track_id,
-               a.end_reason, a.duration_ms, o.duration_ms AS media_ms
+               a.end_reason, a.duration_ms, o.duration_ms AS media_ms, a.repeat_play
         FROM v_activity a
         LEFT JOIN observations o ON o.row_id=a.event_id
     """).fetchall()
@@ -222,7 +222,7 @@ def build_behavior_from_db(db: duckdb.DuckDBPyConnection) -> tuple[dict[str, Any
         activity_coverage["unavailableReason"] = "missing_file"
 
     activity_by_key: dict[str, dict[str, Any]] = {}
-    for rec_id, track_id, end_reason, play_ms, media_ms in act_rows:
+    for rec_id, track_id, end_reason, play_ms, media_ms, repeat_play in act_rows:
         key = song_key(rec_id, track_id)
         if key is None or key not in per_song:
             activity_coverage["unmatchedRows"] += 1
@@ -249,6 +249,8 @@ def build_behavior_from_db(db: duckdb.DuckDBPyConnection) -> tuple[dict[str, Any
             bucket["skippedForwardSegments"] += 1
         elif reason == "TRACK_SKIPPED_BACKWARDS":
             bucket["skippedBackwardSegments"] += 1
+        if repeat_play and repeat_play.upper() in ("REPEAT_ONE", "TRUE", "1", "YES"):
+            bucket["repeatPlaySegments"] += 1
         if play_ms is not None and media_ms is not None and media_ms > 0:
             bucket["playedMs"] += play_ms
             bucket["mediaMs"] += media_ms

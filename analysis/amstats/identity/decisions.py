@@ -73,10 +73,10 @@ class Anchor:
 
     def __post_init__(self):
         require(self.namespace in NAMESPACES.get(self.entity, ()), "Invalid namespace")
-        text(self.external_id)
+        object.__setattr__(self, "external_id", text(self.external_id))
         if self.entity == "playlist_item":
             require(type(self.position) is int and self.position > 0, "Invalid position")
-            text(self.item_ref)
+            object.__setattr__(self, "item_ref", text(self.item_ref))
         else:
             require(self.position is None and self.item_ref is None, "Unexpected position")
 
@@ -419,7 +419,7 @@ def replay(store, index, *, library_id=None, machine_groups=None):
             parts = [targets[:boundary], targets[boundary:]]
             if event.get("detach_each"):
                 parts = [parts[0]] + [(t,) for t in parts[1]]
-            splits[key].append(parts)
+            splits[key].append((eid, parts))
             for left, right in combinations(parts, 2):
                 separate.extend((x, y) for x in left for y in right)
         elif op == "separate":
@@ -438,8 +438,31 @@ def replay(store, index, *, library_id=None, machine_groups=None):
                 union.union(first, other)
         return union
 
+    # Resolve surviving machine components after applying separate/split
+    # quarantines before testing manual group proposals for conflicts.
+    surviving_machine = []
+    for key, members in machine.items():
+        if not any(a in members and b in members for a, b in separate):
+            surviving_machine.append(members)
+        elif len(splits[key]) == 1:
+            split_eid, parts = splits[key][0]
+            if not any(a in part and b in part for part in parts for a, b in separate):
+                surviving_machine.extend(parts)
+            else:
+                outcomes[split_eid] = DecisionOutcome(
+                    split_eid, "split", "conflict", "conflicting_separate",
+                    targets=outcomes[split_eid].targets,
+                )
+        elif len(splits[key]) > 1:
+            for split_eid, _ in splits[key]:
+                outcomes[split_eid] = DecisionOutcome(
+                    split_eid, "split", "conflict", "conflicting_splits",
+                    targets=outcomes[split_eid].targets,
+                )
+        # Otherwise quarantine the whole ambiguous component as standalone tracks.
+
     # Drop all touching group proposals together, independent of event order.
-    for baseline in ([], machine.values()):
+    for baseline in ([], surviving_machine):
         union = components([*baseline, *groups.values()])
         conflicts = {union.find(a) for a, b in separate if union.find(a) == union.find(b)}
         for eid, targets in list(groups.items()):
@@ -447,16 +470,7 @@ def replay(store, index, *, library_id=None, machine_groups=None):
                 outcomes[eid] = DecisionOutcome(eid, "group", "blocked_by_separate")
                 del groups[eid]
 
-    surviving = list(groups.values())
-    for key, members in machine.items():
-        if not any(a in members and b in members for a, b in separate):
-            surviving.append(members)
-        elif len(splits[key]) == 1:
-            parts = splits[key][0]
-            if not any(a in part and b in part for part in parts for a, b in separate):
-                surviving.extend(parts)
-        # Otherwise quarantine the whole ambiguous component as standalone tracks.
-    union = components(surviving)
+    union = components([*surviving_machine, *groups.values()])
     grouped = defaultdict(list)
     for target in nodes:
         grouped[union.find(target)].append(target)

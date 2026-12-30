@@ -606,6 +606,24 @@ class UnifiedPipelineTests(unittest.TestCase):
         self.assertTrue(stage_status <= {"started", "done", "skipped"})
         self.assertTrue("skipped" in stage_status or (output / "listening.duckdb").is_file())
 
+    def test_full_profile_without_daily_tracks_skips_daily_stages_cleanly(self) -> None:
+        export_copy = self.root / "no-daily-full"
+        shutil.copytree(self.export, export_copy)
+        daily = export_copy / "Apple Music Activity" / library.DAILY_TRACKS_CSV
+        if daily.exists():
+            daily.unlink()
+        rc, output, events, _ = self.run_core(
+            input_path=export_copy, name="no-daily-full", profile="full"
+        )
+        self.assertEqual(rc, 0)
+        self.assertNotIn("error", {event["type"] for event in events})
+        skipped = {
+            event["stage"]
+            for event in events
+            if event.get("type") == "stage" and event.get("status") == "skipped"
+        }
+        self.assertTrue({"replay", "statistics", "insights", "song_behavior"} <= skipped)
+
     def test_enable_stage_adds_single_wip_stage_without_rewiring(self) -> None:
         rc, output, events, _ = self.run_core(
             name="stats-gen", enable_stages=["statistics"]

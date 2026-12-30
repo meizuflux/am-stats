@@ -177,6 +177,10 @@ def activity(stage, row):
     context = text(get("Container Type"))
     playlist = "PLAYLIST" in (context or "").upper()
     transition = get("Transition Type") or get("User's Transition Type")
+    repeat_raw = text(get("Repeat Play"))
+    repeat_upper = repeat_raw.upper() if repeat_raw else None
+    if repeat_upper == "REPEAT_UNKNOWN":
+        repeat_upper = None
     stage.add("activity_events", event_id=rid, start_utc=start, end_utc=end,
               offset_s=library.parse_utc_offset_seconds(offset), local_start=local,
               local_end=finish, duration_ms=ms, event_type="PLAY_END", media_type="AUDIO",
@@ -188,6 +192,7 @@ def activity(stage, row):
               shuffle=events.parse_flag(get("Shuffle Play"), "SHUFFLE_ON", "SHUFFLE_OFF"),
               autoplay=events.parse_flag(get("Auto Play"), "AUTO_ON", "AUTO_OFF"),
               crossfade=segments.is_crossfade_marked(row) if transition else None,
+              repeat_play=repeat_upper,
               library_match="unmatched" if stage.has_library else "unavailable", match_reason="pending")
 
 
