@@ -234,10 +234,6 @@ final class HomeActivityChartView: NSView {
 
     var suspendHover = false
 
-    var isLoadingForTesting: Bool { isLoading }
-    var loadingViewForTesting: ObsidianLoadingWellView { loadingWell }
-    var hoveredIndexForTesting: Int? { hoveredIndex }
-    var tooltipViewForTesting: HomeGlassTooltipView { tooltip }
     fileprivate var openingProgress: CGFloat = 1 {
         didSet { needsDisplay = true }
     }
@@ -1012,17 +1008,6 @@ final class HomeHeatmapView: NSView {
 
     var suspendHover = false
 
-    var isLoadingForTesting: Bool {
-        if case .loading = availability { return true }
-        return false
-    }
-    var loadingViewForTesting: ObsidianLoadingWellView { loadingWell }
-    var hoveredCellForTesting: (day: Int, hour: Int)? { hoveredCell }
-    var tooltipViewForTesting: HomeGlassTooltipView { tooltip }
-    func cellRectForTesting(day: Int, hour: Int) -> NSRect? {
-        guard (0..<7).contains(day), (0..<24).contains(hour) else { return nil }
-        return cellFrame(day: day, hour: hour, in: gridRect())
-    }
     func clearHover() {
         if hoveredCell != nil || hoverPointer != nil { hoveredCell = nil; hoverPointer = nil; updateAccessibilityValue(); needsDisplay = true }
         tooltip.hide()

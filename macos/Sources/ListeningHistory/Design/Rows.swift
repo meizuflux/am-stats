@@ -230,6 +230,4 @@ final class GenreRowView: NSView {
     }
 
     var isRowHoverActiveForTesting: Bool { showsHover }
-    var dotColorForTesting: CGColor? { dot.layer?.backgroundColor }
-    var fillColorForTesting: CGColor? { fill.layer?.backgroundColor }
 }

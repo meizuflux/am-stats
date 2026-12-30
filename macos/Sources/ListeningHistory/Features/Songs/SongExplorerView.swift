@@ -239,7 +239,6 @@ final class SongExplorerView: AppSurfaceView, NSSearchFieldDelegate, NSTableView
     private var hasBuiltScopedBanner = false
     var onClearScopedFilter: (() -> Void)?
     var onAllTime: (() -> Void)?
-    var scopedRecordsForTesting: [SongRecord]? { scopedRecords }
     var scopedLoadingForTesting: Bool { scopedLoading }
     var scopedMessageForTesting: String? { scopedMessage }
     var scopedShowsAllTimeForTesting: Bool { scopedShowsAllTime }

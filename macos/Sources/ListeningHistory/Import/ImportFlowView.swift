@@ -141,8 +141,6 @@ final class ImportFlowView: NSView, MTKViewDelegate {
     private(set) var isFailed = false
 
     var isAnimating: Bool { canvas?.isPaused == false }
-    var isFallbackHiddenForTesting: Bool { fallbackView.isHidden }
-
     private var effectiveReduceMotion: Bool {
         reduceMotionOverride ?? Motion.systemReduceMotion
     }
@@ -237,7 +235,7 @@ final class ImportFlowView: NSView, MTKViewDelegate {
         syncPlayback()
     }
 
-    func currentUniformsForTesting() -> ImportHeroUniforms {
+    func currentUniforms() -> ImportHeroUniforms {
         let elapsedTime: Float = (running && !effectiveReduceMotion) ? Float(max(0, CACurrentMediaTime() - start)) : 0
         let intensity: Float = running ? (isFailed ? 0.58 : 1.0) : 0.88
         return ImportHeroUniforms(
@@ -288,7 +286,7 @@ final class ImportFlowView: NSView, MTKViewDelegate {
             return nil
         }
 
-        var uniforms = currentUniformsForTesting()
+        var uniforms = currentUniforms()
         uniforms.viewportSize = SIMD2<Float>(Float(width), Float(height))
         if let timeOverride { uniforms.time = timeOverride }
         if let phaseOverride { uniforms.phase = phaseOverride }

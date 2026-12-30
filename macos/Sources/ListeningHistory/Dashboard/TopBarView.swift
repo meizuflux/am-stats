@@ -39,8 +39,6 @@ final class UnifiedTopBarView: NSObject, NSToolbarDelegate {
     private weak var hostWindow: NSWindow?
     var onSearchSubmit: ((String) -> Void)?
 
-    var sectionTitleForTesting: String { sectionTitleLabel.stringValue }
-
     init(backButton: NSButton, forwardButton: NSButton, collapseButton: NSButton) {
         self.toolbar = NSToolbar(identifier: Self.toolbarIdentifier)
         super.init()

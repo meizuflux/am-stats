@@ -18,13 +18,6 @@ The [Python importer](analysis/README.md) builds a v2 DuckDB snapshot from your 
 - **Simple imports:** Drag your Apple Music export `.zip` or folder onto the app (or press `⌘I`). The app validates a new local DuckDB snapshot (`listening.duckdb`) before switching to it. Your previous snapshot stays active if the import fails.
 - **Album, playlist & artist artwork:** Extracts local artwork from your Music library and the local AMPArtworkAgent cache during import, with an optional toggle in Settings to fetch missing covers from Apple using numeric catalog IDs.
 
-## WIP
-
-- Listening Eras timeline
-- Replay archive and insights
-- Historical Statistics view
-- ML-powered similar-song discovery and recommendations
-
 ## Running from source
 
 Requires macOS 26+, Xcode (`/Applications/Xcode.app`), `fish`, `just`, `uv`, and Python 3.13.

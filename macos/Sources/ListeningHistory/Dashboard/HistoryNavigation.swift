@@ -191,15 +191,6 @@ final class SidebarItemButton: NSButton {
         isPressed = false; applyHover()
     }
 
-    var hoverOpacityForTesting: Float { hoverLayer.opacity }
-    var selectionOpacityForTesting: Float { selectionLayer.opacity }
-    var selectionColorForTesting: CGColor? { selectionLayer.backgroundColor }
-    var hoverPeakOpacityForTesting: CGFloat {
-        guard let colors = hoverLayer.colors as? [CGColor], colors.count == 3 else { return 0 }
-        return colors[1].alpha
-    }
-    var hoverAnimationForTesting: CAAnimation? { hoverLayer.animation(forKey: "home.sidebarHover") }
-
     override var focusRingMaskBounds: NSRect {
         bounds.insetBy(dx: 1, dy: 1)
     }
