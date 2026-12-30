@@ -170,12 +170,14 @@ final class RobustnessRegressionTests: XCTestCase {
         let dir = try makeTempDir("extreme-span")
         defer { try? FileManager.default.removeItem(at: dir) }
         let hostile = dir.appendingPathComponent("hostile.duckdb")
+        // Just outside the supported years on both sides. The fixture writes coverage rows for
+        // every day in the span, so years 1 through 9999 would take 20+ seconds.
         try DuckDBTestFixture.writeDashboardDatabase(
             to: hostile,
-            endDate: "9999-12-31",
+            endDate: "2101-01-01",
             rows: [
-                DashboardRow(date: "0001-01-01", artist: "A", genre: "Rock", milliseconds: 1000),
-                DashboardRow(date: "9999-12-31", artist: "A", genre: "Rock", milliseconds: 1000)
+                DashboardRow(date: "1899-12-31", artist: "A", genre: "Rock", milliseconds: 1000),
+                DashboardRow(date: "2101-01-01", artist: "A", genre: "Rock", milliseconds: 1000)
             ]
         )
         let start = CFAbsoluteTimeGetCurrent()

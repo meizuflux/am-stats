@@ -169,6 +169,8 @@ enum DuckDBTestFixture {
         let con = try db.connect()
         try executeV2Schema(on: con)
 
+        // One transaction: committing each INSERT separately dominates large fixtures.
+        try con.execute("BEGIN TRANSACTION")
         try con.execute("""
             INSERT INTO metadata VALUES ('schema_version', '2');
             INSERT INTO metadata VALUES ('snapshot_id', \(sqlString(snapshotID)));
@@ -509,6 +511,7 @@ enum DuckDBTestFixture {
                 """)
         }
 
+        try con.execute("COMMIT")
         if includeViews {
             try executeV2Views(on: con)
         }
