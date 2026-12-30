@@ -63,8 +63,7 @@ env PYTHONPATH="$REPO_ROOT/analysis" UV_OFFLINE=1 \
   uv run --project "$REPO_ROOT/analysis" --frozen \
   python -m amstats.import_pipeline \
   --input "$TMP_DIR/export" \
-  --output-dir "$TMP_DIR/data" \
-  --profile core
+  --output-dir "$TMP_DIR/data"
 
 SWIFT_ENV=()
 if [[ -z "${DEVELOPER_DIR:-}" && -d "/Applications/Xcode.app/Contents/Developer" ]]; then

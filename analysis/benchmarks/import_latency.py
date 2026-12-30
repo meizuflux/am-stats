@@ -3,11 +3,10 @@
 
 By default this generates a deterministic synthetic Apple Music export using
 ``amstats.storage.demo`` into a private temporary directory, runs
-``amstats.import_pipeline --profile core`` (including listening.duckdb bulk
-staging) with isolated export/event caches, then repeats into a new generation
-directory to measure warm-cache latency.  ``--profile full`` benchmarks every
-WIP stage, and ``--enable-stage`` can enable individual WIP stages on top of the
-core profile.  ``--scale large`` synthesizes a ~100k play-activity-row / ~35k
+``amstats.import_pipeline`` (including listening.duckdb bulk staging) with
+isolated export/event caches, then repeats into a new generation directory to
+measure warm-cache latency. ``--scale large`` synthesizes a ~100k
+play-activity-row / ~35k
 daily-track-row fixture in the benchmark helper (leaving ``demo.py`` defaults
 untouched), and ``--stage-breakdown`` prints per-stage cold/warm timings parsed
 from the pipeline's JSONL stage events plus peak RSS.  Only synthetic fixtures
@@ -210,8 +209,6 @@ def pipeline_args(
     generation: Path,
     progress_path: Path,
     *,
-    profile: str,
-    enable_stages: list[str],
     music_library: Path | None = None,
     itunes_cache: Path | None = None,
 ) -> list[str]:
@@ -219,11 +216,8 @@ def pipeline_args(
         "-m", "amstats.import_pipeline",
         "--input", str(export_dir),
         "--output-dir", str(generation),
-        "--profile", profile,
         "--progress-jsonl", str(progress_path),
     ]
-    for stage_id in enable_stages:
-        args.extend(["--enable-stage", stage_id])
     if music_library is not None:
         args.extend(["--music-library", str(music_library)])
     if itunes_cache is not None:
@@ -336,8 +330,6 @@ def run_pipeline(
     scratch: Path,
     label: str,
     *,
-    profile: str,
-    enable_stages: list[str],
     return_details: bool = False,
 ) -> float | dict[str, object]:
     if generation.exists():
@@ -355,8 +347,6 @@ def run_pipeline(
         export_dir,
         generation,
         progress_path,
-        profile=profile,
-        enable_stages=enable_stages,
     )
     wall_ms, code, rss_mb, tail = run_stage(python, args, env, scratch, label)
     summary, events = read_progress(progress_path)
@@ -372,7 +362,7 @@ def run_pipeline(
         if event.get("type") == "stage" and event.get("status") == "skipped"
     ]
     print(
-        f"{label:4s} profile={profile:4s} {wall_ms:9.1f} ms  "
+        f"{label:4s} {wall_ms:9.1f} ms  "
         f"maxrss {rss_mb:7.1f} MB  {status}  "
         f"events={len(events)} cache_hits={len(cached_stages)} "
         f"skipped={','.join(str(stage) for stage in skipped_stages) or 'none'}"
@@ -427,18 +417,13 @@ def main(argv: list[str] | None = None) -> int:
                         help="Existing export root or .zip archive (default: generate synthetic demo export)")
     parser.add_argument("--python", default=sys.executable,
                         help="Python executable for the pipeline (default: current interpreter)")
-    parser.add_argument("--profile", choices=("core", "full"), default="core",
-                        help="Pipeline profile to benchmark (default: core)")
     parser.add_argument("--scale", choices=("demo", "large"), default="demo",
                         help="Synthetic fixture scale when generating a fixture (default: demo)")
     parser.add_argument("--stage-breakdown", action="store_true",
                         help="Print per-stage cold/warm timings from JSONL stage events plus peak RSS")
-    parser.add_argument("--enable-stage", action="append", default=[], metavar="ID",
-                        help="Enable an extra WIP stage on top of --profile core (repeatable)")
     parser.add_argument("--music-library", type=Path, default=None, help="Optional music library snapshot JSON")
     parser.add_argument("--itunes-cache", type=Path, default=None, help="Optional US iTunes lookup cache JSON")
     args = parser.parse_args(argv)
-    enable_stages = list(args.enable_stage)
 
     with tempfile.TemporaryDirectory(prefix="amstats-import-latency-") as tmp:
         root = Path(tmp)
@@ -463,19 +448,17 @@ def main(argv: list[str] | None = None) -> int:
         warm = root / "gen-warm"
         cold_result = run_pipeline(
             args.python, _ANALYSIS_DIR, export_dir, cold, cache_root, event_cache,
-            scratch, "cold", profile=args.profile, enable_stages=enable_stages,
-            return_details=True,
+            scratch, "cold", return_details=True,
         )
         warm_result = run_pipeline(
             args.python, _ANALYSIS_DIR, export_dir, warm, cache_root, event_cache,
-            scratch, "warm", profile=args.profile, enable_stages=enable_stages,
-            return_details=True,
+            scratch, "warm", return_details=True,
         )
         assert isinstance(cold_result, dict) and isinstance(warm_result, dict)
         cold_total = float(cold_result["wall_ms"])
         warm_total = float(warm_result["wall_ms"])
         print(
-            f"profile={args.profile} cold={cold_total:.1f}ms warm={warm_total:.1f}ms "
+            f"cold={cold_total:.1f}ms warm={warm_total:.1f}ms "
             f"speedup={cold_total / warm_total:.2f}x saved={cold_total - warm_total:.1f}ms"
         )
         if args.stage_breakdown:

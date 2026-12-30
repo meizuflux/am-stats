@@ -1,5 +1,7 @@
 # Import, song identity and duplicate review
 
+> **Historical note:** this roadmap records the v2 migration. Legacy standalone modules/CLIs referenced below (`dashboard`, `reconcile`, `replay`, `eras`, `insights`, `statistics_export`, `song_explorer`, `song_behavior`, `topography`, `discovery`, `weekly_profile`, `identity_audit`, `song_audit`, etc.) have been removed. The current Python entrypoints are `amstats.import_pipeline`, the artwork helpers, `amstats.storage.demo`, and `experiments/`.
+
 **Next Python task — verify identity quality independently.** The v2 audit now compares an existing snapshot with an isolated rebuild. Review accepted and unlinked pairs separately before changing the resolver. Keep the published generation unchanged.
 
 ## Python roadmap · 2026-12-29

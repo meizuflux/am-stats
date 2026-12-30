@@ -32,14 +32,14 @@ dev snapshot="":
 [group('app')]
 [positional-arguments]
 run *args:
-    @if not set -q argv[2]; and not test -e analysis/local/current.json; and not test -f analysis/local/listening.duckdb; and test -d temp; {{py}} -m amstats.import_pipeline --input temp --output-dir analysis/local --profile core; end
+    @if not set -q argv[2]; and not test -e analysis/local/current.json; and not test -f analysis/local/listening.duckdb; and test -d temp; {{py}} -m amstats.import_pipeline --input temp --output-dir analysis/local; end
     macos/run.command $argv[2..]
 
 # Launch the macOS app with an incremental per-file optimized release build.
 [group('app')]
 [positional-arguments]
 run-fast *args:
-    @if not set -q argv[2]; and not test -e analysis/local/current.json; and not test -f analysis/local/listening.duckdb; and test -d temp; {{py}} -m amstats.import_pipeline --input temp --output-dir analysis/local --profile core; end
+    @if not set -q argv[2]; and not test -e analysis/local/current.json; and not test -f analysis/local/listening.duckdb; and test -d temp; {{py}} -m amstats.import_pipeline --input temp --output-dir analysis/local; end
     env AMSTATS_BUILD_CONFIG=release-fast macos/run.command $argv[2..]
 
 # Resolves analysis/local/current.json to its generation, or flat listening.duckdb.

@@ -549,7 +549,7 @@ def main(argv: list[str] | None = None) -> int:
             "amstats.storage.event_cache",
             "amstats.ingestion.events",
             "amstats.ingestion.timestamps",
-            "amstats.metrics.history",
+            "amstats.ingestion.parsing",
             "amstats.ingestion.library",
             "amstats.ingestion.segments",
         ):

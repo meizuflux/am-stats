@@ -99,7 +99,7 @@ if __name__ == "__main__":
             env["PYTHONPATH"] = str(ROOT.parent / "analysis")
             subprocess.run([
                 sys.executable, "-m", "amstats.import_pipeline",
-                "--input", "temp", "--output-dir", str(local), "--profile", "core",
+                "--input", "temp", "--output-dir", str(local),
             ], cwd=ROOT.parent, env=env, check=True)
     try:
         watch(arguments)
