@@ -8,9 +8,7 @@ files are read.
 
 from __future__ import annotations
 
-import contextlib
 import csv
-import io
 import json
 import os
 import shutil
@@ -89,12 +87,10 @@ class ExportCacheCoverageTests(unittest.TestCase):
         os.environ[export_cache.ENV_CACHE] = str(self.cache_root)
         os.environ[event_cache.ENV_CACHE] = str(self.event_cache_path)
 
-    def _run(self, main, argv: list[str]) -> str:
-        stdout = io.StringIO()
-        with contextlib.redirect_stdout(stdout):
-            rc = main(argv)
-        self.assertEqual(rc, 0)
-        return stdout.getvalue()
+    def _run(self, input_path: Path, output_path: Path) -> str:
+        result = library_insights.run_pipeline_stage(input_path, output_path)
+        self.assertEqual(result["exit_code"], 0)
+        return result["stdout"]
 
     def _entries(self, component: str) -> list[Path]:
         directory = self.cache_root / component
@@ -105,10 +101,7 @@ class ExportCacheCoverageTests(unittest.TestCase):
     def test_library_insights_reused_across_destination_paths(self) -> None:
         out_a = self.root / "gen-a" / "library_insights.json"
         out_b = self.root / "gen-b" / "library_insights.json"
-        cold_stdout = self._run(
-            library_insights.main,
-            ["--input", str(self.base_export), "--output", str(out_a)],
-        )
+        cold_stdout = self._run(self.base_export, out_a)
         cold_bytes = out_a.read_bytes()
         self.assertEqual(len(self._entries("library_insights")), 1)
         expected_b = (
@@ -125,10 +118,7 @@ class ExportCacheCoverageTests(unittest.TestCase):
             "build_insights",
             side_effect=AssertionError("cache miss"),
         ):
-            warm_stdout = self._run(
-                library_insights.main,
-                ["--input", str(self.base_export), "--output", str(out_b)],
-            )
+            warm_stdout = self._run(self.base_export, out_b)
         self.assertEqual(out_b.read_bytes(), cold_bytes)
         self.assertEqual(warm_stdout, expected_b)
         self.assertEqual(len(self._entries("library_insights")), 1)

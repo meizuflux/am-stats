@@ -11,18 +11,15 @@ contains safe aggregate counts (never names, identifiers, or rows).
 
 from __future__ import annotations
 
-import argparse
 import csv
 import datetime as dt
 import json
 import os
-import sys
 from pathlib import Path
 
 from amstats import common
 from amstats.storage import private_io
 import re
-import sys
 import unicodedata
 import zipfile
 from collections import Counter, defaultdict
@@ -2286,91 +2283,3 @@ def run_analysis(input_path, output_dir="analysis/local", top_n=15):
     result = analyze_all(tracks, playlists, activity_rows, daily_rows, top_n=top_n)
     report_path, json_path = write_outputs(result, output_dir)
     return result, report_path, json_path
-
-
-def main(argv=None):
-    parser = argparse.ArgumentParser(
-        description="Provisional descriptive Apple Music library and play activity profile."
-    )
-    parser.add_argument(
-        "--input",
-        default="temp",
-        help="Extracted export root or Apple Music Activity folder (default: temp; searched recursively).",
-    )
-    parser.add_argument(
-        "--output-dir",
-        default="analysis/local",
-        help="Private output directory for library.md and library.json (default: analysis/local).",
-    )
-    parser.add_argument(
-        "--top",
-        type=int,
-        default=15,
-        help="Number of top artists and genres to include (default: 15).",
-    )
-    args = parser.parse_args(argv)
-    if args.top < 1:
-        parser.error("--top must be at least 1")
-    try:
-        from amstats.storage import export_cache
-
-        output_dir = Path(args.output_dir)
-        report_path = output_dir / "library.md"
-        json_path = output_dir / "library.json"
-        key = None
-        try:
-            activity_dir = locate_activity_dir(args.input)
-            key = export_cache.compute_key(
-                "library",
-                1,
-                inputs=[
-                    ("tracks", activity_dir / TRACKS_ZIP),
-                    ("playlists", activity_dir / PLAYLISTS_ZIP),
-                    ("play_activity", activity_dir / PLAY_ACTIVITY_CSV),
-                    ("daily_tracks", activity_dir / DAILY_TRACKS_CSV),
-                ],
-                options={
-                    "input": str(args.input),
-                    "output_dir": str(args.output_dir),
-                    "top": args.top,
-                },
-                modules=[sys.modules[__name__]],
-            )
-            cached = export_cache.load_cached(
-                "library", 1, key, ["json", "md", "stdout"]
-            )
-            if cached is not None:
-                export_cache.write_atomic_bytes(json_path, cached["json"])
-                export_cache.write_atomic_bytes(report_path, cached["md"])
-                sys.stdout.write(cached["stdout"].decode("utf-8"))
-                return 0
-        except export_cache.CacheError:
-            key = None
-        result, report_path, json_path = run_analysis(args.input, args.output_dir, top_n=args.top)
-        stdout_text = "\n".join(
-            [
-                safe_summary_line(result),
-                f"Wrote private report: {report_path}",
-                f"Wrote private JSON: {json_path}",
-            ]
-        ) + "\n"
-        sys.stdout.write(stdout_text)
-        if key is not None:
-            export_cache.store_cached(
-                "library",
-                1,
-                key,
-                {
-                    "json": Path(json_path).read_bytes(),
-                    "md": Path(report_path).read_bytes(),
-                    "stdout": stdout_text.encode("utf-8"),
-                },
-            )
-    except Exception as exc:
-        print(f"Analysis failed: {type(exc).__name__}: {exc}", file=sys.stderr)
-        return 1
-    return 0
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())

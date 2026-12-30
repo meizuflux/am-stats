@@ -11,7 +11,6 @@ or row values.
 
 from __future__ import annotations
 
-import argparse
 import csv
 import datetime as dt
 import json
@@ -31,8 +30,6 @@ from amstats.ingestion import library, timestamps  # noqa: E402
 from amstats.storage import private_io  # noqa: E402
 
 SCHEMA_VERSION = 1
-DEFAULT_INPUT = "temp"
-DEFAULT_OUTPUT = "analysis/local/library_insights.json"
 
 ALBUMS_ZIP = "Apple Music Library Albums.json.zip"
 ARTISTS_ZIP = "Apple Music Library Artists.json.zip"
@@ -1971,71 +1968,6 @@ def _stage_library(database: Path | None, payload: dict[str, Any]) -> None:
         raise InsightsError("Could not store library insights in staged snapshot") from None
 
 
-def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(
-        description=(
-            "Build aggregate offline library insights JSON from an Apple Music export. "
-            "Writes a private JSON file and prints aggregate counts only."
-        )
-    )
-    parser.add_argument("--input", default=DEFAULT_INPUT, help="Export root or activity folder")
-    parser.add_argument("--output", default=DEFAULT_OUTPUT, help="Private output JSON path")
-    parser.add_argument("--staged-database", type=Path, help="Unpublished listening.duckdb to enrich")
-    parser.add_argument(
-        "--top-artists",
-        type=int,
-        default=DEFAULT_TOP_ARTISTS,
-        help="Maximum artists in listening.topArtists (default 10)",
-    )
-    args = parser.parse_args(argv)
-    top_artists = max(0, args.top_artists)
-    try:
-        from amstats.storage import export_cache
-
-        key = None
-        destination = Path(args.output)
-        try:
-            export_dir = locate_export(args.input)
-            key = _stage_cache_key(export_dir, top_artists)
-            cached = export_cache.load_cached("library_insights", 1, key, ["json"])
-            if cached is not None:
-                cached_payload = json.loads(cached["json"].decode("utf-8"))
-                summary_text = format_summary(cached_payload, args.output)
-                export_cache.write_atomic_bytes(destination, cached["json"])
-                _stage_library(args.staged_database, cached_payload)
-                print(summary_text)
-                return 0
-        except (
-            export_cache.CacheError,
-            UnicodeDecodeError,
-            json.JSONDecodeError,
-            KeyError,
-            TypeError,
-        ):
-            key = None
-        payload = build_insights(args.input, top_artists=top_artists)
-        write_json_atomic(args.output, payload)
-        print(format_summary(payload, args.output))
-        if key is not None:
-            try:
-                export_cache.store_cached(
-                    "library_insights",
-                    1,
-                    key,
-                    {"json": Path(destination).read_bytes()},
-                )
-            except OSError:
-                pass
-        _stage_library(args.staged_database, payload)
-    except InsightsError as error:
-        print(f"Error: {error}", file=sys.stderr)
-        return 1
-    except OSError:
-        print("Error: unable to read export or write output", file=sys.stderr)
-        return 1
-    return 0
-
-
 def _stage_cache_key(
     export_dir: Path,
     top_artists: int,
@@ -2181,6 +2113,3 @@ def run_pipeline_stage(
         "cached": False,
     }
 
-
-if __name__ == "__main__":
-    raise SystemExit(main())

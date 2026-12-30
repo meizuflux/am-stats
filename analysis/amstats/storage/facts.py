@@ -1,18 +1,12 @@
 """Isolated v2 import. Run with -m amstats.storage.facts from the repo root."""
-import argparse
 import csv
 import datetime as dt
 import json
 import re
-import tempfile
 import zipfile
 from collections import Counter, defaultdict
 from contextlib import closing
 from pathlib import Path
-from uuid import uuid4
-
-import duckdb
-
 from amstats import common
 from amstats.ingestion import recording_sources as rs
 from amstats.ingestion import daily_tracks, events, library, segments, timestamps
@@ -21,7 +15,6 @@ from amstats.reports import library_insights as lib
 from amstats.storage import private_io
 from amstats.storage.duckdb_bulk import insert_rows
 
-DEFAULT_REPORT = Path(__file__).resolve().parents[2] / "local" / "facts-audit.json"
 FILES = {
     "tracks": library.TRACKS_ZIP, "imports": lib.IMPORT_TRACKS_ZIP,
     "albums": lib.ALBUMS_ZIP, "artists": lib.ARTISTS_ZIP,
@@ -666,32 +659,3 @@ def compare(report, audit):
             or (report["plays"], report["skips"], report["reported_ms"]) !=
                (daily["plays"], daily["skips"], daily["ms"])):
         raise ValueError("Phase 1 measure mismatch")
-
-
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--input", type=Path, default=Path("temp"))
-    parser.add_argument("--compare", action="store_true", help="Require agreement with the private phase 1 audit")
-    parser.add_argument("--resolve", action="store_true", help="Resolve relationships in staging")
-    parser.add_argument("--utc-end", action="store_true", help="Use audited UTC end dates and hours")
-    args = parser.parse_args()
-    if args.utc_end and not args.resolve:
-        parser.error("--utc-end requires --resolve")
-    output = DEFAULT_REPORT.with_name("resolution-audit.json") if args.resolve else DEFAULT_REPORT
-    private_io.ensure_private_parent(output)
-    with tempfile.TemporaryDirectory(dir=output.parent) as folder:
-        with closing(duckdb.connect(str(Path(folder) / "prototype.duckdb"))) as db:
-            report = build(db, args.input, uuid4(), resolve=args.resolve, utc_end=args.utc_end)
-            db.execute("CHECKPOINT")
-        if args.compare:
-            compare(report, json.loads(output.with_name("identity-audit.json").read_text()))
-        report["compared"] = args.compare
-        private_io.write_json_atomic(output, report)
-    print("Private facts audit passed.")
-
-
-if __name__ == "__main__":
-    try:
-        main()
-    except Exception as exc:
-        raise SystemExit(f"Private facts audit failed ({type(exc).__name__}: {exc})") from None

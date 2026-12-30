@@ -2,10 +2,8 @@
 
 from __future__ import annotations
 
-import contextlib
 import csv
 import datetime as dt
-import io
 import json
 import stat
 import tempfile
@@ -734,15 +732,12 @@ class FixtureContractTests(unittest.TestCase):
         self.assertEqual(len(payload["listening"]["topArtists"]), 1)
         self.assertEqual(payload["listening"]["topArtists"][0]["listenedMs"], 100000)
 
-    def test_private_atomic_cli_output_and_stdout_privacy(self):
+    def test_private_atomic_output_and_stdout_privacy(self):
         output = self.root / "local" / "library_insights.json"
-        stdout = io.StringIO()
-        stderr = io.StringIO()
-        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
-            code = library_insights.main(["--input", str(self.root), "--output", str(output)])
-        self.assertEqual(code, 0)
-        self.assertEqual(stderr.getvalue(), "")
-        printed = stdout.getvalue()
+        result = library_insights.run_pipeline_stage(self.root, output)
+        self.assertEqual(result["exit_code"], 0)
+        self.assertEqual(result["stderr"], "")
+        printed = result["stdout"]
         self.assertIn("schemaVersion 1", printed)
         self.assertIn("inLibraryShare=0.75", printed)
         self.assertIn("Timelines: playlistYears=2 playlistMonths=3 favoriteYears=2 favoriteMonths=2 activityYears=2 activityMonths=3", printed)
@@ -908,17 +903,13 @@ class FixtureContractTests(unittest.TestCase):
             self.assertEqual(payload["listening"]["includedMs"], 123)
             self.assertEqual(payload["listening"]["libraryMatchingRows"], 1)
 
-    def test_cli_missing_input_is_safe(self):
-        stderr = io.StringIO()
-        stdout = io.StringIO()
-        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
-            code = library_insights.main([
-                "--input", str(self.root / "does-not-exist"),
-                "--output", str(self.root / "out.json"),
-            ])
-        self.assertEqual(code, 1)
-        self.assertEqual(stdout.getvalue(), "")
-        self.assertIn("does not exist", stderr.getvalue())
+    def test_missing_input_is_safe(self):
+        with self.assertRaises(library_insights.InsightsError) as raised:
+            library_insights.run_pipeline_stage(
+                self.root / "does-not-exist",
+                self.root / "out.json",
+            )
+        self.assertIn("does not exist", str(raised.exception))
 
 
 if __name__ == "__main__":

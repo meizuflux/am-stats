@@ -31,11 +31,9 @@ Run from the repository root:
 
 from __future__ import annotations
 
-import argparse
 import csv
 import hashlib
 import os
-import sys
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -44,7 +42,6 @@ from typing import Any
 
 from amstats import common  # noqa: E402
 from amstats.common import EXPECTED_RECORDED_MS, EXPECTED_SEGMENTS  # noqa: E402
-from amstats.storage import private_io  # noqa: E402
 from amstats.metrics import history  # noqa: E402
 from amstats.ingestion import library  # noqa: E402
 from amstats.ingestion import segments  # noqa: E402
@@ -970,41 +967,3 @@ def render_markdown(report: dict[str, Any]) -> str:
     add("- Offset handling uses fixed recorded offsets; DST and timezone travel are not modeled beyond the recorded value.")
     add("")
     return "\n".join(lines)
-
-
-write_atomic = private_io.write_text_atomic
-
-
-def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--input", default=DEFAULT_INPUT)
-    parser.add_argument("--output", default=DEFAULT_OUTPUT)
-    args = parser.parse_args(argv)
-    try:
-        events, report = load_events_with_report(args.input)
-    except (EventsError, OSError, csv.Error) as exc:
-        print(f"events: error: {exc}", file=sys.stderr)
-        return 2
-    out = Path(args.output)
-    write_atomic(out, render_markdown(report))
-    cov = report["coverage"]
-    rec = report["reconciliation"]
-    print(
-        "events: "
-        f"segments={cov['segments']} "
-        f"recorded_ms={cov['recorded_ms']} "
-        f"expected_segments={EXPECTED_SEGMENTS} "
-        f"expected_ms={EXPECTED_RECORDED_MS} "
-        f"enriched_artist_null_ms={rec['enriched_artist_null_ms']['actual']} "
-        f"expected_artist_null_ms={EXPECTED_ENRICHED_ARTIST_NULL_MS} "
-        f"missing_genre_events={report['attribution']['enriched_unknown_genre']['events']} "
-        f"over_24h_events={report['anomalies']['over_24h']['events']} "
-        f"excluded_time_rows={report['input']['excluded_time_rows']} "
-        f"reconciled={rec['segments']['matches'] and rec['recorded_ms']['matches'] and rec['enriched_artist_null_ms']['matches']} "
-        f"output={out}"
-    )
-    return 0
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())

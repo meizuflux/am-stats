@@ -13,21 +13,16 @@ Run from the repository root:
 
 from __future__ import annotations
 
-import argparse
 import csv
 import os
-import sys
 from collections import Counter, defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable
 
 from amstats import common
-from amstats.storage import private_io
 from amstats.metrics import history
 
-DEFAULT_INPUT = "temp"
-DEFAULT_OUTPUT = "analysis/local/segments.md"
 DAY_MS = 86_400_000
 HOUR_MS = 3_600_000
 WEEK_MS = 7 * DAY_MS
@@ -765,49 +760,3 @@ def render_markdown(result: dict[str, Any]) -> str:
     add("- Gaps and wall-clock span depend on export boundaries and may reflect non-exported periods, app inactivity, or absent logs; do not treat them as silence or non-listening.")
     add("")
     return "\n".join(lines)
-
-
-write_atomic = private_io.write_text_atomic
-
-
-def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--input", default=DEFAULT_INPUT)
-    parser.add_argument("--output", default=DEFAULT_OUTPUT)
-    args = parser.parse_args(argv)
-    try:
-        csv_path = history.find_activity_csv(args.input)
-        result = analyze_csv(csv_path)
-    except (history.HistoryError, SegmentError, OSError, csv.Error) as exc:
-        print(f"segments: error: {exc}", file=sys.stderr)
-        return 2
-    content = render_markdown(result)
-    out = Path(args.output)
-    write_atomic(out, content)
-    overall = result["overall"]
-    base = result["baseline"]
-    print(
-        "segments: "
-        f"events={overall['events']} "
-        f"recorded_ms={overall['recorded_ms']} "
-        f"expected_baseline_ms={base['expected_ms']} "
-        f"baseline_delta_ms={base['delta_ms']} "
-        f"union_ms={overall['union_ms']} "
-        f"overlap_ms={overall['overlap_ms']} "
-        f"gaps={overall['gap_count']} "
-        f"gaps_over_24h={overall['gaps_over_24h']} "
-        f"overlaps_events={result['overruns']['events']} "
-        f"scrub_events={result['scrub']['events']} "
-        f"over_24h_events={result['gt24']['events']} "
-        f"shifted_hour_rows={result['start_vs_end_hour']['shifted_rows']} "
-        f"raw_split_peak_hour={result['start_vs_end_hour']['peak_split_hour']} "
-        f"trimmed_split_peak_hour={result['start_vs_end_hour']['trimmed_peak_split_hour']} "
-        f"trimmed_end_peak_hour={result['start_vs_end_hour']['trimmed_peak_end_hour']} "
-        f"split_conserved={result['start_vs_end_hour']['raw_split_conservation']['delta_ms'] == 0 and result['start_vs_end_hour']['trimmed_split_conservation']['delta_ms'] == 0} "
-        f"output={out}"
-    )
-    return 0
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())

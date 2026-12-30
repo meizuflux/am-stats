@@ -1,5 +1,3 @@
-import contextlib
-import io
 import json
 import os
 import tempfile
@@ -16,12 +14,13 @@ from tests.test_library_insights import build_fixture
 
 class StagedLibraryTests(unittest.TestCase):
     def test_cold_warm_repeat_and_rollback(self):
-        with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as stack:
+        with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             source = build_fixture(root)
-            stack.enter_context(patch.dict(os.environ, {"AM_STATS_EXPORT_CACHE": str(root / "cache")}))
+            env_patch = patch.dict(os.environ, {"AM_STATS_EXPORT_CACHE": str(root / "cache")})
+            env_patch.start()
+            self.addCleanup(env_patch.stop)
             os.environ.pop("AM_STATS_EXPORT_CACHE_REFRESH", None)
-            stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
             for run in ("cold", "warm"):
                 directory = root / run
                 directory.mkdir()
@@ -30,10 +29,14 @@ class StagedLibraryTests(unittest.TestCase):
                 with duckdb.connect(str(database)) as con:
                     con.execute("CREATE TABLE metadata (key VARCHAR PRIMARY KEY, value VARCHAR)")
                     con.execute("INSERT INTO metadata VALUES ('schema_version','2')")
+                warm_patch = None
                 if run == "warm":
-                    stack.enter_context(patch.object(library, "build_insights", side_effect=AssertionError("cache miss")))
-                args = ["--input", str(source), "--output", str(output), "--staged-database", str(database)]
-                self.assertEqual(library.main(args), 0)
+                    warm_patch = patch.object(library, "build_insights", side_effect=AssertionError("cache miss"))
+                    warm_patch.start()
+                    self.addCleanup(warm_patch.stop)
+                result = library.run_pipeline_stage(source, output)
+                self.assertEqual(result["exit_code"], 0)
+                library._stage_library(database, result["payload"])
                 report = json.loads(output.read_bytes())
                 with duckdb.connect(str(database), read_only=True) as con:
                     self.assertEqual(con.execute("SELECT tracks FROM library_summary").fetchone(),
@@ -46,14 +49,17 @@ class StagedLibraryTests(unittest.TestCase):
                     ).fetchall(), [(p["month"], p["cumulativeTracks"])
                                    for p in report["extended"]["growth"]["cumulativeByMonth"]])
 
-            self.assertEqual(library.main(args), 0)
+            result = library.run_pipeline_stage(source, output)
+            self.assertEqual(result["exit_code"], 0)
+            library._stage_library(database, result["payload"])
 
             def fail(con, payload):
                 con.execute("DROP TABLE library_summary")
                 raise RuntimeError("synthetic failure")
 
-            with patch.object(duckdb_library, "write_library", fail), contextlib.redirect_stderr(io.StringIO()):
-                self.assertEqual(library.main(args), 1)
+            with patch.object(duckdb_library, "write_library", fail):
+                with self.assertRaises(library.InsightsError):
+                    library._stage_library(database, result["payload"])
             with duckdb.connect(str(database), read_only=True) as con:
                 self.assertEqual(con.execute("SELECT tracks FROM library_summary").fetchall(),
                                  [(report["summary"]["tracks"],)])

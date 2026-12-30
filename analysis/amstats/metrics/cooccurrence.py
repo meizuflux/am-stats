@@ -42,10 +42,8 @@ no training and makes no causal claim.
 
 from __future__ import annotations
 
-import argparse
 import json
 import math
-import sys
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -54,7 +52,6 @@ from typing import Any, Iterable, Sequence
 
 from amstats import common  # noqa: E402
 from amstats.common import EXPECTED_RECORDED_MS, EXPECTED_SEGMENTS  # noqa: E402
-from amstats.storage import private_io  # noqa: E402
 from amstats.ingestion import events as events_module  # noqa: E402
 from amstats.metrics import sessions as sessions_module  # noqa: E402
 
@@ -77,8 +74,6 @@ PRIMARY_GAP_MINUTES = 30
 TOP_EDGES = 50
 TOP_EXAMPLES = 15
 
-DEFAULT_OUTPUT_MD = "analysis/local/cooccurrence.md"
-DEFAULT_OUTPUT_JSON = "analysis/local/cooccurrence.json"
 LN2 = math.log(2.0)
 
 
@@ -891,51 +886,3 @@ def render_markdown(result: dict[str, Any]) -> str:
         lines.append(f"- {item}")
     lines.append("")
     return "\n".join(lines)
-
-
-_atomic_write = private_io.write_text_atomic
-
-
-def main(argv: Sequence[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(
-        description="Artist/track session co-occurrence analysis (private reports)."
-    )
-    parser.add_argument("--input", default="temp")
-    parser.add_argument("--output-md", default=DEFAULT_OUTPUT_MD)
-    parser.add_argument("--output-json", default=DEFAULT_OUTPUT_JSON)
-    parser.add_argument("--skip-sensitivity", action="store_true")
-    args = parser.parse_args(argv)
-
-    try:
-        loaded = events_module.load_events(Path(args.input))
-    except Exception as exc:  # aggregate error
-        print(f"Failed to load events: {type(exc).__name__}: {exc}", file=sys.stderr)
-        return 1
-    result = analyze_events(loaded, run_sensitivity=not args.skip_sensitivity)
-    val = result["validation"]
-    if not (val["segments_match"] and val["recorded_ms_match"]):
-        print("Validation mismatch against expected segments/duration", file=sys.stderr)
-        return 1
-    try:
-        _atomic_write(Path(args.output_md), render_markdown(result))
-        _atomic_write(
-            Path(args.output_json),
-            json.dumps(result, indent=2, sort_keys=True) + "\n",
-        )
-    except OSError as exc:
-        print(f"Failed to write report: {type(exc).__name__}: {exc}", file=sys.stderr)
-        return 1
-    cov = result["coverage"]
-    print(
-        f"segments={val['segments']} recorded_ms={val['recorded_ms']} "
-        f"plays={cov['plays_reconstructed']} over24h={cov['over_24h_plays']} "
-        f"artist_selected={result['networks']['artist']['discovery']['selected']} "
-        f"artist_confirmed={result['networks']['artist']['discovery']['confirmed']} "
-        f"track_selected={result['networks']['track']['discovery']['selected']} "
-        f"track_confirmed={result['networks']['track']['discovery']['confirmed']}"
-    )
-    return 0
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())

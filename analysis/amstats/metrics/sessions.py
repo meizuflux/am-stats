@@ -24,13 +24,9 @@ All input rows and recorded durations are retained exactly once in output.
 
 from __future__ import annotations
 
-import argparse
-import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable, Sequence
-
-from amstats.storage import private_io
 
 DAY_MS = 86_400_000
 
@@ -458,62 +454,3 @@ def render_report(diag: dict[str, Any]) -> str:
         ]
     )
     return "\n".join(lines)
-
-
-_atomic_write = private_io.write_text_atomic
-
-
-def main(argv: Sequence[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(
-        description="Conservative play/session reconstruction diagnostics (aggregate-only)."
-    )
-    parser.add_argument(
-        "--input",
-        default="temp",
-        help="extracted export root (default: temp)",
-    )
-    parser.add_argument(
-        "--output",
-        default=str(Path(__file__).resolve().parents[2] / "local" / "sessions.md"),
-        help="private aggregate report path (default: analysis/local/sessions.md)",
-    )
-    args = parser.parse_args(argv)
-
-    import importlib
-
-    try:
-        events_module = importlib.import_module("amstats.ingestion.events")
-    except ImportError as exc:
-        print(
-            f"Unable to import amstats.ingestion.events: {exc}", file=sys.stderr
-        )
-        return 1
-
-    try:
-        loaded = events_module.load_events(Path(args.input))
-    except Exception as exc:  # aggregate error
-        print(f"Failed to load events: {type(exc).__name__}: {exc}", file=sys.stderr)
-        return 1
-
-    diag = build_diagnostics(loaded)
-    report = render_report(diag)
-    try:
-        _atomic_write(Path(args.output), report)
-    except OSError as exc:
-        print(f"Failed to write report: {type(exc).__name__}: {exc}", file=sys.stderr)
-        return 1
-
-    inp = diag["input"]
-    primary = diag["primary"]
-    print(
-        f"events={inp['events']} duration_ms={inp['total_duration_ms']} "
-        f"plays={primary['plays']} sessions={primary['sessions']} "
-        f"merges={primary['stitched_merges']} "
-        f"rows_conserved={primary['rows_conserved']} "
-        f"duration_conserved={primary['duration_conserved']}"
-    )
-    return 0
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())

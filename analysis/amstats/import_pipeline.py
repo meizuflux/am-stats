@@ -15,12 +15,8 @@ generation manifest atomically afterwards.
 from __future__ import annotations
 
 import argparse
-import contextlib
 import csv
 import datetime as dt
-import importlib
-import importlib.util
-import io
 import json
 import os
 import re
@@ -297,22 +293,6 @@ class ProgressEmitter:
 
     def complete(self, summary: Mapping[str, Any]) -> None:
         self.emit({"type": "complete", "summary": dict(summary)})
-
-
-class _Capture(io.TextIOBase):
-    def __init__(self) -> None:
-        self._chunks: list[str] = []
-
-    def write(self, text: str) -> int:
-        if text:
-            self._chunks.append(text)
-        return len(text)
-
-    def flush(self) -> None:
-        return None
-
-    def value(self) -> str:
-        return "".join(self._chunks)
 
 
 def _read_progress_target(path: str | None) -> str | None:
@@ -729,32 +709,6 @@ def _emit_logs(
     for line in output.splitlines():
         if line.strip():
             emitter.log(level, stage_id, line)
-
-
-def _stage_commands(
-    stage_id: str,
-    input_root: Path,
-    output_dir: Path,
-    *,
-    database_path: Path | None = None,
-) -> tuple[str, list[str]] | None:
-    if stage_id == "library_insights":
-        return (
-            "amstats.reports.library_insights.main",
-            [
-                "--input", str(input_root),
-                "--output", str(output_dir / "library_insights.json"),
-            ],
-        )
-    return None
-
-
-def _call_module_main(dotted: str, argv: list[str]) -> int:
-    module_name, function_name = dotted.rsplit(".", 1)
-    module = importlib.import_module(module_name)
-    function = getattr(module, function_name)
-    result = function(argv)
-    return int(result) if isinstance(result, int) else 0
 
 
 def _remove_stage_outputs(output_dir: Path, stage: pipeline_stages.Stage) -> None:
@@ -1240,8 +1194,6 @@ def run_pipeline(
 
             stage_ok = True
             cached = False
-            captured_out = _Capture()
-            captured_err = _Capture()
             output_text = ""
             error_text = ""
 
@@ -1329,27 +1281,7 @@ def run_pipeline(
                     stage_ok = False
                     error_text = traceback.format_exc()
             else:
-                command = _stage_commands(
-                    stage.id,
-                    resolved_input,
-                    output_path,
-                    database_path=temp_db,
-                )
-                if command is None:
-                    stage_ok = True
-                else:
-                    dotted, argv = command
-                    try:
-                        with contextlib.redirect_stdout(captured_out), contextlib.redirect_stderr(
-                            captured_err
-                        ):
-                            exit_code = _call_module_main(dotted, argv)
-                        stage_ok = exit_code == 0
-                        output_text = captured_out.value()
-                        error_text = captured_err.value()
-                    except Exception:
-                        stage_ok = False
-                        error_text = traceback.format_exc()
+                stage_ok = True
 
             duration_ms = int((time.perf_counter() - stage_started_at) * 1000)
             if export_cache is not None:

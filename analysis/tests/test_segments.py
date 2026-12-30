@@ -3,9 +3,7 @@
 
 from __future__ import annotations
 
-import contextlib
 import csv
-import io
 import sys
 import tempfile
 import unittest
@@ -350,23 +348,6 @@ class AnalyzeSyntheticTest(unittest.TestCase):
         self.assertTrue(result["devices"][0]["missing_identifier"])
         self.assertIn("UNKNOWN", result["devices"][0]["types"])
         self.assertEqual(result["devices"][0]["alias"], "D01")
-
-    def test_cli_prints_aggregates_only_and_writes_report(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            path = write_fixture(directory, self.build_rows())
-            out = Path(directory) / "private" / "segments.md"
-            stdout = io.StringIO()
-            with contextlib.redirect_stdout(stdout):
-                code = segments.main(["--input", str(path), "--output", str(out)])
-            self.assertEqual(code, 0)
-            self.assertTrue(out.is_file())
-            printed = stdout.getvalue()
-            self.assertIn("segments: events=5", printed)
-            self.assertNotIn("devA", printed)
-            self.assertNotIn("devB", printed)
-            self.assertNotIn("Synthetic", printed)
-            self.assertIn("Preliminary segment data-quality check", out.read_text(encoding="utf-8"))
-
 
 if __name__ == "__main__":
     unittest.main()

@@ -3,10 +3,8 @@
 
 from __future__ import annotations
 
-import contextlib
 import csv
 import dataclasses
-import io
 import json
 import sys
 import tempfile
@@ -18,7 +16,7 @@ from pathlib import Path
 _THIS_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(_THIS_DIR))
 from amstats.ingestion import events  # noqa: E402
-from amstats.metrics import history  # noqa: E402
+from amstats.ingestion import parsing as history  # noqa: E402
 from amstats.ingestion import segments  # noqa: E402
 
 FIELDS = [
@@ -310,9 +308,8 @@ class EventInterfaceTest(unittest.TestCase):
         for raw in ("AUTO_UNKNOWN", "AUTO_ON_CONTENT_UNSUPPORTED", "", "X"):
             self.assertIsNone(events.parse_flag(raw, "AUTO_ON", "AUTO_OFF"))
 
-    def test_cli_defaults(self) -> None:
+    def test_default_input(self) -> None:
         self.assertEqual(events.DEFAULT_INPUT, "temp")
-        self.assertEqual(events.DEFAULT_OUTPUT, "analysis/local/events.md")
 
 
 class SyntheticExportTest(unittest.TestCase):
@@ -505,7 +502,7 @@ class SyntheticExportTest(unittest.TestCase):
         self.assertFalse(report["attribution"]["daily_tracks"]["used"])
         self.assertEqual(loaded, self.events)
 
-    def test_markdown_and_cli_aggregate_only(self) -> None:
+    def test_markdown_aggregate_only(self) -> None:
         markdown = events.render_markdown(self.report)
         for forbidden in (
             "devA",
@@ -531,21 +528,6 @@ class SyntheticExportTest(unittest.TestCase):
             self.assertIn(heading, markdown)
         self.assertIn("Daily Tracks fallback: disabled", markdown)
 
-        with tempfile.TemporaryDirectory() as directory:
-            out = Path(directory) / "private" / "events.md"
-            stdout = io.StringIO()
-            with contextlib.redirect_stdout(stdout):
-                code = events.main(["--input", str(self.root), "--output", str(out)])
-            self.assertEqual(code, 0)
-            self.assertTrue(out.is_file())
-            printed = stdout.getvalue()
-            self.assertIn("events: segments=7 recorded_ms=90016100", printed)
-            self.assertIn("missing_genre_events=4", printed)
-            self.assertNotIn("devA", printed)
-            self.assertNotIn("Alpha", printed)
-            self.assertNotIn("Artist One", printed)
-            self.assertNotIn("Daily Song", printed)
-            self.assertEqual(out.read_text(encoding="utf-8"), markdown)
 
     def test_item_type_preserves_structural_and_handles_missing_cells(self) -> None:
         structural = "AGGREGATE_NON_CATALOG_PLAY_TIME"
@@ -708,13 +690,9 @@ class SyntheticExportTest(unittest.TestCase):
             root = write_export(Path(directory), build_rows())
             csv_path = root / "Apple Music Activity" / "Apple Music Play Activity.csv"
             csv_path.write_text("Event Type,Media Type\nPLAY_END,AUDIO\n", encoding="utf-8")
-            stderr = io.StringIO()
-            with contextlib.redirect_stderr(stderr):
-                code = events.main(
-                    ["--input", str(root), "--output", str(Path(directory) / "x.md")]
-                )
-        self.assertEqual(code, 2)
-        self.assertNotIn("devA", stderr.getvalue())
+            with self.assertRaises(events.EventsError) as raised:
+                events.load_events_with_report(root)
+        self.assertNotIn("devA", str(raised.exception))
 
 
 if __name__ == "__main__":

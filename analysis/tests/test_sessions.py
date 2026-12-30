@@ -3,11 +3,8 @@
 
 from __future__ import annotations
 
-import contextlib
-import io
 import sys
 import tempfile
-import types
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -399,43 +396,6 @@ class DiagnosticsAndCliTest(unittest.TestCase):
         self.assertIn("Exact row conservation: **yes**", report)
         self.assertIn("Session window sensitivity", report)
         self.assertIn("Scrub, crossfade, and >24 h effects", report)
-
-    def test_cli_uses_events_load_events_and_writes_private_report(self) -> None:
-        events = self.fixture()
-        calls = []
-
-        def fake_load_events(root: Path):
-            calls.append(root)
-            return events
-
-        fake_module = types.ModuleType("amstats.ingestion.events")
-        fake_module.load_events = fake_load_events
-        old = sys.modules.get("amstats.ingestion.events")
-        sys.modules["amstats.ingestion.events"] = fake_module
-        try:
-            with tempfile.TemporaryDirectory() as directory:
-                out = Path(directory) / "local" / "sessions.md"
-                stdout = io.StringIO()
-                with contextlib.redirect_stdout(stdout):
-                    code = sessions.main(
-                        ["--input", str(Path(directory) / "temp"), "--output", str(out)]
-                    )
-                self.assertEqual(code, 0)
-                self.assertEqual(calls, [Path(directory) / "temp"])
-                self.assertTrue(out.is_file())
-                printed = stdout.getvalue()
-                self.assertIn("rows_conserved=True", printed)
-                self.assertNotIn("SECRET", printed)
-                self.assertNotIn(str(out), printed)
-                text = out.read_text(encoding="utf-8")
-                self.assertIn("Session and play reconstruction diagnostics", text)
-                self.assertNotIn("SECRET", text)
-        finally:
-            if old is None:
-                sys.modules.pop("amstats.ingestion.events", None)
-            else:
-                sys.modules["amstats.ingestion.events"] = old
-
 
 if __name__ == "__main__":
     unittest.main()
