@@ -891,6 +891,316 @@ class LocalMusicTests(LocalMusicFixture):
         # Exact ms conservation across all 12 events.
         self.assertEqual(self.query("SELECT sum(duration_ms) FROM activity_events"), [(60000,)])
 
+    def test_catalog_to_tag_matched_replacement_links_direct_recording_id(self):
+        self.archive(library.ARTISTS_ZIP, [
+            {"Artist Identifier": "a1", "Artist Name": "My Bloody Valentine"},
+        ])
+        self.archive(library.TRACKS_ZIP, [
+            {
+                **self._track(
+                    tid="old_ios",
+                    title="I Only Said",
+                    artist="my bloody valentine",
+                    album="Loveless",
+                    album_artist="my bloody valentine",
+                    genre="Rock",
+                    duration_ms=334400,
+                    apple_id="288277684",
+                    purchased_id="288277684",
+                    disc_no=1,
+                    track_no=5,
+                ),
+                "Date Added To Library": "2025-01-08T15:53:02Z",
+            },
+            {
+                **self._track(
+                    tid="new_ios",
+                    title="I Only Said",
+                    artist="My Bloody Valentine",
+                    album="Loveless",
+                    album_artist="My Bloody Valentine",
+                    genre="Local Files",
+                    duration_ms=334400,
+                    tag_matched_id="288277684",
+                    disc_no=1,
+                    track_no=5,
+                ),
+                "Date Added To Library": "2026-06-19T23:42:28Z",
+            },
+        ])
+        self.archive(library.ACTIVITY_ZIP, [
+            {
+                "Transaction Type": "deleteItems",
+                "Transaction Date": "2026-06-19T23:42:13Z",
+                "Track Identifiers": ["old_ios"],
+            },
+            {
+                "Transaction Type": "addItems",
+                "Transaction Date": "2026-06-19T23:43:23Z",
+                "Tracks": [{"Track Identifier": "new_ios"}],
+            },
+        ])
+        self.archive(library.IMPORT_TRACKS_ZIP, [])
+        self.csv(library.PLAY_ACTIVITY_CSV, [
+            # Pre-deletion named playback -> must NOT block post-replacement anon events.
+            self._event(
+                ts="2025-03-09T18:59:16Z", play_ms=334400, media_ms=334400,
+                item_type="ITUNES_STORE_CONTENT", song="I Only Said",
+                artist="my bloody valentine", album="Loveless",
+            ),
+            # Anonymous event BEFORE old deletion -> MUST abstain.
+            self._event(ts="2026-06-19T20:00:00Z", play_ms=100000, media_ms=334400),
+            # Anonymous event IN GAP between deletion (23:42:13) and addition (23:42:28) -> MUST abstain.
+            self._event(ts="2026-06-19T23:42:20Z", play_ms=50000, media_ms=334400),
+            # Anonymous events strictly AFTER replacement addition -> MUST match via direct_recording_id.
+            self._event(ts="2026-06-20T03:18:57Z", play_ms=200000, media_ms=334400),
+            self._event(ts="2026-10-29T15:31:39Z", play_ms=334400, media_ms=334400),
+        ])
+        bridge = self._write_bridge([{
+            "title": "I Only Said",
+            "artist": "My Bloody Valentine",
+            "album": "Loveless",
+            "durationMs": 334400,
+            "isCloud": False,
+            "hasLocalFile": True,
+        }])
+
+        def prelink_named(db):
+            old_tid = db.execute(
+                "SELECT track_id FROM st_library_items WHERE library_ref = 'old_ios'"
+            ).fetchone()[0]
+            named_ev = db.execute(
+                "SELECT event_id FROM st_activity_events WHERE item_type = 'ITUNES_STORE_CONTENT'"
+            ).fetchone()[0]
+            db.execute(
+                "UPDATE st_activity_events SET track_id = ?, direct_recording_id = NULL, match_reason = 'release_match' WHERE event_id = ?",
+                [old_tid, named_ev],
+            )
+            db.execute(
+                "INSERT INTO st_field_evidence VALUES (?, 'track_id', ?, 'release_match', 'supports', true, 'tracks', '')",
+                [named_ev, old_tid],
+            )
+
+        self._run_staged_local_music(
+            music_library=bridge,
+            pre_stage_hook=prelink_named,
+            resolve_twice=True,
+        )
+        songs.install(self.db)
+
+        # Both versions remain preserved and share one confirmed recording_id.
+        tracks = self.query("""
+            SELECT track_id, recording_id, recording_status
+            FROM tracks WHERE recording_reason <> 'daily_only' ORDER BY track_id
+        """)
+        self.assertEqual(len(tracks), 2)
+        self.assertIsNotNone(tracks[0][1])
+        self.assertEqual(tracks[0][1], tracks[1][1])
+        self.assertEqual(tracks[0][2], "confirmed")
+        rec_id = tracks[0][1]
+
+        evs = self.query("""
+            SELECT a.start_utc::VARCHAR, a.item_type, a.duration_ms,
+                   a.track_id, a.direct_recording_id, a.item_id,
+                   a.library_match, a.resolved_artist, a.resolved_genre,
+                   a.match_reason, o.title, o.artist
+            FROM activity_events a JOIN observations o ON o.row_id = a.event_id
+            ORDER BY a.start_utc
+        """)
+        # Exact ms conservation across all 5 events.
+        self.assertEqual(sum(r[2] for r in evs), 334400 + 100000 + 50000 + 200000 + 334400)
+        # Pre-deletion named event stays untouched.
+        self.assertEqual(evs[0][1], "ITUNES_STORE_CONTENT")
+        self.assertEqual(evs[0][9], "release_match")
+        # Pre-delete and in-gap anonymous events abstain.
+        for r in evs[1:3]:
+            self.assertIsNone(r[3])
+            self.assertIsNone(r[4])
+            self.assertNotEqual(r[9], "local_duration_inferred")
+        # Post-replacement anonymous events credit direct_recording_id only.
+        for r in evs[3:]:
+            self.assertIsNone(r[3])  # track_id NULL
+            self.assertEqual(r[4], rec_id)
+            self.assertIsNone(r[5])  # no library membership claimed
+            self.assertEqual(r[6], "unmatched")
+            self.assertIsNotNone(r[7])  # artist agreed (case-insensitive)
+            self.assertIsNone(r[8])  # Rock vs Local Files -> NULL
+            self.assertEqual(r[9], "local_duration_inferred")
+            self.assertIsNone(r[10])  # raw observation immutable
+            self.assertIsNone(r[11])
+
+        # Selected field_evidence cites both tracks and transaction lifecycle rows.
+        ev_origins = self.query("""
+            SELECT field_name, origin, direction, selected, count(*)
+            FROM field_evidence
+            WHERE rule_code = 'local_duration_inferred' AND selected
+            GROUP BY ALL
+            ORDER BY field_name, origin
+        """)
+        self.assertEqual(ev_origins, [
+            ("artist_id", "tracks", "supports", True, 4),
+            ("direct_recording_id", "tracks", "supports", True, 4),
+            ("direct_recording_id", "transactions", "supports", True, 4),
+            ("resolved_artist", "tracks", "supports", True, 4),
+        ])
+
+        # Views include direct_recording_id ms without duplicating or losing time.
+        self.assertEqual(
+            self.query("""
+                SELECT recording_id, activity_ms, has_inferred_activity, inferred_activity_ms
+                FROM v_songs_catalog WHERE NOT is_source_only
+            """),
+            [(rec_id, 334400 + 200000 + 334400, True, 534400)],
+        )
+        detail = songs.detail(self.db, tracks[0][0])
+        self.assertEqual(detail["without_track"]["activity_ms"], 534400)
+        self.assertEqual(detail["totals"]["activity_ms"], 334400 + 534400)
+
+    def test_catalog_to_tag_matched_replacement_abstains_on_conflicts(self):
+        self.archive(library.ARTISTS_ZIP, [
+            {"Artist Identifier": "a1", "Artist Name": "My Bloody Valentine"},
+            {"Artist Identifier": "a2", "Artist Name": "theabyss"},
+            {"Artist Identifier": "a3", "Artist Name": "Lorde"},
+        ])
+        def pair(prefix, dur, *, old_id, new_id, old_artist="My Bloody Valentine",
+                 new_artist="My Bloody Valentine", old_added="2025-01-08T15:53:02Z",
+                 new_added="2026-06-19T23:42:28Z", disc_no=1, track_no=1):
+            return [
+                {
+                    **self._track(
+                        tid=f"{prefix}_old", title=f"Song {prefix}", artist=old_artist,
+                        album="Loveless", album_artist=old_artist, genre="Rock",
+                        duration_ms=dur, apple_id=old_id, disc_no=disc_no, track_no=track_no,
+                    ),
+                    "Date Added To Library": old_added,
+                },
+                {
+                    **self._track(
+                        tid=f"{prefix}_new", title=f"Song {prefix}", artist=new_artist,
+                        album="Loveless", album_artist=new_artist, genre="Local Files",
+                        duration_ms=dur, tag_matched_id=new_id, disc_no=disc_no, track_no=track_no,
+                    ),
+                    "Date Added To Library": new_added,
+                },
+            ]
+
+        tracks = []
+        # 1. Mismatched Apple IDs (like When You Sleep: 1846386661 vs 288277680).
+        tracks += pair("id", 251001, old_id="1846386661", new_id="288277680")
+        # 2. Different artists (same Apple ID, incompatible metadata).
+        tracks += pair("ar", 251002, old_id="288277681", new_id="288277681", old_artist="theabyss")
+        # 3. Missing shared confirmed recording_id (no disc/track no).
+        tracks += pair("nr", 251003, old_id="288277682", new_id="288277682", disc_no=None, track_no=None)
+        # 4. Missing deleteItems transaction on old track.
+        tracks += pair("nd", 251004, old_id="288277683", new_id="288277683")
+        # 5. Competing third library track at same duration (like Blown a Wish + White Teeth Teens).
+        tracks += pair("cp", 251005, old_id="288277685", new_id="288277685")
+        tracks.append(self._track(tid="cp_extra", title="White Teeth Teens", artist="Lorde", duration_ms=251005, apple_id="999"))
+        # 6. Conflicting music_library bridge row.
+        tracks += pair("br", 251006, old_id="288277686", new_id="288277686")
+        # 7. Overlapping named playback after old deletion.
+        tracks += pair("ov", 251007, old_id="288277687", new_id="288277687")
+        # 8. Old deleted AFTER replacement added.
+        tracks += pair("ord", 251008, old_id="288277688", new_id="288277688")
+        # 9. Replacement deleted before anonymous event.
+        tracks += pair("rd", 251009, old_id="288277689", new_id="288277689")
+        # 10. Different durations (+1 ms between old and new).
+        tracks += [
+            {
+                **self._track(
+                    tid="dd_old", title="Song dd", artist="My Bloody Valentine",
+                    album="Loveless", album_artist="My Bloody Valentine", genre="Rock",
+                    duration_ms=251011, apple_id="288277690", disc_no=1, track_no=1,
+                ),
+                "Date Added To Library": "2025-01-08T15:53:02Z",
+            },
+            {
+                **self._track(
+                    tid="dd_new", title="Song dd", artist="My Bloody Valentine",
+                    album="Loveless", album_artist="My Bloody Valentine", genre="Local Files",
+                    duration_ms=251010, tag_matched_id="288277690", disc_no=1, track_no=1,
+                ),
+                "Date Added To Library": "2026-06-19T23:42:28Z",
+            },
+        ]
+        self.archive(library.TRACKS_ZIP, tracks)
+        self.archive(library.ACTIVITY_ZIP, [
+            {
+                "Transaction Type": "deleteItems",
+                "Transaction Date": "2026-06-19T23:42:13Z",
+                "Track Identifiers": [f"{p}_old" for p in ("id", "ar", "nr", "cp", "br", "ov", "rd", "dd")],
+            },
+            {
+                "Transaction Type": "deleteItems",
+                "Transaction Date": "2026-06-20T00:00:00Z",
+                "Track Identifiers": ["ord_old"],
+            },
+            {
+                "Transaction Type": "deleteItems",
+                "Transaction Date": "2026-06-25T00:00:00Z",
+                "Track Identifiers": ["rd_new"],
+            },
+        ])
+        self.archive(library.IMPORT_TRACKS_ZIP, [])
+        events = [
+            self._event(ts=f"2026-07-01T10:0{i}:00Z", play_ms=10000, media_ms=251001 + i)
+            for i in range(10)
+        ] + [
+            # Named playback overlapping replacement window for case 7 (251007).
+            self._event(
+                ts="2026-06-25T12:00:00Z", play_ms=10000, media_ms=251007,
+                item_type="ITUNES_STORE_CONTENT", song="Song ov",
+                artist="My Bloody Valentine", album="Loveless",
+            ),
+        ]
+        self.csv(library.PLAY_ACTIVITY_CSV, events)
+        bridge = self._write_bridge([
+            {"title": "Song br", "artist": "My Bloody Valentine", "durationMs": 251006, "isCloud": False, "hasLocalFile": True},
+            {"title": "Unrelated Song", "artist": "Lorde", "durationMs": 251006, "isCloud": True, "hasLocalFile": False},
+        ])
+
+        def prelink_overlap(db):
+            ov_tid = db.execute(
+                "SELECT track_id FROM st_library_items WHERE library_ref = 'ov_old'"
+            ).fetchone()[0]
+            ov_ev = db.execute(
+                "SELECT event_id FROM st_activity_events WHERE item_type = 'ITUNES_STORE_CONTENT'"
+            ).fetchone()[0]
+            db.execute(
+                "UPDATE st_activity_events SET track_id = ?, direct_recording_id = NULL, match_reason = 'release_match' WHERE event_id = ?",
+                [ov_tid, ov_ev],
+            )
+            db.execute(
+                "INSERT INTO st_field_evidence VALUES (?, 'track_id', ?, 'release_match', 'supports', true, 'tracks', '')",
+                [ov_ev, ov_tid],
+            )
+
+        self._run_staged_local_music(music_library=bridge, pre_stage_hook=prelink_overlap)
+
+        anon = self.query("""
+            SELECT o.duration_ms, a.track_id, a.direct_recording_id, a.match_reason
+            FROM activity_events a JOIN observations o ON o.row_id = a.event_id
+            WHERE a.item_type = 'AGGREGATE_NON_CATALOG_PLAY_TIME'
+            ORDER BY o.duration_ms
+        """)
+        self.assertEqual(len(anon), 10)
+        for dur, tid, rec_id, reason in anon:
+            self.assertIsNone(tid, f"duration {dur} should abstain")
+            self.assertIsNone(rec_id, f"duration {dur} should abstain")
+            self.assertNotEqual(reason, "local_duration_inferred", f"duration {dur} should abstain")
+
+        # Bridge conflict on 251006 preserves unselected music_library conflict evidence.
+        br_ev = self.query("""
+            SELECT e.origin, e.direction, e.selected, count(*)
+            FROM field_evidence e JOIN observations eo ON eo.row_id = e.row_id
+            WHERE eo.duration_ms = 251006 AND e.rule_code = 'local_duration_inferred'
+            GROUP BY ALL ORDER BY e.origin
+        """)
+        self.assertEqual(br_ev, [
+            ("music_library", "conflicts", False, 1),
+            ("tracks", "conflicts", False, 2),
+        ])
+
 
 if __name__ == "__main__":
     unittest.main()

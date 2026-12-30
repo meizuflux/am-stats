@@ -44,11 +44,11 @@ def _most_common_text(values):
     return min(counts, key=lambda v: (-counts[v], v))
 
 
-def _resolve_duplicate_group(candidates, bridge_rows, rejected_pairs):
-    """Classify one all-eligible duplicate-duration candidate group.
+def _check_metadata_and_bridge(candidates, bridge_rows, rejected_pairs):
+    """Validate title/artist/version/explicitness consensus, rejections, and bridge rows.
 
-    Returns ``(plan, conflicting_bridge_row_ids)``.
-    ``plan`` is ``None`` when the group must abstain.
+    Returns ``(meta, conflicting_bridge_row_ids)``.
+    ``meta`` is ``None`` when the group must abstain.
     """
     n = len(candidates)
     if n < 2:
@@ -180,6 +180,45 @@ def _resolve_duplicate_group(candidates, bridge_rows, rejected_pairs):
     if conflicting_bridge:
         return None, tuple(conflicting_bridge)
 
+    return {
+        "tids": tids,
+        "title": consensus_title,
+        "title_key": consensus_title_key,
+        "artist_id": consensus_artist_id,
+        "artist": consensus_artist,
+        "artist_key": consensus_artist_key,
+        "known_artist": known_artist,
+        "known_artist_key": known_artist_key,
+        "genre": consensus_genre,
+        "version_label": consensus_version,
+        "norm_version": norm_version,
+        "explicit_flag": consensus_explicit,
+        "known_explicit": known_explicit,
+        "candidate_row_ids": [c["row_id"] for c in candidates],
+        "artist_id_ev_rows": artist_id_ev_rows,
+        "artist_ev_rows": artist_ev_rows,
+        "genre_ev_rows": genre_ev_rows,
+        "tx_ev_rows": (),
+        "min_event_exclusive": None,
+        "min_event_inclusive": None,
+        "max_event_exclusive": None,
+    }, ()
+
+
+def _resolve_duplicate_group(candidates, bridge_rows, rejected_pairs):
+    """Classify one all-eligible duplicate-duration candidate group.
+
+    Returns ``(plan, conflicting_bridge_row_ids)``.
+    ``plan`` is ``None`` when the group must abstain.
+    """
+    meta, conflicting_bridge = _check_metadata_and_bridge(
+        candidates, bridge_rows, rejected_pairs
+    )
+    if meta is None:
+        return None, conflicting_bridge
+
+    n = len(candidates)
+    tids = meta["tids"]
     # Outcome selection: direct_recording_id vs single shared track_id vs inferred anchor.
     rec_ids = {c["recording_id"] for c in candidates if c["recording_id"] is not None}
     rec_count = sum(1 for c in candidates if c["recording_id"] is not None)
@@ -205,30 +244,175 @@ def _resolve_duplicate_group(candidates, bridge_rows, rejected_pairs):
         return None, ()
 
     return {
+        **meta,
         "mode": mode,
         "recording_id": target_recording_id,
         "track_id": target_track_id,
-        "title": consensus_title,
-        "title_key": consensus_title_key,
-        "artist_id": consensus_artist_id,
-        "artist": consensus_artist,
-        "artist_key": consensus_artist_key,
-        "known_artist": known_artist,
-        "known_artist_key": known_artist_key,
-        "genre": consensus_genre,
-        "version_label": consensus_version,
-        "norm_version": norm_version,
-        "explicit_flag": consensus_explicit,
-        "known_explicit": known_explicit,
-        "candidate_row_ids": [c["row_id"] for c in candidates],
-        "artist_id_ev_rows": artist_id_ev_rows,
-        "artist_ev_rows": artist_ev_rows,
-        "genre_ev_rows": genre_ev_rows,
+    }, ()
+
+
+_OTHER_CATALOG_NAMESPACES = frozenset({"purchased", "service_matched", "itunes_lookup_us"})
+
+
+def _resolve_catalog_tag_replacement(
+    db, candidates, bridge_rows, rejected_pairs, ids_by_row, tx_by_item
+):
+    """Narrow exception for a deleted apple_music track replaced by tag_matched.
+
+    Requires:
+    - zero competing tracks outside the replacement group at this exact duration,
+    - exact full media length on both observation and track for every candidate,
+    - one shared confirmed recording_id across all candidates,
+    - agreement on a single typed Apple ID between old apple_music and new tag_matched,
+    - compatible title/artist/version/explicitness, no rejected pair, no bridge conflict,
+    - confirmed deleteItems before replacement added_at (and replacement not deleted first),
+    - zero overlapping named playback of the same song during the replacement window.
+    """
+    if len(candidates) < 2:
+        return None, ()
+
+    # Every candidate must be an included available library track with exact media duration.
+    for c in candidates:
+        if (
+            c["track_id"] is None
+            or c["source_kind"] != "tracks"
+            or c["availability"] != "available"
+            or c["disposition"] != "included"
+            or c["playlist_only"] is True
+            or c["track_duration_ms"] != c["duration_ms"]
+        ):
+            return None, ()
+
+    # All candidates must share one confirmed recording_id.
+    rec_ids = {c["recording_id"] for c in candidates if c["recording_id"] is not None}
+    if (
+        len(rec_ids) != 1
+        or any(c["recording_id"] is None or c["recording_status"] != "confirmed" for c in candidates)
+    ):
+        return None, ()
+    rec_id = next(iter(rec_ids))
+
+    # Partition strictly into deleted old apple_music track(s) and 1 tag_matched replacement.
+    old_catalog = []
+    replacements = []
+    shared_ids = set()
+    for c in candidates:
+        rids = ids_by_row.get(c["row_id"], ())
+        tag_ids = {ext for ns, ext in rids if ns == "tag_matched"}
+        apple_ids = {ext for ns, ext in rids if ns == "apple_music"}
+        other_cat_ids = {ext for ns, ext in rids if ns in _OTHER_CATALOG_NAMESPACES}
+        if (
+            len(tag_ids) == 1
+            and not apple_ids
+            and not other_cat_ids
+            and c["purchased"] is not True
+            and c["catalog_ref"] is None
+            and not c["catalog_refs"]
+            and (c["matched_id_count"] or 0) == 0
+        ):
+            replacements.append(c)
+            shared_ids.update(tag_ids)
+        elif len(apple_ids) == 1 and not tag_ids:
+            apple_id = next(iter(apple_ids))
+            if any(ext != apple_id for ext in other_cat_ids):
+                return None, ()
+            old_catalog.append(c)
+            shared_ids.add(apple_id)
+        else:
+            return None, ()
+
+    if len(old_catalog) < 1 or len(replacements) != 1 or len(shared_ids) != 1:
+        return None, ()
+    repl = replacements[0]
+    if repl["added_at"] is None:
+        return None, ()
+
+    # Verify replacement lifecycle from library_transactions.
+    old_del_times = []
+    tx_ev_rows = []
+    for old in old_catalog:
+        txs = tx_by_item.get(old["item_id"], ())
+        dels = [(ts, tx_row) for tx_type, ts, tx_row in txs if tx_type == "deleteItems" and ts is not None]
+        if not dels:
+            return None, ()
+        latest_del_ts, latest_del_row = max(dels, key=lambda x: (x[0], x[1]))
+        re_adds = [ts for tx_type, ts, _ in txs if tx_type == "addItems" and ts is not None and ts > latest_del_ts]
+        if re_adds:
+            return None, ()
+        old_del_times.append(latest_del_ts)
+        tx_ev_rows.append(latest_del_row)
+
+    max_old_deleted = max(old_del_times)
+    repl_txs = tx_by_item.get(repl["item_id"], ())
+    repl_adds = [(ts, tx_row) for tx_type, ts, tx_row in repl_txs if tx_type == "addItems" and ts is not None]
+    if max_old_deleted > repl["added_at"]:
+        return None, ()
+    repl_start = max([repl["added_at"], *(ts for ts, _ in repl_adds)])
+    if repl_adds:
+        tx_ev_rows.append(max(repl_adds, key=lambda x: (x[0], x[1]))[1])
+    repl_dels = [
+        ts for tx_type, ts, _ in repl_txs
+        if tx_type == "deleteItems" and ts is not None and ts >= repl_start
+    ]
+    repl_end = min(repl_dels) if repl_dels else None
+
+    # Validate metadata consensus, rejections, and bridge conflicts.
+    meta, conflicting_bridge = _check_metadata_and_bridge(
+        candidates, bridge_rows, rejected_pairs
+    )
+    if meta is None:
+        return None, conflicting_bridge
+
+    # Reject overlapping named playback of the same song during replacement window.
+    dur = candidates[0]["duration_ms"]
+    if repl_end is None:
+        overlap = db.execute("""
+            SELECT 1
+            FROM st_activity_events ne
+            JOIN st_observations no ON no.row_id = ne.event_id
+            LEFT JOIN st_tracks nt ON nt.track_id = ne.track_id
+            WHERE ne.item_type IS DISTINCT FROM 'AGGREGATE_NON_CATALOG_PLAY_TIME'
+              AND ne.start_utc >= ?
+              AND (
+                  ne.direct_recording_id = ?
+                  OR nt.recording_id = ?
+                  OR (no.duration_ms = ? AND no.title_key = ?)
+              )
+            LIMIT 1
+        """, [max_old_deleted, rec_id, rec_id, dur, meta["title_key"]]).fetchone()
+    else:
+        overlap = db.execute("""
+            SELECT 1
+            FROM st_activity_events ne
+            JOIN st_observations no ON no.row_id = ne.event_id
+            LEFT JOIN st_tracks nt ON nt.track_id = ne.track_id
+            WHERE ne.item_type IS DISTINCT FROM 'AGGREGATE_NON_CATALOG_PLAY_TIME'
+              AND ne.start_utc >= ?
+              AND ne.start_utc < ?
+              AND (
+                  ne.direct_recording_id = ?
+                  OR nt.recording_id = ?
+                  OR (no.duration_ms = ? AND no.title_key = ?)
+              )
+            LIMIT 1
+        """, [max_old_deleted, repl_end, rec_id, rec_id, dur, meta["title_key"]]).fetchone()
+    if overlap is not None:
+        return None, ()
+
+    return {
+        **meta,
+        "mode": "direct_recording",
+        "recording_id": rec_id,
+        "track_id": None,
+        "tx_ev_rows": tuple(sorted(set(tx_ev_rows))),
+        "min_event_exclusive": max_old_deleted,
+        "min_event_inclusive": repl_start,
+        "max_event_exclusive": repl_end,
     }, ()
 
 
 def _resolve_duplicates(db):
-    dup_durs = [
+    elig_dup_durs = [
         row[0]
         for row in db.execute("""
             SELECT duration_ms
@@ -238,27 +422,80 @@ def _resolve_duplicates(db):
             ORDER BY duration_ms
         """).fetchall()
     ]
-    if not dup_durs:
+    repl_dup_durs = [
+        row[0]
+        for row in db.execute("""
+            SELECT g.duration_ms
+            FROM lm_duration_groups g
+            WHERE g.lib_count > 1
+              AND g.eligible_count < g.lib_count
+              AND EXISTS (
+                  SELECT 1
+                  FROM lm_lib_all l
+                  JOIN st_track_identifiers ti ON ti.row_id = l.row_id
+                  WHERE l.duration_ms = g.duration_ms
+                    AND ti.namespace = 'tag_matched'
+              )
+            ORDER BY g.duration_ms
+        """).fetchall()
+    ]
+    all_dup_durs = sorted(set(elig_dup_durs) | set(repl_dup_durs))
+    if not all_dup_durs:
         return
+    elig_dup_set = set(elig_dup_durs)
 
     cand_cur = db.execute("""
         SELECT l.duration_ms, l.row_id, l.track_id, l.title, l.title_key,
                l.artist, l.artist_key, l.artist_id, l.resolved_artist,
                l.resolved_genre, l.explicit_flag, l.version_label,
-               l.recording_id, l.recording_status
+               l.recording_id, l.recording_status, l.is_eligible,
+               l.track_duration_ms, l.item_id, l.library_ref, l.added_at,
+               l.playlist_only, l.purchased, l.catalog_ref, l.catalog_refs,
+               l.matched_id_count, l.disposition, l.source_kind, l.availability
         FROM lm_lib_all l
-        JOIN lm_duration_groups g USING (duration_ms)
-        WHERE g.lib_count > 1
-          AND g.eligible_count = g.lib_count
+        WHERE l.duration_ms IN (SELECT unnest(?::BIGINT[]))
         ORDER BY l.duration_ms, l.row_id
-    """)
+    """, [all_dup_durs])
     cand_cols = [c[0] for c in cand_cur.description]
     candidates_by_dur = defaultdict(list)
     all_tids = set()
+    repl_row_ids = []
+    repl_item_ids = []
     for raw in cand_cur.fetchall():
         item = dict(zip(cand_cols, raw))
         candidates_by_dur[item["duration_ms"]].append(item)
-        all_tids.add(item["track_id"])
+        if item["track_id"] is not None:
+            all_tids.add(item["track_id"])
+        if item["duration_ms"] not in elig_dup_set:
+            repl_row_ids.append(item["row_id"])
+            repl_item_ids.append(item["item_id"])
+
+    ids_by_row = defaultdict(list)
+    tx_by_item = defaultdict(list)
+    if repl_row_ids:
+        for row_id, ns, ext_id in db.execute("""
+            SELECT row_id, namespace, external_id
+            FROM st_track_identifiers
+            WHERE row_id IN (SELECT unnest(?::BIGINT[]))
+              AND namespace IN ('apple_music', 'purchased', 'tag_matched', 'service_matched', 'itunes_lookup_us')
+        """, [repl_row_ids]).fetchall():
+            ids_by_row[row_id].append((ns, ext_id))
+        for item_id, tx_type, occurred_at, tx_row_id in db.execute("""
+            SELECT c.item_id, lt.transaction_type, lt.occurred_at, lt.row_id
+            FROM lm_lib_all c
+            JOIN st_transaction_items ti
+              ON ti.item_id = c.item_id
+              OR (c.library_ref IS NOT NULL AND ti.item_ref = c.library_ref)
+            JOIN st_library_transactions lt ON lt.row_id = ti.transaction_id
+            JOIN st_source_rows sr ON sr.row_id = lt.row_id
+            JOIN st_sources s ON s.source_id = sr.source_id
+            WHERE c.item_id IN (SELECT unnest(?::BIGINT[]))
+              AND s.source_kind = 'transactions'
+              AND s.availability = 'available'
+              AND sr.disposition = 'included'
+              AND lt.transaction_type IN ('deleteItems', 'addItems')
+        """, [repl_item_ids]).fetchall():
+            tx_by_item[item_id].append((tx_type, occurred_at, tx_row_id))
 
     bridge_cur = db.execute("""
         SELECT bo.duration_ms, bo.row_id, bo.title_key, bo.artist,
@@ -269,12 +506,9 @@ def _resolve_duplicates(db):
         WHERE bs.source_kind = 'music_library'
           AND bs.availability = 'available'
           AND bsr.disposition = 'included'
-          AND bo.duration_ms IN (
-              SELECT duration_ms FROM lm_duration_groups
-              WHERE lib_count > 1 AND eligible_count = lib_count
-          )
+          AND bo.duration_ms IN (SELECT unnest(?::BIGINT[]))
         ORDER BY bo.duration_ms, bo.row_id
-    """)
+    """, [all_dup_durs])
     bridge_cols = [c[0] for c in bridge_cur.description]
     bridge_by_dur = defaultdict(list)
     for raw in bridge_cur.fetchall():
@@ -294,14 +528,12 @@ def _resolve_duplicates(db):
             rejected_pairs.add((left, right))
 
     target_cur = db.execute("""
-        SELECT t.event_id, t.duration_ms, t.title, t.title_key,
+        SELECT t.event_id, t.duration_ms, t.start_utc, t.title, t.title_key,
                t.artist, t.artist_key, t.explicit_flag, t.version_label
         FROM lm_targets t
-        JOIN lm_duration_groups g USING (duration_ms)
-        WHERE g.lib_count > 1
-          AND g.eligible_count = g.lib_count
+        WHERE t.duration_ms IN (SELECT unnest(?::BIGINT[]))
         ORDER BY t.duration_ms, t.event_id
-    """)
+    """, [all_dup_durs])
     target_cols = [c[0] for c in target_cur.description]
     targets_by_dur = defaultdict(list)
     for raw in target_cur.fetchall():
@@ -315,15 +547,34 @@ def _resolve_duplicates(db):
     anchor_artist_rows = []
     event_updates = []
 
-    for dur in dup_durs:
-        plan, conflicting_bridge = _resolve_duplicate_group(
-            candidates_by_dur[dur],
-            bridge_by_dur[dur],
-            rejected_pairs,
-        )
+    for dur in all_dup_durs:
+        cands = candidates_by_dur[dur]
+        is_all_eligible = dur in elig_dup_set
+        if is_all_eligible:
+            plan, conflicting_bridge = _resolve_duplicate_group(
+                cands,
+                bridge_by_dur[dur],
+                rejected_pairs,
+            )
+        else:
+            plan, conflicting_bridge = _resolve_catalog_tag_replacement(
+                db,
+                cands,
+                bridge_by_dur[dur],
+                rejected_pairs,
+                ids_by_row,
+                tx_by_item,
+            )
         if conflicting_bridge:
             for bid in conflicting_bridge:
                 bridge_conflict_rows.append((dur, bid))
+            if not any(c["is_eligible"] for c in cands):
+                for ev in targets_by_dur[dur]:
+                    for c in cands:
+                        dup_evidence_rows.append((
+                            ev["event_id"], "track_id", c["row_id"],
+                            MATCH_REASON, "conflicts", False, "tracks", "",
+                        ))
             continue
         if plan is None:
             continue
@@ -348,7 +599,12 @@ def _resolve_duplicates(db):
             ver_ok = ev["version_label"] is None or (
                 bool(plan["norm_version"]) and ev_norm_ver == plan["norm_version"]
             )
-            if title_ok and artist_ok and exp_ok and ver_ok:
+            lifecycle_ok = (
+                (plan["min_event_exclusive"] is None or ev["start_utc"] > plan["min_event_exclusive"])
+                and (plan["min_event_inclusive"] is None or ev["start_utc"] >= plan["min_event_inclusive"])
+                and (plan["max_event_exclusive"] is None or ev["start_utc"] < plan["max_event_exclusive"])
+            )
+            if title_ok and artist_ok and exp_ok and ver_ok and lifecycle_ok:
                 matched_events.append(ev["event_id"])
             else:
                 for cand_row_id in plan["candidate_row_ids"]:
@@ -397,6 +653,11 @@ def _resolve_duplicates(db):
                 dup_evidence_rows.append((
                     event_id, link_field, cand_row_id,
                     MATCH_REASON, "supports", True, "tracks", "",
+                ))
+            for tx_row_id in plan["tx_ev_rows"]:
+                dup_evidence_rows.append((
+                    event_id, link_field, tx_row_id,
+                    MATCH_REASON, "supports", True, "transactions", "",
                 ))
             for cand_row_id in plan["artist_id_ev_rows"]:
                 dup_evidence_rows.append((
@@ -474,6 +735,7 @@ def resolve(db):
         db.execute(f"""
             CREATE TEMP TABLE lm_targets AS
             SELECT a.event_id,
+                   a.start_utc,
                    o.duration_ms,
                    o.title,
                    o.title_key,
@@ -510,6 +772,18 @@ def resolve(db):
                    coalesce(o.version_label, t.version_label) AS version_label,
                    t.recording_id,
                    t.recording_status,
+                   t.duration_ms AS track_duration_ms,
+                   li.item_id,
+                   li.library_ref,
+                   li.added_at,
+                   li.playlist_only,
+                   li.purchased,
+                   li.catalog_ref,
+                   li.catalog_refs,
+                   li.matched_id_count,
+                   sr.disposition,
+                   s.source_kind,
+                   s.availability,
                    (
                        li.track_id IS NOT NULL
                        AND t.track_id IS NOT NULL
