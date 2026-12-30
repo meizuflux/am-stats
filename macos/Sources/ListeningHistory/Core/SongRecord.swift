@@ -25,6 +25,8 @@ struct SongRecord: Codable, Sendable, Equatable, Identifiable {
     let nonAdditiveAcrossArtists: Bool
     let hasProbableDuplicates: Bool
     let hasReviewCandidates: Bool
+    let recordingReason: String?
+    let inferredActivityMilliseconds: Int64
     let totalPlays: Int
     let totalSkips: Int
     let totalMilliseconds: Int64
@@ -53,7 +55,9 @@ struct SongRecord: Codable, Sendable, Equatable, Identifiable {
         activityMSState: String? = nil,
         nonAdditiveAcrossArtists: Bool = false,
         hasProbableDuplicates: Bool = false,
-        hasReviewCandidates: Bool = false
+        hasReviewCandidates: Bool = false,
+        recordingReason: String? = nil,
+        inferredActivityMilliseconds: Int64 = 0
     ) {
         self.id = id
         self.title = title
@@ -78,6 +82,8 @@ struct SongRecord: Codable, Sendable, Equatable, Identifiable {
         self.nonAdditiveAcrossArtists = nonAdditiveAcrossArtists
         self.hasProbableDuplicates = hasProbableDuplicates
         self.hasReviewCandidates = hasReviewCandidates
+        self.recordingReason = recordingReason
+        self.inferredActivityMilliseconds = max(0, inferredActivityMilliseconds)
         let requestedMembers = memberIDs ?? [id]
         var uniqueMembers = Set(requestedMembers)
         uniqueMembers.insert(id)
@@ -163,6 +169,37 @@ struct SongRecord: Codable, Sendable, Equatable, Identifiable {
         return trimmed.isEmpty ? nil : trimmed
     }
 
+    var isActivityOnly: Bool {
+        recordingID == nil && recordingReason == "activity_only"
+    }
+
+    var hasInferredLocalListening: Bool {
+        inferredActivityMilliseconds > 0
+    }
+
+    var hasUnknownPlayCounts: Bool {
+        (isActivityOnly || hasInferredLocalListening) && totalPlays == 0 && totalSkips == 0
+    }
+
+    var listStatusIndicator: String? {
+        var tags: [String] = []
+        if isActivityOnly {
+            tags.append("Missing metadata")
+        }
+        if hasInferredLocalListening {
+            tags.append(hasUnknownPlayCounts ? "Inferred local" : "Includes inferred")
+        }
+        return tags.isEmpty ? nil : tags.joined(separator: " · ")
+    }
+
+    var inferredLocalExplanation: String? {
+        guard hasInferredLocalListening else { return nil }
+        let duration = FormatSupport.formatDuration(milliseconds: inferredActivityMilliseconds)
+        let ms = "\(FormatSupport.groupedInteger(Int(clamping: inferredActivityMilliseconds))) ms"
+        let prefix = hasUnknownPlayCounts ? "Matched" : "Includes \(duration) (\(ms)) matched"
+        return "\(prefix) by exact unique media length, with no invented play counts."
+    }
+
     var monthsNewestFirst: [SongMonth] {
         guard months.count > 1 else { return months }
         let first = months[0].month
@@ -197,7 +234,9 @@ struct SongRecord: Codable, Sendable, Equatable, Identifiable {
             activityMSState: activityMSState,
             nonAdditiveAcrossArtists: nonAdditiveAcrossArtists,
             hasProbableDuplicates: hasProbableDuplicates,
-            hasReviewCandidates: hasReviewCandidates
+            hasReviewCandidates: hasReviewCandidates,
+            recordingReason: recordingReason,
+            inferredActivityMilliseconds: inferredActivityMilliseconds
         )
     }
 
@@ -416,7 +455,9 @@ struct SongRecord: Codable, Sendable, Equatable, Identifiable {
             catalogID: base.catalogID,
             identityStatus: coalesceString(sortedRecords.map(\.identityStatus)),
             metadataSource: coalesceString(sortedRecords.map(\.metadataSource)),
-            memberIDs: memberIDs
+            memberIDs: memberIDs,
+            recordingReason: coalesceString(sortedRecords.map(\.recordingReason)),
+            inferredActivityMilliseconds: sortedRecords.reduce(0) { SafeMath.saturatingAdd($0, $1.inferredActivityMilliseconds) }
         )
     }
 }

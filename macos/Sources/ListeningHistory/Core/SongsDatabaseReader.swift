@@ -44,8 +44,18 @@ enum SongsDatabaseReader {
             WITH song_durations AS (
                 SELECT recording_id,
                        CASE WHEN recording_id IS NULL THEN track_id END AS standalone_track_id,
-                       MIN(duration_ms) FILTER (WHERE duration_ms IS NOT NULL) AS duration_ms
+                       MIN(duration_ms) FILTER (WHERE duration_ms IS NOT NULL) AS duration_ms,
+                       CASE WHEN recording_id IS NULL THEN MIN(recording_reason) END AS standalone_recording_reason
                 FROM tracks
+                GROUP BY 1, 2
+            ),
+            inferred_ms AS (
+                SELECT recording_id,
+                       CASE WHEN recording_id IS NULL THEN track_id END AS standalone_track_id,
+                       CAST(SUM(duration_ms) AS BIGINT) AS inferred_ms
+                FROM v_activity
+                WHERE match_reason = 'local_duration_inferred'
+                  AND (recording_id IS NOT NULL OR track_id IS NOT NULL)
                 GROUP BY 1, 2
             ),
             catalog_ids AS (
@@ -79,7 +89,9 @@ enum SongsDatabaseReader {
                    CAST(c.has_probable_duplicates AS INTEGER),
                    CAST(c.has_review_candidates AS INTEGER),
                    sd.duration_ms,
-                   ci.external_id
+                   ci.external_id,
+                   sd.standalone_recording_reason,
+                   CAST(COALESCE(inf.inferred_ms, 0) AS BIGINT)
             FROM v_songs_catalog c
             LEFT JOIN song_durations sd
               ON sd.recording_id IS NOT DISTINCT FROM c.recording_id
@@ -87,6 +99,9 @@ enum SongsDatabaseReader {
             LEFT JOIN catalog_ids ci
               ON ci.recording_id IS NOT DISTINCT FROM c.recording_id
              AND ci.standalone_track_id IS NOT DISTINCT FROM c.standalone_track_id
+            LEFT JOIN inferred_ms inf
+              ON inf.recording_id IS NOT DISTINCT FROM c.recording_id
+             AND inf.standalone_track_id IS NOT DISTINCT FROM c.standalone_track_id
             ORDER BY c.plays DESC NULLS LAST, c.activity_ms DESC NULLS LAST, c.title ASC,
                      c.recording_id NULLS LAST, c.standalone_track_id NULLS LAST
             """)
@@ -155,6 +170,8 @@ enum SongsDatabaseReader {
         let reviewDups = catalogResult[15].cast(to: Int32.self)
         let durations = catalogResult[16].cast(to: Int64.self)
         let catalogIDs = catalogResult[17].cast(to: String.self)
+        let recordingReasons = catalogResult[18].cast(to: String.self)
+        let inferredMillis = catalogResult[19].cast(to: Int64.self)
 
         for index in 0..<catalogResult.rowCount {
             if index & 255 == 0 { try Task.checkCancellation() }
@@ -167,9 +184,13 @@ enum SongsDatabaseReader {
             let title = titles[i].flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 } ?? id
             let hasProbable = (probableDups[i] ?? 0) != 0
             let hasReview = (reviewDups[i] ?? 0) != 0
+            let recordingReason = recordingReasons[i]
+            let inferredMS = inferredMillis[i] ?? 0
             let identityStatus: String
             if recID != nil {
                 identityStatus = "confirmed"
+            } else if recordingReason == "activity_only" {
+                identityStatus = "activity_only"
             } else if hasProbable {
                 identityStatus = "probable"
             } else if hasReview {
@@ -210,7 +231,9 @@ enum SongsDatabaseReader {
                 activityMSState: activityStates[i],
                 nonAdditiveAcrossArtists: (nonAdditives[i] ?? 0) != 0,
                 hasProbableDuplicates: hasProbable,
-                hasReviewCandidates: hasReview
+                hasReviewCandidates: hasReview,
+                recordingReason: recordingReason,
+                inferredActivityMilliseconds: inferredMS
             ))
         }
 

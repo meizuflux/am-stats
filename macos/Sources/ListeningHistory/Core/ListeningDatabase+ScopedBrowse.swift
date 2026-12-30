@@ -14,6 +14,9 @@ extension ListeningDatabase {
         let standaloneTrackID: Int64?
         var title: String
         var artist: String?
+        var albumTitle: String?
+        var recordingReason: String?
+        var inferredMilliseconds: Int64 = 0
         var months: [String: ScopedMonthTotals] = [:]
     }
 
@@ -59,11 +62,14 @@ extension ListeningDatabase {
                            CASE WHEN d.recording_id IS NULL THEN d.track_id END AS standalone_track_id,
                            MAX(coalesce(t.title, r.title, o.title)) AS title,
                            MAX(coalesce(ar.name, o.artist)) AS artist,
+                           MAX(coalesce(al.title, o.album)) AS album,
+                           MAX(CASE WHEN d.recording_id IS NULL THEN t.recording_reason END) AS recording_reason,
                            CAST(SUM(d.plays) AS BIGINT) AS plays,
                            CAST(SUM(d.skips) AS BIGINT) AS skips
                     FROM v_counts d
                     LEFT JOIN observations o ON o.row_id = d.count_id
                     LEFT JOIN tracks t ON t.track_id = d.track_id
+                    LEFT JOIN albums al ON al.album_id = t.album_id
                     LEFT JOIN recordings r ON r.recording_id = d.recording_id
                     LEFT JOIN artists ar ON ar.artist_id = d.artist_id
                     WHERE d.source_day BETWEEN CAST(? AS DATE) AND CAST(? AS DATE)
@@ -77,8 +83,10 @@ extension ListeningDatabase {
                 let trackIDs = result[2].cast(to: Int64.self)
                 let titles = result[3].cast(to: String.self)
                 let artists = result[4].cast(to: String.self)
-                let plays = result[5].cast(to: Int64.self)
-                let skips = result[6].cast(to: Int64.self)
+                let albums = result[5].cast(to: String.self)
+                let reasons = result[6].cast(to: String.self)
+                let plays = result[7].cast(to: Int64.self)
+                let skips = result[8].cast(to: Int64.self)
                 for index in 0..<result.rowCount {
                     let i = DBInt(index)
                     guard let month = months[i],
@@ -88,9 +96,13 @@ extension ListeningDatabase {
                         recordingID: recIDs[i],
                         standaloneTrackID: trackIDs[i],
                         title: cleanScopedText(titles[i]) ?? songID,
-                        artist: cleanScopedText(artists[i])
+                        artist: cleanScopedText(artists[i]),
+                        albumTitle: cleanScopedText(albums[i]),
+                        recordingReason: cleanScopedText(reasons[i])
                     )
                     if acc.artist == nil, let artist = cleanScopedText(artists[i]) { acc.artist = artist }
+                    if acc.albumTitle == nil, let album = cleanScopedText(albums[i]) { acc.albumTitle = album }
+                    if acc.recordingReason == nil, let reason = cleanScopedText(reasons[i]) { acc.recordingReason = reason }
                     var totals = acc.months[month] ?? ScopedMonthTotals()
                     totals.plays = SafeMath.saturatingAdd(totals.plays, plays[i] ?? 0)
                     totals.skips = SafeMath.saturatingAdd(totals.skips, skips[i] ?? 0)
@@ -109,10 +121,14 @@ extension ListeningDatabase {
                            CASE WHEN a.recording_id IS NULL THEN a.track_id END AS standalone_track_id,
                            MAX(coalesce(t.title, r.title, o.title)) AS title,
                            MAX(coalesce(ar.name, a.resolved_artist, o.artist)) AS artist,
+                           MAX(coalesce(al.title, o.album)) AS album,
+                           MAX(CASE WHEN a.recording_id IS NULL THEN t.recording_reason END) AS recording_reason,
+                           CAST(COALESCE(SUM(CASE WHEN a.match_reason = 'local_duration_inferred' THEN a.duration_ms END), 0) AS BIGINT) AS inferred_ms,
                            CAST(SUM(a.duration_ms) AS BIGINT) AS milliseconds
                     FROM v_activity a
                     LEFT JOIN observations o ON o.row_id = a.event_id
                     LEFT JOIN tracks t ON t.track_id = a.track_id
+                    LEFT JOIN albums al ON al.album_id = t.album_id
                     LEFT JOIN recordings r ON r.recording_id = a.recording_id
                     LEFT JOIN artists ar ON ar.artist_id = a.artist_id
                     WHERE a.local_day BETWEEN CAST(? AS DATE) AND CAST(? AS DATE)
@@ -126,7 +142,10 @@ extension ListeningDatabase {
                 let trackIDs = result[2].cast(to: Int64.self)
                 let titles = result[3].cast(to: String.self)
                 let artists = result[4].cast(to: String.self)
-                let durations = result[5].cast(to: Int64.self)
+                let albums = result[5].cast(to: String.self)
+                let reasons = result[6].cast(to: String.self)
+                let inferred = result[7].cast(to: Int64.self)
+                let durations = result[8].cast(to: Int64.self)
                 for index in 0..<result.rowCount {
                     let i = DBInt(index)
                     guard let month = months[i],
@@ -137,9 +156,14 @@ extension ListeningDatabase {
                         recordingID: recIDs[i],
                         standaloneTrackID: trackIDs[i],
                         title: cleanScopedText(titles[i]) ?? songID,
-                        artist: cleanScopedText(artists[i])
+                        artist: cleanScopedText(artists[i]),
+                        albumTitle: cleanScopedText(albums[i]),
+                        recordingReason: cleanScopedText(reasons[i])
                     )
                     if acc.artist == nil, let artist = cleanScopedText(artists[i]) { acc.artist = artist }
+                    if acc.albumTitle == nil, let album = cleanScopedText(albums[i]) { acc.albumTitle = album }
+                    if acc.recordingReason == nil, let reason = cleanScopedText(reasons[i]) { acc.recordingReason = reason }
+                    acc.inferredMilliseconds = SafeMath.saturatingAdd(acc.inferredMilliseconds, inferred[i] ?? 0)
                     var totals = acc.months[month] ?? ScopedMonthTotals()
                     totals.milliseconds = SafeMath.saturatingAdd(totals.milliseconds, ms)
                     acc.months[month] = totals
@@ -164,8 +188,11 @@ extension ListeningDatabase {
                     artist: acc.artist,
                     months: months,
                     recordingKey: acc.recordingID.map { "recording:\($0)" },
+                    albumTitle: acc.albumTitle,
                     recordingID: acc.recordingID,
-                    standaloneTrackID: acc.standaloneTrackID
+                    standaloneTrackID: acc.standaloneTrackID,
+                    recordingReason: acc.recordingReason,
+                    inferredActivityMilliseconds: acc.inferredMilliseconds
                 )
             }
             return records.sorted { lhs, rhs in

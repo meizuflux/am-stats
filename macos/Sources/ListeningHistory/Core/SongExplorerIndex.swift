@@ -167,6 +167,9 @@ struct SongExplorerIndex: Sendable {
                 let right = rows[rhs].song
                 switch option {
                 case .plays:
+                    if left.hasUnknownPlayCounts != right.hasUnknownPlayCounts {
+                        return !left.hasUnknownPlayCounts
+                    }
                     if left.totalPlays != right.totalPlays { return left.totalPlays > right.totalPlays }
                     if left.totalMilliseconds != right.totalMilliseconds {
                         return left.totalMilliseconds > right.totalMilliseconds
@@ -177,6 +180,9 @@ struct SongExplorerIndex: Sendable {
                     }
                     if left.totalPlays != right.totalPlays { return left.totalPlays > right.totalPlays }
                 case .skips:
+                    if left.hasUnknownPlayCounts != right.hasUnknownPlayCounts {
+                        return !left.hasUnknownPlayCounts
+                    }
                     if left.totalSkips != right.totalSkips { return left.totalSkips > right.totalSkips }
                     if left.totalPlays != right.totalPlays { return left.totalPlays > right.totalPlays }
                     if left.totalMilliseconds != right.totalMilliseconds {

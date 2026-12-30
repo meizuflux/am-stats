@@ -18,6 +18,13 @@ enum HomeLayout {
 }
 
 
+enum HomeListeningCoverageState: Equatable, Sendable {
+    case idle
+    case loading
+    case loaded(ListeningActivityCoverageBreakdown)
+    case failed(String)
+}
+
 @MainActor
 private final class HomeMetricsModel: ObservableObject {
     @Published var data: HomeMetricsData?
@@ -27,10 +34,75 @@ private final class HomeMetricsModel: ObservableObject {
     @Published var canOpenPlays = false
     @Published var canOpenArtists = false
     @Published var canOpenSongs = false
+    @Published var coverageScope: HomeListeningCoverageScope?
+    @Published var canLoadCoverageBreakdown = false
+    @Published var showsCoveragePopover = false
+    @Published var coverageState: HomeListeningCoverageState = .idle
 
     var onOpenPlays: (() -> Void)?
     var onOpenArtists: (() -> Void)?
     var onOpenSongs: (() -> Void)?
+    var onLoadCoverageBreakdown: ((HomeListeningCoverageScope) async -> Result<ListeningActivityCoverageBreakdown, ListeningDatabaseError>)?
+    private var coverageTask: Task<Void, Never>?
+    private var coverageGeneration = 0
+
+    var canOpenCoverageBreakdown: Bool {
+        canLoadCoverageBreakdown && coverageScope != nil
+    }
+
+    func updateCoverageScope(_ next: HomeListeningCoverageScope?) {
+        if coverageScope != next {
+            cancelCoverageLoad()
+            showsCoveragePopover = false
+            coverageState = .idle
+            coverageScope = next
+        }
+    }
+
+    func toggleCoveragePopover() {
+        if showsCoveragePopover {
+            dismissCoveragePopover()
+        } else {
+            showCoveragePopover()
+        }
+    }
+
+    func showCoveragePopover() {
+        guard canOpenCoverageBreakdown, let scope = coverageScope, let loader = onLoadCoverageBreakdown else { return }
+        showsCoveragePopover = true
+        if case .loaded(let existing) = coverageState, existing.query == scope.query {
+            return
+        }
+        cancelCoverageLoad()
+        coverageGeneration &+= 1
+        let generation = coverageGeneration
+        coverageState = .loading
+        coverageTask = Task { [weak self] in
+            let result = await loader(scope)
+            guard !Task.isCancelled,
+                  let self,
+                  self.coverageGeneration == generation,
+                  self.coverageScope == scope else { return }
+            switch result {
+            case .success(let breakdown):
+                self.coverageState = .loaded(breakdown)
+            case .failure(let error):
+                self.coverageState = .failed(error.errorDescription ?? "Coverage breakdown could not be read.")
+            }
+            self.coverageTask = nil
+        }
+    }
+
+    func dismissCoveragePopover() {
+        cancelCoverageLoad()
+        showsCoveragePopover = false
+    }
+
+    func cancelCoverageLoad() {
+        coverageGeneration &+= 1
+        coverageTask?.cancel()
+        coverageTask = nil
+    }
 }
 
 private struct HomeMetricsRowView: View {
@@ -92,19 +164,45 @@ private struct HomeMetricsRowView: View {
     }
 
     private func listeningTile(_ data: HomeMetricsData) -> some View {
-        HomeMetricTile(
+        let canInspect = model.canOpenCoverageBreakdown
+        let help = canInspect
+            ? "\(data.listeningHelp) Press to inspect matched vs unmatched listening breakdown."
+            : data.listeningHelp
+        return HomeMetricTile(
             title: "Listening time",
             value: data.listeningTime,
             footnote: data.listeningFootnote,
             delta: data.listeningDelta,
-            interactive: false,
-            help: data.listeningHelp,
+            interactive: canInspect,
+            help: help,
             isDimmed: false,
             style: .primary,
+            trailingSymbol: "info.circle",
+            alwaysShowTrailingSymbol: canInspect,
+            accessibilityID: "home.metrics.listeningTime",
             resetToken: model.hoverResetToken,
             suspendHover: model.suspendHover,
-            onPress: {}
+            onPress: { [weak model] in model?.toggleCoveragePopover() }
         )
+        .popover(
+            isPresented: Binding(
+                get: { model.showsCoveragePopover },
+                set: { presented in
+                    if presented {
+                        model.showCoveragePopover()
+                    } else {
+                        model.dismissCoveragePopover()
+                    }
+                }
+            ),
+            arrowEdge: .bottom
+        ) { [model] in
+            HomeListeningCoveragePopoverView(
+                scope: model.coverageScope,
+                state: model.coverageState,
+                onClose: { model.dismissCoveragePopover() }
+            )
+        }
     }
 
     private func playsTile(_ data: HomeMetricsData) -> some View {
@@ -156,6 +254,18 @@ private struct HomeMetricsRowView: View {
     }
 }
 
+private struct OptionalAccessibilityIdentifier: ViewModifier {
+    let id: String?
+
+    func body(content: Content) -> some View {
+        if let id, !id.isEmpty {
+            content.accessibilityIdentifier(id)
+        } else {
+            content
+        }
+    }
+}
+
 private struct HomeMetricTile: View {
     struct Style {
         let valueSize: CGFloat
@@ -175,6 +285,9 @@ private struct HomeMetricTile: View {
     let help: String
     let isDimmed: Bool
     let style: Style
+    var trailingSymbol: String = "chevron.right"
+    var alwaysShowTrailingSymbol: Bool = false
+    var accessibilityID: String? = nil
     let resetToken: Int
     let suspendHover: Bool
     let onPress: () -> Void
@@ -220,6 +333,7 @@ private struct HomeMetricTile: View {
         .accessibilityLabel(accessibilityText)
         .accessibilityHint(help)
         .accessibilityAddTraits(interactive ? .isButton : [])
+        .modifier(OptionalAccessibilityIdentifier(id: accessibilityID))
         .help(help)
     }
 
@@ -232,10 +346,10 @@ private struct HomeMetricTile: View {
                     .foregroundStyle(Color(nsColor: Theme.textTertiary))
                     .lineLimit(1)
                 Spacer(minLength: 0)
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(Color(nsColor: Theme.textTertiary))
-                    .opacity(active ? 1 : 0)
+                Image(systemName: trailingSymbol)
+                    .font(.system(size: trailingSymbol == "info.circle" ? 11 : 10, weight: .semibold))
+                    .foregroundStyle(Color(nsColor: active ? Theme.textSecondary : Theme.textTertiary))
+                    .opacity(active ? 1 : (alwaysShowTrailingSymbol ? 0.72 : 0))
                     .accessibilityHidden(true)
             }
             HStack(alignment: .firstTextBaseline, spacing: 0) {
@@ -303,6 +417,12 @@ final class HomeMetricsRow: NSView {
         didSet { model.onOpenSongs = onOpenSongs; model.canOpenSongs = onOpenSongs != nil }
     }
     var onClearArtistFilter: (() -> Void)?
+    var onLoadCoverageBreakdown: ((HomeListeningCoverageScope) async -> Result<ListeningActivityCoverageBreakdown, ListeningDatabaseError>)? {
+        didSet {
+            model.onLoadCoverageBreakdown = onLoadCoverageBreakdown
+            model.canLoadCoverageBreakdown = onLoadCoverageBreakdown != nil
+        }
+    }
 
     private let model = HomeMetricsModel()
     private let hostingView: NSHostingView<HomeMetricsRowView>
@@ -366,8 +486,260 @@ final class HomeMetricsRow: NSView {
         }
     }
 
-    func update(data: HomeMetricsData) {
+    var isCoveragePopoverPresentedForTesting: Bool {
+        model.showsCoveragePopover
+    }
+
+    var coverageStateForTesting: HomeListeningCoverageState {
+        model.coverageState
+    }
+
+    var coverageScopeForTesting: HomeListeningCoverageScope? {
+        model.coverageScope
+    }
+
+    func showCoverageBreakdown() {
+        model.showCoveragePopover()
+    }
+
+    func dismissCoverageBreakdown() {
+        model.dismissCoveragePopover()
+    }
+
+    func update(data: HomeMetricsData, coverageScope: HomeListeningCoverageScope? = nil) {
+        model.updateCoverageScope(coverageScope)
         model.data = data
+    }
+}
+
+private struct HomeListeningCoveragePopoverView: View {
+    let scope: HomeListeningCoverageScope?
+    let state: HomeListeningCoverageState
+    let onClose: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .top, spacing: 10) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Listening Time Breakdown")
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundStyle(Color(nsColor: Theme.textPrimary))
+                    if let scope {
+                        Text(scope.displayLabel)
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(Color(nsColor: Theme.textSecondary))
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                Spacer(minLength: 8)
+                Button(action: onClose) {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 14))
+                        .foregroundStyle(Color(nsColor: Theme.textTertiary))
+                }
+                .buttonStyle(.plain)
+                .keyboardShortcut(.cancelAction)
+                .accessibilityLabel("Close coverage breakdown")
+                .accessibilityIdentifier("home.coverage.close")
+            }
+
+            switch state {
+            case .idle, .loading:
+                HStack(spacing: 8) {
+                    ProgressView()
+                        .controlSize(.small)
+                    Text("Calculating listening breakdown…")
+                        .font(.system(size: 12))
+                        .foregroundStyle(Color(nsColor: Theme.textSecondary))
+                }
+                .padding(.vertical, 8)
+                .accessibilityElement(children: .combine)
+            case .failed(let message):
+                Text(message)
+                    .font(.system(size: 12))
+                    .foregroundStyle(Color(nsColor: Theme.textSecondary))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.vertical, 4)
+            case .loaded(let breakdown):
+                breakdownContent(breakdown)
+            }
+        }
+        .padding(14)
+        .frame(width: 390, alignment: .leading)
+        .background(Color(nsColor: Theme.surface))
+        .preferredColorScheme(.dark)
+        .accessibilityIdentifier("home.coverage.popover")
+    }
+
+    @ViewBuilder
+    private func breakdownContent(_ breakdown: ListeningActivityCoverageBreakdown) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if breakdown.activityCoverage == .partial {
+                Text("Partial listening history coverage in this period.")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(Color(nsColor: Theme.raspberrySoft))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            Text(breakdown.explanationText)
+                .font(.system(size: 12))
+                .foregroundStyle(Color(nsColor: Theme.textSecondary))
+                .fixedSize(horizontal: false, vertical: true)
+
+            Rectangle()
+                .fill(Color(nsColor: Theme.hairline))
+                .frame(height: 1)
+
+            VStack(alignment: .leading, spacing: 10) {
+                bucketRow(
+                    title: "Matched songs",
+                    subtitle: "Songs linked to a confirmed release or recording",
+                    bucket: breakdown.linked,
+                    share: breakdown.share(of: breakdown.linked),
+                    shareLabel: breakdown.formattedShare(breakdown.linked),
+                    barColor: Color(nsColor: Theme.raspberrySoft),
+                    detailNote: nil
+                )
+                if (breakdown.unconfirmedRelease.milliseconds ?? 0) > 0 {
+                    bucketRow(
+                        title: "Songs with unconfirmed release",
+                        subtitle: "Named songs reported in listening history without a matched release",
+                        bucket: breakdown.unconfirmedRelease,
+                        share: breakdown.share(of: breakdown.unconfirmedRelease),
+                        shareLabel: breakdown.formattedShare(breakdown.unconfirmedRelease),
+                        barColor: Color(nsColor: Theme.textSecondary),
+                        detailNote: nil
+                    )
+                }
+                if (breakdown.inferredLocal.milliseconds ?? 0) > 0 {
+                    bucketRow(
+                        title: "Inferred local music",
+                        subtitle: "Matched by exact unique media length, with no invented play counts",
+                        bucket: breakdown.inferredLocal,
+                        share: breakdown.share(of: breakdown.inferredLocal),
+                        shareLabel: breakdown.formattedShare(breakdown.inferredLocal),
+                        barColor: Color(nsColor: Theme.textSecondary),
+                        detailNote: nil
+                    )
+                }
+                bucketRow(
+                    title: "Non-catalog aggregate",
+                    subtitle: "Untitled summary listening not tied to individual songs",
+                    bucket: breakdown.unlinkedNonCatalog,
+                    share: breakdown.share(of: breakdown.unlinkedNonCatalog),
+                    shareLabel: breakdown.formattedShare(breakdown.unlinkedNonCatalog),
+                    barColor: Color(nsColor: Theme.textTertiary),
+                    detailNote: nil
+                )
+                bucketRow(
+                    title: "Streams and radio",
+                    subtitle: "Continuous playback without an individual song match",
+                    bucket: breakdown.unlinkedStream,
+                    share: breakdown.share(of: breakdown.unlinkedStream),
+                    shareLabel: breakdown.formattedShare(breakdown.unlinkedStream),
+                    barColor: Color(nsColor: Theme.textTertiary),
+                    detailNote: nil
+                )
+                bucketRow(
+                    title: "Other unlinked",
+                    subtitle: "Metadata pings, untitled rows, and unlinked entries",
+                    bucket: breakdown.unlinkedOther,
+                    share: breakdown.share(of: breakdown.unlinkedOther),
+                    shareLabel: breakdown.formattedShare(breakdown.unlinkedOther),
+                    barColor: Color(nsColor: Theme.textTertiary),
+                    detailNote: breakdown.namedMissingMetadataNote
+                )
+            }
+
+            Rectangle()
+                .fill(Color(nsColor: Theme.hairline))
+                .frame(height: 1)
+
+            HStack(alignment: .firstTextBaseline) {
+                Text("Total listening time")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(Color(nsColor: Theme.textPrimary))
+                Spacer(minLength: 8)
+                VStack(alignment: .trailing, spacing: 1) {
+                    Text(ListeningActivityCoverageBreakdown.formattedDuration(breakdown.totalMilliseconds))
+                        .font(.system(size: 12.5, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(Color(nsColor: Theme.textPrimary))
+                    Text("\(ListeningActivityCoverageBreakdown.formattedMilliseconds(breakdown.totalMilliseconds)) · \(ListeningActivityCoverageBreakdown.formattedEventCount(breakdown.totalEventCount))")
+                        .font(.system(size: 10.5).monospacedDigit())
+                        .foregroundStyle(Color(nsColor: Theme.textTertiary))
+                }
+            }
+            .accessibilityElement(children: .combine)
+
+            Text("Entry counts are listening history rows, not play counts. Unavailable data is shown as — rather than 0.")
+                .font(.system(size: 10.5))
+                .foregroundStyle(Color(nsColor: Theme.textTertiary))
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private func bucketRow(
+        title: String,
+        subtitle: String,
+        bucket: ListeningActivityCoverageBreakdown.Bucket,
+        share: Double?,
+        shareLabel: String,
+        barColor: Color,
+        detailNote: String?
+    ) -> some View {
+        let durationText = ListeningActivityCoverageBreakdown.formattedDuration(bucket.milliseconds)
+        let msText = ListeningActivityCoverageBreakdown.formattedMilliseconds(bucket.milliseconds)
+        let eventsText = ListeningActivityCoverageBreakdown.formattedEventCount(bucket.eventCount)
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(title)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(Color(nsColor: Theme.textPrimary))
+                    Text(subtitle)
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(Color(nsColor: Theme.textTertiary))
+                        .lineLimit(2)
+                }
+                Spacer(minLength: 8)
+                VStack(alignment: .trailing, spacing: 1) {
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        Text(durationText)
+                            .font(.system(size: 12, weight: .semibold).monospacedDigit())
+                            .foregroundStyle(Color(nsColor: Theme.textPrimary))
+                        Text(shareLabel)
+                            .font(.system(size: 10.5).monospacedDigit())
+                            .foregroundStyle(Color(nsColor: Theme.textSecondary))
+                            .frame(minWidth: 28, alignment: .trailing)
+                    }
+                    Text("\(msText) · \(eventsText)")
+                        .font(.system(size: 10.5).monospacedDigit())
+                        .foregroundStyle(Color(nsColor: Theme.textTertiary))
+                }
+            }
+            GeometryReader { proxy in
+                ZStack(alignment: .leading) {
+                    Capsule()
+                        .fill(Color(nsColor: Theme.surfaceSubtle))
+                        .frame(height: 3.5)
+                    if let share, share > 0 {
+                        Capsule()
+                            .fill(barColor)
+                            .frame(width: max(2, proxy.size.width * min(max(share, 0), 1)), height: 3.5)
+                    }
+                }
+            }
+            .frame(height: 4)
+            .accessibilityHidden(true)
+
+            if let detailNote {
+                Text(detailNote)
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(Color(nsColor: Theme.textSecondary))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .accessibilityElement(children: .combine)
     }
 }
 

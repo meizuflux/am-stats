@@ -99,7 +99,7 @@ enum ListeningDatabase {
         }
     }
 
-    fileprivate static func validateRange(_ query: ListeningQuery) throws {
+    static func validateRange(_ query: ListeningQuery) throws {
         guard let start = CivilDate.parseISO(query.startDate),
               let end = CivilDate.parseISO(query.endDate),
               CivilDate.isSupported(start),

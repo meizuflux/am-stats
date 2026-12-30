@@ -14,6 +14,7 @@ final class SongMonthlyTableView: NSView, NSTableViewDataSource, NSTableViewDele
     private(set) var displayedMonths: [SongMonth] = []
     private var maxMonthPlays: Int = 0
     private var peakMonthKey: String?
+    private var playsUnavailable: Bool = false
     private var lastTableFitWidth: CGFloat = -1
     private let supportsChartMode: Bool
     private var isShowingChart: Bool
@@ -123,6 +124,7 @@ final class SongMonthlyTableView: NSView, NSTableViewDataSource, NSTableViewDele
             displayedMonths = []
             maxMonthPlays = 0
             peakMonthKey = nil
+            playsUnavailable = false
             monthsTitleLabel.isHidden = true
             tableHeaderRow.isHidden = true
             monthsScroll.isHidden = true
@@ -138,8 +140,9 @@ final class SongMonthlyTableView: NSView, NSTableViewDataSource, NSTableViewDele
         }
 
         displayedMonths = song.monthsNewestFirst
+        playsUnavailable = song.hasUnknownPlayCounts
         maxMonthPlays = resolvedPeak?.plays ?? 0
-        peakMonthKey = (resolvedPeak?.plays ?? 0) > 0 ? resolvedPeak?.month : nil
+        peakMonthKey = !playsUnavailable && (resolvedPeak?.plays ?? 0) > 0 ? resolvedPeak?.month : nil
 
         let showMultiMonth = displayedMonths.count >= 2
         if supportsChartMode {
@@ -148,7 +151,7 @@ final class SongMonthlyTableView: NSView, NSTableViewDataSource, NSTableViewDele
         monthsTitleLabel.isHidden = !showMultiMonth
         viewToggleButton.isHidden = !(supportsChartMode && showMultiMonth)
         monthsEmptyLabel.isHidden = !displayedMonths.isEmpty
-        sparkChartView.update(months: Array(displayedMonths.reversed()), peakMonthKey: peakMonthKey)
+        sparkChartView.update(months: Array(displayedMonths.reversed()), peakMonthKey: peakMonthKey, playsUnavailable: playsUnavailable)
         applyDisplayMode(visible: showMultiMonth)
 
         monthsTable.reloadData()
@@ -295,7 +298,8 @@ final class SongMonthlyTableView: NSView, NSTableViewDataSource, NSTableViewDele
             entry: entry,
             maxPlays: maxMonthPlays,
             isPeak: entry.month == peakMonthKey && displayedMonths.count > 1,
-            isLast: row == displayedMonths.count - 1
+            isLast: row == displayedMonths.count - 1,
+            playsUnavailable: playsUnavailable
         )
         return rowView
     }
@@ -304,14 +308,16 @@ final class SongMonthlyTableView: NSView, NSTableViewDataSource, NSTableViewDele
 final class SongMonthlySparkChartView: NSView {
     private var months: [SongMonth] = []
     private var peakMonthKey: String?
+    private var playsUnavailable: Bool = false
     private var hoveredIndex: Int?
     private var trackingArea: NSTrackingArea?
 
     override var isFlipped: Bool { true }
 
-    func update(months: [SongMonth], peakMonthKey: String?) {
+    func update(months: [SongMonth], peakMonthKey: String?, playsUnavailable: Bool = false) {
         self.months = months
         self.peakMonthKey = peakMonthKey
+        self.playsUnavailable = playsUnavailable
         hoveredIndex = nil
         needsDisplay = true
     }
@@ -370,8 +376,12 @@ final class SongMonthlySparkChartView: NSView {
         let readoutColor: NSColor
         if let idx = hoveredIndex, months.indices.contains(idx) {
             let m = months[idx]
-            let playsWord = m.plays == 1 ? "play" : "plays"
-            readoutText = "\(SongsPresentation.monthTitle(m.month)) · \(m.plays) \(playsWord) · \(m.skips) skip\(m.skips == 1 ? "" : "s") · \(FormatSupport.formatDuration(milliseconds: m.milliseconds))"
+            if playsUnavailable {
+                readoutText = "\(SongsPresentation.monthTitle(m.month)) · Plays unavailable · \(FormatSupport.formatDuration(milliseconds: m.milliseconds))"
+            } else {
+                let playsWord = m.plays == 1 ? "play" : "plays"
+                readoutText = "\(SongsPresentation.monthTitle(m.month)) · \(m.plays) \(playsWord) · \(m.skips) skip\(m.skips == 1 ? "" : "s") · \(FormatSupport.formatDuration(milliseconds: m.milliseconds))"
+            }
             readoutColor = Theme.textPrimary
         } else if let peakKey = peakMonthKey, let peak = months.first(where: { $0.month == peakKey }) {
             let playsWord = peak.plays == 1 ? "play" : "plays"
@@ -393,18 +403,22 @@ final class SongMonthlySparkChartView: NSView {
         NSRect(x: area.minX, y: area.maxY, width: area.width, height: 1).fill()
 
         let maxPlays = max(1, months.map(\.plays).max() ?? 1)
+        let maxMillis = max(1, months.map(\.milliseconds).max() ?? 1)
         let slotWidth = area.width / CGFloat(months.count)
         let gap = min(5, max(2, slotWidth * 0.22))
         let barWidth = max(4, min(28, slotWidth - gap))
         for (i, m) in months.enumerated() {
             let centerX = area.minX + (CGFloat(i) + 0.5) * slotWidth
-            let frac = CGFloat(m.plays) / CGFloat(maxPlays)
-            let h = m.plays > 0 ? max(4, frac * (area.height - 2)) : 1
+            let activeMetric = playsUnavailable ? m.milliseconds > 0 : m.plays > 0
+            let frac = playsUnavailable
+                ? CGFloat(m.milliseconds) / CGFloat(maxMillis)
+                : CGFloat(m.plays) / CGFloat(maxPlays)
+            let h = activeMetric ? max(4, frac * (area.height - 2)) : 1
             let rect = NSRect(x: centerX - barWidth * 0.5, y: area.maxY - h, width: barWidth, height: h)
             let isPeak = m.month == peakMonthKey
             let isHovered = i == hoveredIndex
             let color: NSColor
-            if m.plays <= 0 {
+            if !activeMetric {
                 color = Theme.surfaceSubtle
             } else if isHovered {
                 color = Theme.raspberrySoft

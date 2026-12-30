@@ -249,6 +249,24 @@ extension DashboardWindowController {
         homeMetricsRow.onOpenArtists = { [weak self] in
             self?.openScopedArtists(measure: .artists)
         }
+        homeMetricsRow.onLoadCoverageBreakdown = { [weak self] scope in
+            guard let sourcePath = self?.store.sourcePath,
+                  let url = ListeningDatabaseLocation.url(beside: sourcePath) else {
+                return .failure(.missingDatabase)
+            }
+            return await Task.detached(priority: .userInitiated) { () -> Result<ListeningActivityCoverageBreakdown, ListeningDatabaseError> in
+                do {
+                    let breakdown = try ListeningDatabase.withReadOnlySession(at: url) { session in
+                        try session.activityCoverageBreakdown(query: scope.query)
+                    }
+                    return .success(breakdown)
+                } catch let error as ListeningDatabaseError {
+                    return .failure(error)
+                } catch {
+                    return .failure(.queryFailed)
+                }
+            }.value
+        }
         homeChartsPair.activityChart.onSelectBucket = { [weak self] bucket in
             self?.openCalendar(for: bucket)
         }

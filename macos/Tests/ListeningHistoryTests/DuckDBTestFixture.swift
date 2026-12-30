@@ -13,10 +13,13 @@ struct V2ActivityRow: Sendable {
     let playlistRef: String?
     let playlistTitle: String?
     let endReason: String?
+    let itemType: String?
     let matchReason: String
     let recordingID: Int64?
     let trackID: Int64?
     let extraArtists: [String]
+    let forceUnlinked: Bool
+    let trackRecordingReason: String?
 
     init(
         date: String,
@@ -29,10 +32,13 @@ struct V2ActivityRow: Sendable {
         playlistRef: String? = nil,
         playlistTitle: String? = nil,
         endReason: String? = nil,
+        itemType: String? = nil,
         matchReason: String = "release_match",
         recordingID: Int64? = nil,
         trackID: Int64? = nil,
-        extraArtists: [String] = []
+        extraArtists: [String] = [],
+        forceUnlinked: Bool = false,
+        trackRecordingReason: String? = nil
     ) {
         self.date = date
         self.hour = hour
@@ -44,10 +50,13 @@ struct V2ActivityRow: Sendable {
         self.playlistRef = playlistRef
         self.playlistTitle = playlistTitle
         self.endReason = endReason
+        self.itemType = itemType
         self.matchReason = matchReason
         self.recordingID = recordingID
         self.trackID = trackID
         self.extraArtists = extraArtists
+        self.forceUnlinked = forceUnlinked
+        self.trackRecordingReason = trackRecordingReason
     }
 }
 
@@ -284,6 +293,7 @@ enum DuckDBTestFixture {
             durationMs: Int64? = nil,
             catalogID: String? = nil,
             extraArtists: [String] = [],
+            recordingReason: String? = nil,
             reuseExisting: Bool = true
         ) throws -> Int64 {
             let exactKey = "\(recordingID.map(String.init) ?? "-")|\(ListeningDatabase.canonicalArtistKey(title))|\(ListeningDatabase.canonicalArtistKey(artist))|\(ListeningDatabase.canonicalArtistKey(album))"
@@ -312,7 +322,7 @@ enum DuckDBTestFixture {
                 try insertObservation(rowID: rid, title: title, artist: artist, album: album, genre: genre, isrc: isrc, durationMs: durationMs)
                 let alid = try ensureAlbum(album)
                 let recStatus = recordingID != nil ? "confirmed" : "unresolved"
-                let recReason = recordingID != nil ? "fixture_confirmed" : "standalone"
+                let recReason = recordingReason ?? (recordingID != nil ? "fixture_confirmed" : "standalone")
                 let tk = ListeningDatabase.canonicalArtistKey(title)
                 try con.execute("""
                     INSERT INTO tracks (track_id, source_row, album_id, recording_id, title, title_key, genre, duration_ms, recording_status, recording_reason)
@@ -429,7 +439,7 @@ enum DuckDBTestFixture {
                 recID = try ensureRecording(id: explicitRec, title: row.title ?? "Recording \(explicitRec)")
             }
             var tid: Int64?
-            if row.trackID != nil || row.title != nil || !row.extraArtists.isEmpty {
+            if !row.forceUnlinked && (row.trackID != nil || row.title != nil || !row.extraArtists.isEmpty) {
                 tid = try ensureTrack(
                     explicitTrackID: row.trackID,
                     recordingID: recID,
@@ -437,23 +447,24 @@ enum DuckDBTestFixture {
                     artist: row.artist,
                     album: row.album,
                     genre: row.genre,
-                    extraArtists: row.extraArtists
+                    extraArtists: row.extraArtists,
+                    recordingReason: row.trackRecordingReason
                 )
             }
-            let directRecID: Int64? = tid == nil ? recID : nil
+            let directRecID: Int64? = (!row.forceUnlinked && tid == nil) ? recID : nil
             let pid = try ensurePlaylist(ref: row.playlistRef, title: row.playlistTitle)
             let hh = String(format: "%02d", max(0, min(23, row.hour)))
             let localStart = "\(row.date) \(hh):00:00"
             try con.execute("""
                 INSERT INTO activity_events (
                     event_id, start_utc, end_utc, offset_s, local_start, local_end, duration_ms,
-                    end_reason, playlist_id, playlist_ref, playlist_title,
+                    item_type, end_reason, playlist_id, playlist_ref, playlist_title,
                     artist_id, resolved_artist, resolved_genre, track_id, direct_recording_id,
                     library_match, match_reason
                 ) VALUES (
                     \(rid), TIMESTAMP \(sqlString(localStart)), NULL, 0,
                     TIMESTAMP \(sqlString(localStart)), NULL, \(row.milliseconds),
-                    \(sqlString(row.endReason)), \(sqlInt(pid)), \(sqlString(row.playlistRef)), \(sqlString(row.playlistTitle)),
+                    \(sqlString(row.itemType)), \(sqlString(row.endReason)), \(sqlInt(pid)), \(sqlString(row.playlistRef)), \(sqlString(row.playlistTitle)),
                     \(sqlInt(aid)), \(sqlString(row.artist)), \(sqlString(row.genre)),
                     \(sqlInt(tid)), \(sqlInt(directRecID)),
                     'unmatched', \(sqlString(row.matchReason))

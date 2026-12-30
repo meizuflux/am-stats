@@ -141,29 +141,66 @@ final class SongListCellView: NSTableCellView {
         cover.display(using: covers, id: song.id, title: song.title, artist: song.displayArtist)
         titleLabel.stringValue = song.title
         titleLabel.toolTip = song.title
-        let artist = song.displayArtist ?? "Artist not listed"
-        artistLabel.stringValue = artist
-        artistLabel.toolTip = artist
-        artistLabel.textColor = song.displayArtist == nil ? Theme.mutedInk : Theme.secondaryInk
-
-        let playsText = "\(Self.integer(song.totalPlays)) \(song.totalPlays == 1 ? "play" : "plays")"
-        let durationText = FormatSupport.formatDuration(milliseconds: song.totalMilliseconds)
-        let skipsText = "\(Self.integer(song.totalSkips)) \(song.totalSkips == 1 ? "skip" : "skips")"
-        switch sort {
-        case .time:
-            metricsLabel.stringValue = durationText
-        case .skips:
-            metricsLabel.stringValue = skipsText
-        case .plays:
-            metricsLabel.stringValue = playsText
+        let statusIndicator = song.listStatusIndicator
+        let artistBase = song.displayArtist
+        let artistDisplay: String
+        if let artistBase, let statusIndicator {
+            artistDisplay = "\(artistBase) · \(statusIndicator)"
+        } else if let statusIndicator {
+            artistDisplay = statusIndicator
+        } else {
+            artistDisplay = artistBase ?? "Artist not listed"
         }
-        metricsLabel.toolTip = "\(playsText) · \(skipsText) · \(durationText)"
+        artistLabel.stringValue = artistDisplay
+        var artistTooltipParts: [String] = []
+        if let artistBase { artistTooltipParts.append(artistBase) }
+        if let album = song.albumTitle?.trimmingCharacters(in: .whitespacesAndNewlines), !album.isEmpty, song.isActivityOnly {
+            artistTooltipParts.append(album)
+        }
+        if song.isActivityOnly {
+            artistTooltipParts.append("Reported from listening history without a matched release. Play and skip counts are unavailable.")
+        }
+        if let inferredExplanation = song.inferredLocalExplanation {
+            artistTooltipParts.append(inferredExplanation)
+        }
+        artistLabel.toolTip = artistTooltipParts.isEmpty ? artistDisplay : artistTooltipParts.joined(separator: " · ")
+        artistLabel.textColor = (artistBase == nil || statusIndicator != nil) ? Theme.mutedInk : Theme.secondaryInk
+
+        let durationText = FormatSupport.formatDuration(milliseconds: song.totalMilliseconds)
+        let playsText: String
+        let skipsText: String
+        if song.hasUnknownPlayCounts {
+            playsText = "Plays unavailable"
+            skipsText = "Skips unavailable"
+            switch sort {
+            case .time:
+                metricsLabel.stringValue = durationText
+            case .skips, .plays:
+                metricsLabel.stringValue = "—"
+            }
+        } else {
+            playsText = "\(Self.integer(song.totalPlays)) \(song.totalPlays == 1 ? "play" : "plays")"
+            skipsText = "\(Self.integer(song.totalSkips)) \(song.totalSkips == 1 ? "skip" : "skips")"
+            switch sort {
+            case .time:
+                metricsLabel.stringValue = durationText
+            case .skips:
+                metricsLabel.stringValue = skipsText
+            case .plays:
+                metricsLabel.stringValue = playsText
+            }
+        }
+        var metricTooltipParts = [playsText, skipsText, durationText]
+        if let statusIndicator { metricTooltipParts.append(statusIndicator) }
+        metricsLabel.toolTip = metricTooltipParts.joined(separator: " · ")
         separator.isHidden = isLast
 
         setAccessibilityElement(true)
         setAccessibilityRole(.group)
         let prefix = rank.map { "Rank \($0), " } ?? ""
-        setAccessibilityLabel("\(prefix)\(song.title), \(artist), \(playsText), \(skipsText), \(durationText)")
+        let a11yPlays = song.hasUnknownPlayCounts ? "plays unavailable" : playsText
+        let a11ySkips = song.hasUnknownPlayCounts ? "skips unavailable" : skipsText
+        setAccessibilityLabel("\(prefix)\(song.title), \(artistDisplay), \(a11yPlays), \(a11ySkips), \(durationText)")
     }
 
     private static func integer(_ value: Int) -> String {
@@ -366,21 +403,21 @@ final class SongMonthRowView: NSView {
 
     required init?(coder: NSCoder) { fatalError() }
 
-    func configure(entry: SongMonth, maxPlays: Int, isPeak: Bool, isLast: Bool) {
+    func configure(entry: SongMonth, maxPlays: Int, isPeak: Bool, isLast: Bool, playsUnavailable: Bool = false) {
         let title = SongsPresentation.monthTitle(entry.month)
         monthLabel.stringValue = title
         monthLabel.font = Typography.system(12, isPeak ? .semibold : .medium)
         monthLabel.textColor = isPeak ? Theme.raspberryDeep : Theme.textPrimary
         peakDot.isHidden = !isPeak
 
-        playsLabel.stringValue = "\(entry.plays)"
-        playsLabel.textColor = isPeak ? Theme.raspberryDeep : Theme.textPrimary
-        skipsLabel.stringValue = "\(entry.skips)"
+        playsLabel.stringValue = playsUnavailable ? "—" : "\(entry.plays)"
+        playsLabel.textColor = playsUnavailable ? Theme.mutedInk : (isPeak ? Theme.raspberryDeep : Theme.textPrimary)
+        skipsLabel.stringValue = playsUnavailable ? "—" : "\(entry.skips)"
         let duration = FormatSupport.formatDuration(milliseconds: entry.milliseconds)
         timeLabel.stringValue = duration
 
-        let ratio = maxPlays > 0 ? max(0.03, min(1.0, CGFloat(entry.plays) / CGFloat(maxPlays))) : 0
-        barFill.isHidden = entry.plays <= 0
+        let ratio = !playsUnavailable && maxPlays > 0 ? max(0.03, min(1.0, CGFloat(entry.plays) / CGFloat(maxPlays))) : 0
+        barFill.isHidden = playsUnavailable || entry.plays <= 0
         configuredIsPeak = isPeak
         applyColors()
         separator.isHidden = isLast || isPeak
@@ -393,7 +430,11 @@ final class SongMonthRowView: NSView {
         let peakNote = isPeak ? ", peak month" : ""
         setAccessibilityElement(true)
         setAccessibilityRole(.group)
-        setAccessibilityLabel("\(title)\(peakNote): \(entry.plays) plays, \(entry.skips) skips, \(duration)")
+        if playsUnavailable {
+            setAccessibilityLabel("\(title)\(peakNote): plays unavailable, skips unavailable, \(duration)")
+        } else {
+            setAccessibilityLabel("\(title)\(peakNote): \(entry.plays) plays, \(entry.skips) skips, \(duration)")
+        }
     }
 
     private func applyColors() {

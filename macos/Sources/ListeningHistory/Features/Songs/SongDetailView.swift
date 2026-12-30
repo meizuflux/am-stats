@@ -35,6 +35,20 @@ final class SongDetailView: AppSurfaceView {
     private let headerStack = NSStackView()
     private let highlightsRow = NSStackView()
     private let patternsRow = NSStackView()
+    let missingMetadataChip = InsightBadgeLabel(
+        text: "Missing metadata",
+        textColor: Theme.secondaryInk,
+        background: Theme.borderSubtle,
+        font: Typography.system(10.5, .medium),
+        horizontalInset: 8, verticalInset: 3
+    )
+    let inferredLocalChip = InsightBadgeLabel(
+        text: "Includes inferred local",
+        textColor: Theme.secondaryInk,
+        background: Theme.borderSubtle,
+        font: Typography.system(10.5, .medium),
+        horizontalInset: 8, verticalInset: 3
+    )
     private let peakChip = InsightBadgeLabel(
         text: "",
         textColor: Theme.raspberryDeep,
@@ -89,8 +103,13 @@ final class SongDetailView: AppSurfaceView {
         highlightsRow.orientation = .horizontal
         highlightsRow.alignment = .centerY
         highlightsRow.spacing = 6
+        highlightsRow.detachesHiddenViews = true
+        highlightsRow.addArrangedSubview(missingMetadataChip)
+        highlightsRow.addArrangedSubview(inferredLocalChip)
         highlightsRow.addArrangedSubview(peakChip)
         highlightsRow.addArrangedSubview(firstHeardChip)
+        missingMetadataChip.isHidden = true
+        inferredLocalChip.isHidden = true
 
         headerStack.orientation = .vertical
         headerStack.alignment = .leading
@@ -226,14 +245,31 @@ final class SongDetailView: AppSurfaceView {
         openHistoryButton.setAccessibilityLabel(showsOpenHistoryAction ? "View all history for \(song.title)" : "View all history for selected song")
         titleLabel.stringValue = song.title
         titleLabel.toolTip = song.title
-        let artist = song.displayArtist ?? "Artist not listed"
-        artistLabel.stringValue = artist
+        let artistBase = song.displayArtist ?? "Artist not listed"
+        if song.isActivityOnly,
+           let album = song.albumTitle?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !album.isEmpty {
+            artistLabel.stringValue = "\(artistBase) · \(album)"
+        } else {
+            artistLabel.stringValue = artistBase
+        }
         artistLabel.textColor = song.displayArtist == nil ? Theme.mutedInk : Theme.secondaryInk
         artistLabel.isHidden = false
 
         let duration = FormatSupport.formatDuration(milliseconds: song.totalMilliseconds)
         let monthCount = song.monthsNewestFirst.count
-        summaryLabel.stringValue = "\(song.totalPlays) \(song.totalPlays == 1 ? "play" : "plays") · \(song.totalSkips) \(song.totalSkips == 1 ? "skip" : "skips") · \(duration) · \(monthCount) \(monthCount == 1 ? "month" : "months")"
+        let monthsWord = monthCount == 1 ? "month" : "months"
+        if song.hasUnknownPlayCounts {
+            summaryLabel.stringValue = "\(duration) · Plays unavailable · Skips unavailable · \(monthCount) \(monthsWord)"
+        } else {
+            summaryLabel.stringValue = "\(song.totalPlays) \(song.totalPlays == 1 ? "play" : "plays") · \(song.totalSkips) \(song.totalSkips == 1 ? "skip" : "skips") · \(duration) · \(monthCount) \(monthsWord)"
+        }
+
+        missingMetadataChip.isHidden = !song.isActivityOnly
+        missingMetadataChip.toolTip = "Reported from listening history without a matched release. Play and skip counts are unavailable."
+        inferredLocalChip.isHidden = !song.hasInferredLocalListening
+        inferredLocalChip.text = song.hasUnknownPlayCounts ? "Inferred local music" : "Includes inferred local"
+        inferredLocalChip.toolTip = song.inferredLocalExplanation
 
         if let peak = peakEntry, peak.plays > 0 {
             peakChip.text = "Peak \(SongsPresentation.monthTitle(peak.month)) · \(peak.plays) \(peak.plays == 1 ? "play" : "plays")"
@@ -249,18 +285,29 @@ final class SongDetailView: AppSurfaceView {
         }
 
         let showMonthTable = monthlyTableView.update(song: song, peakEntry: peakEntry)
-        highlightsRow.isHidden = !showMonthTable || (peakChip.isHidden && firstHeardChip.isHidden)
+        let hasStatusChips = !missingMetadataChip.isHidden || !inferredLocalChip.isHidden
+        highlightsRow.isHidden = !(hasStatusChips || (showMonthTable && (!peakChip.isHidden || !firstHeardChip.isHidden)))
 
         if !showMonthTable && !monthlyTableView.displayedMonths.isEmpty {
             let monthName = SongsPresentation.monthTitle(monthlyTableView.displayedMonths[0].month)
-            let playsText = "\(song.totalPlays) \(song.totalPlays == 1 ? "play" : "plays")"
-            singleMonthSummaryLabel.stringValue = "First seen \(monthName) · Peak \(monthName) · \(playsText)"
+            if song.hasUnknownPlayCounts {
+                singleMonthSummaryLabel.stringValue = "First seen \(monthName) · \(duration) · Plays unavailable"
+            } else {
+                let playsText = "\(song.totalPlays) \(song.totalPlays == 1 ? "play" : "plays")"
+                singleMonthSummaryLabel.stringValue = "First seen \(monthName) · Peak \(monthName) · \(playsText)"
+            }
             singleMonthSummaryLabel.isHidden = false
         } else {
             singleMonthSummaryLabel.isHidden = true
         }
 
-        setAccessibilityLabel("Song detail for \(song.title) by \(artist): \(summaryLabel.stringValue).")
+        var statusNotes: [String] = []
+        if song.isActivityOnly { statusNotes.append("missing metadata") }
+        if song.hasInferredLocalListening {
+            statusNotes.append(song.hasUnknownPlayCounts ? "inferred local music" : "includes inferred local listening")
+        }
+        let statusSuffix = statusNotes.isEmpty ? "" : " (\(statusNotes.joined(separator: ", ")))"
+        setAccessibilityLabel("Song detail for \(song.title) by \(artistBase)\(statusSuffix): \(summaryLabel.stringValue).")
 
         if changed, window?.isVisible == true, !Motion.systemReduceMotion {
             Motion.pulse(self, from: 0.74, duration: Motion.micro, curve: .enter, key: "songSwitch")

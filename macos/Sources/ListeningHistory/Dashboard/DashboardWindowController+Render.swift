@@ -333,7 +333,24 @@ extension DashboardWindowController {
             span: headerSpan,
             activeArtist: s.selectedArtist
         )
-        homeMetricsRow.update(data: data)
+        let coverageScope: HomeListeningCoverageScope? = {
+            guard ListeningDatabaseLocation.url(beside: store.sourcePath) != nil else { return nil }
+            let startDate = CivilDate.fromDayNumber(s.windowStartDayNumber).isoString
+            let endDate = CivilDate.fromDayNumber(s.endDayNumber).isoString
+            let query = activeDatabase?.request.currentQuery ?? ListeningQuery(
+                startDate: startDate,
+                endDate: endDate,
+                artist: s.selectedArtistIsUnknown ? nil : s.selectedArtist,
+                artistIsUnknown: s.selectedArtistIsUnknown
+            )
+            return HomeListeningCoverageScope(
+                title: title,
+                spanLabel: span,
+                query: query,
+                isAllTime: effectivePeriod == nil && s.range == .allTime
+            )
+        }()
+        homeMetricsRow.update(data: data, coverageScope: coverageScope)
     }
 
     func makeGenreArtistsMenu(for genre: GenreStat) -> NSMenu {

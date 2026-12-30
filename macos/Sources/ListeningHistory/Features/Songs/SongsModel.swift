@@ -13,6 +13,7 @@ enum SongsPresentation {
         switch sort {
         case .plays:
             return songs.sorted { lhs, rhs in
+                if lhs.hasUnknownPlayCounts != rhs.hasUnknownPlayCounts { return !lhs.hasUnknownPlayCounts }
                 if lhs.totalPlays != rhs.totalPlays { return lhs.totalPlays > rhs.totalPlays }
                 if lhs.totalMilliseconds != rhs.totalMilliseconds { return lhs.totalMilliseconds > rhs.totalMilliseconds }
                 return SongRecord.titleOrder(lhs, rhs)
@@ -25,6 +26,7 @@ enum SongsPresentation {
             }
         case .skips:
             return songs.sorted { lhs, rhs in
+                if lhs.hasUnknownPlayCounts != rhs.hasUnknownPlayCounts { return !lhs.hasUnknownPlayCounts }
                 if lhs.totalSkips != rhs.totalSkips { return lhs.totalSkips > rhs.totalSkips }
                 if lhs.totalPlays != rhs.totalPlays { return lhs.totalPlays > rhs.totalPlays }
                 if lhs.totalMilliseconds != rhs.totalMilliseconds { return lhs.totalMilliseconds > rhs.totalMilliseconds }

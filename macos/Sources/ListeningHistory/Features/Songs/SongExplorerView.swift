@@ -736,6 +736,9 @@ final class SongExplorerView: AppSurfaceView, NSSearchFieldDelegate, NSTableView
             return filtered.sorted { lhs, rhs in
                 switch sort {
                 case .plays:
+                    if lhs.hasUnknownPlayCounts != rhs.hasUnknownPlayCounts {
+                        return !lhs.hasUnknownPlayCounts
+                    }
                     if lhs.totalPlays != rhs.totalPlays { return lhs.totalPlays > rhs.totalPlays }
                     if lhs.totalMilliseconds != rhs.totalMilliseconds {
                         return lhs.totalMilliseconds > rhs.totalMilliseconds
@@ -746,6 +749,9 @@ final class SongExplorerView: AppSurfaceView, NSSearchFieldDelegate, NSTableView
                     }
                     if lhs.totalPlays != rhs.totalPlays { return lhs.totalPlays > rhs.totalPlays }
                 case .skips:
+                    if lhs.hasUnknownPlayCounts != rhs.hasUnknownPlayCounts {
+                        return !lhs.hasUnknownPlayCounts
+                    }
                     if lhs.totalSkips != rhs.totalSkips { return lhs.totalSkips > rhs.totalSkips }
                     if lhs.totalPlays != rhs.totalPlays { return lhs.totalPlays > rhs.totalPlays }
                     if lhs.totalMilliseconds != rhs.totalMilliseconds {
