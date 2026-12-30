@@ -173,9 +173,13 @@ def resolve_activity(db):
           FROM st_activity_events a
           LEFT JOIN lib_choices lc USING(event_id)
           LEFT JOIN lib_any la USING(event_id)
-          LEFT JOIN supplement_choices sc ON sc.event_id=a.event_id AND la.event_id IS NULL
+          -- Conditions on the left side go inside the key: as separate ON terms they force
+          -- a nested-loop join.
+          LEFT JOIN supplement_choices sc
+            ON sc.event_id=CASE WHEN la.event_id IS NULL THEN a.event_id END
           LEFT JOIN supplement_links sl ON sl.row_id=sc.evidence_id
-          LEFT JOIN supplement_shared_artists sa ON sa.row_id=sc.evidence_id AND sl.row_id IS NULL;
+          LEFT JOIN supplement_shared_artists sa
+            ON sa.row_id=CASE WHEN sl.row_id IS NULL THEN sc.evidence_id END;
 
         INSERT INTO act_candidates
           -- Tier 30: unique track currently inside the played playlist.
@@ -371,12 +375,12 @@ def resolve_activity(db):
           FROM act_primary p
           LEFT JOIN act_fallback fb USING(event_id)
           LEFT JOIN act_unique_artists ua
-            ON fb.track_id IS NULL
-           AND fb.direct_recording_id IS NULL
-           AND p.base_reason='supplement_credit_only'
-           AND p.artist_id IS NULL
-           AND p.resolved_artist IS NOT NULL
-           AND ua.name_key=p.supp_artist_key;
+            ON ua.name_key=CASE WHEN fb.track_id IS NULL
+                                 AND fb.direct_recording_id IS NULL
+                                 AND p.base_reason='supplement_credit_only'
+                                 AND p.artist_id IS NULL
+                                 AND p.resolved_artist IS NOT NULL
+                                THEN p.supp_artist_key END;
 
         UPDATE st_activity_events a SET
           track_id=d.track_id,

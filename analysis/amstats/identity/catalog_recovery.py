@@ -27,7 +27,7 @@ from amstats.identity.match import (
     has_version_album_marker,
     masked_title_match,
 )
-from amstats.storage.duckdb_bulk import insert_rows
+from amstats.storage.duckdb_bulk import insert_columns, insert_rows
 
 RULE_FEAT_RELEASE = "catalog_feat_release_match"
 RULE_MASKED_RELEASE = "catalog_masked_release_match"
@@ -498,12 +498,10 @@ def resolve(db) -> dict[str, Any]:
             WHERE a.event_id = u.event_id
             """
         )
-        db.executemany(
-            """
-            INSERT INTO st_field_evidence
-              (row_id, field_name, evidence_row, rule_code, direction, selected, origin, external_id)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-            """,
+        insert_columns(
+            db, "st_field_evidence",
+            ("row_id", "field_name", "evidence_row", "rule_code", "direction", "selected", "origin",
+             "external_id"),
             evidence_rows,
         )
     finally:

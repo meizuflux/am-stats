@@ -10,6 +10,7 @@ observations.
 from collections import Counter, defaultdict
 
 from amstats.identity.match import artists_same_set, normalize_text
+from amstats.storage.duckdb_bulk import insert_columns, insert_rows
 
 MATCH_REASON = "local_duration_inferred"
 
@@ -673,40 +674,41 @@ def _resolve_duplicates(db):
                     MATCH_REASON, "supports", True, "tracks", "",
                 ))
 
-    if resolved_durs:
-        db.executemany("INSERT INTO lm_dup_resolved VALUES (?)", resolved_durs)
-    if bridge_conflict_rows:
-        db.executemany("INSERT INTO lm_dup_bridge_conflicts VALUES (?, ?)", bridge_conflict_rows)
-    if anchor_track_rows:
-        db.executemany("""
-            INSERT INTO st_tracks (
-                track_id, source_row, album_id, recording_id,
-                title, title_key, version_label, genre,
-                disc_no, track_no, duration_ms, explicit_flag,
-                recording_status, recording_reason
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        """, anchor_track_rows)
-    if anchor_artist_rows:
-        db.executemany("""
-            INSERT INTO st_track_artists (
-                track_id, credit_no, artist_id, credited_as, credit_role
-            ) VALUES (?, ?, ?, ?, ?)
-        """, anchor_artist_rows)
+    insert_rows(db, "lm_dup_resolved", resolved_durs)
+    insert_rows(db, "lm_dup_bridge_conflicts", bridge_conflict_rows)
+    insert_columns(
+        db, "st_tracks",
+        ("track_id", "source_row", "album_id", "recording_id", "title", "title_key", "version_label",
+         "genre", "disc_no", "track_no", "duration_ms", "explicit_flag", "recording_status",
+         "recording_reason"),
+        anchor_track_rows,
+    )
+    insert_columns(
+        db, "st_track_artists",
+        ("track_id", "credit_no", "artist_id", "credited_as", "credit_role"),
+        anchor_artist_rows,
+    )
     if event_updates:
-        db.executemany("""
-            UPDATE st_activity_events
-            SET track_id = ?,
-                direct_recording_id = ?,
-                artist_id = ?,
-                resolved_artist = ?,
-                resolved_genre = ?,
-                match_reason = ?
-            WHERE event_id = ?
-        """, event_updates)
-    if dup_evidence_rows:
-        db.executemany("""
-            INSERT INTO lm_dup_evidence VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-        """, dup_evidence_rows)
+        db.execute("""
+            CREATE TEMP TABLE lm_dup_updates(
+                track_id BIGINT, direct_recording_id BIGINT, artist_id BIGINT,
+                resolved_artist VARCHAR, resolved_genre VARCHAR, match_reason VARCHAR,
+                event_id BIGINT PRIMARY KEY)
+        """)
+        insert_rows(db, "lm_dup_updates", event_updates)
+        db.execute("""
+            UPDATE st_activity_events a
+            SET track_id = u.track_id,
+                direct_recording_id = u.direct_recording_id,
+                artist_id = u.artist_id,
+                resolved_artist = u.resolved_artist,
+                resolved_genre = u.resolved_genre,
+                match_reason = u.match_reason
+            FROM lm_dup_updates u
+            WHERE a.event_id = u.event_id
+        """)
+        db.execute("DROP TABLE lm_dup_updates")
+    insert_rows(db, "lm_dup_evidence", dup_evidence_rows)
 
 
 def resolve(db):

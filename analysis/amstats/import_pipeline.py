@@ -940,6 +940,9 @@ def _run_reconcile_stage(ctx: _StageContext) -> str:
 
     _cleanup_temp_db(ctx.temp_db)
     connection = duckdb.connect(str(ctx.temp_db))
+    # This private file is written once and checkpointed at the end; automatic checkpoints
+    # in between only leave dead blocks behind.
+    connection.execute("SET checkpoint_threshold='1TB'")
     ctx.connection = connection
     facts_report = facts.build(
         connection,
@@ -1432,13 +1435,13 @@ def run_pipeline(
             )
             completion_stats = _completion_stats_from_v2(db_connection)
             distinct_songs_count = completion_stats["distinctSongs"]
+            from amstats.storage import keys
+
+            keys.strip_report_keys(db_connection)
             db_connection.execute("CHECKPOINT")
             emit_build_progress(0.85, "build steps", 3)
             db_connection.close()
             db_connection = None
-            from amstats.storage import facts
-
-            facts.compact_runtime_db(temp_db)
             database_path = output_path / "listening.duckdb"
             os.replace(temp_db, database_path)
             temp_db = None

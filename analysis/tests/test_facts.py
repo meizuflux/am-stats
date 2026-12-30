@@ -8,7 +8,7 @@ from pathlib import Path
 
 import duckdb
 
-from amstats.storage import facts, songs
+from amstats.storage import facts, keys, songs
 from amstats.ingestion import library
 
 
@@ -62,8 +62,9 @@ class FactImportTests(FactFixture):
         self.assertEqual(self.query("SELECT count(*) FROM observations WHERE duration_ms=500"), [(2,)])
         self.assertIn("malformed_hours", self.query(
             "SELECT day_reason FROM daily_track_counts ORDER BY count_id DESC LIMIT 1")[0][0])
-        with self.assertRaises(duckdb.ConstraintException):
-            self.db.execute("INSERT INTO source_rows SELECT * REPLACE (999 AS row_id) FROM source_rows LIMIT 1")
+        self.db.execute("INSERT INTO source_rows SELECT * REPLACE (999 AS row_id) FROM source_rows LIMIT 1")
+        with self.assertRaisesRegex(ValueError, r"UNIQUE violated: source_rows\(source_id, ordinal, subrow\)"):
+            keys.check(self.db, facts.BULK)
 
     def test_conflicts_and_children(self):
         self.archive(library.TRACKS_ZIP, [{"Apple Music Track Identifier": "001",
@@ -882,98 +883,3 @@ class FactImportTests(FactFixture):
                     db.execute("SELECT COUNT(*) FROM daily_track_counts").fetchone()[0], 1
                 )
 
-    def test_compact_runtime_db_preserves_all_tables_views_macros_and_permissions(self):
-        import os
-        from amstats.reports import library_insights
-        from amstats.validation import snapshot
-
-        self.archive(library.TRACKS_ZIP, [{
-            "Title": "Synthetic", "Artist": "Credit", "Album": "Release",
-            "Album Artist": "Credit", "Track Duration": 500,
-            "Track Identifier": "1", "Apple Music Track Identifier": "100",
-            "Date Added To Library": "2025-01-01T00:00:00Z",
-        }])
-        self.archive(library.PLAYLISTS_ZIP, [{
-            "Title": "Mix", "Container Identifier": "p1",
-            "Added Date": "2025-01-01T00:00:00Z",
-            "Playlist Item Identifiers": ["1"],
-        }])
-        self.archive(library.ACTIVITY_ZIP, [{
-            "Transaction Type": "addItems",
-            "Transaction Date": "2025-01-01T00:00:00Z",
-            "Tracks": [{"Track Identifier": "1"}],
-            "UserAgent": "Internal test",
-        }])
-        db_path = self.root / "staged.duckdb"
-        with duckdb.connect(str(db_path)) as db:
-            facts.build(db, self.root, "compact-test", resolve=True)
-            songs.install(db)
-            library_insights.write_library_staged(db)
-            db.execute("CHECKPOINT")
-        os.chmod(db_path, 0o600)
-
-        # Snapshot baseline tables, views, macros, and library_insights output.
-        with duckdb.connect(str(db_path), read_only=True) as before_db:
-            tables = [
-                r[0] for r in before_db.execute("""
-                    SELECT table_name FROM information_schema.tables
-                    WHERE table_schema='main' AND table_type='BASE TABLE'
-                    ORDER BY table_name
-                """).fetchall()
-            ]
-            views = [
-                r[0] for r in before_db.execute("""
-                    SELECT view_name FROM duckdb_views()
-                    WHERE schema_name='main' AND NOT internal
-                    ORDER BY view_name
-                """).fetchall()
-            ]
-            before_tables = {
-                t: before_db.execute(f'SELECT * FROM "{t}" ORDER BY ALL').fetchall()
-                for t in tables
-            }
-            before_views = {
-                v: before_db.execute(f'SELECT * FROM "{v}" ORDER BY ALL').fetchall()
-                for v in views
-            }
-            before_day_macro = before_db.execute(
-                "SELECT * FROM day_measures('2024-12-30'::DATE, '2025-01-02'::DATE) ORDER BY ALL"
-            ).fetchall()
-            before_month_macro = before_db.execute(
-                "SELECT * FROM month_coverage('2024-12-01'::DATE, '2025-01-01'::DATE) ORDER BY ALL"
-            ).fetchall()
-            before_insights = library_insights.build_insights(before_db)
-
-        stats = facts.compact_runtime_db(db_path)
-        self.assertEqual(stats["tables_copied"], len(tables))
-        self.assertTrue(stats["views_installed"])
-        self.assertGreater(stats["after_bytes"], 0)
-        self.assertEqual(db_path.stat().st_mode & 0o777, 0o600)
-
-        with duckdb.connect(str(db_path), read_only=True) as after_db:
-            snapshot.validate(after_db)
-            after_tables = {
-                t: after_db.execute(f'SELECT * FROM "{t}" ORDER BY ALL').fetchall()
-                for t in tables
-            }
-            after_views = {
-                v: after_db.execute(f'SELECT * FROM "{v}" ORDER BY ALL').fetchall()
-                for v in views
-            }
-            after_day_macro = after_db.execute(
-                "SELECT * FROM day_measures('2024-12-30'::DATE, '2025-01-02'::DATE) ORDER BY ALL"
-            ).fetchall()
-            after_month_macro = after_db.execute(
-                "SELECT * FROM month_coverage('2024-12-01'::DATE, '2025-01-01'::DATE) ORDER BY ALL"
-            ).fetchall()
-            after_insights = library_insights.build_insights(after_db)
-
-        self.assertEqual(before_tables, after_tables)
-        self.assertEqual(before_views, after_views)
-        self.assertEqual(before_day_macro, after_day_macro)
-        self.assertEqual(before_month_macro, after_month_macro)
-        self.assertEqual(before_insights, after_insights)
-
-        # Full views.sql (including DELETE/INSERT ON CONFLICT on coverage) stays idempotent.
-        with duckdb.connect(str(db_path)) as rw_db:
-            songs.install(rw_db)

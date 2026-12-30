@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import math
 from itertools import islice
-from typing import Any, Iterable
+from typing import Any, Iterable, Sequence
 
 DEFAULT_CHUNK_SIZE = 500
 # Tiny metadata tables (often one row) are faster with one literal statement;
@@ -155,10 +155,30 @@ def insert_rows(
     return total
 
 
+def insert_columns(
+    connection: Any,
+    table: str,
+    columns: Sequence[str],
+    rows: Iterable[tuple[Any, ...]],
+) -> int:
+    """``insert_rows`` for a subset of columns; the others are NULL, not their default."""
+    names = [col[0] for col in connection.execute(f"SELECT * FROM {table} LIMIT 0").description]
+    unknown = set(columns) - set(names)
+    if unknown:
+        raise ValueError(f"Unknown {table} columns: {sorted(unknown)}")
+    slots = [columns.index(name) if name in columns else None for name in names]
+    return insert_rows(
+        connection,
+        table,
+        (tuple(None if slot is None else row[slot] for slot in slots) for row in rows),
+    )
+
+
 __all__ = [
     "ARROW_BATCH_SIZE",
     "ARROW_THRESHOLD",
     "DEFAULT_CHUNK_SIZE",
+    "insert_columns",
     "insert_polars",
     "insert_rows",
     "sql_literal",

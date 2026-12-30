@@ -17,7 +17,7 @@ from amstats.identity.match import (
     has_audio_variant_risk,
     normalize_text,
 )
-from amstats.storage.duckdb_bulk import insert_rows
+from amstats.storage.duckdb_bulk import insert_columns, insert_rows
 
 CATALOG_SOURCES = ("itunes_lookup_us", "music_library", "tracks")
 STRONG_META_TD_SOURCES = (
@@ -579,15 +579,11 @@ def recover(db, utc_end=True):
             if artist_id is not None:
                 add_evidence(eid, "artist_id", artist_src_row, "activity_artist_name", "supports", True, artist_origin)
 
-    if track_artist_rows:
-        db.executemany(
-            """
-            INSERT INTO st_track_artists
-              (track_id, credit_no, artist_id, credited_as, credit_role)
-            VALUES (?, ?, ?, ?, ?)
-            """,
-            track_artist_rows,
-        )
+    insert_columns(
+        db, "st_track_artists",
+        ("track_id", "credit_no", "artist_id", "credited_as", "credit_role"),
+        track_artist_rows,
+    )
     if event_updates:
         db.execute(
             "CREATE TEMP TABLE activity_credit_updates(event_id BIGINT PRIMARY KEY, artist_id BIGINT, resolved_artist VARCHAR)"

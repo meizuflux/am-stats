@@ -5,7 +5,7 @@ from amstats.identity import (
 )
 from amstats.identity.groups import prepare_catalog, reconcile_recordings
 from amstats.identity.match import normalize_text
-from amstats.storage.duckdb_bulk import insert_rows
+from amstats.storage.duckdb_bulk import insert_columns, insert_rows
 
 
 def activity_only_songs(db):
@@ -114,25 +114,17 @@ def activity_only_songs(db):
 
     db.execute("CREATE TEMP TABLE activity_only_map(event_id BIGINT, anchor BIGINT, match_reason VARCHAR)")
     insert_rows(db, "activity_only_map", event_links)
-    db.executemany(
-        """
-        INSERT INTO st_tracks
-          (track_id, source_row, title, title_key,
-           genre, duration_ms, explicit_flag,
-           recording_status, recording_reason)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-        """,
+    insert_columns(
+        db, "st_tracks",
+        ("track_id", "source_row", "title", "title_key", "genre", "duration_ms", "explicit_flag",
+         "recording_status", "recording_reason"),
         track_rows,
     )
-    if artist_rows:
-        db.executemany(
-            """
-            INSERT INTO st_track_artists
-              (track_id, credit_no, artist_id, credited_as, credit_role)
-            VALUES (?, ?, ?, ?, ?)
-            """,
-            artist_rows,
-        )
+    insert_columns(
+        db, "st_track_artists",
+        ("track_id", "credit_no", "artist_id", "credited_as", "credit_role"),
+        artist_rows,
+    )
     db.execute("""
         UPDATE st_activity_events a SET track_id=m.anchor
         FROM activity_only_map m WHERE a.event_id=m.event_id;

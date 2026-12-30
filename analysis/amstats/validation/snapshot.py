@@ -2,7 +2,7 @@
 
 
 def compare_copy(db, table):
-    # Final PKs are unique. Equal cardinality plus full-row set equality also
+    # keys.check proves final PKs unique. Equal cardinality plus full-row set equality also
     # catches duplicate staged keys and substitutions at equal aggregate totals.
     mismatch = db.execute(f"""
         SELECT (SELECT count(*) FROM {table}) <> (SELECT count(*) FROM st_{table})

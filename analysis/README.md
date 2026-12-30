@@ -96,7 +96,7 @@ PYTHONPATH=analysis uv run --project analysis python -m amstats.import_pipeline 
 | Directory | Modules |
 | --- | --- |
 | `amstats/common.py` | Shared stdlib-only helpers |
-| `amstats/storage/` | `file_io`, `demo`; DuckDB helpers (`duckdb_bulk`, `duckdb_library`, `duckdb_library_details`, `facts`, `songs`, `staged_reports`) and `schema.sql` / `views.sql` |
+| `amstats/storage/` | `file_io`, `demo`; DuckDB helpers (`duckdb_bulk`, `keys`, `duckdb_library`, `duckdb_library_details`, `facts`, `songs`, `staged_reports`) and `schema.sql` / `views.sql` |
 | `amstats/ingestion/` | `library`, `events`, `segments`, `recording_sources`, `daily_tracks`, `parsing`, `timestamps` |
 | `amstats/identity/` | `recording_identity`, `groups`, `attribution`, `local_music`, `daily_credits`, `activity_credits`, `catalog_recovery`, `evidence`, `supplements` |
 | `amstats/reports/` | `library_insights`, `library_extended` |

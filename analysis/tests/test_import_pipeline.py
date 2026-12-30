@@ -262,18 +262,12 @@ class UnifiedPipelineTests(unittest.TestCase):
             self.assertGreater(
                 con.execute("SELECT COUNT(*) FROM activity_events").fetchone()[0], 0
             )
-            # Runtime compaction strips ART build indexes while preserving the coverage PK.
-            non_coverage_pks = con.execute(
-                "SELECT COUNT(*) FROM duckdb_constraints() "
-                "WHERE constraint_type IN ('PRIMARY KEY', 'UNIQUE', 'FOREIGN KEY') "
-                "AND table_name != 'coverage'"
-            ).fetchone()[0]
-            self.assertEqual(non_coverage_pks, 0)
-            coverage_pks = con.execute(
-                "SELECT COUNT(*) FROM duckdb_constraints() "
-                "WHERE constraint_type = 'PRIMARY KEY' AND table_name = 'coverage'"
-            ).fetchone()[0]
-            self.assertEqual(coverage_pks, 1)
+            # Bulk tables ship without key indexes; the small ones views.sql relies on keep theirs.
+            indexed = {row[0] for row in con.execute(
+                "SELECT DISTINCT table_name FROM duckdb_constraints() "
+                "WHERE constraint_type IN ('PRIMARY KEY', 'UNIQUE', 'FOREIGN KEY')"
+            ).fetchall()}
+            self.assertEqual(indexed, {"metadata", "sources", "coverage", "coverage_evidence"})
 
     def test_zip_archive_input_and_safe_extraction_guards(self) -> None:
         rc, output, events, _ = self.shared_zip()
@@ -1006,7 +1000,7 @@ class FailsafeTests(unittest.TestCase):
         self.assertEqual(events[-1]["type"], "complete")
         self.assertTrue((out_dir / "listening.duckdb").is_file())
 
-    def test_staged_db_uses_single_connection_before_compaction(self) -> None:
+    def test_staged_db_uses_single_connection(self) -> None:
         export = test_events.write_export(
             self.root / "export-single-conn",
             [test_events.make_row()],
@@ -1030,7 +1024,7 @@ class FailsafeTests(unittest.TestCase):
         staged_opens = [
             path
             for path in opened_targets
-            if ".listening-" in Path(path).name and ".compact." not in Path(path).name
+            if ".listening-" in Path(path).name
         ]
         self.assertEqual(len(staged_opens), 1)
 

@@ -2,9 +2,7 @@
 import csv
 import datetime as dt
 import duckdb
-import os
 import re
-import tempfile
 import zipfile
 from collections import Counter, defaultdict
 from contextlib import closing
@@ -12,7 +10,7 @@ from pathlib import Path
 from amstats import common
 from amstats.ingestion import recording_sources as rs
 from amstats.ingestion import daily_tracks, events, library, segments, timestamps
-from amstats.storage import file_io
+from amstats.storage import file_io, keys
 from amstats.storage.duckdb_bulk import insert_rows, sql_literal
 
 _ASCII_WS_SQL = "' ' || chr(9) || chr(10) || chr(11) || chr(12) || chr(13)"
@@ -50,10 +48,22 @@ TABLES = ("sources", "source_rows", "observations", "artists", "albums", "record
           "playlists", "playlist_items", "favorites",
           "library_transactions", "transaction_items", "activity_events", "daily_track_counts",
           "field_evidence", "duplicate_candidates")
+# Built without key indexes and checked in bulk. ``sources`` stays indexed: coverage_evidence references it.
+BULK = frozenset(TABLES) - {"sources"}
+# Physical row order, chosen for compression and range scans.
+SORT_KEYS = {
+    "field_evidence": "field_name, rule_code, row_id",
+    "source_rows": "source_id, ordinal, subrow",
+    "transaction_items": "transaction_id, operation, position",
+    "observations": "row_id",
+    "activity_events": "local_start, event_id",
+    "daily_track_counts": "source_day, count_id",
+    "track_identifiers": "namespace, track_id, row_id",
+}
 
 
 class Stage:
-    """Private unconstrained batches. Insert each constrained table once, parent first."""
+    """Private unconstrained batches. Fill each final table once, sorted, then check its keys."""
 
     def __init__(self, db):
         self.db = db
@@ -112,10 +122,12 @@ class Stage:
         for idx, table in enumerate(TABLES, 1):
             frac = copy_start + (copy_end - copy_start) * (idx / total_tables)
             _emit(progress, "finish:copy", frac, table)
-            self.db.execute(f"INSERT INTO {table} SELECT * FROM st_{table}")
+            order = f" ORDER BY {SORT_KEYS[table]}" if table in SORT_KEYS else ""
+            self.db.execute(f"INSERT INTO {table} SELECT * FROM st_{table}{order}")
             if resolve:
                 snapshot.compare_copy(self.db, table)
             self.db.execute(f"DROP TABLE st_{table}")
+        keys.check(self.db, BULK)
         if resolve:
             _emit(progress, "finish:validate", 0.95)
             snapshot.validate(self.db)
@@ -1541,7 +1553,7 @@ def reconcile(db, expected, totals, child_counts):
 def build(db, root, snapshot_id, *, resolve=False, utc_end=False, supplements=None, progress=None):
     """Use an empty private connection. No enrichment, snapshot discovery or publication."""
     root = common.locate_activity_dir(root, [FILES["activity"]])
-    db.execute(Path(__file__).with_name("schema.sql").read_text())
+    keys.create(db, BULK)
     insert_rows(db, "metadata", [("schema_version", "2"), ("snapshot_id", str(snapshot_id)),
                                  ("resolver_version", "1" if resolve else "pending"), ("normalization_version", "1")])
     stage = Stage(db)
@@ -1570,127 +1582,3 @@ def compare(report, audit):
             or (report["plays"], report["skips"], report["reported_ms"]) !=
                (daily["plays"], daily["skips"], daily["ms"])):
         raise ValueError("Phase 1 measure mismatch")
-
-
-_COMPACT_SORT_KEYS = {
-    "field_evidence": ("field_name", "rule_code", "row_id"),
-    "source_rows": ("source_id", "ordinal", "subrow"),
-    "transaction_items": ("transaction_id", "operation", "position"),
-    "observations": ("row_id",),
-    "activity_events": ("local_start", "event_id"),
-    "daily_track_counts": ("source_day", "count_id"),
-    "track_identifiers": ("namespace", "track_id", "row_id"),
-    "coverage": ("basis", "measure", "day"),
-}
-
-
-def _quote_ident(name):
-    return '"' + name.replace('"', '""') + '"'
-
-
-def _views_ddl():
-    text = Path(__file__).with_name("views.sql").read_text()
-    no_comments = "\n".join(
-        line for line in text.splitlines() if not line.strip().startswith("--")
-    )
-    stmts = [
-        stmt.strip()
-        for stmt in no_comments.split(";")
-        if stmt.strip() and stmt.strip().upper().startswith("CREATE ")
-    ]
-    return ";\n".join(stmts) + ";\n"
-
-
-def compact_runtime_db(db_path):
-    """Rewrite a validated, checkpointed DuckDB file without ART build indexes.
-
-    All base tables, rows, views, and table macros are preserved losslessly (including
-    field_evidence, source_rows, and transaction_items), while stripping PK/UNIQUE/FK
-    ART indexes that account for ~88% of the staged file size. The small coverage PK
-    is kept so views.sql remains idempotent.
-
-    Call only after facts.reconcile(), snapshot.validate(), and library_insights writes
-    have succeeded on the fully constrained staging database.
-    """
-    target = Path(db_path)
-    if not target.is_file():
-        raise ValueError("compact_runtime_db requires a regular database file")
-    stat = target.stat()
-    before_bytes = stat.st_size
-    mode = stat.st_mode & 0o777
-    fd, tmp_name = tempfile.mkstemp(
-        dir=target.parent,
-        prefix=f".{target.name}.",
-        suffix=".compact.duckdb",
-    )
-    os.close(fd)
-    tmp_path = Path(tmp_name)
-    tmp_path.unlink(missing_ok=True)
-    views_installed = False
-    tables_copied = 0
-    try:
-        with duckdb.connect(str(tmp_path)) as dst:
-            dst.execute(f"ATTACH {sql_literal(str(target))} AS _src (READ_ONLY)")
-            tables = [
-                row[0]
-                for row in dst.execute("""
-                    SELECT table_name FROM information_schema.tables
-                    WHERE table_catalog = '_src'
-                      AND table_schema = 'main'
-                      AND table_type = 'BASE TABLE'
-                    ORDER BY table_name
-                """).fetchall()
-            ]
-            has_views = bool(dst.execute("""
-                SELECT 1 FROM duckdb_views()
-                WHERE database_name = '_src'
-                  AND schema_name = 'main'
-                  AND NOT internal
-                LIMIT 1
-            """).fetchone())
-            for table in tables:
-                qname = _quote_ident(table)
-                order_cols = _COMPACT_SORT_KEYS.get(table)
-                col_names = None
-                if table == "coverage" or order_cols:
-                    col_names = [
-                        row[0]
-                        for row in dst.execute(f"DESCRIBE _src.main.{qname}").fetchall()
-                    ]
-                order_sql = ""
-                if order_cols and all(c in col_names for c in order_cols):
-                    order_sql = " ORDER BY " + ", ".join(_quote_ident(c) for c in order_cols)
-                if table == "coverage" and col_names == [
-                    "day", "basis", "measure", "state", "reason", "evidence_id"
-                ]:
-                    dst.execute("""
-                        CREATE TABLE coverage (
-                            day DATE, basis VARCHAR, measure VARCHAR,
-                            state VARCHAR NOT NULL, reason VARCHAR NOT NULL,
-                            evidence_id BIGINT,
-                            PRIMARY KEY (day, basis, measure)
-                        )
-                    """)
-                    dst.execute(f"INSERT INTO coverage SELECT * FROM _src.main.coverage{order_sql}")
-                else:
-                    dst.execute(
-                        f"CREATE TABLE {qname} AS SELECT * FROM _src.main.{qname}{order_sql}"
-                    )
-                tables_copied += 1
-            dst.execute("DETACH _src")
-            if has_views:
-                dst.execute(_views_ddl())
-                views_installed = True
-            dst.execute("CHECKPOINT")
-        os.chmod(tmp_path, mode)
-        os.replace(tmp_path, target)
-    except Exception:
-        tmp_path.unlink(missing_ok=True)
-        Path(f"{tmp_path}.wal").unlink(missing_ok=True)
-        raise
-    return {
-        "before_bytes": before_bytes,
-        "after_bytes": target.stat().st_size,
-        "tables_copied": tables_copied,
-        "views_installed": views_installed,
-    }
