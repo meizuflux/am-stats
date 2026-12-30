@@ -87,36 +87,6 @@ final class DayDetailTests: XCTestCase {
     }
 
 
-    func testDayDetailArchiveValidationPreservesMissingTitles() throws {
-        let valid = """
-        {
-          "schemaVersion": 1,
-          "days": {
-            "2024-10-28": [
-              {"title": null, "album": null, "artist": null, "genre": null, "reason": "missing_title_or_album", "milliseconds": 120000}
-            ]
-          }
-        }
-        """
-        let archive = try XCTUnwrap(DayDetailArchive.decode(Data(valid.utf8)))
-        let row = try XCTUnwrap(archive.rows(for: "2024-10-28")?.first)
-        XCTAssertNil(row.title)
-        XCTAssertNil(row.album)
-        XCTAssertNil(row.artist)
-        XCTAssertEqual(row.reason, "missing_title_or_album")
-        XCTAssertEqual(row.milliseconds, 120_000)
-
-        let invalidPayloads = [
-            #"{"schemaVersion": 2, "days": {}}"#,
-            #"{"schemaVersion": 1, "days": {"2024-02-30": []}}"#,
-            #"{"schemaVersion": 1, "days": {"2024-10-28": [{"title":"A","album":null,"artist":null,"genre":null,"reason":null,"milliseconds":0}]}}"#,
-            #"{"schemaVersion": 1, "days": {"2024-10-28": [{"title":"A\nB","album":null,"artist":null,"genre":null,"reason":null,"milliseconds":1000}]}}"#
-        ]
-        for payload in invalidPayloads {
-            XCTAssertNil(DayDetailArchive.decode(Data(payload.utf8)), "Expected rejection for \(payload)")
-        }
-    }
-
 
     @MainActor
     func testDailyBarSelectionHoverIndependenceFilterAndEscape() throws {

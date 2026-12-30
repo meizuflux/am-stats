@@ -46,10 +46,8 @@ enum SongsPresentation {
     static func sourceSummary(sourcePath: String?, through: String?, songCount: Int) -> String {
         let throughText = through.map { CivilDate.parseISO($0)?.monthDayYear ?? $0 } ?? "Activity only"
         let label = "\(songCount) \(songCount == 1 ? "song" : "songs")"
-        let usesDatabase = ListeningDatabaseLocation.url(beside: sourcePath) != nil
-            || SongsArchive.isDirectDatabasePath(sourcePath)
         return FormatSupport.sourceSummary(
-            files: usesDatabase ? ListeningDatabaseLocation.fileName : SongsArchive.fileName,
+            files: ListeningDatabaseLocation.fileName,
             through: throughText,
             details: [label]
         )

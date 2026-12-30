@@ -89,13 +89,13 @@ Python resolution prefers `analysis/.venv/bin/python` when executable; otherwise
 <data-dir>/
   current.json                 # {"id":"<UUID>"}; atomically replaced on publication
   snapshots/<UUID>/
-    manifest.json              # version 3, id, generatedAt, source, optional report metadata, database metadata
+    manifest.json              # version 3, id, generatedAt, source, database metadata
     listening.duckdb           # sole core data store (coverage-aware DuckDB snapshot)
     artwork/                   # local artwork manifest/images, playlists/, artists/
   listening.duckdb             # manual flat database, only resolved when current.json is absent
 ```
 
-The manifest records a SHA-256 digest of the export folder's canonical path. Use `--generate` when replacing data in the same folder. There is one active manifest format (version 3): each managed import requires `listening.duckdb` with schema version 2; no standalone core JSON reports (`dashboard`, `days`, `songs`, `library_insights`) are required or published, and Library Insights lives in the staged `library_*` tables inside `listening.duckdb`. Optional WIP sibling reports are verified when present and discovered automatically; legacy manifest versions 1 and 2 are not supported pre-1.0. On managed lookup the app checks generation ID, optional report membership, schema versions, file existence, and positive byte counts; it does not verify per-file SHA-256 digests on open. Prior generations are retained for Open Recent; artwork stays under `<data-dir>/artwork/`.
+The manifest records a SHA-256 digest of the export folder's canonical path. Use `--generate` when replacing data in the same folder. There is one active manifest format (version 3): each managed import requires `listening.duckdb` with schema version 2; no standalone core JSON reports (`dashboard`, `days`, `songs`, `library_insights`) are required or published, and Library Insights lives in the staged `library_*` tables inside `listening.duckdb`. Legacy manifest versions 1 and 2 are not supported pre-1.0. On managed lookup the app checks generation ID, schema version, file existence, and positive byte counts; it does not verify per-file SHA-256 digests on open. Prior generations are retained for Open Recent; artwork stays under `<data-dir>/artwork/`.
 
 ### Snapshot handoff contract
 
@@ -185,8 +185,7 @@ just check
 ## Limitations
 
 - Recorded `PLAY_END` durations are provisional segment time, not deduplicated plays, sessions, or track-stitched listens.
-- Core app data is read from `listening.duckdb`; library/playlist membership is not inferred from listening rows. Songs reads database `songs_*` tables; Replay, Insights, Statistics, and Discovery depend on optional WIP sibling handoffs.
+- Core app data is read from `listening.duckdb`; library/playlist membership is not inferred from listening rows. Songs reads database `songs_*` tables.
 - Artist primary genre labels are the highest-total genre for that artist across the loaded snapshot; missing genres remain in `Unknown genre`.
-- Optional WIP siblings resolve beside `listening.duckdb` (or an explicit legacy `dashboard.json` fixture); a custom-named JSON snapshot loads alone.
 - Precompiled `default.metallib` requires the Metal offline toolchain at build time; otherwise the bundled shader source compiles at runtime.
 - macOS 26.0+ and a Metal-capable Mac are required. This is a local single-user desktop visualization, not a server or multi-user service.

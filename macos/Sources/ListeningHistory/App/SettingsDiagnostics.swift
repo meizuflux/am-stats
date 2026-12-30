@@ -1,25 +1,7 @@
 import Foundation
 
 
-struct SiblingFileStatus: Identifiable, Equatable, Sendable {
-    let fileName: String
-    let isAvailable: Bool
-
-    var id: String { fileName }
-}
-
 enum SettingsDataInspector {
-    static let siblingFileNames: [String] = [
-        "listening.duckdb",
-        "replay.json",
-        "insights.json",
-        "statistics.json",
-        "song_behavior.json",
-        "eras.json",
-        "discovery.json",
-        "topography.json"
-    ]
-
     static func snapshotURL(for sourcePath: String?) -> URL? {
         guard let sourcePath, !sourcePath.isEmpty else { return nil }
         return URL(fileURLWithPath: sourcePath)
@@ -32,19 +14,6 @@ enum SettingsDataInspector {
     static func snapshotExists(for sourcePath: String?, fileManager: FileManager = .default) -> Bool {
         guard let url = snapshotURL(for: sourcePath) else { return false }
         return fileManager.fileExists(atPath: url.path)
-    }
-
-    static func siblingStatuses(
-        for sourcePath: String?,
-        fileManager: FileManager = .default
-    ) -> [SiblingFileStatus] {
-        guard let directory = dataDirectoryURL(for: sourcePath) else {
-            return siblingFileNames.map { SiblingFileStatus(fileName: $0, isAvailable: false) }
-        }
-        return siblingFileNames.map { name in
-            let path = directory.appendingPathComponent(name).path
-            return SiblingFileStatus(fileName: name, isAvailable: fileManager.fileExists(atPath: path))
-        }
     }
 }
 

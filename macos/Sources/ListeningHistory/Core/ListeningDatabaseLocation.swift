@@ -28,11 +28,4 @@ enum ListeningDatabaseLocation {
               !isDirectory.boolValue else { return nil }
         return sourceURL
     }
-
-    static func siblingURL(named name: String, beside sourcePath: String?) -> URL? {
-        guard let sourcePath, acceptsSourcePath(sourcePath) else { return nil }
-        return URL(fileURLWithPath: sourcePath)
-            .deletingLastPathComponent()
-            .appendingPathComponent(name)
-    }
 }

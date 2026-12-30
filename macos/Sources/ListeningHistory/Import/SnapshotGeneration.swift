@@ -2,7 +2,7 @@ import Foundation
 
 /// Stages immutable generation contents, then atomically publishes the pointer.
 struct SnapshotGeneration {
-    private typealias Report = SnapshotFormat.Report
+    private typealias Asset = SnapshotFormat.Asset
     private let root: URL
     private let source: String
     let id = UUID()
@@ -27,7 +27,7 @@ struct SnapshotGeneration {
         catch { throw ImportFailure.validationFailed(error.message) }
     }
 
-    private func inspectDatabase(in directory: URL) throws -> Report? {
+    private func inspectDatabase(in directory: URL) throws -> Asset? {
         let url = directory.appendingPathComponent(ListeningDatabaseLocation.fileName)
         guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path) else {
             return nil
@@ -36,7 +36,7 @@ struct SnapshotGeneration {
         guard size > 0 else {
             throw ImportFailure.validationFailed("Invalid listening database asset.")
         }
-        return Report(schemaVersion: ListeningDatabase.schemaVersion, bytes: size, through: nil)
+        return Asset(schemaVersion: ListeningDatabase.schemaVersion, bytes: size, through: nil)
     }
 
     func publish(alreadyValidated: Bool = false, cancelled: () -> Bool) throws -> URL {
@@ -54,7 +54,6 @@ struct SnapshotGeneration {
             id: id,
             generatedAt: Date(),
             source: source,
-            reports: [:],
             database: database
         )
         let encoder = JSONEncoder()

@@ -68,24 +68,6 @@ extension FileStampedLoadCache where Value == SongExplorerPreparedData {
         return songResult(result)
     }
 
-    func load(fileURL: URL) async -> SongExplorerLoadResult {
-        let outcome = await load(
-            fileURL: fileURL,
-            priority: .userInitiated,
-            stampChangePolicy: .retry(limit: 2)
-        ) { data, fileURL -> HandoffLoadOutcome<SongExplorerPreparedData> in
-            guard let raw = try? JSONDecoder().decode(SongsArchive.self, from: data) else { return .invalid }
-            guard raw.through.map({ HandoffContract.throughCompatibleWithDashboard($0, inDirectoryOf: fileURL) }) ?? true else {
-                return .invalid
-            }
-            guard let prepared = SongExplorerPreparedData.build(from: raw, checkCancellation: true) else {
-                return Task.isCancelled ? .cancelled : .invalid
-            }
-            return .loaded(prepared)
-        }
-        return songResult(outcome)
-    }
-
     private func songResult(_ outcome: HandoffLoadOutcome<SongExplorerPreparedData>) -> SongExplorerLoadResult {
         switch outcome {
         case let .loaded(prepared):

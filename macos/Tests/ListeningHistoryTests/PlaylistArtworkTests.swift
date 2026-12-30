@@ -55,7 +55,7 @@ final class PlaylistArtworkTests: XCTestCase {
 
     @MainActor
     func testHomeNeverRanksLibraryMembershipTotals() throws {
-        let withoutPlaytime = try XCTUnwrap(LibraryInsights.decode(Data(LibraryInsightsTestSupport.validJSON.utf8)))
+        let withoutPlaytime = try XCTUnwrap(LibraryInsightsTestSupport.decode(Data(LibraryInsightsTestSupport.validJSON.utf8)))
         XCTAssertNil(withoutPlaytime.playlists.topByPlayTime)
 
         let homeView = HomePlaylistsView(frame: .zero)
@@ -97,7 +97,7 @@ final class PlaylistArtworkTests: XCTestCase {
             ]
         ]
         object["playlists"] = playlists
-        let modern = try XCTUnwrap(LibraryInsights.decode(JSONSerialization.data(withJSONObject: object)))
+        let modern = try XCTUnwrap(LibraryInsightsTestSupport.decode(JSONSerialization.data(withJSONObject: object)))
         homeView.update(insights: modern, covers: nil, resolved: true)
         XCTAssertTrue(homeView.playlistTitlesForTesting.isEmpty)
         XCTAssertFalse(homeView.emptyTextForTesting.contains("By track play-time"))
@@ -108,7 +108,7 @@ final class PlaylistArtworkTests: XCTestCase {
 
         playlists["topByPlayTime"] = []
         object["playlists"] = playlists
-        let emptyPlayTime = try XCTUnwrap(LibraryInsights.decode(JSONSerialization.data(withJSONObject: object)))
+        let emptyPlayTime = try XCTUnwrap(LibraryInsightsTestSupport.decode(JSONSerialization.data(withJSONObject: object)))
         homeView.update(insights: emptyPlayTime, covers: nil, resolved: true)
         XCTAssertEqual(homeView.emptyTextForTesting, "No playlist data available for this selection.")
     }

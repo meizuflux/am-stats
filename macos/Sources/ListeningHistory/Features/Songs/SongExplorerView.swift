@@ -794,11 +794,8 @@ final class SongExplorerView: AppSurfaceView, NSSearchFieldDelegate, NSTableView
         )
         sourceLabel.stringValue = display
         sourceLabel.setAccessibilityLabel("Song explorer source: \(provenance)")
-        let usesDatabase = ListeningDatabaseLocation.url(beside: sourcePath) != nil
-            || SongsArchive.isDirectDatabasePath(sourcePath)
-        let sourceFile = usesDatabase ? ListeningDatabaseLocation.fileName : SongsArchive.fileName
         sourceLabel.toolTip = sourcePath.map {
-            "\(provenance)\n\($0)\n\(sourceFile) · all songs with monthly plays, skips and time"
+            "\(provenance)\n\($0)\n\(ListeningDatabaseLocation.fileName) · all songs with monthly plays, skips and time"
         } ?? provenance
         onMetadataChanged?()
     }

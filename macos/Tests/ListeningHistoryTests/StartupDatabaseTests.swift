@@ -118,9 +118,6 @@ final class StartupDatabaseTests: XCTestCase {
             dir.standardizedFileURL.path
         )
         XCTAssertTrue(SettingsDataInspector.snapshotExists(for: database.path))
-        let statuses = SettingsDataInspector.siblingStatuses(for: database.path)
-        XCTAssertEqual(statuses.first?.fileName, "listening.duckdb")
-        XCTAssertEqual(statuses.first?.isAvailable, true)
     }
 
     func testArtworkCatalogIndexLoadsCatalogIDsFromV2DatabaseDirectPath() async throws {

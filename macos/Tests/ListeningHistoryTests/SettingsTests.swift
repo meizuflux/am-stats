@@ -212,51 +212,6 @@ final class SettingsTests: XCTestCase {
     }
 
 
-    func testSiblingFilesPresenceOnly() throws {
-        let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("settings-fixture-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: dir) }
-
-        let snapshot = dir.appendingPathComponent("dashboard.json")
-        try FileManager.default.copyItem(at: fixtureURL, to: snapshot)
-        try Data().write(to: dir.appendingPathComponent("listening.duckdb"))
-        try "{}".write(to: dir.appendingPathComponent("eras.json"), atomically: true, encoding: .utf8)
-        try "{}".write(to: dir.appendingPathComponent("topography.json"), atomically: true, encoding: .utf8)
-
-        XCTAssertEqual(SettingsDataInspector.dataDirectoryURL(for: snapshot.path)?.path, dir.standardizedFileURL.path)
-        XCTAssertTrue(SettingsDataInspector.snapshotExists(for: snapshot.path))
-
-        let statuses = SettingsDataInspector.siblingStatuses(for: snapshot.path)
-        XCTAssertEqual(SettingsDataInspector.siblingFileNames, [
-            "listening.duckdb",
-            "replay.json",
-            "insights.json",
-            "statistics.json",
-            "song_behavior.json",
-            "eras.json",
-            "discovery.json",
-            "topography.json"
-        ])
-        XCTAssertEqual(statuses.map(\.fileName), SettingsDataInspector.siblingFileNames)
-        XCTAssertEqual(statuses.filter(\.isAvailable).map(\.fileName), [
-            "listening.duckdb",
-            "eras.json",
-            "topography.json"
-        ])
-        XCTAssertEqual(statuses.filter { !$0.isAvailable }.map(\.fileName), [
-            "replay.json",
-            "insights.json",
-            "statistics.json",
-            "song_behavior.json",
-            "discovery.json"
-        ])
-
-        XCTAssertTrue(SettingsDataInspector.siblingStatuses(for: nil).allSatisfy { !$0.isAvailable })
-        XCTAssertFalse(SettingsDataInspector.snapshotExists(for: nil))
-    }
-
-
     @MainActor
     private func keyEvent(_ keyCode: UInt16, characters: String, window: NSWindow) -> NSEvent {
         NSEvent.keyEvent(

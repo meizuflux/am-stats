@@ -14,7 +14,6 @@ struct DataSettingsSection: View {
         let snapshotPath = store.sourcePath
         let directoryPath = SettingsDataInspector.dataDirectoryURL(for: snapshotPath)?.path
         let snapshotExists = SettingsDataInspector.snapshotExists(for: snapshotPath)
-        let statuses = SettingsDataInspector.siblingStatuses(for: snapshotPath)
         let otherItems = actions.items.filter { $0.id != actions.current?.id }
         let totalBytes = actions.items.reduce(Int64(0)) { $0 + $1.bytes }
 
@@ -330,33 +329,6 @@ struct DataSettingsSection: View {
             }
         }
 
-        SettingsGlassCard(
-            "Optional sibling files",
-            footer: "Availability only. Report contents are never displayed here."
-        ) {
-            ForEach(Array(statuses.enumerated()), id: \.element.id) { index, status in
-                if index > 0 {
-                    SettingsCardDivider()
-                }
-                SettingsCardRow {
-                    HStack(spacing: 8) {
-                        Image(systemName: status.isAvailable ? "checkmark.circle.fill" : "minus.circle")
-                            .foregroundStyle(status.isAvailable ? Color(nsColor: Theme.successText) : Color.secondary)
-                            .accessibilityHidden(true)
-                        Text(status.fileName)
-                            .font(.system(size: 12.5, design: .monospaced))
-                        Spacer(minLength: 12)
-                        SettingsStatusBadge(
-                            text: status.isAvailable ? "Available" : "Not found",
-                            tint: status.isAvailable ? Color(nsColor: Theme.successText) : Color(nsColor: Theme.textTertiary),
-                            background: status.isAvailable ? Color(nsColor: Theme.successFill.withAlphaComponent(0.8)) : Color.white.opacity(0.06)
-                        )
-                    }
-                    .accessibilityElement(children: .combine)
-                    .accessibilityLabel("\(status.fileName), \(status.isAvailable ? "available" : "not found")")
-                }
-            }
-        }
     }
 }
 

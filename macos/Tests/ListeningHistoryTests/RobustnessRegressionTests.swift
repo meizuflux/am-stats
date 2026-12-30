@@ -77,28 +77,7 @@ final class RobustnessRegressionTests: XCTestCase {
     }
 
 
-    func testSongsOverflowDecodeReturnsNilInsteadOfTrapping() throws {
-        let playOverflow = """
-        {"schemaVersion":1,"through":"2025-01-31","songs":[
-          {"id":"s1","title":"T","artist":null,"months":[
-            {"month":"2025-01","plays":9223372036854775807,"skips":0,"milliseconds":1000},
-            {"month":"2025-02","plays":9223372036854775807,"skips":0,"milliseconds":1000}
-          ]}
-        ]}
-        """
-        XCTAssertNil(SongsArchive.decode(Data(playOverflow.utf8)))
-
-        let msOverflow = """
-        {"schemaVersion":1,"through":"2025-01-31","songs":[
-          {"id":"s1","title":"T","artist":null,"months":[
-            {"month":"2025-01","plays":1,"skips":0,"milliseconds":9223372036854775807},
-            {"month":"2025-02","plays":1,"skips":0,"milliseconds":9223372036854775807}
-          ]}
-        ]}
-        """
-        XCTAssertNil(SongsArchive.decode(Data(msOverflow.utf8)))
-
-        // Direct construction must not trap either.
+    func testSongsOverflowReturnsNilInsteadOfTrapping() throws {
         let record = SongRecord(
             id: "s", title: "T", artist: nil,
             months: [
@@ -108,15 +87,6 @@ final class RobustnessRegressionTests: XCTestCase {
         )
         XCTAssertEqual(record.totalMilliseconds, Int64.max)
         XCTAssertGreaterThan(record.totalPlays, 0)
-
-        let valid = """
-        {"schemaVersion":2,"through":"2025-01-31","songs":[
-          {"id":"s1","title":"T","artist":null,"months":[
-            {"month":"2025-01","plays":2,"skips":1,"milliseconds":1000}
-          ]}
-        ]}
-        """
-        XCTAssertNotNil(SongsArchive.decode(Data(valid.utf8)))
     }
 
 
@@ -129,14 +99,6 @@ final class RobustnessRegressionTests: XCTestCase {
             endDate: "2025-01-01",
             rows: [DashboardRow(date: "2025-01-01", artist: nil, genre: nil, milliseconds: 1_000)]
         )
-        let daysOverflow = """
-        {"schemaVersion":1,"days":{"2025-01-01":[
-          {"title":"T1","album":"A","artist":null,"genre":null,"reason":null,"milliseconds":9223372036854775807},
-          {"title":"T2","album":"A","artist":null,"genre":null,"reason":null,"milliseconds":9223372036854775807}
-        ]}}
-        """
-        XCTAssertNil(DayDetailArchive.decode(Data(daysOverflow.utf8)))
-
         let store = DashboardStore.load(path: dashboard.path)
         XCTAssertNil(store.loadError)
         let directArchive = DayDetailArchive(days: [

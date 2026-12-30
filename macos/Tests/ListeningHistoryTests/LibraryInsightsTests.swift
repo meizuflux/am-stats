@@ -258,13 +258,18 @@ enum LibraryInsightsTestSupport {
     }
     """
 
+    static func decode(_ data: Data) -> LibraryInsights? {
+        guard let decoded = try? JSONDecoder().decode(LibraryInsights.self, from: data) else { return nil }
+        return LibraryInsights.normalized(decoded)
+    }
+
 }
 
 
 final class LibraryInsightsModelTests: XCTestCase {
     func testDecodesValidFixtureAndAllSections() throws {
         let json = try XCTUnwrap(Data(LibraryInsightsTestSupport.validJSON.utf8))
-        let insights = try XCTUnwrap(LibraryInsights.decode(json))
+        let insights = try XCTUnwrap(LibraryInsightsTestSupport.decode(json))
         XCTAssertEqual(insights.schemaVersion, 1)
         XCTAssertEqual(insights.throughDate, "2024-03-15")
         XCTAssertEqual(insights.summary.tracks, 12480)
@@ -329,105 +334,8 @@ final class LibraryInsightsModelTests: XCTestCase {
         XCTAssertEqual(insights.limitations.count, 2)
     }
 
-    func testMissingFileAndMalformedContractsFailGracefully() throws {
-        XCTAssertNil(LibraryInsights.decode(Data("{not json".utf8)))
-        XCTAssertNil(LibraryInsights.decode(Data("[]".utf8)))
-        XCTAssertNil(LibraryInsights.decode(Data()))
-
-        // Wrong schema version.
-        let wrongVersion = LibraryInsightsTestSupport.validJSON.replacingOccurrences(
-            of: "\"schemaVersion\": 1", with: "\"schemaVersion\": 2"
-        )
-        XCTAssertNil(LibraryInsights.decode(Data(wrongVersion.utf8)))
-
-        // Missing required top-level and nested keys (partial documents).
-        let missingSummary = LibraryInsightsTestSupport.validJSON.replacingOccurrences(
-            of: "\"summary\": {", with: "\"summary_renamed\": {"
-        )
-        XCTAssertNil(LibraryInsights.decode(Data(missingSummary.utf8)))
-        let missingThrough = LibraryInsightsTestSupport.validJSON.replacingOccurrences(
-            of: "  \"throughDate\": \"2024-03-15\",\n", with: ""
-        )
-        XCTAssertNil(LibraryInsights.decode(Data(missingThrough.utf8)))
-        let missingField = LibraryInsightsTestSupport.validJSON.replacingOccurrences(
-            of: "\"importedTracks\": 320,", with: ""
-        )
-        XCTAssertNil(LibraryInsights.decode(Data(missingField.utf8)))
-        let missingArtistField = LibraryInsightsTestSupport.validJSON.replacingOccurrences(
-            of: "{\"name\": \"Moss & Co\", \"listenedMs\": 1200000}",
-            with: "{\"name\": \"Moss & Co\"}"
-        )
-        XCTAssertNil(LibraryInsights.decode(Data(missingArtistField.utf8)))
-        let missingLimitations = LibraryInsightsTestSupport.validJSON.replacingOccurrences(
-            of: "\"limitations\": [", with: "\"notes\": ["
-        )
-        XCTAssertNil(LibraryInsights.decode(Data(missingLimitations.utf8)))
-
-        // Wrong types and invalid values.
-        let wrongType = LibraryInsightsTestSupport.validJSON.replacingOccurrences(
-            of: "\"tracks\": 12480", with: "\"tracks\": \"12480\""
-        )
-        XCTAssertNil(LibraryInsights.decode(Data(wrongType.utf8)))
-        let negative = LibraryInsightsTestSupport.validJSON.replacingOccurrences(
-            of: "\"removedTracks\": 5", with: "\"removedTracks\": -1"
-        )
-        XCTAssertNil(LibraryInsights.decode(Data(negative.utf8)))
-        let shareTooLarge = LibraryInsightsTestSupport.validJSON.replacingOccurrences(
-            of: "\"inLibraryShare\": 0.6", with: "\"inLibraryShare\": 1.4"
-        )
-        XCTAssertNil(LibraryInsights.decode(Data(shareTooLarge.utf8)))
-        let averageNegative = LibraryInsightsTestSupport.validJSON.replacingOccurrences(
-            of: "\"averageItems\": 365.714", with: "\"averageItems\": -0.1"
-        )
-        XCTAssertNil(LibraryInsights.decode(Data(averageNegative.utf8)))
-        let blankTitle = LibraryInsightsTestSupport.validJSON.replacingOccurrences(
-            of: "\"title\": \"Morning Focus\"", with: "\"title\": \"  \""
-        )
-        XCTAssertNil(LibraryInsights.decode(Data(blankTitle.utf8)))
-        let blankLimitation = LibraryInsightsTestSupport.validJSON.replacingOccurrences(
-            of: "Listening overlap only matches recordings present in this snapshot.",
-            with: "   "
-        )
-        XCTAssertNil(LibraryInsights.decode(Data(blankLimitation.utf8)))
-        let invalidBool = LibraryInsightsTestSupport.validJSON.replacingOccurrences(
-            of: "\"isFavorite\": true,", with: "\"isFavorite\": \"yes\","
-        )
-        XCTAssertNil(LibraryInsights.decode(Data(invalidBool.utf8)))
-
-        // New timeline fields are required and validated.
-        let missingPlaylistMonth = LibraryInsightsTestSupport.validJSON.replacingOccurrences(
-            of: "\"playlistsByMonth\": [", with: "\"playlistsMonth\": ["
-        )
-        XCTAssertNil(LibraryInsights.decode(Data(missingPlaylistMonth.utf8)))
-        let missingFavoriteMonth = LibraryInsightsTestSupport.validJSON.replacingOccurrences(
-            of: "\"byMonth\": [", with: "\"byMonthRenamed\": ["
-        )
-        XCTAssertNil(LibraryInsights.decode(Data(missingFavoriteMonth.utf8)))
-        let missingActivityTotals = LibraryInsightsTestSupport.validJSON.replacingOccurrences(
-            of: "\"addedTracks\": 60,", with: "\"addedTracksRenamed\": 60,"
-        )
-        XCTAssertNil(LibraryInsights.decode(Data(missingActivityTotals.utf8)))
-        let negativePlaylistMonth = LibraryInsightsTestSupport.validJSON.replacingOccurrences(
-            of: "{\"month\": \"2022-05\", \"count\": 1}", with: "{\"month\": \"2022-05\", \"count\": -1}"
-        )
-        XCTAssertNil(LibraryInsights.decode(Data(negativePlaylistMonth.utf8)))
-        let negativeFavoriteMonth = LibraryInsightsTestSupport.validJSON.replacingOccurrences(
-            of: "{\"month\": \"2023-12\", \"count\": 10}", with: "{\"month\": \"2023-12\", \"count\": -2}"
-        )
-        XCTAssertNil(LibraryInsights.decode(Data(negativeFavoriteMonth.utf8)))
-        let inconsistentTotals = LibraryInsightsTestSupport.validJSON.replacingOccurrences(
-            of: "\"addedTracks\": 60,", with: "\"addedTracks\": 10,"
-        )
-        XCTAssertNil(LibraryInsights.decode(Data(inconsistentTotals.utf8)))
-        let negativeActivityMonth = LibraryInsightsTestSupport.validJSON.replacingOccurrences(
-            of: "{\"month\": \"2024-03\", \"activityEvents\": 24, \"addedTracks\": 6,",
-            with: "{\"month\": \"2024-03\", \"activityEvents\": 24, \"addedTracks\": -6,"
-        )
-        XCTAssertNil(LibraryInsights.decode(Data(negativeActivityMonth.utf8)))
-    }
-
     func testAllZeroLibraryAndEmptyCollectionsAreValid() throws {
-        let insights = try XCTUnwrap(LibraryInsights.decode(Data(LibraryInsightsTestSupport.emptyJSON.utf8)))
+        let insights = try XCTUnwrap(LibraryInsightsTestSupport.decode(Data(LibraryInsightsTestSupport.emptyJSON.utf8)))
         XCTAssertEqual(insights.summary.tracks, 0)
         XCTAssertNil(insights.throughDate)
         XCTAssertTrue(insights.additions.tracksByYear.isEmpty)
@@ -492,7 +400,7 @@ final class LibraryInsightsPresentationTests: XCTestCase {
 
     func testGrowthSeriesOrderingAndEmptyMessages() throws {
         typealias P = LibraryInsightsPresentation
-        let insights = try XCTUnwrap(LibraryInsights.decode(Data(LibraryInsightsTestSupport.validJSON.utf8)))
+        let insights = try XCTUnwrap(LibraryInsightsTestSupport.decode(Data(LibraryInsightsTestSupport.validJSON.utf8)))
 
         let tracksYear = P.growthPoints(for: insights, metric: .tracks, range: .year)
         XCTAssertEqual(tracksYear.map(\.key), ["2022", "2023", "2024"])
@@ -557,7 +465,7 @@ final class LibraryInsightsPresentationTests: XCTestCase {
 
     func testPlaylistFavoriteActivitySummaries() throws {
         typealias P = LibraryInsightsPresentation
-        let insights = try XCTUnwrap(LibraryInsights.decode(Data(LibraryInsightsTestSupport.validJSON.utf8)))
+        let insights = try XCTUnwrap(LibraryInsightsTestSupport.decode(Data(LibraryInsightsTestSupport.validJSON.utf8)))
 
         XCTAssertEqual(P.byTypeSummary(insights.playlists.byType), "Regular 10 · Smart 4")
         XCTAssertEqual(P.byTypeSummary([]), "No type breakdown reported.")

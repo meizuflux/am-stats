@@ -4,7 +4,7 @@ import Foundation
 /// Monthly per-song history stored in `listening.duckdb`. Unlike trimmed
 /// top-100 ranks, this carries every song so the explorer can search beyond
 /// the top 100.
-struct SongsArchive: Codable, Sendable, Equatable {
+struct SongsArchive: Sendable, Equatable {
     let schemaVersion: Int
     let through: String?
     let songs: [SongRecord]
@@ -17,30 +17,9 @@ struct SongsArchive: Codable, Sendable, Equatable {
         self.isNormalized = isNormalized
     }
 
-    private enum CodingKeys: String, CodingKey {
-        case schemaVersion, through, songs
-    }
-
-    init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        schemaVersion = try container.decode(Int.self, forKey: .schemaVersion)
-        through = try container.decodeIfPresent(String.self, forKey: .through)
-        songs = try container.decode([SongRecord].self, forKey: .songs)
-        isNormalized = false
-    }
-
-    func encode(to encoder: Encoder) throws {
-        var container = encoder.container(keyedBy: CodingKeys.self)
-        try container.encode(schemaVersion, forKey: .schemaVersion)
-        try container.encodeIfPresent(through, forKey: .through)
-        try container.encode(songs, forKey: .songs)
-    }
-
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.schemaVersion == rhs.schemaVersion && lhs.through == rhs.through && lhs.songs == rhs.songs
     }
-
-    static let fileName = "songs.json"
 
     /// Loads song history from `listening.duckdb`.
     static func load(beside path: String?) -> Self? {
@@ -48,19 +27,9 @@ struct SongsArchive: Codable, Sendable, Equatable {
         return try? SongsDatabaseReader.read(database)
     }
 
-    static func isDirectDatabasePath(_ path: String?) -> Bool {
-        guard let path, !path.isEmpty else { return false }
-        return URL(fileURLWithPath: path).lastPathComponent == ListeningDatabaseLocation.fileName
-    }
-
     /// Whether the async explorer should attempt a load for this source path.
     static func hasSource(beside path: String?) -> Bool {
         ListeningDatabaseLocation.url(beside: path) != nil
-    }
-
-    static func decode(_ data: Data) -> Self? {
-        guard let raw = try? JSONDecoder().decode(Self.self, from: data) else { return nil }
-        return normalized(raw)
     }
 
     static func normalized(_ archive: Self, checkCancellation: Bool = false) -> Self? {

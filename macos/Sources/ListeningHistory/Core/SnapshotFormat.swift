@@ -5,7 +5,7 @@ enum SnapshotFormat {
     struct Pointer: Codable {
         let id: UUID
     }
-    struct Report: Codable {
+    struct Asset: Codable {
         let schemaVersion: Int
         let bytes: Int
         let through: String?
@@ -15,18 +15,10 @@ enum SnapshotFormat {
         let id: UUID
         let generatedAt: Date
         let source: String
-        let reports: [String: Report]
-        let database: Report?
+        let database: Asset?
     }
 
-    /// Legacy JSON reports accepted when validating historical v3 manifests on disk.
-    /// Current imports store all data in `listening.duckdb` and write `reports: {}`.
-    static let allReports = ["library_insights"]
     static let version = 3
-
-    static func expectedReportSchemaVersion(for name: String) -> Int {
-        1
-    }
     // Identity of the export location, not a freshness check. --generate refreshes in-place changes.
     static func identity(_ input: URL) -> String {
         let path = input.standardizedFileURL.resolvingSymlinksInPath().path

@@ -58,10 +58,6 @@ enum SongTestSupport {
         )
         return SongsArchive(schemaVersion: 2, through: "2024-03-15", songs: songs)
     }
-
-    static func write(_ archive: SongsArchive, to dir: URL) throws {
-        try JSONEncoder().encode(archive).write(to: dir.appendingPathComponent("songs.json"))
-    }
 }
 
 final class SongsModelTests: XCTestCase {
@@ -71,32 +67,6 @@ final class SongsModelTests: XCTestCase {
         XCTAssertEqual(SongSort.plays.relativeValue(a, leader: b), 0.5)
         XCTAssertEqual(SongSort.time.relativeValue(a, leader: b), 0.25)
         XCTAssertEqual(SongSort.skips.relativeValue(a, leader: b), 0)
-    }
-
-    func testDecodesContractWithNullableArtistAndNormalizesMonths() throws {
-        let json = """
-        {"schemaVersion":2,"through":"2024-03-15","songs":[
-          {"id":"a","title":"Second","artist":null,"months":[
-            {"month":"2024-03","plays":2,"skips":1,"milliseconds":1200},
-            {"month":"2023-12","plays":5,"skips":0,"milliseconds":3000}
-          ]},
-          {"id":"b","title":"First","artist":"Band","months":[
-            {"month":"2024-01","plays":1,"skips":0,"milliseconds":500}
-          ]}
-        ]}
-        """
-        let archive = try XCTUnwrap(SongsArchive.decode(Data(json.utf8)))
-        XCTAssertEqual(archive.schemaVersion, 2)
-        XCTAssertEqual(archive.through, "2024-03-15")
-        XCTAssertEqual(archive.songs.map(\.id), ["a", "b"])
-        XCTAssertNil(archive.songs[0].artist)
-        XCTAssertEqual(archive.songs[0].months.map(\.month), ["2023-12", "2024-03"])
-        XCTAssertEqual(archive.songs[0].totalPlays, 7)
-        XCTAssertEqual(archive.songs[0].totalSkips, 1)
-        XCTAssertEqual(archive.songs[0].totalMilliseconds, 4200)
-        XCTAssertEqual(archive.songs[0].monthsNewestFirst.map(\.month), ["2024-03", "2023-12"])
-        XCTAssertEqual(archive.songs[1].displayArtist, "Band")
-        XCTAssertEqual(archive.songs[0].monthsNewestFirst[0].plays, 2)
     }
 
     func testLoadsSongsFromDatabase() throws {
@@ -151,8 +121,6 @@ final class SongsModelTests: XCTestCase {
             songs: [SongTestSupport.song("track:1", "Activity Only", months: [SongTestSupport.month("2024-03", plays: 0, ms: 1200)])]
         )
         XCTAssertNotNil(SongsArchive.normalized(activityOnly))
-        let encoded = try? JSONEncoder().encode(activityOnly)
-        XCTAssertNotNil(encoded.flatMap { SongsArchive.decode($0) })
     }
 
     func testHandoffContractFailsClosedWhenDatabaseUnreadableOrInvalid() throws {
@@ -451,19 +419,17 @@ final class SongsModelTests: XCTestCase {
     }
 
     func testSongsNormalizationPreservesAlreadySortedMonths() throws {
-        let json = """
-        {"schemaVersion":2,"through":"2024-03-15","songs":[
-          {"id":"a","title":"Sorted","artist":null,"months":[
-            {"month":"2023-12","plays":1,"skips":0,"milliseconds":100},
-            {"month":"2024-03","plays":2,"skips":0,"milliseconds":200}
-          ]},
-          {"id":"b","title":"Unsorted","artist":null,"months":[
-            {"month":"2024-03","plays":2,"skips":0,"milliseconds":200},
-            {"month":"2023-12","plays":1,"skips":0,"milliseconds":100}
-          ]}
-        ]}
-        """
-        let archive = try XCTUnwrap(SongsArchive.decode(Data(json.utf8)))
+        let sorted = SongTestSupport.song("a", "Sorted", artist: nil, months: [
+            SongTestSupport.month("2023-12", plays: 1, ms: 100),
+            SongTestSupport.month("2024-03", plays: 2, ms: 200)
+        ])
+        let unsorted = SongTestSupport.song("b", "Unsorted", artist: nil, months: [
+            SongTestSupport.month("2024-03", plays: 2, ms: 200),
+            SongTestSupport.month("2023-12", plays: 1, ms: 100)
+        ])
+        let archive = try XCTUnwrap(SongsArchive.normalized(
+            SongsArchive(schemaVersion: 2, through: "2024-03-15", songs: [sorted, unsorted])
+        ))
         XCTAssertEqual(archive.songs.map { $0.months.map(\.month) }, [
             ["2023-12", "2024-03"],
             ["2023-12", "2024-03"]

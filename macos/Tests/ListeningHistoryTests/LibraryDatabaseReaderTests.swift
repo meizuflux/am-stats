@@ -68,7 +68,7 @@ final class LibraryDatabaseReaderTests: XCTestCase {
         for i in 0...3 {
             let folder = dir.appendingPathComponent(String(i))
             let data = try Data(contentsOf: folder.appendingPathComponent("expected.json"))
-            let expected = try XCTUnwrap(LibraryInsights.decode(data))
+            let expected = try XCTUnwrap(LibraryInsightsTestSupport.decode(data))
             let actual = try XCTUnwrap(LibraryDatabaseReader.read(folder.appendingPathComponent("listening.duckdb")))
             XCTAssertEqual(actual, expected)
             XCTAssertEqual(LibraryInsights.load(beside: folder.appendingPathComponent("listening.duckdb").path), expected)

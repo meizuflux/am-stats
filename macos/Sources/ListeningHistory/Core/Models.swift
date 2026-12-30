@@ -361,19 +361,6 @@ enum HandoffContract {
         return .unreadable
     }
 
-    static func dashboardEndDate(inDirectoryOf fileURL: URL) -> String? {
-        if case let .endDate(value) = dashboardEndLookup(inDirectoryOf: fileURL) {
-            return value
-        }
-        return nil
-    }
-
-    static func dashboardEndDate(besideDashboardPath path: String?) -> String? {
-        guard ListeningDatabaseLocation.acceptsSourcePath(path),
-              let path else { return nil }
-        return dashboardEndDate(inDirectoryOf: URL(fileURLWithPath: path))
-    }
-
     static func throughCompatibleWithDashboard(_ through: String, inDirectoryOf fileURL: URL) -> Bool {
         switch dashboardEndLookup(inDirectoryOf: fileURL) {
         case .absent:
@@ -385,39 +372,12 @@ enum HandoffContract {
         }
     }
 
-    static func throughCompatibleWithDashboard(_ through: String, besideDashboardPath path: String?) -> Bool {
-        guard ListeningDatabaseLocation.acceptsSourcePath(path), let path else { return false }
-        return throughCompatibleWithDashboard(through, inDirectoryOf: URL(fileURLWithPath: path))
-    }
-
-    /// Compatibility aliases for callers that ask whether a sibling through
-    /// date matches the dashboard handoff window (on or before its end date).
-    static func throughMatchesDashboard(_ through: String, inDirectoryOf fileURL: URL) -> Bool {
-        throughCompatibleWithDashboard(through, inDirectoryOf: fileURL)
-    }
-
-    static func throughMatchesDashboard(_ through: String, besideDashboardPath path: String?) -> Bool {
-        throughCompatibleWithDashboard(through, besideDashboardPath: path)
-    }
-
     private static func throughIsOnOrBeforeDashboardEnd(_ through: String, expected: String) -> Bool {
         guard let throughDay = CivilDate.parseISO(through),
               CivilDate.isSupported(throughDay),
               let expectedDay = CivilDate.parseISO(expected),
               CivilDate.isSupported(expectedDay) else { return false }
         return throughDay.dayNumber <= expectedDay.dayNumber
-    }
-
-    static func siblingExists(_ fileName: String, beside path: String?) -> Bool {
-        guard let sibling = ListeningDatabaseLocation.siblingURL(named: fileName, beside: path) else { return false }
-        return FileManager.default.fileExists(atPath: sibling.path)
-    }
-
-    static func isCleanText(_ value: String) -> Bool {
-        value.unicodeScalars.allSatisfy { scalar in
-            let v = scalar.value
-            return !(v < 0x20 || v == 0x7F)
-        }
     }
 }
 

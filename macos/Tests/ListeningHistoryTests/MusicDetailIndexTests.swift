@@ -1165,9 +1165,6 @@ final class MusicDetailIndexTests: XCTestCase {
         XCTAssertNil(emptyLoaded?.daysThroughISO)
         XCTAssertTrue(emptyLoaded?.scopeLabel.contains("Day detail available") == true)
 
-        // Decoder validation of a malformed cutoff is preserved even though the cutoff is metadata.
-        let malformed = Data(#"{"schemaVersion":1,"days":{},"playCoverage":{"through":"not-a-date"}}"#.utf8)
-        XCTAssertNil(DayDetailArchive.decode(malformed))
     }
 
     func testCancellingOneSharedLoadWaiterDoesNotAbortOtherWaiters() async throws {

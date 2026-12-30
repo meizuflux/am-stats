@@ -170,15 +170,6 @@ struct LibraryInsights: Codable, Equatable, Sendable {
         return try? LibraryDatabaseReader.read(database)
     }
 
-    static func decode(_ data: Data) -> LibraryInsights? {
-        guard let object = try? JSONSerialization.jsonObject(with: data),
-              hasRequiredShape(object),
-              let decoded = try? JSONDecoder().decode(LibraryInsights.self, from: data) else {
-            return nil
-        }
-        return normalized(decoded)
-    }
-
     /// Validates schema version 1, finite non-negative counts, shares in 0...1,
     /// and non-empty identifiers/labels. Fully empty libraries remain valid.
     static func normalized(_ insights: LibraryInsights) -> LibraryInsights? {
@@ -280,84 +271,4 @@ struct LibraryInsights: Codable, Equatable, Sendable {
         !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
-
-    private static let rootKeys = [
-        "schemaVersion", "throughDate", "summary", "additions", "playlists",
-        "favorites", "activity", "listening", "limitations"
-    ]
-    private static let summaryKeys = [
-        "tracks", "albums", "artists", "playlists", "importedTracks", "favoritePlaylists",
-        "favorites", "tracksInPlaylists", "tracksInNoPlaylist", "playlistOnlyTracks",
-        "playlistItemReferences", "playlistsWithItems"
-    ]
-    private static let additionsKeys = [
-        "tracksByYear", "tracksByMonth", "albumsByYear", "albumsByMonth", "artistsByYear",
-        "playlistsByYear", "playlistsByMonth",
-        "earliestTrackAdded", "latestTrackAdded", "earliestAlbumAdded", "latestAlbumAdded"
-    ]
-    private static let yearKeys = ["year", "count"]
-    private static let monthKeys = ["month", "count"]
-    private static let typeKeys = ["type", "count"]
-    private static let playlistsKeys = [
-        "total", "withItems", "totalItems", "averageItems", "byType", "largest", "recentlyAdded"
-    ]
-    private static let largestKeys = [
-        "title", "trackCount", "addedDate", "lastPlayedDate", "isFavorite", "isShared"
-    ]
-    private static let recentKeys = ["title", "addedDate", "trackCount"]
-    private static let favoritesKeys = ["total", "byType", "byYear", "byMonth"]
-    private static let activityKeys = [
-        "byYear", "byMonth", "firstDate", "lastDate", "transactionTypes",
-        "addedTracks", "removedTracks", "addedPlaylists", "removedPlaylists"
-    ]
-    private static let activityYearKeys = [
-        "year", "activityEvents", "addedTracks", "removedTracks", "addedPlaylists", "removedPlaylists"
-    ]
-    private static let activityMonthKeys = [
-        "month", "activityEvents", "addedTracks", "removedTracks", "addedPlaylists", "removedPlaylists"
-    ]
-    private static let listeningKeys = [
-        "inLibraryMs", "notInLibraryMs", "inLibraryShare", "topArtists",
-        "libraryTracksPlayed", "libraryTracksUnplayed"
-    ]
-    private static let artistKeys = ["name", "listenedMs"]
-
-    private static func hasRequiredShape(_ object: Any) -> Bool {
-        guard let root = object as? [String: Any], hasKeys(root, rootKeys),
-              let summary = root["summary"] as? [String: Any], hasKeys(summary, summaryKeys),
-              let additions = root["additions"] as? [String: Any], hasKeys(additions, additionsKeys),
-              let playlists = root["playlists"] as? [String: Any], hasKeys(playlists, playlistsKeys),
-              let favorites = root["favorites"] as? [String: Any], hasKeys(favorites, favoritesKeys),
-              let activity = root["activity"] as? [String: Any], hasKeys(activity, activityKeys),
-              let listening = root["listening"] as? [String: Any], hasKeys(listening, listeningKeys),
-              root["limitations"] is [String] else {
-            return false
-        }
-        return dictionaries(additions["tracksByYear"], yearKeys)
-            && dictionaries(additions["tracksByMonth"], monthKeys)
-            && dictionaries(additions["albumsByYear"], yearKeys)
-            && dictionaries(additions["albumsByMonth"], monthKeys)
-            && dictionaries(additions["artistsByYear"], yearKeys)
-            && dictionaries(additions["playlistsByYear"], yearKeys)
-            && dictionaries(additions["playlistsByMonth"], monthKeys)
-            && dictionaries(playlists["byType"], typeKeys)
-            && dictionaries(playlists["largest"], largestKeys)
-            && dictionaries(playlists["recentlyAdded"], recentKeys)
-            && dictionaries(favorites["byType"], typeKeys)
-            && dictionaries(favorites["byYear"], yearKeys)
-            && dictionaries(favorites["byMonth"], monthKeys)
-            && dictionaries(activity["byYear"], activityYearKeys)
-            && dictionaries(activity["byMonth"], activityMonthKeys)
-            && dictionaries(activity["transactionTypes"], typeKeys)
-            && dictionaries(listening["topArtists"], artistKeys)
-    }
-
-    private static func hasKeys(_ object: [String: Any], _ keys: [String]) -> Bool {
-        keys.allSatisfy { object[$0] != nil }
-    }
-
-    private static func dictionaries(_ value: Any?, _ keys: [String]) -> Bool {
-        guard let list = value as? [[String: Any]] else { return false }
-        return list.allSatisfy { hasKeys($0, keys) }
-    }
 }

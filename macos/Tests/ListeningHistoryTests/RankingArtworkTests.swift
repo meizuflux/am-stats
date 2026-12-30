@@ -36,12 +36,6 @@ private enum RankingArtworkFixture {
         )
     }
 
-    static func writeSongs(_ songs: [SongRecord], to dir: URL) throws {
-        let archive = SongsArchive(schemaVersion: 2, through: through, songs: songs)
-        let data = try JSONEncoder().encode(archive)
-        try data.write(to: dir.appendingPathComponent("songs.json"))
-    }
-
     static func writeInflatedDashboard(to dir: URL) throws {
         let data = try Data(contentsOf: InsightTestSupport.dashboardJSONFixtureURL)
         let object = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])

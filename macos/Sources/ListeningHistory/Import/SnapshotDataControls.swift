@@ -26,13 +26,12 @@ struct SnapshotDataControls: Sendable {
     }
     private struct Pointer: Codable { let id: UUID }
     private struct Header: Decodable {
-        struct Report: Decodable { let through: String? }
+        struct Database: Decodable { let through: String? }
         let id: UUID
         let version: Int
         let generatedAt: Date
         let source: Data
-        let reports: [String: Report]
-        let database: Report?
+        let database: Database?
     }
     let root: URL
 

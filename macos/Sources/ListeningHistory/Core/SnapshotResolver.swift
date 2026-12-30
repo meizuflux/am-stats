@@ -96,19 +96,8 @@ enum SnapshotResolver {
               let manifest = try? JSONDecoder().decode(Manifest.self, from: data),
               manifest.version == SnapshotFormat.version,
               manifest.id.uuidString == directory.lastPathComponent,
-              input.map({ SnapshotFormat.identity($0) == manifest.source }) ?? true,
-              Set(manifest.reports.keys).isSubset(of: Set(SnapshotFormat.allReports)) else {
+              input.map({ SnapshotFormat.identity($0) == manifest.source }) ?? true else {
             throw SnapshotValidationError("Import manifest missing or source mismatch.")
-        }
-        for (name, metadata) in manifest.reports {
-            let report = directory.appendingPathComponent("\(name).json")
-            let attributes = try? FileManager.default.attributesOfItem(atPath: report.path)
-            let expectedVersion = SnapshotFormat.expectedReportSchemaVersion(for: name)
-            guard metadata.schemaVersion == expectedVersion,
-                  let size = attributes?[.size] as? Int,
-                  metadata.bytes > 0, size == metadata.bytes else {
-                throw SnapshotValidationError("Missing or changed \(name) report.")
-            }
         }
         let databaseFile = directory.appendingPathComponent(databaseFileName)
         let databaseAttributes = try? FileManager.default.attributesOfItem(atPath: databaseFile.path)
