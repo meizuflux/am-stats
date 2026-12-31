@@ -526,7 +526,6 @@ final class LibraryInsightsLoadResultTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: dir) }
         let missing = dir.appendingPathComponent("listening.duckdb")
         XCTAssertEqual(LibraryInsights.loadResult(beside: missing.path), .missing)
-        XCTAssertNil(LibraryInsights.load(beside: missing.path))
     }
 
     func testLoadResultDistinguishesUnreadableDatabase() throws {
@@ -539,7 +538,6 @@ final class LibraryInsightsLoadResultTests: XCTestCase {
         let database = dir.appendingPathComponent("listening.duckdb")
         try FeatureDatabaseTestSupport.makeDatabase(at: database)
         XCTAssertEqual(LibraryInsights.loadResult(beside: database.path), .unreadable)
-        XCTAssertNil(LibraryInsights.load(beside: database.path))
     }
 }
 

@@ -69,7 +69,8 @@ final class SongMonthlyChartModelTests: XCTestCase {
 
 @MainActor
 final class HomePlaylistRowsTests: XCTestCase {
-    private func state(_ playlists: [HomePlaylist]) -> HomeDatabaseState {
+    private func state(_ playlists: [HomePlaylist]?,
+                       failedStages: Set<HomeDatabaseLoadStage> = []) -> HomeDatabaseState {
         let summary = ListeningSummary(
             query: ListeningQuery(startDate: "2024-01-01", endDate: "2024-03-15"),
             coverage: ListeningDatabaseCoverage(activityStartDate: "2024-01-01", activityEndDate: "2024-03-15", dailyTracksAvailable: true, dailyTracksStartDate: "2024-01-01", dailyTracksThroughDate: "2024-03-15"),
@@ -78,7 +79,8 @@ final class HomePlaylistRowsTests: XCTestCase {
             heatmap: ListeningHeatmap(values: Array(repeating: Array<Int64?>(repeating: 0, count: 24), count: 7), coverage: .full)
         )
         let request = HomeDatabaseRequest(sourcePath: "synthetic", startDate: "2024-01-01", endDate: "2024-03-15", priorStartDate: nil, priorEndDate: nil, priorLabel: nil, priorSuffix: nil, artist: nil)
-        return HomeDatabaseState(request: request, current: summary, prior: nil, playlists: playlists)
+        return HomeDatabaseState(request: request, current: summary, prior: nil, playlists: playlists,
+                                 failedStages: failedStages)
     }
 
     func testSameTitledPlaylistsGetUniqueIDsAndOnlyDuplicatesShowDetail() {
@@ -110,6 +112,23 @@ final class HomePlaylistRowsTests: XCTestCase {
         view.pressRowForTesting(at: 1)
         XCTAssertEqual(opened?.key, "id:2")
         XCTAssertEqual(seeAll, 0)
+    }
+
+    func testFailedPlaylistsStageShowsUnavailableCopy() {
+        let view = HomePlaylistsView()
+        view.apply(state(nil, failedStages: [.playlists]), loading: false, covers: nil)
+        XCTAssertEqual(view.subtitleForTesting, "Playlists unavailable")
+        XCTAssertEqual(view.emptyTextForTesting, "Playlist activity could not be read.")
+
+        // Loading still wins over the failure copy.
+        view.apply(state(nil, failedStages: [.playlists]), loading: true, covers: nil)
+        XCTAssertEqual(view.subtitleForTesting, "")
+        XCTAssertEqual(view.emptyTextForTesting, "")
+
+        // A nil-playlists state without a recorded failure keeps today's copy.
+        view.apply(state(nil), loading: false, covers: nil)
+        XCTAssertEqual(view.subtitleForTesting, "Playlist activity unavailable")
+        XCTAssertEqual(view.emptyTextForTesting, "Reimport your export to include dated playlist activity.")
     }
 
     func testRowWithoutKeyFallsBackToLibrary() {

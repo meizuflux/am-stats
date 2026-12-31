@@ -46,6 +46,7 @@ final class HomePlaylistsView: NSStackView {
     }
 
     var emptyTextForTesting: String { model.emptyText ?? "" }
+    var subtitleForTesting: String { model.subtitle }
     var playlistTitlesForTesting: [String] { model.rows.map(\.title) }
     var playlistRowIDsForTesting: [String] { model.rows.map(\.id) }
     var playlistDisambiguationsForTesting: [String?] { model.rows.map(\.detail) }
@@ -70,12 +71,15 @@ final class HomePlaylistsView: NSStackView {
         guard let state, let items = state.playlists else {
             hasDatabasePlaylists = false
             updateSeeAllVisibility()
-            model.subtitle = loading ? "" : "Playlist activity unavailable"
+            let playlistsFailed = !loading && state?.failedStages.contains(.playlists) == true
+            model.subtitle = loading ? "" : (playlistsFailed ? "Playlists unavailable" : "Playlist activity unavailable")
             model.subtitleHelp = "Only plays with an explicit playlist ID in Play Activity are counted."
             model.rows = []
-            model.emptyText = loading ? nil : (state == nil
-                ? "No playlist data available for this selection."
-                : "Reimport your export to include dated playlist activity.")
+            model.emptyText = loading ? nil : (playlistsFailed
+                ? "Playlist activity could not be read."
+                : (state == nil
+                    ? "No playlist data available for this selection."
+                    : "Reimport your export to include dated playlist activity."))
             return
         }
         model.subtitle = "Playlist listening time"

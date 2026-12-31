@@ -59,8 +59,9 @@ final class DashboardPreloadCoordinator {
                 guard !Task.isCancelled else { return }
                 apply(.songs(prepared))
             }
-            let insights = await Task.detached(priority: .utility) {
-                LibraryInsights.load(beside: path)
+            let insights = await Task.detached(priority: .utility) { () -> LibraryInsights? in
+                guard case .loaded(let insights) = LibraryInsights.loadResult(beside: path) else { return nil }
+                return insights
             }.value
             guard !Task.isCancelled else { return }
             apply(.library(insights))

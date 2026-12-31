@@ -173,12 +173,6 @@ struct LibraryInsights: Codable, Equatable, Sendable {
         return .loaded(insights)
     }
 
-    /// Loads library data from `listening.duckdb`.
-    static func load(beside snapshotPath: String?) -> LibraryInsights? {
-        guard case .loaded(let insights) = loadResult(beside: snapshotPath) else { return nil }
-        return insights
-    }
-
     /// Validates schema version 1, finite non-negative counts, shares in 0...1,
     /// and non-empty identifiers/labels. Fully empty libraries remain valid.
     static func normalized(_ insights: LibraryInsights) -> LibraryInsights? {

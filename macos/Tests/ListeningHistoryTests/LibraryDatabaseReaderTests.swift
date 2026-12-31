@@ -71,7 +71,7 @@ final class LibraryDatabaseReaderTests: XCTestCase {
             let expected = try XCTUnwrap(LibraryInsightsTestSupport.decode(data))
             let actual = try XCTUnwrap(LibraryDatabaseReader.read(folder.appendingPathComponent("listening.duckdb")))
             XCTAssertEqual(actual, expected)
-            XCTAssertEqual(LibraryInsights.load(beside: folder.appendingPathComponent("listening.duckdb").path), expected)
+            XCTAssertEqual(LibraryInsights.loadResult(beside: folder.appendingPathComponent("listening.duckdb").path), .loaded(expected))
             if i == 0 {
                 XCTAssertEqual(actual.playlists.topByPlayTime?.first?.artworkKey, "art-play")
                 XCTAssertEqual(actual.playlists.topByPlayTime?.last?.listenedMs, 0)

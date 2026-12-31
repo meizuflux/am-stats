@@ -296,7 +296,12 @@ final class ArtworkPrefetchCoordinator {
     func plan(beside sourcePath: String, landingYear: Int? = nil) async -> ArtworkPrefetchPlan {
         let loaded = await Task.detached(priority: .utility) { () -> (songs: [SongRecord], insights: LibraryInsights?) in
             async let songsTask = SongsArchive.loadPrepared(beside: sourcePath)
-            let insights = LibraryInsights.load(beside: sourcePath)
+            let insights: LibraryInsights?
+            if case .loaded(let loadedInsights) = LibraryInsights.loadResult(beside: sourcePath) {
+                insights = loadedInsights
+            } else {
+                insights = nil
+            }
             let songsResult = await songsTask
             let songs: [SongRecord]
             if case .loaded(let prepared) = songsResult {

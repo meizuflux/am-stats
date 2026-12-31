@@ -60,4 +60,33 @@ final class GenreBreakdownViewTests: XCTestCase {
             "A accounts for 50.0% of Rock time (2 minutes of 4 minutes) in this window."
         )
     }
+
+    @MainActor
+    func testGenresUnavailableShowsSnapshotFallbackHelp() throws {
+        let endDate = try XCTUnwrap(CivilDate.parseISO("2024-03-15"))
+        let store = DashboardStore(rawRows: [
+            DashboardRow(date: "2024-03-15", artist: "A", genre: "Rock", milliseconds: 120_000),
+            DashboardRow(date: "2024-03-15", artist: "B", genre: "Pop", milliseconds: 60_000)
+        ], endDate: endDate)
+        let view = GenreBreakdownView()
+
+        // Failure path: tooltip/a11y name the snapshot fallback, even when
+        // the selection is also partial; rows still come from the snapshot.
+        view.update(snapshot: store.snapshot, genres: nil, partial: true, genresUnavailable: true)
+        XCTAssertEqual(view.subtitleToolTipForTesting,
+                       "Genre breakdown unavailable — showing snapshot totals.")
+        XCTAssertEqual(view.subtitleAccessibilityHelpForTesting,
+                       "Genre breakdown unavailable — showing snapshot totals.")
+        XCTAssertEqual(view.subtitleTextForTesting, "Share of recorded time")
+        XCTAssertEqual(
+            view.genreRowViewsForTesting.compactMap { $0.accessibilityLabel() },
+            ["Rock, 2m, 66.7%", "Pop, 1m, 33.3%"]
+        )
+
+        // Non-failure path is unchanged: partial help only when partial.
+        view.update(snapshot: store.snapshot, genres: nil, partial: true, genresUnavailable: false)
+        XCTAssertEqual(view.subtitleToolTipForTesting, "Partial Play Activity coverage in this selection.")
+        view.update(snapshot: store.snapshot, genres: nil, partial: false, genresUnavailable: false)
+        XCTAssertNil(view.subtitleToolTipForTesting)
+    }
 }

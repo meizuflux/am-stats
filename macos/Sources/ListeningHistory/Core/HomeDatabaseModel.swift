@@ -424,6 +424,9 @@ struct HomeDatabaseState: Equatable, Sendable {
     let genres: HomeGenreBreakdown?
     let coveragePolicy: HomeCoveragePolicy
     let pendingStages: Set<HomeDatabaseLoadStage>
+    /// Stages that ran and threw, leaving their value `nil`. Distinct from a
+    /// stage that succeeded with no data (value `nil`, stage not failed).
+    let failedStages: Set<HomeDatabaseLoadStage>
 
     init(
         request: HomeDatabaseRequest,
@@ -432,7 +435,8 @@ struct HomeDatabaseState: Equatable, Sendable {
         matchedSongsDelta: HomeMatchedDelta? = nil,
         playlists: [HomePlaylist]? = nil,
         genres: HomeGenreBreakdown? = nil,
-        pendingStages: Set<HomeDatabaseLoadStage> = []
+        pendingStages: Set<HomeDatabaseLoadStage> = [],
+        failedStages: Set<HomeDatabaseLoadStage> = []
     ) {
         self.request = request
         self.current = current
@@ -441,6 +445,7 @@ struct HomeDatabaseState: Equatable, Sendable {
         self.playlists = playlists
         self.genres = genres
         self.pendingStages = pendingStages
+        self.failedStages = failedStages
         coveragePolicy = HomeCoveragePolicy(request: request, currentSummary: current, priorSummary: prior,
                                             current: EffectiveCoverage(current), prior: prior.map(EffectiveCoverage.init))
     }
@@ -684,12 +689,14 @@ enum HomeDatabaseLoader {
                 } ?? false
                 var pending: Set<HomeDatabaseLoadStage> = [.genres, .playlists]
                 if hasPriorCoverage { pending.insert(.prior) }
+                var failedStages: Set<HomeDatabaseLoadStage> = []
 
                 var state = HomeDatabaseState(
                     request: request,
                     current: current,
                     prior: nil,
-                    pendingStages: pending
+                    pendingStages: pending,
+                    failedStages: failedStages
                 )
                 onUpdate(state)
 
@@ -715,7 +722,8 @@ enum HomeDatabaseLoader {
                         current: current,
                         prior: prior,
                         matchedSongsDelta: nil,
-                        pendingStages: pending
+                        pendingStages: pending,
+                        failedStages: failedStages
                     )
                     onUpdate(state)
                     if needsMatchedSongs, let prior {
@@ -734,7 +742,8 @@ enum HomeDatabaseLoader {
                             current: current,
                             prior: prior,
                             matchedSongsDelta: matchedSongsDelta,
-                            pendingStages: pending
+                            pendingStages: pending,
+                            failedStages: failedStages
                         )
                         onUpdate(state)
                     }
@@ -742,8 +751,14 @@ enum HomeDatabaseLoader {
 
                 notifyStage(.genres)
                 try checkCancelled()
-                let genres = try? HomeDashboardReader.genres(
-                    session: session, request: request, current: current)
+                let genres: HomeGenreBreakdown?
+                do {
+                    genres = try HomeDashboardReader.genres(
+                        session: session, request: request, current: current)
+                } catch {
+                    failedStages.insert(.genres)
+                    genres = nil
+                }
                 try checkCancelled()
                 pending.remove(.genres)
                 state = HomeDatabaseState(
@@ -752,13 +767,20 @@ enum HomeDatabaseLoader {
                     prior: prior,
                     matchedSongsDelta: matchedSongsDelta,
                     genres: genres,
-                    pendingStages: pending
+                    pendingStages: pending,
+                    failedStages: failedStages
                 )
                 onUpdate(state)
 
                 notifyStage(.playlists)
                 try checkCancelled()
-                let playlists = try? session.playlists(query: request.currentQuery)
+                let playlists: [HomePlaylist]?
+                do {
+                    playlists = try session.playlists(query: request.currentQuery)
+                } catch {
+                    failedStages.insert(.playlists)
+                    playlists = nil
+                }
                 try checkCancelled()
                 pending.remove(.playlists)
                 return HomeDatabaseState(
@@ -768,7 +790,8 @@ enum HomeDatabaseLoader {
                     matchedSongsDelta: matchedSongsDelta,
                     playlists: playlists,
                     genres: genres,
-                    pendingStages: pending
+                    pendingStages: pending,
+                    failedStages: failedStages
                 )
             }
         } catch {

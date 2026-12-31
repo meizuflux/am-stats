@@ -225,4 +225,37 @@ final class HomeDashboardReaderTests: XCTestCase {
         XCTAssertEqual(state.genres?.totalMilliseconds, 10_000)
         XCTAssertEqual(state.genres?.items.first?.milliseconds, 10_000)
     }
+
+    func testGenresStageFailureIsRecordedWithoutFailingOtherStages() async throws {
+        let url = try fixture(withPlaylist: true)
+        // Genres query reads v_fact_genres; the current summary and playlists
+        // queries do not, so dropping it isolates the genres stage.
+        try DuckDBTestFixture.executeSQL("DROP VIEW v_fact_genres", on: url)
+        ListeningDatabase.invalidateReadOnlyCache()
+
+        let loaded = await HomeDatabaseLoader.load(url: url, request: request())
+        let state = try XCTUnwrap(loaded)
+        XCTAssertEqual(state.failedStages, [.genres])
+        XCTAssertNil(state.genres)
+        XCTAssertEqual(state.current.durationMilliseconds, 18_000)
+        XCTAssertEqual(state.playlists?.map(\.title), ["Synthetic Mix"])
+        XCTAssertTrue(state.isComplete)
+    }
+
+    func testPlaylistsStageFailureIsRecordedWithoutFailingOtherStages() async throws {
+        let url = try fixture(withPlaylist: true)
+        // Playlists query reads playlist_items; genres and the current
+        // summary do not, so renaming it isolates the playlists stage.
+        try DuckDBTestFixture.executeSQL(
+            "ALTER TABLE playlist_items RENAME TO playlist_items_broken", on: url)
+        ListeningDatabase.invalidateReadOnlyCache()
+
+        let loaded = await HomeDatabaseLoader.load(url: url, request: request())
+        let state = try XCTUnwrap(loaded)
+        XCTAssertEqual(state.failedStages, [.playlists])
+        XCTAssertNil(state.playlists)
+        XCTAssertEqual(state.current.durationMilliseconds, 18_000)
+        XCTAssertEqual(state.genres?.totalMilliseconds, 18_000)
+        XCTAssertTrue(state.isComplete)
+    }
 }

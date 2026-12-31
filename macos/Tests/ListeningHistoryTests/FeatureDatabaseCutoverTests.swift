@@ -194,7 +194,7 @@ final class FeatureDatabaseCutoverTests: XCTestCase {
         let dir = try tempDir()
         let dbURL = dir.appendingPathComponent("listening.duckdb")
         try FeatureDatabaseTestSupport.makeDatabase(at: dbURL)
-        XCTAssertNil(LibraryInsights.load(beside: dbURL.path))
+        XCTAssertEqual(LibraryInsights.loadResult(beside: dbURL.path), .unreadable)
         let summary = LibraryInsightsPresentation.sourceSummary(throughDate: "2024-03-15")
         XCTAssertTrue(summary.contains("listening.duckdb"))
     }

@@ -30,7 +30,10 @@ extension DashboardWindowController {
         usesSynchronousStatisticsCapture = true
         usesSynchronousHomeDatabase = true
         homeDatabaseCoordinator.cancel()
-        homeLibraryInsights = LibraryInsights.load(beside: store.sourcePath)
+        switch LibraryInsights.loadResult(beside: store.sourcePath) {
+        case .loaded(let insights): homeLibraryInsights = insights
+        case .missing, .unreadable: homeLibraryInsights = nil
+        }
         hasLoadedHomeLibrary = true
         sectionLoader.resetPreloadedData()
         // Rebuild lazily loaded views so they pick up synchronous archives.

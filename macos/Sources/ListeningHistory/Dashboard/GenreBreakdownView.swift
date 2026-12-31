@@ -87,7 +87,8 @@ final class GenreBreakdownView: NSView {
         fatalError("init(coder:) has not been implemented")
     }
 
-    func update(snapshot: DashboardSnapshot, genres: HomeGenreBreakdown?, partial: Bool = false) {
+    func update(snapshot: DashboardSnapshot, genres: HomeGenreBreakdown?, partial: Bool = false,
+                genresUnavailable: Bool = false) {
         let total = genres?.totalMilliseconds ?? snapshot.totalMilliseconds
         let otherCount = genres?.otherMemberCount ?? snapshot.otherGenreMemberCount
         // Genre Breakdown (normalize aliases BEFORE computing subtitle count so totals always reconcile!)
@@ -105,7 +106,9 @@ final class GenreBreakdownView: NSView {
             genreSubtitle = "Share of recorded time"
         }
         if genreSubtitleLabel.stringValue != genreSubtitle { genreSubtitleLabel.stringValue = genreSubtitle }
-        let genreHelp: String? = partial ? "Partial Play Activity coverage in this selection." : nil
+        let genreHelp: String? = genresUnavailable
+            ? "Genre breakdown unavailable — showing snapshot totals."
+            : (partial ? "Partial Play Activity coverage in this selection." : nil)
         genreSubtitleLabel.toolTip = genreHelp
         genreSubtitleLabel.setAccessibilityHelp(genreHelp)
 
@@ -154,6 +157,7 @@ final class GenreBreakdownView: NSView {
 
     var subtitleTextForTesting: String { genreSubtitleLabel.stringValue }
     var subtitleToolTipForTesting: String? { genreSubtitleLabel.toolTip }
+    var subtitleAccessibilityHelpForTesting: String? { genreSubtitleLabel.accessibilityHelp() }
     var genreRowViewsForTesting: [GenreRowView] { genreRowViews }
     var isGenreNoteVisibleForTesting: Bool { !genreNoteBox.isHidden }
     var genreNoteTextForTesting: String { genreNoteLabel.stringValue }

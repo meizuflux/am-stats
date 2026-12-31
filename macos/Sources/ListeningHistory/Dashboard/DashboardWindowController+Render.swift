@@ -94,7 +94,10 @@ extension DashboardWindowController {
         breakdownSection.isHidden = false
 
         genreBreakdownView.update(snapshot: s, genres: isHome ? databaseState?.genres : nil,
-                                  partial: databaseState?.coveragePolicy.activity.current == .partial)
+                                  partial: databaseState?.coveragePolicy.activity.current == .partial,
+                                  genresUnavailable: isHome
+                                      ? databaseState?.failedStages.contains(.genres) ?? false
+                                      : false)
         captureOverviewContextIfNeeded()
     }
 
@@ -382,7 +385,8 @@ extension DashboardWindowController {
             covers: covers
         )
         genreBreakdownView.update(snapshot: s, genres: state?.genres,
-                                  partial: state?.coveragePolicy.activity.current == .partial)
+                                  partial: state?.coveragePolicy.activity.current == .partial,
+                                  genresUnavailable: state?.failedStages.contains(.genres) ?? false)
     }
 
     func updateHomeMetrics(
