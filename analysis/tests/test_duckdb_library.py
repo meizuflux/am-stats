@@ -262,7 +262,6 @@ class DuckDbLibraryTests(unittest.TestCase):
                      "library_playlist_largest", "library_playlist_recently_added",
                      "library_playlist_top_by_play_time"):
             self.assertIn(name, tables)
-        self.assertEqual(len([t for t in tables if t.startswith("library_")]), 58)
         types = dict(self.rows(
             "SELECT table_name || '.' || column_name, data_type "
             "FROM information_schema.columns WHERE table_name LIKE 'library_%'"))

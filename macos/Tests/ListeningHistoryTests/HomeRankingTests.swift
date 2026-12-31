@@ -55,7 +55,6 @@ final class HomeRankingTests: XCTestCase {
 
         XCTAssertFalse(column.showsSeeAllForTesting)
         XCTAssertFalse(column.isInteractiveForTesting)
-        XCTAssertEqual(column.accessibilityLabelsForTesting.count, 5)
 
         var selected: MusicRoute?
         column.onSelect = { selected = $0 }

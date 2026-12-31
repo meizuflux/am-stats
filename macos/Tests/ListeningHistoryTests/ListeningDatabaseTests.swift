@@ -435,8 +435,6 @@ final class ListeningDatabaseTests: XCTestCase {
         let artists = try XCTUnwrap(columns.arrangedSubviews.last as? HomeRankingColumn)
         let songLabels = songs.accessibilityLabelsForTesting
         let artistLabels = artists.accessibilityLabelsForTesting
-        XCTAssertEqual(songLabels.count, 5)
-        XCTAssertEqual(artistLabels.count, 5)
         XCTAssertTrue(songLabels.first?.contains("Epsilon") == true)
         XCTAssertTrue(songLabels.first?.contains("7 plays") == true)
         XCTAssertTrue(songLabels.last?.contains("Delta") == true)

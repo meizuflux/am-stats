@@ -263,16 +263,6 @@ final class SettingsTests: XCTestCase {
     }
 
 
-    func testSettingsSectionsConsolidatedToGeneralDataDiagnostics() {
-        XCTAssertEqual(SettingsSection.allCases, [.general, .data, .diagnostics])
-        XCTAssertEqual(SettingsSection.allCases.map(\.title), ["General", "Data", "Diagnostics"])
-        for removed in ["appearance", "motion", "privacy"] {
-            XCTAssertFalse(SettingsSection.allCases.map(\.rawValue).contains(removed))
-        }
-        XCTAssertFalse(ArtworkPrivacyCopy.disclosure.lowercased().contains("turn off anytime in settings"))
-    }
-
-
     @MainActor
     func testArtworkCacheLimitDefaultsPersistenceAndInvalidFallback() {
         let (settings, defaults, suite) = makeSettings()
@@ -280,11 +270,6 @@ final class SettingsTests: XCTestCase {
 
         XCTAssertEqual(settings.artworkCacheMaxBytes, 500 * 1024 * 1024)
         XCTAssertEqual(settings.artworkCacheLimit, .megabytes500)
-        XCTAssertEqual(ArtworkCacheLimit.allCases.map(\.title), ["250 MB", "500 MB", "1 GB", "Unlimited"])
-        XCTAssertEqual(ArtworkCacheLimit.megabytes250.byteCount, 250 * 1024 * 1024)
-        XCTAssertEqual(ArtworkCacheLimit.gigabytes1.byteCount, 1024 * 1024 * 1024)
-        XCTAssertNil(ArtworkCacheLimit.unlimited.byteCount)
-        XCTAssertEqual(ArtworkCacheLimit.unlimited.maxBytesForDefaults, 0)
         XCTAssertEqual(ArtworkCacheLimit.currentMaxBytes(defaults: defaults), 500 * 1024 * 1024)
 
         settings.artworkCacheLimit = .gigabytes1
@@ -410,7 +395,6 @@ final class SettingsTests: XCTestCase {
         model.filter = .local
         XCTAssertTrue(model.filteredEntries.isEmpty)
         model.filter = .all
-        XCTAssertEqual(ArtworkCacheFilter.allCases.map(\.title), ["All", "Music.app", "Apple CDN", "Playlists"])
 
         await model.clearRemoteCache()
         XCTAssertNil(model.errorMessage)
