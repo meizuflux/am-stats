@@ -567,6 +567,7 @@ def extract_export_zip(
 
 def inspect_export(root: Path) -> dict[str, Any]:
     best: tuple[tuple[int, int, int], Path, list[str]] | None = None
+    found_complete_export = False
     if root.is_dir():
         for current, dirs, files in os.walk(root):
             dirs.sort()
@@ -575,6 +576,10 @@ def inspect_export(root: Path) -> dict[str, Any]:
             if not found:
                 continue
             required_found = sum(1 for name in REQUIRED_EXPORT_FILES if name in file_set)
+            if required_found == len(REQUIRED_EXPORT_FILES):
+                if found_complete_export:
+                    raise PipelineError("multiple_exports", "please only import one export")
+                found_complete_export = True
             score = (
                 required_found,
                 len(found),
@@ -639,16 +644,6 @@ def _emit_logs(
     for line in output.splitlines():
         if line.strip():
             emitter.log(level, stage_id, line)
-
-
-def _remove_stage_outputs(output_dir: Path, stage: pipeline_stages.Stage) -> None:
-    for name in stage.outputs:
-        path = output_dir / name
-        if path.is_file() or path.is_symlink():
-            try:
-                path.unlink()
-            except OSError:
-                pass
 
 
 REQUIRED_V2_TABLES = (
@@ -944,18 +939,27 @@ def _run_reconcile_stage(ctx: _StageContext) -> str:
     # in between only leave dead blocks behind.
     connection.execute("SET checkpoint_threshold='1TB'")
     ctx.connection = connection
+    activity_dir = ctx.inspection["activity_dir"]
     facts_report = facts.build(
         connection,
-        ctx.resolved_input,
+        activity_dir,
         ctx.snapshot_id,
         resolve=True,
         utc_end=True,
         supplements=supplements,
         progress=on_facts_progress,
     )
+    if facts_report["sources"]["tracks"]["availability"] != "available":
+        raise StageFailure(
+            stage.id,
+            stage.phase,
+            f"Could not read {TRACKS_ZIP}. Your current snapshot is unchanged. "
+            "Download the export again and retry.",
+            code="unreadable_library_tracks",
+        )
     from amstats.storage import export_tables
 
-    export_tables.load(connection, ctx.resolved_input)
+    export_tables.load(connection, activity_dir)
     total_records = sum(
         int(info.get("rows") or 0)
         for info in (facts_report.get("sources") or {}).values()
@@ -1360,7 +1364,6 @@ def run_pipeline(
                 )
                 continue
 
-            _remove_stage_outputs(output_path, stage)
             if stage.optional:
                 reason_code = "missing_optional_file" if missing_optional_exc else "error"
                 emitter.stage(
@@ -1514,6 +1517,7 @@ def run_pipeline(
             except Exception:
                 pass
             db_connection = None
+        # Earlier successful runs own listening.duckdb until the atomic replace.
         _cleanup_temp_db(temp_db)
         if temp_extract is not None:
             shutil.rmtree(temp_extract, ignore_errors=True)

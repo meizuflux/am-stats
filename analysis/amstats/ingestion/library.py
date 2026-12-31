@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import unicodedata
 import zipfile
+import zlib
 from collections import Counter, defaultdict
 from decimal import Decimal, InvalidOperation
 from functools import lru_cache
@@ -121,8 +122,12 @@ def load_json_zip(path):
         if not members:
             raise ValueError("No JSON member found in archive")
         members.sort(key=lambda item: (item.filename.startswith("__MACOSX"), -item.file_size))
-        with archive.open(members[0]) as handle:
-            data = json.load(handle)
+        try:
+            with archive.open(members[0]) as handle:
+                data = json.load(handle)
+        except (EOFError, RuntimeError, zlib.error) as exc:
+            # A damaged or encrypted member can fail after the ZIP directory was read.
+            raise zipfile.BadZipFile("Could not read JSON member") from exc
     if not isinstance(data, list):
         raise ValueError("Expected a top-level JSON array")
     return data

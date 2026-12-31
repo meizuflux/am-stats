@@ -21,7 +21,6 @@ class Stage:
     title: str
     weight: float = 0.05
     depends_on: tuple[str, ...] = ()
-    outputs: tuple[str, ...] = ()
     optional: bool = False
 
 
@@ -31,7 +30,6 @@ STAGES: tuple[Stage, ...] = (
         phase="prepare",
         title="Checking export files",
         weight=0.05,
-        outputs=(),
     ),
     Stage(
         id="reconcile",
@@ -39,7 +37,6 @@ STAGES: tuple[Stage, ...] = (
         title="Building listening database",
         weight=0.65,
         depends_on=("preflight",),
-        outputs=("listening.duckdb",),
     ),
     Stage(
         id="songs",

@@ -442,6 +442,66 @@ class UnifiedPipelineTests(unittest.TestCase):
             "missing_export_input",
         )
 
+    def test_multiple_complete_exports_rejected_in_folder_and_zip(self) -> None:
+        folder = self.root / "multiple"
+        test_events.write_export(folder / "one", [test_events.make_row()], daily=False)
+        test_events.write_export(folder / "two", [test_events.make_row()])
+        archive = make_zip_from_directory(folder, self.root / "multiple.zip")
+        for source in (folder, archive):
+            with self.subTest(source=source.name):
+                rc, output, events, _ = self.run_core(input_path=source, name=source.name + "-gen")
+                self.assertEqual(rc, 2)
+                self.assertEqual(events[-1]["stage"], "preflight")
+                self.assertEqual(events[-1]["message"], "please only import one export")
+                self.assertFalse((output / "listening.duckdb").exists())
+
+    def test_only_complete_export_supplies_facts_and_mirror(self) -> None:
+        folder = self.root / "mixed"
+        partial = test_events.write_export(folder / "a", [test_events.make_row()])
+        (partial / "Apple Music Activity" / library.TRACKS_ZIP).unlink()
+        test_events.write_export(folder / "b", [
+            test_events.make_row(**{"Play Duration Milliseconds": "750"})
+        ], daily=False)
+        rc, output, _, _ = self.run_core(input_path=folder)
+        self.assertEqual(rc, 0)
+        with duckdb.connect(str(output / "listening.duckdb"), read_only=True) as db:
+            self.assertEqual(db.execute("SELECT duration_ms FROM activity_events").fetchall(), [(750,)])
+            self.assertEqual(db.execute("SELECT play_duration_milliseconds FROM export_play_activity").fetchall(), [(750,)])
+            self.assertEqual(db.execute("SELECT count(*) FROM export_daily_tracks").fetchone(), (0,))
+
+    def test_unreadable_library_preserves_previous_database(self) -> None:
+        folder = test_events.write_export(self.root / "broken", [test_events.make_row()])
+        tracks = folder / "Apple Music Activity" / library.TRACKS_ZIP
+        output = self.root / "gen"
+        output.mkdir()
+        database = output / "listening.duckdb"
+        database.write_bytes(b"previous")
+        tracks.write_bytes(b"broken zip")
+        archive = make_zip_from_directory(folder, self.root / "broken.zip")
+        _write_json_zip(tracks, {"invalid": "expected an array"})
+        for source in (folder, archive):
+            with self.subTest(source=source.name):
+                rc, _, events, _ = self.run_core(input_path=source)
+                self.assertEqual(rc, 2)
+                self.assertEqual(events[-1]["code"], "unreadable_library_tracks")
+                self.assertIn(library.TRACKS_ZIP, events[-1]["message"])
+                self.assertTrue(events[-1]["recoverable"])
+                self.assertEqual(database.read_bytes(), b"previous")
+                self.assertEqual(list(output.glob(".listening-*")), [])
+
+    def test_damaged_compressed_tracks_report_a_library_error(self) -> None:
+        folder = test_events.write_export(self.root / "damaged", [test_events.make_row()])
+        tracks = folder / "Apple Music Activity" / library.TRACKS_ZIP
+        _write_json_zip(tracks, [])
+        # Keep the ZIP directory intact but invalidate the first DEFLATE block.
+        data = bytearray(tracks.read_bytes())
+        data[30 + len(tracks.stem)] = 0xff
+        tracks.write_bytes(data)
+        rc, _, events, _ = self.run_core(input_path=folder)
+        self.assertEqual(rc, 2)
+        self.assertEqual(events[-1]["code"], "unreadable_library_tracks")
+        self.assertNotIn("Traceback", events[-1]["details"])
+
     def test_nested_wrapper_zip_extraction_and_cumulative_byte_guard(self) -> None:
         # Wrap the export zip inside an outer wrapper zip (Apple privacy export shape).
         wrapper_zip = self.root / "wrapper.zip"
