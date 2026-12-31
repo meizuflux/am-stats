@@ -17,6 +17,7 @@ or paths.
 from __future__ import annotations
 
 import argparse
+import ctypes
 import hashlib
 import json
 import os
@@ -118,18 +119,49 @@ def default_track_lister(timeout: float) -> tuple[int, str, str]:
     return completed.returncode, completed.stdout, completed.stderr.strip()
 
 
+def _load_clonefile():
+    """Return macOS libc clonefile(2) when available, else None."""
+    if sys.platform != "darwin":
+        return None
+    try:
+        libc = ctypes.CDLL(None, use_errno=True)
+        clonefile = getattr(libc, "clonefile", None)
+    except (AttributeError, OSError):
+        return None
+    if clonefile is None:
+        return None
+    try:
+        clonefile.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint32]
+        clonefile.restype = ctypes.c_int
+    except (AttributeError, TypeError):
+        return None
+    return clonefile
+
+
+_clonefile = _load_clonefile()
+
+
 def _clone_or_copy_private(source: Path, destination: Path) -> None:
-    """Copy `source` into `destination` atomically using APFS clonefile when possible."""
+    """Clone `source` into `destination` atomically using native APFS clonefile when possible.
+
+    Writes a same-directory temporary file, enforces mode 0600, and atomically
+    replaces `destination`. Any existing destination is left untouched on
+    failure, and the temporary file is always cleaned up.
+    """
     tmp = destination.with_name(f".{destination.name}.{os.getpid()}.tmp")
     try:
         tmp.unlink(missing_ok=True)
-        cloned = subprocess.run(
-            ["/bin/cp", "-c", str(source), str(tmp)],
-            capture_output=True,
-            check=False,
-        )
-        if cloned.returncode != 0:
+        cloned = False
+        clonefile = _clonefile
+        if clonefile is not None:
+            try:
+                ctypes.set_errno(0)
+                cloned = clonefile(os.fsencode(source), os.fsencode(tmp), 0) == 0
+            except (AttributeError, OSError, TypeError):
+                cloned = False
+        if not cloned:
             shutil.copyfile(source, tmp)
+        os.chmod(tmp, 0o600)
         os.replace(tmp, destination)
     finally:
         try:

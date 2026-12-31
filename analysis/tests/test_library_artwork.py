@@ -7,6 +7,7 @@ import contextlib
 import hashlib
 import io
 import json
+import os
 import sqlite3
 import stat
 import sys
@@ -67,6 +68,107 @@ class LibraryArtworkTests(unittest.TestCase):
             library_artwork.title_artist_key("Song One", "  Artist  X "),
             hashlib.sha256(b"artwork-key-v1\x1ftitleArtist\x1fsong one\x1fartist x").hexdigest(),
         )
+
+    def test_clone_or_copy_uses_in_process_clonefile_without_subprocess(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "source.jpg"
+            destination = root / "images" / "cover.jpg"
+            destination.parent.mkdir(parents=True)
+            source.write_bytes(TINY_JPEG)
+            source.chmod(0o644)
+            destination.write_bytes(b"old-cover")
+            destination.chmod(0o644)
+            calls = []
+
+            def fake_clonefile(src, dst, flags):
+                calls.append((src, dst, flags))
+                Path(os.fsdecode(dst)).write_bytes(Path(os.fsdecode(src)).read_bytes())
+                return 0
+
+            with unittest.mock.patch.object(
+                library_artwork, "_clonefile", fake_clonefile, create=True
+            ), unittest.mock.patch.object(
+                library_artwork.subprocess,
+                "run",
+                side_effect=AssertionError("subprocess must not be used"),
+            ):
+                library_artwork._clone_or_copy_private(source, destination)
+
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(calls[0][2], 0)
+            self.assertEqual(destination.read_bytes(), TINY_JPEG)
+            self.assertEqual(stat.S_IMODE(destination.stat().st_mode), 0o600)
+            self.assertEqual([p.name for p in root.rglob("*.tmp")], [])
+
+    def test_clone_or_copy_falls_back_when_clonefile_missing_or_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "source.png"
+            destination = root / "images" / "cover.png"
+            destination.parent.mkdir(parents=True)
+            source.write_bytes(TINY_PNG)
+            source.chmod(0o644)
+
+            for clonefile in (None, lambda _src, _dst, _flags: -1):
+                with self.subTest(clonefile=clonefile):
+                    destination.write_bytes(b"old-cover")
+                    with unittest.mock.patch.object(
+                        library_artwork, "_clonefile", clonefile, create=True
+                    ), unittest.mock.patch.object(
+                        library_artwork.subprocess,
+                        "run",
+                        side_effect=AssertionError("subprocess must not be used"),
+                    ):
+                        library_artwork._clone_or_copy_private(source, destination)
+                    self.assertEqual(destination.read_bytes(), TINY_PNG)
+                    self.assertEqual(stat.S_IMODE(destination.stat().st_mode), 0o600)
+                    self.assertEqual([p.name for p in root.rglob("*.tmp")], [])
+
+    def test_load_clonefile_handles_non_macos_and_missing_symbol(self):
+        with unittest.mock.patch.object(library_artwork.sys, "platform", "linux"):
+            self.assertIsNone(library_artwork._load_clonefile())
+
+        class FakeLibc:
+            pass
+
+        with unittest.mock.patch.object(
+            library_artwork.ctypes, "CDLL", return_value=FakeLibc()
+        ):
+            self.assertIsNone(library_artwork._load_clonefile())
+
+        with unittest.mock.patch.object(
+            library_artwork.ctypes, "CDLL", side_effect=OSError("missing libc")
+        ):
+            self.assertIsNone(library_artwork._load_clonefile())
+
+    def test_clone_or_copy_failure_preserves_destination_and_cleans_temp(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "source.jpg"
+            destination = root / "images" / "cover.jpg"
+            destination.parent.mkdir(parents=True)
+            source.write_bytes(TINY_JPEG)
+            destination.write_bytes(b"keep-existing")
+
+            def failing_copyfile(_src, dst):
+                Path(dst).write_bytes(b"partial")
+                raise OSError("copy failed")
+
+            with unittest.mock.patch.object(
+                library_artwork, "_clonefile", None, create=True
+            ), unittest.mock.patch.object(
+                library_artwork.subprocess,
+                "run",
+                side_effect=AssertionError("subprocess must not be used"),
+            ), unittest.mock.patch.object(
+                library_artwork.shutil, "copyfile", side_effect=failing_copyfile
+            ):
+                with self.assertRaises(OSError):
+                    library_artwork._clone_or_copy_private(source, destination)
+
+            self.assertEqual(destination.read_bytes(), b"keep-existing")
+            self.assertEqual([p.name for p in root.rglob("*.tmp")], [])
 
     def test_exports_prefers_embedded_merges_existing_and_is_aggregate_only(self):
         with tempfile.TemporaryDirectory() as tmp:
