@@ -116,6 +116,67 @@ enum ArtworkKeyHasher {
     }
 }
 
+/// Shared capped decode for all artwork paths (local album, playlist/artist, remote).
+///
+/// Cap rationale: the largest display anywhere in the app is 112pt = 224px at
+/// 2x backing, so 512px gives a 2.3x margin and covers 256pt displays at 2x.
+/// A capped 512x512 image costs 1.05MiB decoded, fitting ~30 images in the
+/// 32MiB cache budget (vs ~5-6 typical full-res 1200px covers at 5.5MiB), and
+/// cuts typical 1200px decodes 5.5x in pixels. A fixed cap is used rather than
+/// per-size display bucketing.
+enum ArtworkImageDecoder {
+    static let maxPixelSize = 512
+
+    static func decodeImage(_ data: Data) -> NSImage? {
+        if let image = decodeThumbnail(data) {
+            return image
+        }
+        // Fallback: full-resolution decode rather than failing the load.
+        guard let rep = NSBitmapImageRep(data: data), rep.pixelsWide > 0, rep.pixelsHigh > 0 else {
+            return nil
+        }
+        let image = NSImage(size: NSSize(width: rep.pixelsWide, height: rep.pixelsHigh))
+        image.addRepresentation(rep)
+        return image
+    }
+
+    private static func decodeThumbnail(_ data: Data) -> NSImage? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                  kCGImageSourceThumbnailMaxPixelSize: maxPixelSize,
+                  kCGImageSourceCreateThumbnailFromImageAlways: true,
+                  kCGImageSourceCreateThumbnailWithTransform: true
+              ] as CFDictionary),
+              cgImage.width > 0, cgImage.height > 0 else {
+            return nil
+        }
+        let rep = NSBitmapImageRep(cgImage: cgImage)
+        guard rep.pixelsWide > 0, rep.pixelsHigh > 0 else { return nil }
+        // Preserve existing sizing semantics: image.size in points == pixels.
+        let image = NSImage(size: NSSize(width: rep.pixelsWide, height: rep.pixelsHigh))
+        image.addRepresentation(rep)
+        return image
+    }
+
+    /// Overflow-safe decoded cost: max(decoded RGBA bytes, encoded byteCount).
+    static func cost(pixelsWide: Int, pixelsHigh: Int, byteCount: Int) -> Int {
+        let width = max(0, pixelsWide)
+        let height = max(0, pixelsHigh)
+        let (pixels, pixelOverflow) = width.multipliedReportingOverflow(by: height)
+        let (pixelBytes, byteOverflow) = pixels.multipliedReportingOverflow(by: 4)
+        let decodedCost = pixelOverflow || byteOverflow ? Int.max : pixelBytes
+        return max(max(0, byteCount), decodedCost)
+    }
+
+    static func cost(for image: NSImage, byteCount: Int) -> Int {
+        if let rep = image.representations.first {
+            return cost(pixelsWide: rep.pixelsWide, pixelsHigh: rep.pixelsHigh, byteCount: byteCount)
+        }
+        return max(1, byteCount)
+    }
+}
+
+
 /// Local-only cache for extracted playlist covers (`<artworkRoot>/playlists/`)
 /// and artist portraits (`<artworkRoot>/artists/`). Uses `artwork-key-v1`
 /// hashing and never touches the network.
@@ -219,13 +280,10 @@ final class PlaylistArtworkStore: @unchecked Sendable {
                           values.isRegularFile == true,
                           let data = try? Data(contentsOf: candidate),
                           !data.isEmpty,
-                          let rep = NSBitmapImageRep(data: data),
-                          rep.pixelsWide > 0, rep.pixelsHigh > 0 else {
+                          let image = ArtworkImageDecoder.decodeImage(data) else {
                         continue
                     }
-                    let image = NSImage(size: NSSize(width: rep.pixelsWide, height: rep.pixelsHigh))
-                    image.addRepresentation(rep)
-                    let cost = max(data.count, rep.pixelsWide * rep.pixelsHigh * 4)
+                    let cost = ArtworkImageDecoder.cost(for: image, byteCount: data.count)
                     return (image, cost)
                 }
             }
@@ -463,26 +521,8 @@ final class ArtworkStore: @unchecked Sendable {
             task.cancel()
         }
         guard !Task.isCancelled, let data, !data.isEmpty else { return nil }
-        guard let image = Self.decodeImage(data) else { return nil }
-        cache.set(entry.id, image: image, cost: Self.pixelCost(for: entry))
-        return image
-    }
-
-    static func pixelCost(for entry: ArtworkEntry) -> Int {
-        let width = max(0, entry.width)
-        let height = max(0, entry.height)
-        let (pixels, pixelOverflow) = width.multipliedReportingOverflow(by: height)
-        let (pixelBytes, byteOverflow) = pixels.multipliedReportingOverflow(by: 4)
-        let decodedCost = pixelOverflow || byteOverflow ? Int.max : pixelBytes
-        return max(max(0, entry.byteSize), decodedCost)
-    }
-
-    private static func decodeImage(_ data: Data) -> NSImage? {
-        guard let rep = NSBitmapImageRep(data: data), rep.pixelsWide > 0, rep.pixelsHigh > 0 else {
-            return nil
-        }
-        let image = NSImage(size: NSSize(width: rep.pixelsWide, height: rep.pixelsHigh))
-        image.addRepresentation(rep)
+        guard let image = ArtworkImageDecoder.decodeImage(data) else { return nil }
+        cache.set(entry.id, image: image, cost: ArtworkImageDecoder.cost(for: image, byteCount: data.count))
         return image
     }
 

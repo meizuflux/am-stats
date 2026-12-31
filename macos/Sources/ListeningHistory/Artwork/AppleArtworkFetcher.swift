@@ -450,21 +450,12 @@ actor AppleArtworkFetcher {
     }
 
     private static func decodeImage(_ data: Data) -> NSImage? {
-        guard hasSupportedImageHeader(data),
-              let rep = NSBitmapImageRep(data: data),
-              rep.pixelsWide > 0, rep.pixelsHigh > 0 else {
-            return nil
-        }
-        let image = NSImage(size: NSSize(width: rep.pixelsWide, height: rep.pixelsHigh))
-        image.addRepresentation(rep)
-        return image
+        guard hasSupportedImageHeader(data) else { return nil }
+        return ArtworkImageDecoder.decodeImage(data)
     }
 
     private static func imageCost(_ image: NSImage, byteCount: Int) -> Int {
-        if let rep = image.representations.first {
-            return max(rep.pixelsWide * rep.pixelsHigh * 4, byteCount)
-        }
-        return max(1, byteCount)
+        ArtworkImageDecoder.cost(for: image, byteCount: byteCount)
     }
 
 

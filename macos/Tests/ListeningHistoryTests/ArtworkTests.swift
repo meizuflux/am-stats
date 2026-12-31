@@ -288,6 +288,43 @@ final class ArtworkTests: XCTestCase {
         XCTAssertNotNil(store.cachedImage(for: entries[1]))
     }
 
+    func testLargeArtworkDecodesCappedAt512AndCacheCostReflectsDecodedPixels() async throws {
+        let dir = ArtworkFixture.temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let png = makePNG(width: 1200, height: 900, red: 0.25, green: 0.5, blue: 0.75)
+        let first = ArtworkFixture.entry(id: "large1", file: "images/large1.png", width: 1200, height: 900, byteSize: png.count)
+        let second = ArtworkFixture.entry(id: "large2", file: "images/large2.png", width: 1200, height: 900, byteSize: png.count)
+        let manifest = ArtworkManifest(source: "synthetic", entries: [first, second], index: ArtworkIndex())
+        let manifestURL = try ArtworkFixture.writeManifest(manifest, in: dir)
+        try png.write(to: manifestURL.deletingLastPathComponent().appendingPathComponent(first.file))
+        try png.write(to: manifestURL.deletingLastPathComponent().appendingPathComponent(second.file))
+
+        // Capped decoded cost is 512*384*4 (solid PNG data.count is far smaller).
+        let cappedCost = max(512 * 384 * 4, png.count)
+        let store = try XCTUnwrap(ArtworkStore.load(
+            manifestURL: manifestURL,
+            cacheEntryLimit: 10,
+            cacheByteLimit: cappedCost * 2
+        ))
+        let image = await store.loadImage(for: first)
+        let rep = try XCTUnwrap(image?.representations.first as? NSBitmapImageRep)
+        XCTAssertEqual(rep.pixelsWide, 512)
+        XCTAssertEqual(rep.pixelsHigh, 384)
+        XCTAssertLessThanOrEqual(max(rep.pixelsWide, rep.pixelsHigh), 512)
+        XCTAssertEqual(image?.size, NSSize(width: 512, height: 384))
+        if let image {
+            XCTAssertEqual(ArtworkImageDecoder.cost(for: image, byteCount: png.count), cappedCost)
+            XCTAssertEqual(ArtworkImageDecoder.cost(pixelsWide: 512, pixelsHigh: 384, byteCount: 0), 512 * 384 * 4)
+        }
+
+        let secondImage = await store.loadImage(for: second)
+        XCTAssertNotNil(secondImage)
+        // Two capped images fit exactly in 2*cappedCost; two full-res entries would not both fit.
+        XCTAssertEqual(store.cachedImageCount, 2)
+        XCTAssertNotNil(store.cachedImage(for: first))
+        XCTAssertNotNil(store.cachedImage(for: second))
+    }
+
     func testOversizedAndNegativeManifestDimensionsClampCacheCostWithoutCrashing() async throws {
         let dir = ArtworkFixture.temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -315,20 +352,33 @@ final class ArtworkTests: XCTestCase {
         try png.write(to: manifestURL.deletingLastPathComponent().appendingPathComponent(huge.file))
         try png.write(to: manifestURL.deletingLastPathComponent().appendingPathComponent(negative.file))
 
-        XCTAssertEqual(ArtworkStore.pixelCost(for: huge), Int.max)
-        XCTAssertEqual(ArtworkStore.pixelCost(for: negative), 0)
+        // Shared cost helper retains overflow safety for direct huge pixel
+        // counts and clamps negatives, but manifest dims no longer drive cost:
+        // store loads below cost from decoded (capped) pixels, so the huge
+        // manifest entry yields a small capped cost with no Int.max surprise.
+        XCTAssertEqual(ArtworkImageDecoder.cost(pixelsWide: Int.max, pixelsHigh: Int.max, byteCount: Int.max), Int.max)
+        XCTAssertEqual(ArtworkImageDecoder.cost(pixelsWide: -16, pixelsHigh: -16, byteCount: -1_024), 0)
+        XCTAssertEqual(ArtworkImageDecoder.cost(pixelsWide: 512, pixelsHigh: 512, byteCount: 0), 512 * 512 * 4)
 
         let store = try XCTUnwrap(ArtworkStore.load(
             manifestURL: manifestURL,
-            cacheEntryLimit: 1,
+            cacheEntryLimit: 10,
             cacheByteLimit: 4_096
         ))
         let hugeImage = await store.loadImage(for: huge)
         XCTAssertNotNil(hugeImage)
         XCTAssertEqual(store.cachedImageCount, 1)
+        if let hugeImage {
+            // Decoded 12x12 cost, not manifest Int.max dims.
+            XCTAssertEqual(ArtworkImageDecoder.cost(for: hugeImage, byteCount: png.count), max(12 * 12 * 4, png.count))
+        }
         let negativeImage = await store.loadImage(for: negative)
         XCTAssertNotNil(negativeImage)
-        XCTAssertEqual(store.cachedImageCount, 1)
+        // Both small decoded images fit together; old Int.max manifest cost
+        // (clamped to the byte limit) would have evicted the first entry.
+        XCTAssertEqual(store.cachedImageCount, 2)
+        XCTAssertNotNil(store.cachedImage(for: huge))
+        XCTAssertNotNil(store.cachedImage(for: negative))
     }
 
     func testCancelledLoaderReturnsNilAndDoesNotCache() async throws {
