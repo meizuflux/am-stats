@@ -19,6 +19,27 @@ def discover_and_promote(stage, state, lib_events_table="lib_matched_events"):
     modified; promoted rows enter state.tracks with their true source origin.
     """
     db = stage.db
+    if db.execute("SELECT 1 FROM ev_supplements LIMIT 1").fetchone() is None:
+        db.execute("""
+            CREATE TEMP TABLE supplement_hits(
+                event_id BIGINT, row_id BIGINT, origin VARCHAR,
+                artist VARCHAR, artist_key VARCHAR, genre VARCHAR, catalog_id VARCHAR
+            );
+            CREATE TEMP TABLE supplement_choices(
+                event_id BIGINT, artist VARCHAR, artist_key VARCHAR,
+                genre VARCHAR, evidence_id BIGINT
+            );
+            CREATE TEMP TABLE supplement_shared_artists(
+                row_id BIGINT, artist_ref BIGINT
+            );
+            CREATE TEMP TABLE supplement_promoted AS
+              SELECT *, NULL::BIGINT AS target, NULL::BIGINT AS artist_ref, NULL::BIGINT AS album_ref
+              FROM ev_supplements WHERE false;
+            CREATE TEMP TABLE supplement_links(
+                row_id BIGINT, target BIGINT, artist_ref BIGINT, origin VARCHAR
+            );
+        """)
+        return
     db.execute(f"""
         CREATE TEMP TABLE supplement_hits AS
         SELECT a.event_id, s.row_id, s.origin, s.artist, s.artist_key, s.genre, s.catalog_id
@@ -287,6 +308,8 @@ def discover_and_promote(stage, state, lib_events_table="lib_matched_events"):
 
 def enrich_daily(db):
     """Enrich remaining daily_only tracks from ev_supplements without creating library items."""
+    if db.execute("SELECT 1 FROM ev_supplements LIMIT 1").fetchone() is None:
+        return
     candidates = db.execute("""
         WITH daily AS (
             SELECT DISTINCT raw_track_id, track_id FROM st_daily_track_counts

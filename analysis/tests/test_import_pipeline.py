@@ -99,15 +99,40 @@ class UnifiedPipelineTests(unittest.TestCase):
     @classmethod
     def shared_cold(cls):
         if not hasattr(cls, "_shared_cold"):
+            from amstats.storage import facts
+
             output = cls.class_root / "cold-out"
             progress = cls.class_root / "cold.jsonl"
-            rc, events = _run_pipeline_isolated(
-                input_path=cls.export,
-                output=output,
-                progress=progress,
-                snapshot_id="snap-test-001",
-            )
+            opened_targets: list[str] = []
+            saw_progress_cb: list[bool] = []
+            real_connect = duckdb.connect
+            real_build = facts.build
+
+            def tracking_connect(database=":memory:", *args, **kwargs):
+                opened_targets.append(str(database))
+                return real_connect(database, *args, **kwargs)
+
+            def spy_build(con, root, snapshot_id, **kwargs):
+                cb = kwargs.get("progress")
+                saw_progress_cb.append(cb is not None)
+                if cb is not None:
+                    cb("ingest:activity", 0.25, "ingesting activity")
+                    cb("resolve:recordings", 0.65, "grouping recordings")
+                    cb("reconcile", 0.95, "checking invariants")
+                return real_build(con, root, snapshot_id, **kwargs)
+
+            with (
+                mock.patch.object(duckdb, "connect", side_effect=tracking_connect),
+                mock.patch.object(facts, "build", side_effect=spy_build),
+            ):
+                rc, events = _run_pipeline_isolated(
+                    input_path=cls.export,
+                    output=output,
+                    progress=progress,
+                    snapshot_id="snap-test-001",
+                )
             cls._shared_cold = (rc, output, events, progress)
+            cls._shared_cold_spy = (opened_targets, saw_progress_cb)
         return cls._shared_cold
 
     @classmethod
@@ -617,21 +642,10 @@ class UnifiedPipelineTests(unittest.TestCase):
         self.assertNotIn(secret_path, exc_text)
 
     def test_reconcile_forwards_facts_progress_milestones(self) -> None:
-        from amstats.storage import facts
-
-        real_build = facts.build
-
-        def fake_build(con, root, snapshot_id, **kwargs):
-            cb = kwargs.get("progress")
-            self.assertIsNotNone(cb, "import_pipeline must pass progress= to facts.build")
-            cb("ingest:activity", 0.25, "ingesting activity")
-            cb("resolve:recordings", 0.65, "grouping recordings")
-            cb("reconcile", 0.95, "checking invariants")
-            return real_build(con, root, snapshot_id, **kwargs)
-
-        with mock.patch.object(facts, "build", side_effect=fake_build):
-            rc, _output, events, _progress = self.run_core(name="progress-cb-gen")
+        rc, _output, events, _progress = self.shared_cold()
+        _opened_targets, saw_progress_cb = self._shared_cold_spy
         self.assertEqual(rc, 0)
+        self.assertEqual(saw_progress_cb, [True], "import_pipeline must pass progress= to facts.build once")
         reconcile_logs = [
             e["message"]
             for e in events
@@ -649,23 +663,24 @@ class UnifiedPipelineTests(unittest.TestCase):
         self.assertEqual(overalls, sorted(overalls))
         self.assertGreaterEqual(len(reconcile_progress), 4)
 
+    def test_staged_db_uses_single_connection_and_single_build(self) -> None:
+        rc, _output, _events, _progress = self.shared_cold()
+        opened_targets, saw_progress_cb = self._shared_cold_spy
+        self.assertEqual(rc, 0)
+        self.assertEqual(len(saw_progress_cb), 1)
+        staged_opens = [
+            path
+            for path in opened_targets
+            if ".listening-" in Path(path).name
+        ]
+        self.assertEqual(len(staged_opens), 1)
+
     def test_missing_optional_export_files_degrade_gracefully(self) -> None:
-        export_copy = self.root / "partial-export"
-        shutil.copytree(self.export, export_copy)
-        activity = export_copy / "Apple Music Activity"
-        for name in (
-            library.DAILY_TRACKS_CSV,
-            library.PLAYLISTS_ZIP,
-            "Apple Music Library Import Tracks.json.zip",
-            "Apple Music Library Import Playlists.json.zip",
-            "Apple Music Library Albums.json.zip",
-            "Apple Music Library Artists.json.zip",
-            "Apple Music Library Activity.json.zip",
-            "Apple Music - Favorites.csv",
-        ):
-            path = activity / name
-            if path.exists():
-                path.unlink()
+        export_copy = test_events.write_export(
+            self.root / "partial-export",
+            [test_events.make_row()],
+            daily=False,
+        )
         rc, output, events, _ = self.run_core(input_path=export_copy, name="partial-gen")
         self.assertEqual(rc, 0)
         self.assertNotIn("error", {event["type"] for event in events})
@@ -783,31 +798,6 @@ class FailsafeTests(unittest.TestCase):
         second = recording_sources.load_candidates(isolated, tracks=[])
         self.assertEqual(len(first), 1)
         self.assertEqual(len(second), 0)
-
-        # In v2, import_pipeline invokes facts.build once directly (no legacy
-        # reconcile/song_catalog recording_sources.load_candidates pass).
-        from amstats.storage import facts
-
-        export = test_events.write_export(
-            self.root / "export",
-            [test_events.make_row()],
-        )
-        activity = export / "Apple Music Activity"
-        daily = activity / library.DAILY_TRACKS_CSV
-        daily.write_text(
-            "Track Identifier,Track Description,Media type,Date Played,"
-            "Play Count,Skip Count,Play Duration Milliseconds\n"
-            "1,Artist 1 - Track 1,AUDIO,20240101,1,0,120000\n",
-            encoding="utf-8",
-        )
-        with mock.patch.object(facts, "build", wraps=facts.build) as spy:
-            rc = import_pipeline.run_pipeline(
-                input_path=export,
-                output_dir=self.root / "out",
-                progress_jsonl=str(self.root / "progress.jsonl"),
-            )
-        self.assertEqual(rc, 0)
-        self.assertEqual(spy.call_count, 1)
 
     def test_repeat_pipeline_runs_preserve_summary(self) -> None:
         export = test_events.write_export(
@@ -1069,34 +1059,6 @@ class FailsafeTests(unittest.TestCase):
         self.assertEqual(overalls, sorted(overalls))
         self.assertEqual(events[-1]["type"], "complete")
         self.assertTrue((out_dir / "listening.duckdb").is_file())
-
-    def test_staged_db_uses_single_connection(self) -> None:
-        export = test_events.write_export(
-            self.root / "export-single-conn",
-            [test_events.make_row()],
-        )
-        out_dir = self.root / "out-single-conn"
-        progress = self.root / "single-conn.jsonl"
-        opened_targets: list[str] = []
-        real_connect = duckdb.connect
-
-        def tracking_connect(database=":memory:", *args, **kwargs):
-            opened_targets.append(str(database))
-            return real_connect(database, *args, **kwargs)
-
-        with mock.patch.object(duckdb, "connect", side_effect=tracking_connect):
-            rc = import_pipeline.run_pipeline(
-                input_path=export,
-                output_dir=out_dir,
-                progress_jsonl=str(progress),
-            )
-        self.assertEqual(rc, 0)
-        staged_opens = [
-            path
-            for path in opened_targets
-            if ".listening-" in Path(path).name
-        ]
-        self.assertEqual(len(staged_opens), 1)
 
     def test_python_and_swift_v2_schema_constants_stay_in_sync(self) -> None:
         import re

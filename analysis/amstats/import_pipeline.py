@@ -993,9 +993,6 @@ def _run_songs_stage(ctx: _StageContext) -> str:
             code="staged_database_invalid",
         )
     songs.install(connection)
-    ctx.distinct_songs_count = int(
-        connection.execute("SELECT COUNT(*) FROM v_songs_catalog").fetchone()[0]
-    )
     return "v2 song and report views installed.\n"
 
 
