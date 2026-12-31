@@ -288,6 +288,11 @@ final class ArtworkPrefetchCoordinator {
     static let tier2Priority = 10_000
     var isFetchingAllowed: @MainActor () -> Bool = { ArtworkFetchPolicy.isLiveFetchingAllowed() }
 
+    private var tier1Task: Task<Void, Never>?
+    private var tier1Generation: UInt64 = 0
+    private var tier2Task: Task<Void, Never>?
+    private var tier2Generation: UInt64 = 0
+
     func plan(beside sourcePath: String, landingYear: Int? = nil) async -> ArtworkPrefetchPlan {
         let loaded = await Task.detached(priority: .utility) { () -> (songs: [SongRecord], insights: LibraryInsights?) in
             async let songsTask = SongsArchive.loadPrepared(beside: sourcePath)
@@ -372,26 +377,57 @@ final class ArtworkPrefetchCoordinator {
 
     func scheduleTier1(beside sourcePath: String?, covers: CoverLibrary? = nil, landingYear: Int? = nil) {
         guard isFetchingAllowed() else { return }
-        Task { [weak self] in
-            _ = await self?.prefetchTopCovers(
+        // Join semantics: a tier-1 task already running or planning serves
+        // this call too, so duplicate schedules never spawn a second plan.
+        guard tier1Task == nil else { return }
+        tier1Generation &+= 1
+        let generation = tier1Generation
+        let task = Task { [weak self] in
+            guard let self else { return }
+            _ = await self.prefetchTopCovers(
                 beside: sourcePath,
                 covers: covers,
                 landingYear: landingYear,
                 includeTier2: false
             )
+            self.finishTier1(generation: generation)
         }
+        tier1Task = task
     }
 
     func scheduleTier2(beside sourcePath: String?, covers: CoverLibrary? = nil, landingYear: Int? = nil) {
         guard isFetchingAllowed() else { return }
-        Task { [weak self] in
+        // Join semantics: a tier-2 task already in its delay, running, or
+        // planning serves this call too, so duplicate schedules coalesce.
+        guard tier2Task == nil else { return }
+        tier2Generation &+= 1
+        let generation = tier2Generation
+        let task = Task { [weak self] in
+            guard let self else { return }
             try? await Task.sleep(nanoseconds: 350_000_000)
-            guard !Task.isCancelled, self?.isFetchingAllowed() == true else { return }
-            _ = await self?.prefetchTier2Covers(
+            guard !Task.isCancelled, self.isFetchingAllowed() else {
+                self.finishTier2(generation: generation)
+                return
+            }
+            _ = await self.prefetchTier2Covers(
                 beside: sourcePath,
                 covers: covers,
                 landingYear: landingYear
             )
+            self.finishTier2(generation: generation)
+        }
+        tier2Task = task
+    }
+
+    private func finishTier1(generation: UInt64) {
+        if tier1Generation == generation {
+            tier1Task = nil
+        }
+    }
+
+    private func finishTier2(generation: UInt64) {
+        if tier2Generation == generation {
+            tier2Task = nil
         }
     }
 
