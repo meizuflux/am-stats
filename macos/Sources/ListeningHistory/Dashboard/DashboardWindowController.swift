@@ -74,11 +74,7 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
     // Physical scrollable Metal Calendar journal.
     let calendarJournalView = CalendarJournalView()
 
-    let genreSubtitleLabel = NSTextField(labelWithString: "")
-    let genreRowsStack = NSStackView()
-    let genreNoteBox = LayerSurfaceView()
-    let genreNoteLabel = NSTextField(wrappingLabelWithString: "")
-    var genreRowViews: [GenreRowView] = []
+    let genreBreakdownView = GenreBreakdownView()
 
     // Menu hook to keep Reset menu item enabled state synced
     weak var resetMenuItem: NSMenuItem? {
@@ -377,9 +373,7 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
         if musicDetailHost.layer != nil {
             musicDetailHost.setLayerBackground(Theme.canvas)
         }
-        if genreNoteBox.layer != nil {
-            genreNoteBox.setLayerBackground(Theme.surfaceSubtle.withAlphaComponent(0.75))
-        }
+        genreBreakdownView.refreshAppearance()
         navigation.refreshAppearance()
         unifiedTopBar?.refreshAppearance()
         homeHeaderView.refreshAppearance()

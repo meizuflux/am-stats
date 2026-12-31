@@ -201,7 +201,7 @@ final class HomeInteractionTests: XCTestCase {
         XCTAssertEqual(controller.currentSection, .overview)
 
         // 5. Genre rows on Home do not navigate away.
-        for genreRow in controller.genreRowViews {
+        for genreRow in controller.genreBreakdownView.genreRowViewsForTesting {
             XCTAssertNil(genreRow.onSelectGenre)
         }
 

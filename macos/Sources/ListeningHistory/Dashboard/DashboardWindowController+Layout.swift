@@ -63,17 +63,14 @@ extension DashboardWindowController {
         homeMetricsRow.clearHover()
         homeRankings.clearHover()
         homePlaylistsView.clearHover()
-        for row in genreRowViews {
-            row.suspendHover = true
-            row.setHighlighted(false)
-        }
+        genreBreakdownView.beginScrolling()
     }
 
     @objc func endScrolling() {
         homeChartsPair.activityChart.suspendHover = false
         homeChartsPair.heatmap.suspendHover = false
         homeMetricsRow.suspendHover = false
-        for row in genreRowViews { row.suspendHover = false }
+        genreBreakdownView.endScrolling()
     }
 
 
@@ -417,89 +414,12 @@ extension DashboardWindowController {
     }
 
     func makeBreakdownSection() -> NSView {
-        let genreColumn = makeGenreColumn()
         let split = BreakdownSplitView(
-            genreColumn: genreColumn,
+            genreColumn: genreBreakdownView,
             playlistsColumn: homePlaylistsView
         )
         breakdownSplitView = split
         return split
-    }
-
-    func makeGenreColumn() -> NSView {
-        let container = NSView()
-
-        let title = NSTextField(labelWithString: "Genres")
-        title.font = Typography.system(14.5, .semibold)
-        title.textColor = Theme.textPrimary
-        title.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-
-        genreSubtitleLabel.font = Typography.system(11.5, .regular)
-        genreSubtitleLabel.textColor = Theme.textTertiary
-        genreSubtitleLabel.lineBreakMode = .byTruncatingTail
-        genreSubtitleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-
-        let titleStack = NSStackView(views: [title, genreSubtitleLabel])
-        titleStack.orientation = .vertical
-        titleStack.alignment = .leading
-        titleStack.spacing = 2
-        titleStack.translatesAutoresizingMaskIntoConstraints = false
-
-        genreRowsStack.orientation = .vertical
-        genreRowsStack.alignment = .width
-        genreRowsStack.spacing = 2
-        genreRowsStack.translatesAutoresizingMaskIntoConstraints = false
-
-        genreNoteBox.backgroundColorProvider = {
-            Theme.surfaceSubtle.withAlphaComponent(0.75)
-        }
-        genreNoteBox.cornerRadius = 8
-        genreNoteBox.isHidden = true
-        genreNoteBox.translatesAutoresizingMaskIntoConstraints = false
-
-        genreNoteLabel.font = Typography.system(11, .regular)
-        genreNoteLabel.textColor = Theme.textSecondary
-        genreNoteLabel.translatesAutoresizingMaskIntoConstraints = false
-        genreNoteBox.addSubview(genreNoteLabel)
-
-        let genreRowsContainer = NSView()
-        genreRowsContainer.translatesAutoresizingMaskIntoConstraints = false
-        genreRowsContainer.addSubview(genreRowsStack)
-        NSLayoutConstraint.activate([
-            genreRowsStack.leadingAnchor.constraint(equalTo: genreRowsContainer.leadingAnchor, constant: -6),
-            genreRowsStack.trailingAnchor.constraint(equalTo: genreRowsContainer.trailingAnchor, constant: 6),
-            genreRowsStack.topAnchor.constraint(equalTo: genreRowsContainer.topAnchor),
-            genreRowsStack.bottomAnchor.constraint(equalTo: genreRowsContainer.bottomAnchor)
-        ])
-
-        let detailsStack = NSStackView(views: [genreRowsContainer, genreNoteBox])
-        detailsStack.orientation = .vertical
-        detailsStack.alignment = .width
-        detailsStack.spacing = 10
-        detailsStack.translatesAutoresizingMaskIntoConstraints = false
-
-        NSLayoutConstraint.activate([
-            genreNoteLabel.leadingAnchor.constraint(equalTo: genreNoteBox.leadingAnchor, constant: 10),
-            genreNoteLabel.trailingAnchor.constraint(equalTo: genreNoteBox.trailingAnchor, constant: -10),
-            genreNoteLabel.topAnchor.constraint(equalTo: genreNoteBox.topAnchor, constant: 8),
-            genreNoteLabel.bottomAnchor.constraint(equalTo: genreNoteBox.bottomAnchor, constant: -8)
-        ])
-
-        container.addSubview(titleStack)
-        container.addSubview(detailsStack)
-
-        NSLayoutConstraint.activate([
-            titleStack.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-            titleStack.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-            titleStack.topAnchor.constraint(equalTo: container.topAnchor),
-
-            detailsStack.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-            detailsStack.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-            detailsStack.topAnchor.constraint(equalTo: titleStack.bottomAnchor, constant: 10),
-            detailsStack.bottomAnchor.constraint(lessThanOrEqualTo: container.bottomAnchor)
-        ])
-
-        return container
     }
 }
 

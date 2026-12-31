@@ -93,57 +93,9 @@ extension DashboardWindowController {
         )
         breakdownSection.isHidden = false
 
-        updateGenreBreakdown(for: s, genres: isHome ? databaseState?.genres : nil,
-                             partial: databaseState?.coveragePolicy.activity.current == .partial)
+        genreBreakdownView.update(snapshot: s, genres: isHome ? databaseState?.genres : nil,
+                                  partial: databaseState?.coveragePolicy.activity.current == .partial)
         captureOverviewContextIfNeeded()
-    }
-
-    func updateGenreBreakdown(for s: DashboardSnapshot, genres: HomeGenreBreakdown?, partial: Bool = false) {
-        let total = genres?.totalMilliseconds ?? s.totalMilliseconds
-        let otherCount = genres?.otherMemberCount ?? s.otherGenreMemberCount
-        // Genre Breakdown (normalize aliases BEFORE computing subtitle count so totals always reconcile!)
-        let displayedGenres = HomeMetricsBuilder.normalizedGenreBreakdown(genres?.items ?? s.genreBreakdown, totalMilliseconds: total)
-        let namedGenreCount = displayedGenres.filter { !$0.isOther }.count
-        let reconciledGenreTotal = namedGenreCount + otherCount
-        let genreSubtitle: String
-        if let selected = s.selectedArtist {
-            genreSubtitle = otherCount > 0
-                ? "Filtered to \(selected) · \(otherCount) in Other"
-                : "Filtered to \(selected)"
-        } else if otherCount > 0 && reconciledGenreTotal > namedGenreCount {
-            genreSubtitle = "Top \(namedGenreCount) of \(reconciledGenreTotal) · \(otherCount) in Other"
-        } else {
-            genreSubtitle = "Share of recorded time"
-        }
-        if genreSubtitleLabel.stringValue != genreSubtitle { genreSubtitleLabel.stringValue = genreSubtitle }
-        let genreHelp: String? = partial ? "Partial Play Activity coverage in this selection." : nil
-        genreSubtitleLabel.toolTip = genreHelp
-        genreSubtitleLabel.setAccessibilityHelp(genreHelp)
-
-        while genreRowViews.count < displayedGenres.count {
-            let row = GenreRowView()
-            genreRowsStack.addArrangedSubview(row)
-            genreRowViews.append(row)
-        }
-        for (i, row) in genreRowViews.enumerated() {
-            if i < displayedGenres.count {
-                let genre = displayedGenres[i]
-                row.isHidden = false
-                row.configure(genre: genre)
-                row.setHighlighted(false)
-            } else {
-                row.isHidden = true
-            }
-        }
-
-        if let artist = s.selectedArtist, let primary = displayedGenres.first, !primary.isOther {
-            let subject = s.selectedArtistIsUnknown ? "Unassigned time" : artist
-            let genreNote = "\(subject) accounts for \(FormatSupport.formatPercent(primary.shareOfWindowGenre)) of \(primary.name) time (\(FormatSupport.formatMinutes(milliseconds: primary.milliseconds)) of \(FormatSupport.formatMinutes(milliseconds: primary.windowMilliseconds))) in this window."
-            if genreNoteLabel.stringValue != genreNote { genreNoteLabel.stringValue = genreNote }
-            if genreNoteBox.isHidden { genreNoteBox.isHidden = false }
-        } else if !genreNoteBox.isHidden {
-            genreNoteBox.isHidden = true
-        }
     }
 
     func effectiveHomePeriod(for s: DashboardSnapshot) -> ListeningPeriod? {
@@ -429,8 +381,8 @@ extension DashboardWindowController {
             loading: state?.isPending(.playlists) ?? homeDatabaseCoordinator.isLoading,
             covers: covers
         )
-        updateGenreBreakdown(for: s, genres: state?.genres,
-                             partial: state?.coveragePolicy.activity.current == .partial)
+        genreBreakdownView.update(snapshot: s, genres: state?.genres,
+                                  partial: state?.coveragePolicy.activity.current == .partial)
     }
 
     func updateHomeMetrics(
