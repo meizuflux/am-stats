@@ -42,9 +42,9 @@ struct HomeArtworkView: NSViewRepresentable {
         let style: AlbumArtView.CornerStyle
         switch spec {
         case .song(_, _, _, let circular), .album(_, _, let circular), .artist(_, let circular):
-            style = circular ? .circular : .rounded(radius: 6)
+            style = circular ? .circular : .rounded(radius: Radius.r6)
         case .playlist:
-            style = .rounded(radius: 6)
+            style = .rounded(radius: Radius.r6)
         }
         return AlbumArtView(cornerStyle: style)
     }

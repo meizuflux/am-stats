@@ -189,7 +189,7 @@ private struct LibraryInsightsPage: View {
         }
         .padding(.horizontal, 14).padding(.top, 10).padding(.bottom, 11)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 11, style: .continuous)
+        .background(RoundedRectangle(cornerRadius: Radius.r11, style: .continuous)
             .fill(Color(nsColor: Theme.raspberryTint.withAlphaComponent(0.55))))
     }
     private func playlistsCard(_ insights: LibraryInsights) -> some View {

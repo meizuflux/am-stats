@@ -140,7 +140,7 @@ final class RecentSourcesStore {
         errorLabel.isSelectable = true
 
         errorBox.wantsLayer = true
-        errorBox.layer?.cornerRadius = 10
+        errorBox.layer?.cornerRadius = Radius.r10
         errorBox.layer?.cornerCurve = .continuous
         errorBox.layer?.borderWidth = 0.75
         errorBox.layer?.backgroundColor = Theme.onboardingErrorBackground.cgColor
@@ -267,7 +267,7 @@ final class RecentSourcesStore {
         setAccessibilityLabel("Choose file or drag here")
         setAccessibilityHelp("Choose an Apple Music export folder or one or more ZIPs. You can also drop a dashboard snapshot.")
         wantsLayer = true
-        layer?.cornerRadius = 18
+        layer?.cornerRadius = Radius.r18
         layer?.cornerCurve = .continuous
         dashedBorder.fillColor = NSColor.clear.cgColor
         dashedBorder.lineDashPattern = [7, 5]

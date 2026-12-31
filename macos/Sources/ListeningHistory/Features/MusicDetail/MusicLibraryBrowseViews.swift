@@ -402,7 +402,7 @@ private struct MusicBrowseRootView<Item: MusicBrowseModel>: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 9)
-        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color(nsColor: Theme.surfaceSubtle)))
+        .background(RoundedRectangle(cornerRadius: Radius.r10, style: .continuous).fill(Color(nsColor: Theme.surfaceSubtle)))
         .padding(.horizontal, 28)
         .padding(.top, 14)
         .accessibilityElement(children: .contain)
@@ -471,7 +471,7 @@ private struct MusicBrowseRootView<Item: MusicBrowseModel>: View {
     private var searchField: some View {
         HStack(spacing: 6) {
             Image(systemName: "magnifyingglass")
-                .font(.system(size: 12, weight: .medium)).foregroundStyle(Color(nsColor: Theme.textTertiary))
+                .font(AppFont.system(12, .medium)).foregroundStyle(Color(nsColor: Theme.textTertiary))
             TextField(Item.searchPlaceholder, text: Binding(get: { store.query }, set: { store.setQueryDebounced($0) }))
                 .textFieldStyle(.plain).font(browseFont(Typography.system(12.5))).foregroundStyle(Color(nsColor: Theme.textPrimary))
                 .focused($isSearchFocused)
@@ -483,9 +483,9 @@ private struct MusicBrowseRootView<Item: MusicBrowseModel>: View {
             }
         }
         .padding(.horizontal, 9).frame(height: 28).frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Color(nsColor: Theme.surface)))
+        .background(RoundedRectangle(cornerRadius: Radius.r7, style: .continuous).fill(Color(nsColor: Theme.surface)))
         .overlay(
-            RoundedRectangle(cornerRadius: 7, style: .continuous)
+            RoundedRectangle(cornerRadius: Radius.r7, style: .continuous)
                 .strokeBorder(Color(nsColor: isSearchFocused ? Theme.raspberry : Theme.borderSubtle), lineWidth: isSearchFocused ? 1.5 : 1)
         )
     }
@@ -498,8 +498,8 @@ private struct MusicBrowseRootView<Item: MusicBrowseModel>: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 18).padding(.vertical, 16)
-        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color(nsColor: Theme.surface)))
-        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Color(nsColor: Theme.borderSubtle), lineWidth: 1))
+        .background(RoundedRectangle(cornerRadius: Radius.r14, style: .continuous).fill(Color(nsColor: Theme.surface)))
+        .overlay(RoundedRectangle(cornerRadius: Radius.r14, style: .continuous).strokeBorder(Color(nsColor: Theme.borderSubtle), lineWidth: 1))
         .accessibilityElement(children: .ignore).accessibilityLabel("\(state.title). \(state.message)")
     }
 }
@@ -521,7 +521,7 @@ private struct AlbumTile: View {
                     artist: row.coverArtist,
                     album: row.coverAlbum,
                     accessibilityText: row.coverAccessibility,
-                    cornerStyle: .rounded(radius: 10)
+                    cornerStyle: .rounded(radius: Radius.r10)
                 )
                 .frame(width: 112, height: 112)
                 .padding(.bottom, 5)
@@ -542,7 +542,7 @@ private struct AlbumTile: View {
             }
             .padding(8)
             .frame(maxWidth: .infinity)
-            .background(RoundedRectangle(cornerRadius: 12).fill(isHovered ? Color(nsColor: Theme.surfaceHover) : .clear))
+            .background(RoundedRectangle(cornerRadius: Radius.r12).fill(isHovered ? Color(nsColor: Theme.surfaceHover) : .clear))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -579,7 +579,7 @@ private struct ArtistTile: View {
             }
             .padding(8)
             .frame(maxWidth: .infinity)
-            .background(RoundedRectangle(cornerRadius: 12).fill(isHovered ? Color(nsColor: Theme.surfaceHover) : .clear))
+            .background(RoundedRectangle(cornerRadius: Radius.r12).fill(isHovered ? Color(nsColor: Theme.surfaceHover) : .clear))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -616,9 +616,9 @@ private struct MusicBrowseRowView: View {
             }
             .padding(.leading, 12).padding(.trailing, 14)
             .frame(maxWidth: .infinity, minHeight: row.rowHeight, maxHeight: row.rowHeight, alignment: .leading)
-            .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color(nsColor: isHovered ? Theme.surfaceHover : Theme.surface)))
-            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color(nsColor: isHovered ? Theme.raspberryBorder : Theme.borderSubtle), lineWidth: 1))
-            .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .background(RoundedRectangle(cornerRadius: Radius.r12, style: .continuous).fill(Color(nsColor: isHovered ? Theme.surfaceHover : Theme.surface)))
+            .overlay(RoundedRectangle(cornerRadius: Radius.r12, style: .continuous).strokeBorder(Color(nsColor: isHovered ? Theme.raspberryBorder : Theme.borderSubtle), lineWidth: 1))
+            .contentShape(RoundedRectangle(cornerRadius: Radius.r12, style: .continuous))
         }
         .buttonStyle(.plain).onHover { isHovered = $0 }
         .accessibilityElement(children: .ignore).accessibilityLabel(row.accessibilityLabel).accessibilityHint(row.help)
@@ -922,7 +922,7 @@ extension MusicAlbumBrowseEntry: MusicBrowseModel {
             coverID: entry.representativeSongID, coverTitle: entry.representativeSongTitle,
             coverArtist: entry.artist, coverAlbum: entry.title,
             coverAccessibility: "Album cover for \(entry.title), \(coverArtistPhrase)",
-            cornerStyle: .rounded(radius: 10), coverSize: 112, rowHeight: 68,
+            cornerStyle: .rounded(radius: Radius.r10), coverSize: 112, rowHeight: 68,
             accessibilityLabel: "Album \(entry.title) \(artistPhrase), \(detailSummary)",
             help: "Open album page for \(entry.title)"
         )

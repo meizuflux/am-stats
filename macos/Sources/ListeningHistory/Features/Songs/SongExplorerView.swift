@@ -154,7 +154,7 @@ final class ScopedFilterBannerView: NSView {
         super.init(frame: frameRect)
         translatesAutoresizingMaskIntoConstraints = false
         wantsLayer = true
-        layer?.cornerRadius = 10
+        layer?.cornerRadius = Radius.r10
         layer?.cornerCurve = .continuous
         layer?.backgroundColor = Theme.surfaceSubtle.cgColor
         detailLabel.font = Typography.system(12, .semibold)
@@ -297,7 +297,7 @@ final class SongExplorerView: AppSurfaceView, NSSearchFieldDelegate, NSTableView
         let body = SongExplorerBodyView(listContainer: listContainer, detailView: detailView, browser: browser)
         self.bodyView = body
         super.init(frame: .zero)
-        cornerRadius = 16
+        cornerRadius = Radius.r16
         fillColor = Theme.surface
         borderColor = Theme.divider
         borderWidth = 0.5
@@ -323,7 +323,7 @@ final class SongExplorerView: AppSurfaceView, NSSearchFieldDelegate, NSTableView
         let body = SongExplorerBodyView(listContainer: listContainer, detailView: detailView, browser: browser)
         self.bodyView = body
         super.init(frame: .zero)
-        cornerRadius = 16
+        cornerRadius = Radius.r16
         fillColor = Theme.surface
         borderColor = Theme.divider
         borderWidth = 0.5
@@ -887,7 +887,7 @@ final class SongExplorerView: AppSurfaceView, NSSearchFieldDelegate, NSTableView
         }
         // Calm tonal surface without a heavy double border inside the card.
         listContainer.wantsLayer = true
-        listContainer.layer?.cornerRadius = 12
+        listContainer.layer?.cornerRadius = Radius.r12
         listContainer.layer?.cornerCurve = .continuous
         listContainer.setLayerBackground(bodyView.browser ? .clear : Theme.sidebar)
         listContainer.setLayerBorder(Theme.divider.withAlphaComponent(0.6))

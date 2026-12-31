@@ -51,7 +51,7 @@ final class GenreRowView: NSView {
 
     private func setup() {
         wantsLayer = true
-        layer?.cornerRadius = 7
+        layer?.cornerRadius = Radius.r7
         layer?.cornerCurve = .continuous
 
         dot.wantsLayer = true
@@ -169,7 +169,7 @@ final class GenreRowView: NSView {
     override func draw(_ dirtyRect: NSRect) {
         guard showsFocusRing else { return }
         let ringRect = bounds.insetBy(dx: 1.25, dy: 1.25)
-        let ring = NSBezierPath(roundedRect: ringRect, xRadius: 6, yRadius: 6)
+        let ring = NSBezierPath(roundedRect: ringRect, xRadius: Radius.r6, yRadius: Radius.r6)
         Theme.focusRing.setStroke()
         ring.lineWidth = 2
         ring.stroke()

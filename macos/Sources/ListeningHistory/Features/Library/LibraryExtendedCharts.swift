@@ -35,7 +35,7 @@ func libraryYearTicks(_ months: [String]) -> [Int] {
     AxisMarks(values: libraryYearTicks(months).map { Double($0) }) { value in
         AxisValueLabel {
             if let v = value.as(Double.self), months.indices.contains(Int(v.rounded())) {
-                Text(String(months[Int(v.rounded())].prefix(4))).font(.system(size: 10).monospacedDigit()).foregroundStyle(Color(nsColor: Theme.textTertiary))
+                Text(String(months[Int(v.rounded())].prefix(4))).font(AppFont.monoDigit(10)).foregroundStyle(Color(nsColor: Theme.textTertiary))
             }
         }
     }
@@ -76,7 +76,7 @@ func libraryIntegerTicks(maxValue: Int) -> [Double] {
             AxisValueLabel {
                 if let v = value.as(Double.self) {
                     Text(libraryShortMonth(libraryMonthISO(fromID: Int(v.rounded()))))
-                        .font(.system(size: 10).monospacedDigit())
+                        .font(AppFont.monoDigit(10))
                         .foregroundStyle(Color(nsColor: Theme.textTertiary))
                 }
             }
@@ -96,7 +96,7 @@ func libraryIntegerTicks(maxValue: Int) -> [Double] {
                 if let v = value.as(Double.self) {
                     let id = Int(v.rounded())
                     Text(String(id / 12))
-                        .font(.system(size: 10).monospacedDigit())
+                        .font(AppFont.monoDigit(10))
                         .foregroundStyle(Color(nsColor: Theme.textTertiary))
                 }
             }
@@ -111,7 +111,7 @@ func libraryIntegerTicks(maxValue: Int) -> [Double] {
             if let v = value.as(Double.self) {
                 let n = Int(v.rounded())
                 Text(n >= 1000 ? String(format: "%.1fk", Double(n) / 1000) : "\(n)")
-                    .font(.system(size: 10).monospacedDigit())
+                    .font(AppFont.monoDigit(10))
                     .foregroundStyle(Color(nsColor: Theme.textTertiary))
             }
         }
@@ -125,28 +125,28 @@ struct LibraryCard<Content: View>: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .firstTextBaseline, spacing: 10) {
-                Text(title).font(.system(size: 15.5, weight: .semibold)).foregroundStyle(Color(nsColor: Theme.textPrimary)).lineLimit(1)
+                Text(title).font(AppFont.system(15.5, .semibold)).foregroundStyle(Color(nsColor: Theme.textPrimary)).lineLimit(1)
                 Spacer(minLength: 0)
                 if let trailing {
-                    Text(trailing).font(.system(size: 10.5, weight: .medium).monospacedDigit()).foregroundStyle(Color(nsColor: Theme.textSecondary))
+                    Text(trailing).font(AppFont.monoDigit(10.5, .medium)).foregroundStyle(Color(nsColor: Theme.textSecondary))
                         .padding(.horizontal, 8).padding(.vertical, 3).background(Capsule().fill(Color(nsColor: Theme.textSecondary).opacity(0.12)))
                 }
             }
-            if let subtitle { Text(subtitle).font(.system(size: 12)).foregroundStyle(Color(nsColor: Theme.textSecondary)).fixedSize(horizontal: false, vertical: true) }
+            if let subtitle { Text(subtitle).font(AppFont.system(12)).foregroundStyle(Color(nsColor: Theme.textSecondary)).fixedSize(horizontal: false, vertical: true) }
             content
         }
         .padding(.horizontal, 20).padding(.vertical, 16).frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(Color(nsColor: Theme.surface)))
-        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Color(nsColor: Theme.borderSubtle), lineWidth: 0.75))
+        .background(RoundedRectangle(cornerRadius: Radius.r16, style: .continuous).fill(Color(nsColor: Theme.surface)))
+        .overlay(RoundedRectangle(cornerRadius: Radius.r16, style: .continuous).stroke(Color(nsColor: Theme.borderSubtle), lineWidth: 0.75))
     }
 }
 struct StatRow: View {
     let label: String; let value: String; var detail: String? = nil; var color: Color? = nil
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 12) {
-            Text(label).font(.system(size: 12.5, weight: .medium)).foregroundStyle(color ?? Color(nsColor: Theme.textPrimary)).lineLimit(1).truncationMode(.tail)
+            Text(label).font(AppFont.system(12.5, .medium)).foregroundStyle(color ?? Color(nsColor: Theme.textPrimary)).lineLimit(1).truncationMode(.tail)
             Spacer(minLength: 8)
-            Text(detail.map { "\(value) · \($0)" } ?? value).font(.system(size: 12, weight: .semibold).monospacedDigit())
+            Text(detail.map { "\(value) · \($0)" } ?? value).font(AppFont.monoDigit(12, .semibold))
                 .foregroundStyle(Color(nsColor: Theme.textSecondary)).lineLimit(1)
         }
         .padding(.vertical, 3).accessibilityElement(children: .combine)
@@ -177,10 +177,10 @@ struct GrowthChurnChart: View {
         let maxID = data.last?.id ?? 1
         let selected = data.first(where: { $0.id == hoveredID }) ?? data.last
         VStack(alignment: .leading, spacing: 6) {
-            Text(readout(selected)).font(.system(size: 11, weight: .medium).monospacedDigit())
+            Text(readout(selected)).font(AppFont.monoDigit(11, .medium))
                 .foregroundStyle(Color(nsColor: hoveredID == nil ? Theme.textTertiary : Theme.textSecondary)).lineLimit(1).frame(height: 15, alignment: .leading)
             if data.isEmpty {
-                Text("No monthly growth data.").font(.system(size: 12)).foregroundStyle(Color(nsColor: Theme.textSecondary)).frame(maxWidth: .infinity, minHeight: 186)
+                Text("No monthly growth data.").font(AppFont.system(12)).foregroundStyle(Color(nsColor: Theme.textSecondary)).frame(maxWidth: .infinity, minHeight: 186)
             } else {
                 let yMax = libraryIntegerTicks(maxValue: maxCount).last ?? Double(maxCount)
                 Chart {
@@ -266,7 +266,7 @@ struct GenreStreamgraphChart: View {
     var body: some View {
         let data = bands
         if data.isEmpty {
-            Text("No genre growth data.").font(.system(size: 12)).foregroundStyle(Color(nsColor: Theme.textSecondary)).frame(maxWidth: .infinity, minHeight: 200)
+            Text("No genre growth data.").font(AppFont.system(12)).foregroundStyle(Color(nsColor: Theme.textSecondary)).frame(maxWidth: .infinity, minHeight: 200)
         } else {
             Chart(data) { band in
                 AreaMark(x: .value("Month", band.x), yStart: .value("Tracks", band.low), yEnd: .value("Tracks", band.high))
@@ -417,7 +417,7 @@ struct PlaylistTimeline: View {
         let maxCount = max(series.map(\.point.count).max() ?? 1, 1)
         return VStack(alignment: .leading, spacing: 4) {
             Text(title)
-                .font(.system(size: 11, weight: .semibold))
+                .font(AppFont.system(11, .semibold))
                 .foregroundStyle(Color(nsColor: Theme.textSecondary))
             plot(series, start: start, end: end, maxCount: maxCount, color: color, selection: selection)
         }
@@ -491,7 +491,7 @@ struct LibraryColumnChart: View {
         let total = max(1, bars.reduce(0) { $0 + $1.value }), maxValue = max(bars.map(\.value).max() ?? 1, 1)
         let fillAccent = accent ?? LibraryChartPalette.swiftColor(at: 0)
         if bars.isEmpty {
-            Text("No data.").font(.system(size: 12)).foregroundStyle(Color(nsColor: Theme.textSecondary)).frame(maxWidth: .infinity, minHeight: height)
+            Text("No data.").font(AppFont.system(12)).foregroundStyle(Color(nsColor: Theme.textSecondary)).frame(maxWidth: .infinity, minHeight: height)
         } else {
             Chart {
                 ForEach(bars.indices, id: \.self) { i in
@@ -500,14 +500,14 @@ struct LibraryColumnChart: View {
                         .foregroundStyle(bar.highlight ? fillAccent : Color(nsColor: Theme.textTertiary).opacity(0.55)).cornerRadius(4)
                         .annotation(position: .top, spacing: 2) {
                             Text(String(format: "%.0f%%", Double(bar.value) / Double(total) * 100))
-                                .font(.system(size: 10, weight: .semibold).monospacedDigit()).foregroundStyle(Color(nsColor: bar.highlight ? Theme.textPrimary : Theme.textSecondary))
+                                .font(AppFont.monoDigit(10, .semibold)).foregroundStyle(Color(nsColor: bar.highlight ? Theme.textPrimary : Theme.textSecondary))
                         }
                 }
             }
             .chartYScale(domain: 0...(Double(maxValue) * 1.18)).chartYAxis(.hidden)
             .chartXAxis {
                 AxisMarks(values: bars.map(\.label)) { value in
-                    AxisValueLabel { if let label = value.as(String.self) { Text(label).font(.system(size: 10.5)).foregroundStyle(Color(nsColor: Theme.textTertiary)) } }
+                    AxisValueLabel { if let label = value.as(String.self) { Text(label).font(AppFont.system(10.5)).foregroundStyle(Color(nsColor: Theme.textTertiary)) } }
                 }
             }
             .frame(height: height).accessibilityElement(children: .ignore).accessibilityLabel("Column chart")
@@ -527,7 +527,7 @@ struct StackedStripView: View {
                 }
             }
             .frame(width: geo.size.width, height: geo.size.height, alignment: .leading)
-            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: Radius.r6, style: .continuous))
         }
         .frame(height: 24).accessibilityElement(children: .ignore).accessibilityLabel("Play activity distribution")
         .accessibilityValue(visible.map { "\($0.label) \(FormatSupport.formatPercent($0.fraction))" }.joined(separator: ", "))

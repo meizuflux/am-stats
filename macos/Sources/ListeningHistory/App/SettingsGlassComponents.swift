@@ -32,7 +32,7 @@ struct SettingsGlassCard<Content: View>: View {
         VStack(alignment: .leading, spacing: 7) {
             if let title {
                 Text(title)
-                    .font(.system(size: 12, weight: .semibold))
+                    .font(AppFont.system(12, .semibold))
                     .foregroundStyle(.secondary)
                     .padding(.leading, 12)
             }
@@ -41,7 +41,7 @@ struct SettingsGlassCard<Content: View>: View {
 
             if let footer {
                 Text(footer)
-                    .font(.system(size: 11.5))
+                    .font(AppFont.system(11.5))
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.leading, 12)
@@ -52,7 +52,7 @@ struct SettingsGlassCard<Content: View>: View {
 
     @ViewBuilder
     private var cardSurface: some View {
-        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: Radius.r16, style: .continuous)
         let inner = VStack(alignment: .leading, spacing: 0) {
             content
         }
@@ -374,7 +374,7 @@ struct SettingsGlassMenuPicker<Selection: Hashable>: View {
         let selectedIndex = options.firstIndex(of: selection.wrappedValue) ?? 0
         HStack(spacing: 12) {
             Text(title)
-                .font(.system(size: 13))
+                .font(AppFont.system(13))
                 .foregroundStyle(Color(nsColor: Theme.textPrimary))
             Spacer(minLength: 12)
             SettingsGlassDropdownControl(
@@ -399,7 +399,7 @@ struct SettingsStatusBadge: View {
 
     var body: some View {
         Text(text)
-            .font(.system(size: 10.5, weight: .semibold))
+            .font(AppFont.system(10.5, .semibold))
             .foregroundStyle(tint)
             .padding(.horizontal, 8)
             .padding(.vertical, 2.5)
@@ -414,11 +414,11 @@ struct SettingsKeyValueRow: View {
     var body: some View {
         HStack(spacing: 12) {
             Text(label)
-                .font(.system(size: 13))
+                .font(AppFont.system(13))
                 .foregroundStyle(Color(nsColor: Theme.textPrimary))
             Spacer(minLength: 12)
             Text(value)
-                .font(.system(size: 13))
+                .font(AppFont.system(13))
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.trailing)
         }

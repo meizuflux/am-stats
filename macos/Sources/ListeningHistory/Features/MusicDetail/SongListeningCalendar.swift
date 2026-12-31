@@ -277,7 +277,7 @@ private final class CalendarDayButton: NSButton {
         self.intensity = intensity
         super.init(frame: .zero)
         wantsLayer = true
-        layer?.cornerRadius = 6
+        layer?.cornerRadius = Radius.r6
         layer?.cornerCurve = .continuous
         isBordered = false
         title = ""
@@ -332,7 +332,7 @@ private final class CalendarDayButton: NSButton {
 
     private func applyStyle() {
         guard let layer else { return }
-        layer.cornerRadius = 6
+        layer.cornerRadius = Radius.r6
         layer.cornerCurve = .continuous
         if let intensity {
             let base = Self.srgbColor(Theme.raspberryBorder)

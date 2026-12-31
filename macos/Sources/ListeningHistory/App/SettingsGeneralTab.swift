@@ -14,7 +14,7 @@ struct GeneralSettingsSection: View {
                 VStack(alignment: .leading, spacing: 7) {
                     HStack(spacing: 12) {
                         Text(Self.subscriptionToggleTitle)
-                            .font(.system(size: 13))
+                            .font(AppFont.system(13))
                             .foregroundStyle(Color(nsColor: Theme.textPrimary))
                         Spacer(minLength: 12)
                         Toggle(
@@ -32,7 +32,7 @@ struct GeneralSettingsSection: View {
                         .accessibilityHint("Applies immediately. Earlier listening is hidden, not deleted.")
                     }
                     Text(Self.subscriptionDetail(scope: subscriptionScope, enabled: settings.startAtSubscription))
-                        .font(.system(size: 11.5))
+                        .font(AppFont.system(11.5))
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -56,7 +56,7 @@ struct GeneralSettingsSection: View {
                         accessibilityHint: "The overview opens with this range each time the app launches."
                     )
                     Text("Applied when a window opens and whenever you change it while viewing the overview or years sections.")
-                        .font(.system(size: 11.5))
+                        .font(AppFont.system(11.5))
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -67,7 +67,7 @@ struct GeneralSettingsSection: View {
             SettingsCardRow {
                 HStack(spacing: 12) {
                     Text("Start with sidebar collapsed")
-                        .font(.system(size: 13))
+                        .font(AppFont.system(13))
                         .foregroundStyle(Color(nsColor: Theme.textPrimary))
                     Spacer(minLength: 12)
                     Toggle(
@@ -100,7 +100,7 @@ struct GeneralSettingsSection: View {
                         accessibilityHint: "Controls animations across charts, navigation, and transitions."
                     )
                     Text(settings.reduceMotionPolicy.detail)
-                        .font(.system(size: 11.5))
+                        .font(AppFont.system(11.5))
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -112,7 +112,7 @@ struct GeneralSettingsSection: View {
                 VStack(alignment: .leading, spacing: 7) {
                     HStack(spacing: 12) {
                         Text(ArtworkPrivacyCopy.toggleTitle)
-                            .font(.system(size: 13))
+                            .font(AppFont.system(13))
                             .foregroundStyle(Color(nsColor: Theme.textPrimary))
                         Spacer(minLength: 12)
                         Toggle(
@@ -130,7 +130,7 @@ struct GeneralSettingsSection: View {
                     }
 
                     Text(ArtworkPrivacyCopy.disclosure)
-                        .font(.system(size: 11.5))
+                        .font(AppFont.system(11.5))
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }

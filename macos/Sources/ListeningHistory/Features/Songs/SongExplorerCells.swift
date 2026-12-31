@@ -45,7 +45,7 @@ final class SongListCellView: NSTableCellView {
         super.layout()
     }
 
-    let cover = AlbumArtView(cornerStyle: .rounded(radius: 6))
+    let cover = AlbumArtView(cornerStyle: .rounded(radius: Radius.r6))
     static let identifier = NSUserInterfaceItemIdentifier("SongListCellView")
 
     let titleLabel = NSTextField(labelWithString: "")
@@ -223,7 +223,7 @@ final class SongListCellView: NSTableCellView {
 
 final class SongTableRowView: NSTableRowView {
     static let identifier = NSUserInterfaceItemIdentifier("SongTableRowView")
-    private let hoverLayer = HoverShine.makeLayer(cornerRadius: 8)
+    private let hoverLayer = HoverShine.makeLayer(cornerRadius: Radius.r8)
     private var trackingArea: NSTrackingArea?
     private var isHovered = false
     private var hoverPeakFraction: CGFloat = 0.5
@@ -307,7 +307,7 @@ final class SongTableRowView: NSTableRowView {
     override func drawSelection(in dirtyRect: NSRect) {
         guard selectionHighlightStyle != .none else { return }
         let rect = bounds.insetBy(dx: 5, dy: 2.5)
-        let path = NSBezierPath(roundedRect: rect, xRadius: 8, yRadius: 8)
+        let path = NSBezierPath(roundedRect: rect, xRadius: Radius.r8, yRadius: Radius.r8)
         let fill = isEmphasized ? Theme.raspberryTint : Theme.surfaceSubtle
         fill.setFill()
         path.fill()
@@ -330,7 +330,7 @@ final class SongMonthRowView: NSView {
         super.init(frame: frameRect)
         translatesAutoresizingMaskIntoConstraints = false
         wantsLayer = true
-        layer?.cornerRadius = 6
+        layer?.cornerRadius = Radius.r6
         layer?.cornerCurve = .continuous
 
         monthLabel.font = Typography.system(12, .medium)

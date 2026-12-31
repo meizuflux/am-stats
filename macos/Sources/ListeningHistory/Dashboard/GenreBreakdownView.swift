@@ -36,7 +36,7 @@ final class GenreBreakdownView: NSView {
         genreNoteBox.backgroundColorProvider = {
             Theme.surfaceSubtle.withAlphaComponent(0.75)
         }
-        genreNoteBox.cornerRadius = 8
+        genreNoteBox.cornerRadius = Radius.r8
         genreNoteBox.isHidden = true
         genreNoteBox.translatesAutoresizingMaskIntoConstraints = false
 

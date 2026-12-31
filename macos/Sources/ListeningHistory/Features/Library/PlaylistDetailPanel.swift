@@ -102,7 +102,7 @@ private struct PlaylistDetailRootView: View {
                 HStack(alignment: .top) {
                     Spacer(minLength: 0)
                     Button { model.onClose?() } label: {
-                        Image(systemName: "xmark").font(.system(size: 11, weight: .semibold))
+                        Image(systemName: "xmark").font(AppFont.system(11, .semibold))
                             .frame(width: 24, height: 24)
                     }
                     .buttonStyle(.plain)
@@ -110,19 +110,19 @@ private struct PlaylistDetailRootView: View {
                     .accessibilityLabel("Close")
                 }
                 Text("Showing \(model.periodLabel)")
-                    .font(.system(size: 11.5, weight: .medium))
+                    .font(AppFont.system(11.5, .medium))
                     .foregroundStyle(Color(nsColor: Theme.textTertiary))
                 HStack(alignment: .center, spacing: 14) {
                     HomeArtworkView(spec: .playlist(title: model.title), covers: model.covers)
                         .frame(width: 88, height: 88)
                     VStack(alignment: .leading, spacing: 3) {
                         Text(model.title)
-                            .font(.system(size: 24, weight: .bold))
+                            .font(AppFont.system(24, .bold))
                             .foregroundStyle(Color(nsColor: Theme.textPrimary))
                             .lineLimit(3)
                         if case .loaded(let data) = model.phase {
                             Text(subtitle(data))
-                                .font(.system(size: 13, weight: .medium))
+                                .font(AppFont.system(13, .medium))
                                 .foregroundStyle(Color(nsColor: Theme.textSecondary))
                                 .lineLimit(2)
                         }
@@ -132,11 +132,11 @@ private struct PlaylistDetailRootView: View {
                 switch model.phase {
                 case .loading:
                     Text("Loading playlist…")
-                        .font(.system(size: 12.5))
+                        .font(AppFont.system(12.5))
                         .foregroundStyle(Color(nsColor: Theme.textTertiary))
                 case .failed:
                     Text("Playlist activity is unavailable for this selection.")
-                        .font(.system(size: 12.5))
+                        .font(AppFont.system(12.5))
                         .foregroundStyle(Color(nsColor: Theme.textTertiary))
                 case .loaded(let data):
                     loaded(data)
@@ -152,7 +152,7 @@ private struct PlaylistDetailRootView: View {
     @ViewBuilder private func loaded(_ data: PlaylistDetailData) -> some View {
         if data.listenedMs == 0 {
             Text("No plays from this playlist in \(model.periodLabel).")
-                .font(.system(size: 12.5))
+                .font(AppFont.system(12.5))
                 .foregroundStyle(Color(nsColor: Theme.textTertiary))
         } else {
             HStack(alignment: .top, spacing: 24) {
@@ -161,7 +161,7 @@ private struct PlaylistDetailRootView: View {
                 stat("ACTIVE DAYS", FormatSupport.groupedInteger(data.activeDays))
             }
             Text("Top songs")
-                .font(.system(size: 14.5, weight: .semibold))
+                .font(AppFont.system(14.5, .semibold))
                 .foregroundStyle(Color(nsColor: Theme.textPrimary))
                 .padding(.top, 4)
             let maxMs = Double(max(1, data.topSongs.first?.milliseconds ?? 1))
@@ -170,26 +170,26 @@ private struct PlaylistDetailRootView: View {
                     Button { model.onOpenSong?(song) } label: {
                         HStack(alignment: .top, spacing: 8) {
                             Text("\(song.rank)")
-                                .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
+                                .font(AppFont.monoDigit(10.5, .semibold))
                                 .foregroundStyle(Color(nsColor: Theme.textTertiary))
                                 .frame(width: 22, alignment: .trailing)
                             VStack(alignment: .leading, spacing: 3) {
                                 HStack(spacing: 8) {
                                     VStack(alignment: .leading, spacing: 1) {
                                         Text(song.title)
-                                            .font(.system(size: 13, weight: .medium))
+                                            .font(AppFont.system(13, .medium))
                                             .foregroundStyle(Color(nsColor: Theme.textPrimary))
                                             .lineLimit(1)
                                         if let artist = song.artist, !artist.isEmpty {
                                             Text(artist)
-                                                .font(.system(size: 11.5))
+                                                .font(AppFont.system(11.5))
                                                 .foregroundStyle(Color(nsColor: Theme.textTertiary))
                                                 .lineLimit(1)
                                         }
                                     }
                                     Spacer(minLength: 0)
                                     Text(FormatSupport.formatDuration(milliseconds: song.milliseconds))
-                                        .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
+                                        .font(AppFont.monoDigit(11.5, .semibold))
                                         .foregroundStyle(Color(nsColor: Theme.textSecondary))
                                 }
                                 GeometryReader { proxy in
@@ -215,11 +215,11 @@ private struct PlaylistDetailRootView: View {
     private func stat(_ label: String, _ value: String) -> some View {
         VStack(alignment: .leading, spacing: 3) {
             Text(label)
-                .font(.system(size: 9.5, weight: .semibold))
+                .font(AppFont.system(9.5, .semibold))
                 .kerning(0.75)
                 .foregroundStyle(Color(nsColor: Theme.textTertiary))
             Text(value)
-                .font(.system(size: 20, weight: .semibold).monospacedDigit())
+                .font(AppFont.monoDigit(20, .semibold))
                 .foregroundStyle(Color(nsColor: Theme.textPrimary))
                 .lineLimit(1)
         }

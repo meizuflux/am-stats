@@ -62,13 +62,13 @@ struct DiagnosticsSettingsSection: View {
 
                     if didCopy {
                         Text("Copied aggregate summary to the clipboard.")
-                            .font(.system(size: 11.5))
+                            .font(AppFont.system(11.5))
                             .foregroundStyle(.secondary)
                             .accessibilityLabel("Diagnostics copied to clipboard")
                     }
 
                     Text(summary)
-                        .font(.system(size: 11.5, design: .monospaced))
+                        .font(AppFont.mono(11.5))
                         .foregroundStyle(.secondary)
                         .textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)

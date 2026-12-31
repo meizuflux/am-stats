@@ -36,10 +36,10 @@ struct LibraryPanelCard<Content: View>: View {
         VStack(alignment: .leading, spacing: spacing) { content }
             .padding(.horizontal, 20).padding(.vertical, 18)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(RoundedRectangle(cornerRadius: 16, style: .continuous)
+            .background(RoundedRectangle(cornerRadius: Radius.r16, style: .continuous)
                 .fill(Color(nsColor: Theme.surface))
                 .shadow(color: Color(nsColor: Theme.cardShadowColor).opacity(0.032), radius: 10, x: 0, y: 2))
-            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous)
+            .overlay(RoundedRectangle(cornerRadius: Radius.r16, style: .continuous)
                 .stroke(Color(nsColor: Theme.hairline), lineWidth: 0.5))
     }
 }
@@ -95,7 +95,7 @@ struct LibraryPillSelector: View {
                     Text(titles[index])
                         .libraryText(Typography.system(11.5, .semibold), selected ? Theme.raspberryDeep : Theme.textSecondary)
                         .lineLimit(1).frame(maxWidth: .infinity).frame(height: 26)
-                        .background(RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .background(RoundedRectangle(cornerRadius: Radius.r7, style: .continuous)
                             .fill(selected ? Color(nsColor: Theme.raspberryTint) : Color.clear))
                         .contentShape(Rectangle())
                 }
@@ -106,8 +106,8 @@ struct LibraryPillSelector: View {
             }
         }
         .padding(3).frame(maxWidth: .infinity).frame(height: 32)
-        .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Color(nsColor: Theme.surfaceSubtle)))
-        .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).stroke(Color(nsColor: Theme.hairline), lineWidth: 0.5))
+        .background(RoundedRectangle(cornerRadius: Radius.r9, style: .continuous).fill(Color(nsColor: Theme.surfaceSubtle)))
+        .overlay(RoundedRectangle(cornerRadius: Radius.r9, style: .continuous).stroke(Color(nsColor: Theme.hairline), lineWidth: 0.5))
         .accessibilityElement(children: .contain).accessibilityLabel(accessibilityLabel).help(Text(verbatim: tooltip))
     }
 }

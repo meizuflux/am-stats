@@ -257,7 +257,7 @@ final class UnifiedTopBarView: NSObject, NSToolbarDelegate {
         pill.wantsLayer = true
         let glass = LiquidGlassSurfaceView(configuration: .init(
             style: .regular,
-            cornerRadius: 8,
+            cornerRadius: Radius.r8,
             tintColor: Theme.controlGlassTint,
             interactive: true,
             fallbackColor: Theme.surfaceSubtle,

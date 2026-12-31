@@ -14,7 +14,7 @@ final class SongDetailPageView: NSView {
     let inspectorStack = NSStackView()
 
     let recordContentView = NSStackView()
-    let cover = AlbumArtView(cornerStyle: .rounded(radius: 8))
+    let cover = AlbumArtView(cornerStyle: .rounded(radius: Radius.r8))
     let titleLabel = NSTextField(labelWithString: "")
     let artistButton = MusicLinkButton(
         title: "",
@@ -31,7 +31,7 @@ final class SongDetailPageView: NSView {
 
     // Day-only hero header (songs observed in listening.duckdb day detail without a songs record).
     let dayOnlyHero = NSView()
-    let dayOnlyCover = AlbumArtView(cornerStyle: .rounded(radius: 8))
+    let dayOnlyCover = AlbumArtView(cornerStyle: .rounded(radius: Radius.r8))
     let dayOnlyTitle = NSTextField(wrappingLabelWithString: "")
     let dayOnlyArtistButton = MusicLinkButton(
         title: "",
@@ -185,7 +185,7 @@ final class SongDetailPageView: NSView {
         coverageLabel.translatesAutoresizingMaskIntoConstraints = false
 
         openSongsButton.wantsLayer = true
-        openSongsButton.layer?.cornerRadius = 8
+        openSongsButton.layer?.cornerRadius = Radius.r8
         openSongsButton.layer?.cornerCurve = .continuous
         openSongsButton.layer?.borderWidth = 0.75
         openSongsButton.heightAnchor.constraint(equalToConstant: 34).isActive = true

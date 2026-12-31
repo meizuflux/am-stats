@@ -12,7 +12,7 @@ private final class ImportStatusPill: NSView {
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
         wantsLayer = true
-        layer?.cornerRadius = 14
+        layer?.cornerRadius = Radius.r14
         layer?.cornerCurve = .continuous
         layer?.borderWidth = 0.75
         layer?.backgroundColor = fill.cgColor
@@ -212,10 +212,10 @@ private struct ImportHeroGlassButtonView: View {
         Button(action: action) {
             HStack(spacing: 9) {
                 Text(title)
-                    .font(.system(size: 16, weight: .semibold))
+                    .font(AppFont.system(16, .semibold))
                     .lineLimit(1)
                 Image(systemName: "arrow.right")
-                    .font(.system(size: 14, weight: .semibold))
+                    .font(AppFont.system(14, .semibold))
             }
             .frame(minWidth: 220, minHeight: 36)
         }
@@ -737,7 +737,7 @@ final class ImportView: NSView {
         summaryStack.setAccessibilityIdentifier("import.summary")
 
         errorBox.wantsLayer = true
-        errorBox.layer?.cornerRadius = 12
+        errorBox.layer?.cornerRadius = Radius.r12
         errorBox.layer?.cornerCurve = .continuous
         errorBox.layer?.borderWidth = 0.75
         errorBox.translatesAutoresizingMaskIntoConstraints = false

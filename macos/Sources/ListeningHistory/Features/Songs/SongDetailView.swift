@@ -2,7 +2,7 @@ import AppKit
 
 
 final class SongDetailView: AppSurfaceView {
-    let cover = AlbumArtView(cornerStyle: .rounded(radius: 8))
+    let cover = AlbumArtView(cornerStyle: .rounded(radius: Radius.r8))
     var covers: CoverLibrary?
     let titleLabel = NSTextField(labelWithString: "")
     let artistLabel = NSTextField(labelWithString: "")
@@ -74,7 +74,7 @@ final class SongDetailView: AppSurfaceView {
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         // Border-light tonal inset (no nested outer box border).
-        cornerRadius = 14
+        cornerRadius = Radius.r14
         fillColor = Theme.surfaceSubtle
         borderColor = .clear
         borderWidth = 0

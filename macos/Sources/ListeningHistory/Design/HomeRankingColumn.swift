@@ -74,7 +74,7 @@ final class HomeRankingColumn: NSView {
     private let model: HomeRankingColumnModel
     private let hostingView: NSHostingView<HomeRankingColumnRootView>
 
-    init(title: String, artworkStyle: AlbumArtView.CornerStyle = .rounded(radius: 6)) {
+    init(title: String, artworkStyle: AlbumArtView.CornerStyle = .rounded(radius: Radius.r6)) {
         let model = HomeRankingColumnModel(title: title, artworkStyle: artworkStyle)
         self.model = model
         self.hostingView = NSHostingView(rootView: HomeRankingColumnRootView(model: model))
@@ -187,14 +187,14 @@ private struct HomeRankingColumnRootView: View {
             } else if let emptyMessage = model.emptyMessage {
                 VStack(alignment: .leading, spacing: 6) {
                     Text(emptyMessage)
-                        .font(.system(size: 12))
+                        .font(AppFont.system(12))
                         .foregroundStyle(Color(nsColor: Theme.textTertiary))
                         .lineLimit(3)
                         .fixedSize(horizontal: false, vertical: true)
                     if let title = model.emptyActionTitle, let action = model.onEmptyAction {
                         Button(title, action: action)
                             .buttonStyle(.plain)
-                            .font(.system(size: 12, weight: .semibold))
+                            .font(AppFont.system(12, .semibold))
                             .foregroundStyle(Color(nsColor: Theme.raspberryDeep))
                     }
                 }
@@ -207,12 +207,12 @@ private struct HomeRankingColumnRootView: View {
     private var header: some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             Text(model.title)
-                .font(.system(size: 14.5, weight: .semibold))
+                .font(AppFont.system(14.5, .semibold))
                 .foregroundStyle(Color(nsColor: Theme.textPrimary))
                 .lineLimit(1)
             if let subtitle = model.subtitle {
                 Text(subtitle)
-                    .font(.system(size: 11))
+                    .font(AppFont.system(11))
                     .foregroundStyle(Color(nsColor: Theme.textTertiary))
                     .lineLimit(1)
             }
@@ -220,7 +220,7 @@ private struct HomeRankingColumnRootView: View {
             if model.showsSeeAll {
                 Button("See all") { model.onSeeAll?() }
                     .buttonStyle(.plain)
-                    .font(.system(size: 12, weight: .medium))
+                    .font(AppFont.system(12, .medium))
                     .foregroundStyle(Color(nsColor: Theme.raspberryDeep))
                     .accessibilityLabel("See all \(model.title)")
             }
@@ -243,7 +243,7 @@ private struct HomeRankingRowView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var hoverBackground: some View {
-        let shape = RoundedRectangle(cornerRadius: 7, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: Radius.r7, style: .continuous)
         return Group {
             if reduceTransparency {
                 shape.fill(Color(nsColor: Theme.sidebarHover))
@@ -302,7 +302,7 @@ private struct HomeRankingRowView: View {
         ZStack(alignment: .bottomLeading) {
             HStack(spacing: 0) {
                 Text(String(item.rank))
-                    .font(.system(size: 11.5, weight: .medium).monospacedDigit())
+                    .font(AppFont.monoDigit(11.5, .medium))
                     .foregroundStyle(Color(nsColor: Theme.textTertiary))
                     .frame(width: 18, alignment: .trailing)
                     .padding(.leading, 2)
@@ -312,13 +312,13 @@ private struct HomeRankingRowView: View {
                     .padding(.leading, 8)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(item.title)
-                        .font(.system(size: 13, weight: .medium))
+                        .font(AppFont.system(13, .medium))
                         .foregroundStyle(Color(nsColor: Theme.textPrimary))
                         .lineLimit(1)
                         .truncationMode(.tail)
                     if let subtitle = item.subtitle, !subtitle.isEmpty {
                         Text(subtitle)
-                            .font(.system(size: 11.5))
+                            .font(AppFont.system(11.5))
                             .foregroundStyle(Color(nsColor: Theme.textSecondary))
                             .lineLimit(1)
                             .truncationMode(.tail)
@@ -327,7 +327,7 @@ private struct HomeRankingRowView: View {
                 .padding(.leading, 10)
                 Spacer(minLength: 10)
                 Text(item.value)
-                    .font(.system(size: 12, weight: .medium).monospacedDigit())
+                    .font(AppFont.monoDigit(12, .medium))
                     .foregroundStyle(Color(nsColor: Theme.textSecondary))
                     .lineLimit(1)
                     .padding(.trailing, 4)

@@ -27,7 +27,7 @@ struct DataSettingsSection: View {
                         VStack(alignment: .leading, spacing: 5) {
                             HStack(alignment: .center, spacing: 8) {
                                 Text(current.date.formatted(date: .long, time: .standard))
-                                    .font(.system(size: 13.5, weight: .semibold))
+                                    .font(AppFont.system(13.5, .semibold))
                                 SettingsStatusBadge(
                                     text: current.active ? "Current" : "Open saved",
                                     tint: current.active ? Color(nsColor: Theme.raspberryDeep) : Color(nsColor: Theme.textSecondary),
@@ -35,12 +35,12 @@ struct DataSettingsSection: View {
                                 )
                             }
                             Text(ByteCountFormatter.string(fromByteCount: current.bytes, countStyle: .file))
-                                .font(.system(size: 12).monospacedDigit())
+                                .font(AppFont.monoDigit(12))
                                 .foregroundStyle(.secondary)
                         }
                     } else {
                         Text(actions.status)
-                            .font(.system(size: 12.5))
+                            .font(AppFont.system(12.5))
                             .foregroundStyle(.secondary)
                     }
 
@@ -84,18 +84,18 @@ struct DataSettingsSection: View {
                     if let stats = artworkCache.stats {
                         VStack(alignment: .leading, spacing: 3) {
                             Text(ByteCountFormatter.string(fromByteCount: stats.totalBytes, countStyle: .file))
-                                .font(.system(size: 13.5, weight: .semibold).monospacedDigit())
+                                .font(AppFont.monoDigit(13.5, .semibold))
                             Text("\(stats.totalCount) cached \(stats.totalCount == 1 ? "cover" : "covers")")
-                                .font(.system(size: 12))
+                                .font(AppFont.system(12))
                                 .foregroundStyle(.secondary)
                         }
                     } else if let errorMessage = artworkCache.errorMessage {
                         Text(errorMessage)
-                            .font(.system(size: 12))
+                            .font(AppFont.system(12))
                             .foregroundStyle(.secondary)
                     } else {
                         Text("Calculating…")
-                            .font(.system(size: 12.5))
+                            .font(AppFont.system(12.5))
                             .foregroundStyle(.secondary)
                     }
                     Spacer(minLength: 8)
@@ -112,10 +112,10 @@ struct DataSettingsSection: View {
                             SettingsStatusBadge(text: bucket.title)
                             Spacer(minLength: 8)
                             Text("\(count)")
-                                .font(.system(size: 12).monospacedDigit())
+                                .font(AppFont.monoDigit(12))
                                 .foregroundStyle(.secondary)
                             Text(bytes)
-                                .font(.system(size: 12).monospacedDigit())
+                                .font(AppFont.monoDigit(12))
                                 .foregroundStyle(.secondary)
                         }
                         .accessibilityElement(children: .combine)
@@ -128,7 +128,7 @@ struct DataSettingsSection: View {
                 SettingsCardDivider()
                 SettingsCardRow {
                     Text(errorMessage)
-                        .font(.system(size: 12))
+                        .font(AppFont.system(12))
                         .foregroundStyle(Color(nsColor: Theme.raspberryDeep))
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -197,7 +197,7 @@ struct DataSettingsSection: View {
 
                     if let prefetchMessage = artworkCache.prefetchMessage {
                         Text(prefetchMessage)
-                            .font(.system(size: 11.5))
+                            .font(AppFont.system(11.5))
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                             .accessibilityLabel(prefetchMessage)
@@ -230,7 +230,7 @@ struct DataSettingsSection: View {
                             VStack(alignment: .leading, spacing: 3) {
                                 HStack(spacing: 6) {
                                     Text(title)
-                                        .font(.system(size: 13, weight: .medium))
+                                        .font(AppFont.system(13, .medium))
                                     if item.active {
                                         SettingsStatusBadge(
                                             text: "Active",
@@ -241,7 +241,7 @@ struct DataSettingsSection: View {
                                 }
                                 Text("\(ByteCountFormatter.string(fromByteCount: item.bytes, countStyle: .file)) · \(item.id.uuidString.prefix(8))")
                                     .foregroundStyle(.secondary)
-                                    .font(.system(size: 11.5).monospacedDigit())
+                                    .font(AppFont.monoDigit(11.5))
                             }
                             Spacer(minLength: 8)
                             Button {
@@ -268,9 +268,9 @@ struct DataSettingsSection: View {
                     HStack(spacing: 10) {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("\(actions.items.count) managed \(actions.items.count == 1 ? "snapshot" : "snapshots")")
-                                .font(.system(size: 12.5, weight: .medium))
+                                .font(AppFont.system(12.5, .medium))
                             Text(ByteCountFormatter.string(fromByteCount: totalBytes, countStyle: .file) + " total")
-                                .font(.system(size: 11.5).monospacedDigit())
+                                .font(AppFont.monoDigit(11.5))
                                 .foregroundStyle(.secondary)
                         }
                         Spacer(minLength: 8)
@@ -339,9 +339,9 @@ struct SettingsPathRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(title)
-                .font(.system(size: 13, weight: .medium))
+                .font(AppFont.system(13, .medium))
             Text(value)
-                .font(.system(size: 12, design: .monospaced))
+                .font(AppFont.mono(12))
                 .foregroundStyle(.secondary)
                 .textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)

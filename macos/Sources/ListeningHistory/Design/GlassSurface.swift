@@ -108,12 +108,12 @@ struct SharedGlassButtonStyle: ButtonStyle {
     }
 
     func makeBody(configuration: Configuration) -> some View {
-        let cornerRadius: CGFloat = large ? 13 : (compact ? 9 : 11)
+        let cornerRadius: CGFloat = large ? Radius.r13 : (compact ? Radius.r9 : Radius.r11)
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         configuration.label
-            .font(.system(
-                size: large ? 13.5 : (compact ? 12 : 12.5),
-                weight: variant == .prominent ? .semibold : .medium
+            .font(AppFont.system(
+                large ? 13.5 : (compact ? 12 : 12.5),
+                variant == .prominent ? .semibold : .medium
             ))
             .foregroundStyle(foregroundColor)
             .padding(.horizontal, large ? 18 : (compact ? 11 : 13))

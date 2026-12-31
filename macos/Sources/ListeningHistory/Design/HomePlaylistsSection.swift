@@ -170,13 +170,13 @@ private struct HomePlaylistsRootView: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text("Top playlists")
-                    .font(.system(size: 14.5, weight: .semibold))
+                    .font(AppFont.system(14.5, .semibold))
                     .foregroundStyle(Color(nsColor: Theme.textPrimary))
                 Spacer(minLength: 0)
                 if model.showsSeeAll && !model.isLoading {
                     Button(model.seeAllTitle) { model.onSeeAll?() }
                         .buttonStyle(.plain)
-                        .font(.system(size: 12, weight: .medium))
+                        .font(AppFont.system(12, .medium))
                         .foregroundStyle(Color(nsColor: Theme.raspberryDeep))
                         .accessibilityLabel(model.seeAllTitle)
                 }
@@ -187,7 +187,7 @@ private struct HomePlaylistsRootView: View {
             } else {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(model.subtitle)
-                        .font(.system(size: 11.5))
+                        .font(AppFont.system(11.5))
                         .foregroundStyle(Color(nsColor: Theme.textTertiary))
                         .lineLimit(1)
                         .help(model.subtitleHelp)
@@ -206,7 +206,7 @@ private struct HomePlaylistsRootView: View {
                         }
                     } else if let emptyText = model.emptyText {
                         Text(emptyText)
-                            .font(.system(size: 12))
+                            .font(AppFont.system(12))
                             .foregroundStyle(Color(nsColor: Theme.textTertiary))
                             .lineLimit(2)
                             .fixedSize(horizontal: false, vertical: true)
@@ -244,7 +244,7 @@ private struct HomePlaylistRowView: View {
     @ViewBuilder private var rowContent: some View {
         HStack(spacing: 0) {
             Text(String(row.rank))
-                .font(.system(size: 11.5, weight: .medium).monospacedDigit())
+                .font(AppFont.monoDigit(11.5, .medium))
                 .foregroundStyle(Color(nsColor: Theme.textTertiary))
                 .frame(width: 16, alignment: .trailing)
                 .padding(.leading, 4)
@@ -255,20 +255,20 @@ private struct HomePlaylistRowView: View {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 10) {
                     Text(row.title)
-                        .font(.system(size: 13, weight: .medium))
+                        .font(AppFont.system(13, .medium))
                         .foregroundStyle(Color(nsColor: Theme.textPrimary))
                         .lineLimit(1)
                         .truncationMode(.tail)
                     if let detail = row.detail {
                         Text(detail)
-                            .font(.system(size: 11))
+                            .font(AppFont.system(11))
                             .foregroundStyle(Color(nsColor: Theme.textTertiary))
                             .lineLimit(1)
                             .layoutPriority(-1)
                     }
                     Spacer(minLength: 0)
                     Text(row.duration)
-                        .font(.system(size: 12, weight: .medium).monospacedDigit())
+                        .font(AppFont.monoDigit(12, .medium))
                         .foregroundStyle(Color(nsColor: Theme.textSecondary))
                         .lineLimit(1)
                 }
@@ -303,7 +303,7 @@ private struct HomePlaylistRowView: View {
         .onHover { inside in isHovered = isInteractive && inside }
         .onChange(of: resetToken) { _, _ in isHovered = false }
         .background(
-            RoundedRectangle(cornerRadius: 6, style: .continuous)
+            RoundedRectangle(cornerRadius: Radius.r6, style: .continuous)
                 .fill(isHovered ? hoverColor : Color.clear)
         )
         .accessibilityElement(children: .ignore)

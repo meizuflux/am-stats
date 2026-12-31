@@ -371,7 +371,7 @@ enum CustomRangePreset: Int, CaseIterable {
 final class CustomRangePanelView: NSView {
     override func draw(_ dirtyRect: NSRect) {
         let rect = bounds.insetBy(dx: 0.75, dy: 0.75)
-        let path = NSBezierPath(roundedRect: rect, xRadius: 12, yRadius: 12)
+        let path = NSBezierPath(roundedRect: rect, xRadius: Radius.r12, yRadius: Radius.r12)
         Theme.surface.setFill()
         path.fill()
         Theme.border.setStroke()
@@ -445,7 +445,7 @@ final class CustomRangePopoverController: NSViewController, NSTextFieldDelegate 
         daysField.alignment = .center
         daysField.focusRingType = .none
         daysField.wantsLayer = true
-        daysField.layer?.cornerRadius = 7
+        daysField.layer?.cornerRadius = Radius.r7
         daysField.layer?.cornerCurve = .continuous
         daysField.layer?.borderColor = Theme.border.cgColor
         daysField.layer?.borderWidth = 0.75

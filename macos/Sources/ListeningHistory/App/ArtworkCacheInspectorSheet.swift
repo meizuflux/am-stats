@@ -139,10 +139,10 @@ struct ArtworkCacheInspectorSheet: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .center, spacing: 10) {
                 Text("Artwork Cache")
-                    .font(.system(size: 20, weight: .semibold))
+                    .font(AppFont.system(20, .semibold))
                     .foregroundStyle(Color(nsColor: Theme.textPrimary))
                 Text(usageSummary)
-                    .font(.system(size: 12.5, weight: .medium).monospacedDigit())
+                    .font(AppFont.monoDigit(12.5, .medium))
                     .foregroundStyle(Color(nsColor: Theme.textSecondary))
                 Spacer(minLength: 12)
                 Button {
@@ -163,7 +163,7 @@ struct ArtworkCacheInspectorSheet: View {
             }
 
             Text(model.cacheDirectoryURL.path)
-                .font(.system(size: 11.5, design: .monospaced))
+                .font(AppFont.mono(11.5))
                 .foregroundStyle(Color(nsColor: Theme.textSecondary))
                 .textSelection(.enabled)
                 .lineLimit(1)
@@ -213,7 +213,7 @@ struct ArtworkCacheInspectorSheet: View {
         if model.filteredEntries.isEmpty {
             VStack(spacing: 10) {
                 Image(systemName: "photo.on.rectangle.angled")
-                    .font(.system(size: 30, weight: .regular))
+                    .font(AppFont.system(30, .regular))
                     .foregroundStyle(Color(nsColor: Theme.textTertiary))
                     .accessibilityHidden(true)
                 Text(emptyStateMessage)
@@ -271,7 +271,7 @@ private struct ArtworkCacheCard: View {
                 .foregroundStyle(Color(nsColor: Theme.textSecondary))
 
             Text(item.fileName)
-                .font(.system(size: 11, design: .monospaced))
+                .font(AppFont.mono(11))
                 .foregroundStyle(Color(nsColor: Theme.textTertiary))
                 .lineLimit(1)
                 .truncationMode(.middle)
@@ -288,11 +288,11 @@ private struct ArtworkCacheCard: View {
         .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background {
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
+            RoundedRectangle(cornerRadius: Radius.r14, style: .continuous)
                 .fill(Color(nsColor: Theme.surfaceSubtle).opacity(0.75))
         }
         .overlay {
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
+            RoundedRectangle(cornerRadius: Radius.r14, style: .continuous)
                 .strokeBorder(Color.white.opacity(0.08), lineWidth: 0.75)
         }
     }
@@ -327,7 +327,7 @@ private struct ArtworkCacheThumbnail: View {
 
     var body: some View {
         ZStack {
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
+            RoundedRectangle(cornerRadius: Radius.r10, style: .continuous)
                 .fill(Color(nsColor: Theme.surface))
             if let image {
                 Image(nsImage: image)
@@ -335,14 +335,14 @@ private struct ArtworkCacheThumbnail: View {
                     .scaledToFill()
             } else {
                 Image(systemName: "photo")
-                    .font(.system(size: 26, weight: .regular))
+                    .font(AppFont.system(26, .regular))
                     .foregroundStyle(Color(nsColor: Theme.textTertiary))
                     .accessibilityHidden(true)
             }
         }
         .frame(maxWidth: .infinity)
         .frame(height: 132)
-        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: Radius.r10, style: .continuous))
         .accessibilityHidden(true)
         .task(id: fileURL) {
             let url = fileURL

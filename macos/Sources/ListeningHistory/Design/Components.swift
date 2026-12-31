@@ -143,7 +143,7 @@ final class AccentButton: NSButton {
         isBordered = false
         focusRingType = .exterior
         self.title = title
-        layer?.cornerRadius = 8
+        layer?.cornerRadius = Radius.r8
         layer?.cornerCurve = .continuous
         updateAppearance()
     }
@@ -231,8 +231,8 @@ final class AccentButton: NSButton {
     override func drawFocusRingMask() {
         NSBezierPath(
             roundedRect: focusRingMaskBounds,
-            xRadius: 7,
-            yRadius: 7
+            xRadius: Radius.r7,
+            yRadius: Radius.r7
         ).fill()
     }
 

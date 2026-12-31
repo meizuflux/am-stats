@@ -47,21 +47,21 @@ struct AboutPanelContent {
         let text = NSMutableAttributedString(
             string: "Version \(version)\n",
             attributes: [
-                .font: NSFont.systemFont(ofSize: 11, weight: .medium),
+                .font: Typography.system(11, .medium),
                 .foregroundColor: NSColor.secondaryLabelColor
             ]
         )
         text.append(NSAttributedString(
             string: MenuContent.privacyLine,
             attributes: [
-                .font: NSFont.systemFont(ofSize: 11, weight: .regular),
+                .font: Typography.system(11, .regular),
                 .foregroundColor: NSColor.secondaryLabelColor
             ]
         ))
         text.append(NSAttributedString(
             string: "\n\(MenuContent.copyright)",
             attributes: [
-                .font: NSFont.systemFont(ofSize: 11, weight: .regular),
+                .font: Typography.system(11, .regular),
                 .foregroundColor: NSColor.tertiaryLabelColor
             ]
         ))

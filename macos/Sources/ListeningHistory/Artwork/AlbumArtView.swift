@@ -718,7 +718,7 @@ final class AlbumArtView: NSView {
 
     private var _monogram: String = ""
 
-    var cornerStyle: CornerStyle = .rounded(radius: 10) {
+    var cornerStyle: CornerStyle = .rounded(radius: Radius.r10) {
         didSet {
             guard cornerStyle != oldValue else { return }
             needsDisplay = true
@@ -739,7 +739,7 @@ final class AlbumArtView: NSView {
         commonInit()
     }
 
-    convenience init(cornerStyle: CornerStyle = .rounded(radius: 10)) {
+    convenience init(cornerStyle: CornerStyle = .rounded(radius: Radius.r10)) {
         self.init(frame: .zero)
         self.cornerStyle = cornerStyle
         updateAccessibility()
@@ -902,7 +902,7 @@ final class AlbumArtView: NSView {
         guard !_monogram.isEmpty else { return }
         let side = min(rect.width, rect.height)
         let fontSize = max(9, min(side * 0.36, 64))
-        let font = NSFont.systemFont(ofSize: fontSize, weight: .semibold)
+        let font = Typography.system(fontSize, .semibold)
         let textColor = NSColor(calibratedWhite: 0.96, alpha: 1)
         let attributes: [NSAttributedString.Key: Any] = [
             .font: font,

@@ -9,7 +9,7 @@ final class SidebarItemButton: NSButton {
     private var isPressed = false
     private var trackingArea: NSTrackingArea?
     private let selectionLayer = CALayer()
-    private let hoverLayer = HoverShine.makeLayer(cornerRadius: 8)
+    private let hoverLayer = HoverShine.makeLayer(cornerRadius: Radius.r8)
     private(set) var hoverPeakFraction: CGFloat = 0.5
     var environmentOverride: InteractionEnvironment?
     private var interactionEnvironment: InteractionEnvironment { environmentOverride ?? .current }
@@ -48,7 +48,7 @@ final class SidebarItemButton: NSButton {
         isBordered = false
         title = ""
         focusRingType = .exterior
-        layer?.cornerRadius = 8
+        layer?.cornerRadius = Radius.r8
         layer?.cornerCurve = .continuous
         translatesAutoresizingMaskIntoConstraints = false
         setAccessibilityRole(.button)
@@ -71,7 +71,7 @@ final class SidebarItemButton: NSButton {
         addSubview(iconView)
         addSubview(captionLabel)
 
-        selectionLayer.cornerRadius = 8; selectionLayer.cornerCurve = .continuous; selectionLayer.opacity = 0
+        selectionLayer.cornerRadius = Radius.r8; selectionLayer.cornerCurve = .continuous; selectionLayer.opacity = 0
         layer?.insertSublayer(selectionLayer, at: 0); layer?.insertSublayer(hoverLayer, at: 1)
 
         // Leading=10 with 18pt icon places icon center at 28pt in the sidebar
@@ -196,7 +196,7 @@ final class SidebarItemButton: NSButton {
     }
 
     override func drawFocusRingMask() {
-        NSBezierPath(roundedRect: focusRingMaskBounds, xRadius: 7, yRadius: 7).fill()
+        NSBezierPath(roundedRect: focusRingMaskBounds, xRadius: Radius.r7, yRadius: Radius.r7).fill()
     }
 
     override func resetCursorRects() {
@@ -249,7 +249,7 @@ final class SidebarFooterButton: NSButton {
         isBordered = false
         self.title = ""
         focusRingType = .exterior
-        layer?.cornerRadius = 7
+        layer?.cornerRadius = Radius.r7
         layer?.cornerCurve = .continuous
         translatesAutoresizingMaskIntoConstraints = false
         setAccessibilityRole(.button)
@@ -369,7 +369,7 @@ final class SidebarFooterButton: NSButton {
     }
 
     override func drawFocusRingMask() {
-        NSBezierPath(roundedRect: focusRingMaskBounds, xRadius: 7, yRadius: 7).fill()
+        NSBezierPath(roundedRect: focusRingMaskBounds, xRadius: Radius.r7, yRadius: Radius.r7).fill()
     }
 
     override func resetCursorRects() {

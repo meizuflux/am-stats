@@ -125,7 +125,7 @@ final class HomeGlassTooltipView: NSView {
     }
 
     init() {
-        glass = LiquidGlassSurfaceView(configuration: .init(style: .regular, cornerRadius: 10,
+        glass = LiquidGlassSurfaceView(configuration: .init(style: .regular, cornerRadius: Radius.r10,
             tintColor: InteractionMetrics.tooltipGlassTint, interactive: false,
             fallbackColor: Theme.surfaceRaised, fallbackBorderColor: InteractionMetrics.tooltipGlassBorder, fallbackBorderWidth: 0.75, groupingSpacing: nil))
         super.init(frame: .zero)

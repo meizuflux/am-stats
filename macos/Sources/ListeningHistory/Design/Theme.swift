@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 import simd
 
 
@@ -298,6 +299,23 @@ enum Typography {
             return font
         }
         return base
+    }
+}
+
+/// SwiftUI counterpart to `Typography`: forwards to `Font.system` with the
+/// exact same size/weight/design construction. No `.serif` SwiftUI sites
+/// exist, so there is deliberately no serif helper.
+enum AppFont {
+    static func system(_ size: CGFloat, _ weight: Font.Weight = .regular) -> Font {
+        .system(size: size, weight: weight)
+    }
+
+    static func monoDigit(_ size: CGFloat, _ weight: Font.Weight = .regular) -> Font {
+        .system(size: size, weight: weight).monospacedDigit()
+    }
+
+    static func mono(_ size: CGFloat, _ weight: Font.Weight = .regular) -> Font {
+        .system(size: size, weight: weight, design: .monospaced)
     }
 }
 

@@ -316,7 +316,7 @@ private struct HomeMetricTile: View {
         .background {
             if active {
                 GlassSurfaceBackground(
-                    cornerRadius: 13,
+                    cornerRadius: Radius.r13,
                     tint: nil,
                     interactive: false,
                     fallbackFill: Color(nsColor: Theme.surfaceRaised),
@@ -339,20 +339,20 @@ private struct HomeMetricTile: View {
         VStack(alignment: .leading, spacing: 1) {
             HStack(alignment: .center, spacing: 6) {
                 Text(title.uppercased())
-                    .font(.system(size: 10, weight: .semibold))
+                    .font(AppFont.system(10, .semibold))
                     .kerning(0.7)
                     .foregroundStyle(Color(nsColor: Theme.textTertiary))
                     .lineLimit(1)
                 Spacer(minLength: 0)
                 Image(systemName: trailingSymbol)
-                    .font(.system(size: trailingSymbol == "info.circle" ? 11 : 10, weight: .semibold))
+                    .font(AppFont.system(trailingSymbol == "info.circle" ? 11 : 10, .semibold))
                     .foregroundStyle(Color(nsColor: active ? Theme.textSecondary : Theme.textTertiary))
                     .opacity(active ? 1 : (alwaysShowTrailingSymbol ? 0.72 : 0))
                     .accessibilityHidden(true)
             }
             HStack(alignment: .firstTextBaseline, spacing: 0) {
                 Text("0")
-                    .font(.system(size: HomeMetricTile.Style.primary.valueSize, weight: HomeMetricTile.Style.primary.valueWeight))
+                    .font(AppFont.system(HomeMetricTile.Style.primary.valueSize, HomeMetricTile.Style.primary.valueWeight))
                     .lineLimit(1)
                     .fixedSize()
                     .frame(width: 0)
@@ -360,7 +360,7 @@ private struct HomeMetricTile: View {
                     .accessibilityHidden(true)
                 HStack(alignment: .firstTextBaseline, spacing: 7) {
                     Text(value)
-                        .font(.system(size: style.valueSize, weight: style.valueWeight).monospacedDigit())
+                        .font(AppFont.monoDigit(style.valueSize, style.valueWeight))
                         .foregroundStyle(
                             isDimmed
                                 ? Color(nsColor: Theme.textTertiary)
@@ -369,7 +369,7 @@ private struct HomeMetricTile: View {
                         .lineLimit(1)
                     if let delta, !delta.text.isEmpty {
                         Text(compactDelta(delta.text))
-                            .font(.system(size: style.deltaSize, weight: .semibold).monospacedDigit())
+                            .font(AppFont.monoDigit(style.deltaSize, .semibold))
                             .foregroundStyle(deltaColor(delta.direction))
                             .lineLimit(1)
                     }
@@ -377,7 +377,7 @@ private struct HomeMetricTile: View {
                 Spacer(minLength: 0)
             }
             Text(footnote)
-                .font(.system(size: 11.5))
+                .font(AppFont.system(11.5))
                 .foregroundStyle(isDimmed ? Color(nsColor: Theme.textTertiary) : Color(nsColor: Theme.textSecondary))
                 .lineLimit(1)
         }
@@ -516,11 +516,11 @@ private struct HomeListeningCoveragePopoverView: View {
             HStack(alignment: .top, spacing: 10) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Listening Time Breakdown")
-                        .font(.system(size: 13.5, weight: .semibold))
+                        .font(AppFont.system(13.5, .semibold))
                         .foregroundStyle(Color(nsColor: Theme.textPrimary))
                     if let scope {
                         Text(scope.displayLabel)
-                            .font(.system(size: 11.5))
+                            .font(AppFont.system(11.5))
                             .foregroundStyle(Color(nsColor: Theme.textSecondary))
                             .fixedSize(horizontal: false, vertical: true)
                     }
@@ -528,7 +528,7 @@ private struct HomeListeningCoveragePopoverView: View {
                 Spacer(minLength: 8)
                 Button(action: onClose) {
                     Image(systemName: "xmark.circle.fill")
-                        .font(.system(size: 14))
+                        .font(AppFont.system(14))
                         .foregroundStyle(Color(nsColor: Theme.textTertiary))
                 }
                 .buttonStyle(.plain)
@@ -543,14 +543,14 @@ private struct HomeListeningCoveragePopoverView: View {
                     ProgressView()
                         .controlSize(.small)
                     Text("Calculating listening breakdown…")
-                        .font(.system(size: 12))
+                        .font(AppFont.system(12))
                         .foregroundStyle(Color(nsColor: Theme.textSecondary))
                 }
                 .padding(.vertical, 8)
                 .accessibilityElement(children: .combine)
             case .failed(let message):
                 Text(message)
-                    .font(.system(size: 12))
+                    .font(AppFont.system(12))
                     .foregroundStyle(Color(nsColor: Theme.textSecondary))
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.vertical, 4)
@@ -570,13 +570,13 @@ private struct HomeListeningCoveragePopoverView: View {
         VStack(alignment: .leading, spacing: 10) {
             if breakdown.activityCoverage == .partial {
                 Text("Partial listening history coverage in this period.")
-                    .font(.system(size: 11, weight: .medium))
+                    .font(AppFont.system(11, .medium))
                     .foregroundStyle(Color(nsColor: Theme.raspberrySoft))
                     .fixedSize(horizontal: false, vertical: true)
             }
 
             Text(breakdown.explanationText)
-                .font(.system(size: 12))
+                .font(AppFont.system(12))
                 .foregroundStyle(Color(nsColor: Theme.textSecondary))
                 .fixedSize(horizontal: false, vertical: true)
 
@@ -651,22 +651,22 @@ private struct HomeListeningCoveragePopoverView: View {
 
             HStack(alignment: .firstTextBaseline) {
                 Text("Total listening time")
-                    .font(.system(size: 12, weight: .semibold))
+                    .font(AppFont.system(12, .semibold))
                     .foregroundStyle(Color(nsColor: Theme.textPrimary))
                 Spacer(minLength: 8)
                 VStack(alignment: .trailing, spacing: 1) {
                     Text(ListeningActivityCoverageBreakdown.formattedDuration(breakdown.totalMilliseconds))
-                        .font(.system(size: 12.5, weight: .semibold).monospacedDigit())
+                        .font(AppFont.monoDigit(12.5, .semibold))
                         .foregroundStyle(Color(nsColor: Theme.textPrimary))
                     Text("\(ListeningActivityCoverageBreakdown.formattedMilliseconds(breakdown.totalMilliseconds)) · \(ListeningActivityCoverageBreakdown.formattedEventCount(breakdown.totalEventCount))")
-                        .font(.system(size: 10.5).monospacedDigit())
+                        .font(AppFont.monoDigit(10.5))
                         .foregroundStyle(Color(nsColor: Theme.textTertiary))
                 }
             }
             .accessibilityElement(children: .combine)
 
             Text("Entry counts are listening history rows, not play counts. Unavailable data is shown as — rather than 0.")
-                .font(.system(size: 10.5))
+                .font(AppFont.system(10.5))
                 .foregroundStyle(Color(nsColor: Theme.textTertiary))
                 .fixedSize(horizontal: false, vertical: true)
         }
@@ -688,10 +688,10 @@ private struct HomeListeningCoveragePopoverView: View {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 VStack(alignment: .leading, spacing: 1) {
                     Text(title)
-                        .font(.system(size: 12, weight: .medium))
+                        .font(AppFont.system(12, .medium))
                         .foregroundStyle(Color(nsColor: Theme.textPrimary))
                     Text(subtitle)
-                        .font(.system(size: 10.5))
+                        .font(AppFont.system(10.5))
                         .foregroundStyle(Color(nsColor: Theme.textTertiary))
                         .lineLimit(2)
                 }
@@ -699,15 +699,15 @@ private struct HomeListeningCoveragePopoverView: View {
                 VStack(alignment: .trailing, spacing: 1) {
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
                         Text(durationText)
-                            .font(.system(size: 12, weight: .semibold).monospacedDigit())
+                            .font(AppFont.monoDigit(12, .semibold))
                             .foregroundStyle(Color(nsColor: Theme.textPrimary))
                         Text(shareLabel)
-                            .font(.system(size: 10.5).monospacedDigit())
+                            .font(AppFont.monoDigit(10.5))
                             .foregroundStyle(Color(nsColor: Theme.textSecondary))
                             .frame(minWidth: 28, alignment: .trailing)
                     }
                     Text("\(msText) · \(eventsText)")
-                        .font(.system(size: 10.5).monospacedDigit())
+                        .font(AppFont.monoDigit(10.5))
                         .foregroundStyle(Color(nsColor: Theme.textTertiary))
                 }
             }
@@ -728,7 +728,7 @@ private struct HomeListeningCoveragePopoverView: View {
 
             if let detailNote {
                 Text(detailNote)
-                    .font(.system(size: 10.5))
+                    .font(AppFont.system(10.5))
                     .foregroundStyle(Color(nsColor: Theme.textSecondary))
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -766,7 +766,7 @@ final class HomeHeaderView: NSView {
     private let filterChip = FilterChipButton()
     private let datePill = LiquidGlassSurfaceView(configuration: .init(
         style: .regular,
-        cornerRadius: 9,
+        cornerRadius: Radius.r9,
         tintColor: Theme.controlGlassTint,
         interactive: true,
         fallbackColor: Theme.surfaceSubtle,

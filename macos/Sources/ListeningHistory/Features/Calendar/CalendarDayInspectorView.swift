@@ -595,7 +595,7 @@ final class CalendarDayInspectorView: NSView {
         button.font = Typography.system(11.5, .semibold)
         button.contentTintColor = Theme.textPrimary
         button.wantsLayer = true
-        button.layer?.cornerRadius = 7
+        button.layer?.cornerRadius = Radius.r7
         button.layer?.backgroundColor = Theme.surface.cgColor
         button.layer?.borderWidth = 0.75
         button.layer?.borderColor = Theme.borderSubtle.cgColor
@@ -1314,7 +1314,7 @@ private final class ClusterChipButton: NSControl {
         self.onClick = onClick
         super.init(frame: .zero)
         wantsLayer = true
-        layer?.cornerRadius = 6
+        layer?.cornerRadius = Radius.r6
         layer?.borderWidth = 0.75
         translatesAutoresizingMaskIntoConstraints = false
 
@@ -1387,7 +1387,7 @@ private final class InspectorArtistRow: NSControl {
         self.onClick = onClick
         super.init(frame: .zero)
         wantsLayer = true
-        layer?.cornerRadius = 6
+        layer?.cornerRadius = Radius.r6
         translatesAutoresizingMaskIntoConstraints = false
 
         let name = NSTextField(labelWithString: artist.name)
@@ -1477,7 +1477,7 @@ private final class InspectorArtistRow: NSControl {
 private final class InspectorSongRow: NSControl {
     private let onClick: () -> Void
     private let isClickable: Bool
-    private let hoverLayer = HoverShine.makeLayer(cornerRadius: 6)
+    private let hoverLayer = HoverShine.makeLayer(cornerRadius: Radius.r6)
     private var trackingArea: NSTrackingArea?
     private var isHovered = false
     private var hoverPeakFraction: CGFloat = 0.5
@@ -1494,7 +1494,7 @@ private final class InspectorSongRow: NSControl {
         self.isClickable = (title != nil && !(title?.isEmpty ?? true))
         super.init(frame: .zero)
         wantsLayer = true
-        layer?.cornerRadius = 6
+        layer?.cornerRadius = Radius.r6
         layer?.cornerCurve = .continuous
         layer?.insertSublayer(hoverLayer, at: 0)
         translatesAutoresizingMaskIntoConstraints = false

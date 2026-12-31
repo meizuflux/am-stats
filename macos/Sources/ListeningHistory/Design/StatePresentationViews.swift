@@ -35,7 +35,7 @@ final class StateCopyButton: NSButton {
         super.init(frame: .zero)
         wantsLayer = true; isBordered = false; bezelStyle = .inline; focusRingType = .default
         setButtonType(.momentaryChange)
-        layer?.cornerRadius = 8; layer?.cornerCurve = .continuous; layer?.borderWidth = 0.5
+        layer?.cornerRadius = Radius.r8; layer?.cornerCurve = .continuous; layer?.borderWidth = 0.5
         imagePosition = .imageLeading; imageHugsTitle = true; imageScaling = .scaleProportionallyDown
         symbolConfiguration = .init(pointSize: 10.5, weight: .semibold)
         setAccessibilityLabel(accessibilityLabel); target = self; action = #selector(copyText)
@@ -424,7 +424,7 @@ enum ObsidianLoadingPattern: Equatable, Sendable {
             shapes.append(ObsidianLoadingShape(frame: CGRect(x: 2, y: midY - 5, width: 10, height: 10), cornerRadius: 3))
             shapes.append(ObsidianLoadingShape(
                 frame: CGRect(x: coverX, y: midY - artwork * 0.5, width: artwork, height: artwork),
-                cornerRadius: artworkCircular ? artwork * 0.5 : 6
+                cornerRadius: artworkCircular ? artwork * 0.5 : Radius.r6
             ))
             shapes.append(ObsidianLoadingShape(frame: CGRect(x: labelsX, y: midY - 13, width: titleWidth, height: 10), cornerRadius: 4))
             shapes.append(ObsidianLoadingShape(frame: CGRect(x: labelsX, y: midY + 3, width: subtitleWidth, height: 8), cornerRadius: 4))
@@ -454,7 +454,7 @@ enum ObsidianLoadingPattern: Equatable, Sendable {
             shapes.append(ObsidianLoadingShape(frame: CGRect(x: 4, y: midY - 5, width: 12, height: 10), cornerRadius: 3))
             shapes.append(ObsidianLoadingShape(
                 frame: CGRect(x: coverX, y: midY - coverSize * 0.5, width: coverSize, height: coverSize),
-                cornerRadius: 6
+                cornerRadius: Radius.r6
             ))
             shapes.append(ObsidianLoadingShape(frame: CGRect(x: labelsX, y: midY - 6, width: titleWidth, height: 11), cornerRadius: 4))
             shapes.append(ObsidianLoadingShape(frame: CGRect(x: durationX, y: midY - 5, width: durationWidth, height: 10), cornerRadius: 4))

@@ -1,9 +1,25 @@
 import AppKit
 
+/// Value-named surface corner-radius tokens. The same numeric value serves
+/// different elements, so names carry the value rather than a role.
+enum Radius {
+    static let r6: CGFloat = 6
+    static let r7: CGFloat = 7
+    static let r8: CGFloat = 8
+    static let r9: CGFloat = 9
+    static let r10: CGFloat = 10
+    static let r11: CGFloat = 11
+    static let r12: CGFloat = 12
+    static let r13: CGFloat = 13
+    static let r14: CGFloat = 14
+    static let r16: CGFloat = 16
+    static let r18: CGFloat = 18
+}
+
 /// Shared AppKit UI primitives built on `Theme`, `Typography`, and layout helpers.
 
 class AppSurfaceView: NSView {
-    var cornerRadius: CGFloat = 16
+    var cornerRadius: CGFloat = Radius.r16
     var fillColor: NSColor = Theme.surface { didSet { apply() } }
     var borderColor: NSColor = Theme.border { didSet { apply() } }
     var borderWidth: CGFloat = 1
@@ -178,18 +194,18 @@ final class InsightActionButton: NSButton {
                 color = NSColor.white.withAlphaComponent(0.75)
             }
             layer?.borderWidth = 1
-            layer?.cornerRadius = 9
+            layer?.cornerRadius = Radius.r9
         case .secondary:
             setLayerBackground(isEnabled ? Theme.surface : Theme.surfaceSubtle)
             setLayerBorder(Theme.border)
             layer?.borderWidth = 1
-            layer?.cornerRadius = 8
+            layer?.cornerRadius = Radius.r8
             color = isEnabled ? Theme.raspberryDeep : Theme.textTertiary
         case .quiet:
             layer?.backgroundColor = NSColor.clear.cgColor
             layer?.borderColor = NSColor.clear.cgColor
             layer?.borderWidth = 0
-            layer?.cornerRadius = 7
+            layer?.cornerRadius = Radius.r7
             color = isEnabled ? Theme.raspberry : Theme.textTertiary
         }
         contentTintColor = color

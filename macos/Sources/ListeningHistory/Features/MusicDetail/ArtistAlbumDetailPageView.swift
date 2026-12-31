@@ -10,7 +10,7 @@ final class ArtistAlbumDetailPageView: NSStackView {
     let scopeLabel = NSTextField(labelWithString: "")
     let exploreButton = HomeLinkButton(title: "Explore more", target: nil, action: nil)
     let identityRow = NSView()
-    let cover = AlbumArtView(cornerStyle: .rounded(radius: 10))
+    let cover = AlbumArtView(cornerStyle: .rounded(radius: Radius.r10))
     let titleLabel = NSTextField(wrappingLabelWithString: "")
     let subtitleLabel = NSTextField(wrappingLabelWithString: "")
     let heroPillsStack = NSStackView()
@@ -292,7 +292,7 @@ final class ArtistAlbumDetailPageView: NSStackView {
         actionButtons.removeAll()
         identityRow.isHidden = false
         cover.isHidden = false
-        cover.cornerStyle = .rounded(radius: 10)
+        cover.cornerStyle = .rounded(radius: Radius.r10)
         cover.display(using: nil)
         cover.monogram = ""
         cover.toolTip = nil
@@ -526,7 +526,7 @@ final class ArtistAlbumDetailPageView: NSStackView {
         let artistText = page.artist ?? "Artist not credited"
         subtitleLabel.stringValue = artistText
 
-        cover.cornerStyle = .rounded(radius: 10)
+        cover.cornerStyle = .rounded(radius: Radius.r10)
         if let representative = page.tracks.lazy.compactMap({ track -> (id: String, title: String, artist: String?)? in
             if case let .resolved(id, title, artist, _) = track.songResolution {
                 return (id, title, artist)
@@ -727,7 +727,7 @@ final class ArtistAlbumDetailPageView: NSStackView {
         meta: NSTextField,
         covers: CoverLibrary?
     ) -> NSView {
-        let thumb = AlbumArtView(cornerStyle: .rounded(radius: 6))
+        let thumb = AlbumArtView(cornerStyle: .rounded(radius: Radius.r6))
         thumb.translatesAutoresizingMaskIntoConstraints = false
         thumb.display(using: nil, id: candidate.displayCatalogID, title: candidate.title, artist: candidate.artist, album: candidate.displayAlbumTitle)
         if let covers {
@@ -835,7 +835,7 @@ final class ArtistAlbumDetailPageView: NSStackView {
         setEyebrow("Albums")
         titleLabel.stringValue = title
         subtitleLabel.stringValue = [artist, "Loading details…"].compactMap { $0 }.joined(separator: " · ")
-        cover.cornerStyle = .rounded(radius: 10)
+        cover.cornerStyle = .rounded(radius: Radius.r10)
         cover.display(using: covers, artist: artist, album: title)
         scopeBox.isHidden = true
     }

@@ -3,7 +3,7 @@ import AppKit
 @MainActor
 final class HomeRankings: NSStackView, NSSearchFieldDelegate {
     private let columns = NSStackView()
-    private let songs = HomeRankingColumn(title: "Top songs", artworkStyle: .rounded(radius: 6))
+    private let songs = HomeRankingColumn(title: "Top songs", artworkStyle: .rounded(radius: Radius.r6))
     private let artists = HomeRankingColumn(title: "Top artists", artworkStyle: .circular)
     private lazy var songsWidth = songs.widthAnchor.constraint(equalTo: columns.widthAnchor)
     private lazy var artistsWidth = artists.widthAnchor.constraint(equalTo: columns.widthAnchor)

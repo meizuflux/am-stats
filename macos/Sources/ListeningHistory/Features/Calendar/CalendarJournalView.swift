@@ -106,7 +106,7 @@ private final class CalendarYearPillView: NSControl {
 
     private let backdrop = LiquidGlassSurfaceView(configuration: .init(
         style: .regular,
-        cornerRadius: 12,
+        cornerRadius: Radius.r12,
         tintColor: Theme.sidebarGlassTint,
         interactive: true,
         fallbackColor: Theme.surface,
@@ -134,7 +134,7 @@ private final class CalendarYearPillView: NSControl {
         addSubview(backdrop)
 
         hoverOverlay.wantsLayer = true
-        hoverOverlay.layer?.cornerRadius = 12
+        hoverOverlay.layer?.cornerRadius = Radius.r12
         hoverOverlay.layer?.cornerCurve = .continuous
         hoverOverlay.translatesAutoresizingMaskIntoConstraints = false
         addSubview(hoverOverlay)
@@ -272,7 +272,7 @@ private final class CalendarMonthWheelSlot: NSControl {
         self.onClick = onClick
         super.init(frame: .zero)
         wantsLayer = true
-        layer?.cornerRadius = 6
+        layer?.cornerRadius = Radius.r6
         label.alignment = .center
         label.lineBreakMode = .byClipping
         label.font = Self.activeFont
@@ -456,7 +456,7 @@ private final class CalendarMonthWheelView: NSView {
 
     private let backdrop = LiquidGlassSurfaceView(configuration: .init(
         style: .regular,
-        cornerRadius: 16,
+        cornerRadius: Radius.r16,
         tintColor: Theme.sidebarGlassTint,
         interactive: false,
         fallbackColor: Theme.surface,
@@ -499,7 +499,7 @@ private final class CalendarMonthWheelView: NSView {
 
         clipContainer.translatesAutoresizingMaskIntoConstraints = false
         clipContainer.wantsLayer = true
-        clipContainer.layer?.cornerRadius = 16
+        clipContainer.layer?.cornerRadius = Radius.r16
         clipContainer.layer?.cornerCurve = .continuous
         clipContainer.layer?.masksToBounds = true
         addSubview(clipContainer)
@@ -742,7 +742,7 @@ final class CalendarJournalView: NSView {
     private let floatingLegendPill = NSView()
     private let legendBackdrop = LiquidGlassSurfaceView(configuration: .init(
         style: .regular,
-        cornerRadius: 10,
+        cornerRadius: Radius.r10,
         tintColor: Theme.sidebarGlassTint,
         interactive: false,
         fallbackColor: Theme.surface,
