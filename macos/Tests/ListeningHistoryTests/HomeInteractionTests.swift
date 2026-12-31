@@ -517,4 +517,54 @@ final class HomeInteractionTests: XCTestCase {
         XCTAssertFalse(other.accessibilityPerformPress())
     }
 
+    private func makeArtistBrowseStore(pageSize: Int = 100) -> BrowseStore<MusicArtistBrowseEntry> {
+        BrowseStore<MusicArtistBrowseEntry>(
+            items: [
+                MusicArtistBrowseEntry(name: "Beta", creditedMilliseconds: 4000),
+                MusicArtistBrowseEntry(name: "Alpha", creditedMilliseconds: 3000),
+                MusicArtistBrowseEntry(name: "Alphabet", creditedMilliseconds: 2000),
+                MusicArtistBrowseEntry(name: "AlphaTwo", creditedMilliseconds: 1000)
+            ],
+            pageSize: pageSize,
+            matches: { MusicArtistBrowseEntry.matches($0, $1) },
+            order: { MusicArtistBrowseEntry.order($0, $1, sortIndex: $2) }
+        )
+    }
+
+    @MainActor
+    func testBrowseStoreSynchronousSetQueryAppliesImmediately() {
+        let store = makeArtistBrowseStore()
+        store.setQuery("alpha")
+        XCTAssertEqual(store.visible.map(\.name), ["Alpha", "Alphabet", "AlphaTwo"])
+        store.setQuery("")
+        XCTAssertEqual(store.visible.map(\.name), ["Beta", "Alpha", "Alphabet", "AlphaTwo"])
+    }
+
+    @MainActor
+    func testBrowseStoreDebouncedQueryDefersThenAppliesLatestKeystroke() async {
+        let store = makeArtistBrowseStore()
+        store.setQueryDebounced("alp")
+        XCTAssertEqual(store.query, "alp")
+        XCTAssertEqual(store.visible.map(\.name), ["Beta", "Alpha", "Alphabet", "AlphaTwo"])
+        store.setQueryDebounced("beta")
+        await waitUntil { store.visible.map(\.name) == ["Beta"] }
+        try? await Task.sleep(nanoseconds: 300_000_000)
+        XCTAssertEqual(store.visible.map(\.name), ["Beta"])
+    }
+
+    @MainActor
+    func testBrowseStoreSynchronousQueryCancelsPendingDebouncedRecompute() async {
+        let store = makeArtistBrowseStore(pageSize: 1)
+        store.setQueryDebounced("beta")
+        store.setQuery("alpha")
+        XCTAssertEqual(store.visible.map(\.name), ["Alpha", "Alphabet", "AlphaTwo"])
+        store.showMore()
+        store.showMore()
+        let expandedLimit = store.displayLimit
+        XCTAssertEqual(expandedLimit, 3)
+        try? await Task.sleep(nanoseconds: 300_000_000)
+        XCTAssertEqual(store.visible.map(\.name), ["Alpha", "Alphabet", "AlphaTwo"])
+        XCTAssertEqual(store.displayLimit, expandedLimit)
+    }
+
 }

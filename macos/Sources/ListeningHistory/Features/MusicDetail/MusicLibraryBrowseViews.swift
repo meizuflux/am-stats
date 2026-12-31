@@ -113,6 +113,10 @@ struct ScopedFilterBanner: Equatable, Sendable {
 }
 
 private let browsePageSize = 100
+/// Delay before a typed browse query recomputes results. Slightly under the
+/// 180ms artwork scroll debounce (`CoverLibrary.scrollDebounce`) so typing
+/// still feels responsive while coalescing per-keystroke filter+sorts.
+private let browseQueryDebounce: Duration = .milliseconds(150)
 
 @MainActor
 final class BrowseStore<Item: Equatable & Identifiable>: ObservableObject {
@@ -128,6 +132,8 @@ final class BrowseStore<Item: Equatable & Identifiable>: ObservableObject {
     let pageSize: Int
     private let matches: @MainActor (Item, String) -> Bool
     private let order: @MainActor (Item, Item, Int) -> Bool
+    private var pendingQueryTask: Task<Void, Never>?
+    private var queryGeneration: UInt64 = 0
     init(items: [Item] = [], pageSize: Int = browsePageSize, matches: @escaping @MainActor (Item, String) -> Bool, order: @escaping @MainActor (Item, Item, Int) -> Bool) {
         self.pageSize = pageSize
         self.displayLimit = pageSize
@@ -136,19 +142,60 @@ final class BrowseStore<Item: Equatable & Identifiable>: ObservableObject {
         self.order = order
         recompute()
     }
+    deinit {
+        pendingQueryTask?.cancel()
+    }
+    /// Invalidates any debounced typed-query recompute so a later task wakeup
+    /// cannot apply results superseded by a synchronous refresh.
+    private func cancelPendingQueryRecompute() {
+        queryGeneration += 1
+        pendingQueryTask?.cancel()
+        pendingQueryTask = nil
+    }
     func setQuery(_ value: String) {
-        guard value != query else { return }
+        guard value != query || pendingQueryTask != nil else { return }
+        cancelPendingQueryRecompute()
         query = value
         recompute()
     }
+    /// Typed-search entry point used by the SwiftUI text field: the query text
+    /// updates immediately (so the field shows the keystroke), but the
+    /// filter+sort recompute is deferred until typing pauses. Synchronous
+    /// `setQuery` remains the path for host/scope/data refreshes and tests.
+    func setQueryDebounced(_ value: String) {
+        guard value != query else { return }
+        query = value
+        queryGeneration += 1
+        let generation = queryGeneration
+        pendingQueryTask?.cancel()
+        pendingQueryTask = Task { [weak self] in
+            do {
+                try await Task.sleep(for: browseQueryDebounce)
+            } catch {
+                return
+            }
+            guard !Task.isCancelled, let self,
+                  queryGeneration == generation, query == value else { return }
+            pendingQueryTask = nil
+            recompute()
+        }
+    }
     func setSort(_ value: Int) {
-        guard value != sortIndex else { return }
+        guard value != sortIndex || pendingQueryTask != nil else { return }
+        cancelPendingQueryRecompute()
         sortIndex = value
         recompute()
     }
     func setItems(_ value: [Item]) {
-        guard value != items else { return }
-        let previousLimit = displayLimit
+        guard value != items || pendingQueryTask != nil else { return }
+        // A pending typed query flushed here must land exactly where its
+        // deferred recompute would have: at the reset page-size limit.
+        let previousLimit = pendingQueryTask != nil ? pageSize : displayLimit
+        cancelPendingQueryRecompute()
+        if value == items {
+            recompute()
+            return
+        }
         items = value
         recompute()
         displayLimit = max(pageSize, min(previousLimit, visible.count))
@@ -419,7 +466,7 @@ private struct MusicBrowseRootView<Item: MusicBrowseModel>: View {
         HStack(spacing: 6) {
             Image(systemName: "magnifyingglass")
                 .font(.system(size: 12, weight: .medium)).foregroundStyle(Color(nsColor: Theme.textTertiary))
-            TextField(Item.searchPlaceholder, text: Binding(get: { store.query }, set: { store.setQuery($0) }))
+            TextField(Item.searchPlaceholder, text: Binding(get: { store.query }, set: { store.setQueryDebounced($0) }))
                 .textFieldStyle(.plain).font(browseFont(Typography.system(12.5))).foregroundStyle(Color(nsColor: Theme.textPrimary))
                 .focused($isSearchFocused)
                 .accessibilityLabel(Item.searchPlaceholder).accessibilityHint(Item.searchHelp).accessibilityIdentifier("\(Item.title.lowercased())-browse-search")
