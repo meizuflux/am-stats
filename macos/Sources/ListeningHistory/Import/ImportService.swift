@@ -209,6 +209,39 @@ enum PythonRunnerResolver {
 
 
 enum ExportFolderInspector {
+    struct Selection: Sendable {
+        let input: URL
+        let inspection: ExportFolderInspection
+        var additionalInputs: [URL] = []
+    }
+
+    static func inspectSelection(_ urls: [URL]) -> Selection? {
+        guard let first = urls.first else { return nil }
+        let candidates = urls.map { Selection(input: $0, inspection: inspect($0)) }
+        if candidates.count == 1 { return candidates.first }
+        let complete = candidates.filter { $0.inspection.isValid }
+        if complete.count == 1 { return complete[0] }
+
+        let parts = candidates.filter { !$0.inspection.foundFiles.isEmpty }
+        let names = parts.flatMap { $0.inspection.foundFiles }
+        let plays = parts.filter { $0.inspection.foundFiles.contains(playActivityCSVName) }
+        let primary = plays.first?.input ?? first
+        let combined = inspectNames(names, isArchive: true)
+        guard combined.isValid else {
+            return Selection(input: primary, inspection: combined)
+        }
+        guard complete.isEmpty, Set(names).count == names.count,
+              parts.allSatisfy({ $0.inspection.isArchive }) else {
+            return Selection(input: first, inspection: ExportFolderInspection(
+                isArchive: true, foundFiles: [], missingRequiredFiles: requiredFileNames,
+                optionalFilesPresent: [], missingOptionalFiles: optionalFileNames,
+                message: "please only import one export"
+            ))
+        }
+        return Selection(input: primary, inspection: combined,
+                         additionalInputs: parts.map { $0.input }.filter { $0 != primary })
+    }
+
     static let playActivityCSVName = "Apple Music Play Activity.csv"
     static let tracksArchiveName = "Apple Music Library Tracks.json.zip"
     static let requiredFileNames = [playActivityCSVName, tracksArchiveName]
@@ -242,6 +275,10 @@ enum ExportFolderInspector {
         } else {
             names = archiveMemberNames(url) ?? []
         }
+        return inspectNames(names, isArchive: isArchive)
+    }
+
+    private static func inspectNames(_ names: [String], isArchive: Bool) -> ExportFolderInspection {
         let foundSet = Set(names)
         let found = requiredFileNames.filter { foundSet.contains($0) }
         let missingRequired = requiredFileNames.filter { !foundSet.contains($0) }
@@ -1005,6 +1042,7 @@ struct ImportService: Sendable {
 
     private func pipelineCommand(
         input: URL,
+        additionalInputs: [URL] = [],
         dataDir: URL,
         snapshotID: UUID? = nil,
         musicLibrary: URL?,
@@ -1017,6 +1055,9 @@ struct ImportService: Sendable {
             "--output-dir", dataDir.standardizedFileURL.path,
             "--progress-jsonl", progressPath
         ]
+        for part in additionalInputs {
+            arguments.append(contentsOf: ["--input-part", part.standardizedFileURL.path])
+        }
         if let snapshotID {
             arguments.append(contentsOf: ["--snapshot-id", snapshotID.uuidString])
         }
@@ -1043,6 +1084,7 @@ struct ImportService: Sendable {
     /// that command.
     func commands(
         input: URL,
+        additionalInputs: [URL] = [],
         dataDir: URL,
         snapshotID: UUID? = nil,
         musicLibrary: URL? = nil,
@@ -1050,7 +1092,7 @@ struct ImportService: Sendable {
         artworkDir: URL? = nil
     ) -> [ImportCommand] {
         [pipelineCommand(
-            input: input,
+            input: input, additionalInputs: additionalInputs,
             dataDir: dataDir,
             snapshotID: snapshotID,
             musicLibrary: musicLibrary,
@@ -1063,6 +1105,7 @@ struct ImportService: Sendable {
     @discardableResult
     func runPipeline(
         input: URL,
+        additionalInputs: [URL] = [],
         dataDir: URL,
         runner: any ImportProcessRunning,
         onProgress: (@Sendable (ImportProgress) -> Void)? = nil,
@@ -1159,7 +1202,7 @@ struct ImportService: Sendable {
             ? dataURL.appendingPathComponent("artwork", isDirectory: true)
             : nil
         let command = pipelineCommand(
-            input: inputURL,
+            input: inputURL, additionalInputs: additionalInputs,
             dataDir: generation.directory,
             snapshotID: generation.id,
             musicLibrary: availableMusicSnapshot,

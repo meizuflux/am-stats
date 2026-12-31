@@ -5,7 +5,7 @@ import SwiftUI
 enum ExportHelpCopy {
     static let buttonLabel = "How to get your export"
     static let summary = "Request your Apple Music Activity from Apple’s Privacy Portal."
-    static let details = "Go to privacy.apple.com, sign in with your Apple Account, and request a copy of your data. Select Apple Music Activity. Apple emails you a download link when the export is ready. Unzip the download and choose the extracted export folder (or its .zip archive) here."
+    static let details = "Go to privacy.apple.com, sign in with your Apple Account, and request a copy of your data. Select Apple Music Activity. Apple emails you a download link when the export is ready. Select all the ZIPs from that download here, or choose the extracted export folder. The app will find the Apple Music files."
 }
 
 
@@ -95,7 +95,7 @@ final class RecentSourcesStore {
     var onUseExistingLocal: (() -> Void)?
     var onOpenRecent: ((RecentSource) -> Void)?
     var onDropExportFolder: ((URL) -> Void)?
-    var onDropZipArchive: ((URL) -> Void)?
+    var onDropZipArchives: (([URL]) -> Void)?
     var onDropSnapshot: ((URL) -> Void)?
     var onToggleFetchArtwork: ((Bool) -> Void)?
 
@@ -209,9 +209,13 @@ final class RecentSourcesStore {
     @discardableResult
     func acceptDroppedURLs(_ urls: [URL]) -> Bool {
         guard dropZone.isEnabled, let url = urls.first else { return false }
+        if urls.count > 1 && !urls.allSatisfy({ dropKind(for: $0) == .archive }) {
+            setState(.error("please only import one export"))
+            return false
+        }
         switch dropKind(for: url) {
         case .folder: onDropExportFolder?(url)
-        case .archive: (onDropZipArchive ?? onDropExportFolder)?(url)
+        case .archive: onDropZipArchives?(urls)
         case .snapshot: onDropSnapshot?(url)
         case nil:
             setState(.error("Choose an Apple Music export folder, ZIP archive, or .duckdb dashboard."))
@@ -261,7 +265,7 @@ final class RecentSourcesStore {
         setButtonType(.momentaryChange)
         setAccessibilityIdentifier("welcome.importFolder")
         setAccessibilityLabel("Choose file or drag here")
-        setAccessibilityHelp("Choose an Apple Music export folder or ZIP archive. You can also drop a dashboard snapshot.")
+        setAccessibilityHelp("Choose an Apple Music export folder or one or more ZIPs. You can also drop a dashboard snapshot.")
         wantsLayer = true
         layer?.cornerRadius = 18
         layer?.cornerCurve = .continuous
@@ -385,7 +389,7 @@ final class RecentSourcesStore {
                         WelcomeWrappingLabel(label: owner.titleLabel)
                             .frame(maxWidth: 640)
                         HStack(spacing: 6) {
-                            Text("Apple Music export folder or ZIP")
+                            Text("Apple Music export folder or ZIPs")
                                 .welcomeFont(14, color: Theme.textSecondary)
                             Button {
                                 showsExportHelp.toggle()

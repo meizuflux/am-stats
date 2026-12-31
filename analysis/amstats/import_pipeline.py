@@ -534,6 +534,7 @@ def _extract_zip_into(
 def extract_export_zip(
     archive_path: Path,
     *,
+    additional_inputs: Sequence[Path] = (),
     max_members: int = MAX_ZIP_MEMBERS,
     max_total_bytes: int = MAX_ZIP_TOTAL_BYTES,
     max_depth: int = MAX_ZIP_DEPTH,
@@ -551,18 +552,35 @@ def extract_export_zip(
         max_total_bytes=max_total_bytes,
     )
     try:
-        _extract_zip_into(
-            archive_path,
-            destination,
-            budget=budget,
-            depth=0,
-            max_depth=max_depth,
-            progress_callback=progress_callback,
-        )
+        for index, archive in enumerate((archive_path, *additional_inputs)):
+            part = destination / str(index) if additional_inputs else destination
+            part.mkdir(exist_ok=True)
+            _extract_zip_into(
+                archive, part, budget=budget, depth=0, max_depth=max_depth,
+                progress_callback=progress_callback,
+            )
+        if additional_inputs:
+            _combine_export_parts(destination)
         return destination
     except BaseException:
         shutil.rmtree(destination, ignore_errors=True)
         raise
+
+
+def _combine_export_parts(root: Path) -> None:
+    """Combine only recognized files inside our disposable extraction tree."""
+    files: dict[str, Path] = {}
+    for current, _, names in os.walk(root):
+        for name in EXPECTED_EXPORT_FILES:
+            if name not in names:
+                continue
+            if name in files:
+                raise PipelineError("multiple_exports", "please only import one export")
+            files[name] = Path(current) / name
+    merged = root / "Apple Music Activity"
+    merged.mkdir()
+    for name, path in files.items():
+        path.rename(merged / name)
 
 
 def inspect_export(root: Path) -> dict[str, Any]:
@@ -1140,6 +1158,7 @@ def run_pipeline(
     *,
     input_path: str | os.PathLike[str],
     output_dir: str | os.PathLike[str],
+    additional_inputs: Sequence[str | os.PathLike[str]] = (),
     snapshot_id: str | None = None,
     music_library: str | os.PathLike[str] | None = None,
     itunes_cache: str | os.PathLike[str] | None = None,
@@ -1179,6 +1198,8 @@ def run_pipeline(
         extraction_overall = 0.0
         resolved_input: Path
         if raw_input.is_dir():
+            if additional_inputs:
+                raise PipelineError("invalid_export_input", "Choose ZIP files to combine export parts.")
             resolved_input = raw_input.resolve()
         elif raw_input.is_file():
             resolved_input = raw_input.resolve()
@@ -1214,7 +1235,8 @@ def run_pipeline(
                     )
 
                 temp_extract = extract_export_zip(
-                    resolved_input, progress_callback=on_extract_progress
+                    resolved_input, progress_callback=on_extract_progress,
+                    additional_inputs=[Path(path).expanduser() for path in additional_inputs],
                 )
                 resolved_input = temp_extract
             else:
@@ -1529,6 +1551,7 @@ def build_parser() -> argparse.ArgumentParser:
         )
     )
     parser.add_argument("--input", required=True, help="Extracted export folder or export .zip archive")
+    parser.add_argument("--input-part", action="append", default=[], help="Additional export ZIP")
     parser.add_argument(
         "--output-dir",
         required=True,
@@ -1564,6 +1587,7 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     return run_pipeline(
         input_path=args.input,
+        additional_inputs=args.input_part,
         output_dir=args.output_dir,
         snapshot_id=args.snapshot_id,
         music_library=args.music_library,
