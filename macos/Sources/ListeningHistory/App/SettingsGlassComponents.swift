@@ -133,142 +133,18 @@ struct SettingsGlassContainer<Content: View>: View {
     }
 }
 
-struct SettingsLiquidGlassBackground: NSViewRepresentable {
-    var cornerRadius: CGFloat = 10
-    var style: LiquidGlassSurfaceView.Style = .regular
-    var tintColor: NSColor? = Theme.controlGlassTint
-    var interactive: Bool = true
-    var fallbackColor: NSColor = Theme.controlSurface
-    var fallbackBorderColor: NSColor? = Theme.borderStrong.withAlphaComponent(0.65)
-    var fallbackBorderWidth: CGFloat = 0.75
+/// Canonical glass button variant lives in `GlassSurface.swift`; the
+/// alias keeps the Settings API (`settingsGlassButton`, `.prominent`, ...)
+/// source-compatible.
+typealias SettingsGlassButtonVariant = GlassButtonVariant
 
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    @Environment(\.colorSchemeContrast) private var contrast
-
-    func makeNSView(context: Context) -> LiquidGlassSurfaceView {
-        LiquidGlassSurfaceView(configuration: .init(
-            style: style,
-            cornerRadius: cornerRadius,
-            tintColor: tintColor,
-            interactive: interactive,
-            fallbackColor: fallbackColor,
-            fallbackBorderColor: fallbackBorderColor,
-            fallbackBorderWidth: fallbackBorderWidth
-        ))
-    }
-
-    func updateNSView(_ nsView: LiquidGlassSurfaceView, context: Context) {
-        nsView.apply(
-            reduceTransparency: reduceTransparency,
-            increaseContrast: contrast == .increased
-        )
-    }
-}
-
-enum SettingsGlassButtonVariant {
-    case neutral
-    case prominent
-    case destructive
-}
-
-struct SettingsGlassButtonStyle: ButtonStyle {
-    var variant: SettingsGlassButtonVariant = .neutral
-    var compact: Bool = false
-    @Environment(\.isEnabled) private var isEnabled
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.colorSchemeContrast) private var contrast
-    @State private var isHovered = false
-
-    private var surfaceKind: LiquidGlassSurfaceKind {
-        LiquidGlassPolicy.surfaceKind(
-            reduceTransparency: reduceTransparency,
-            increaseContrast: contrast == .increased,
-            forceFallback: LiquidGlassPolicy.environmentForcesFallback()
-        )
-    }
-
-    func makeBody(configuration: Configuration) -> some View {
-        let cornerRadius: CGFloat = compact ? 9 : 11
-        configuration.label
-            .font(.system(size: compact ? 12 : 12.5, weight: variant == .prominent ? .semibold : .medium))
-            .foregroundStyle(foregroundColor)
-            .padding(.horizontal, compact ? 11 : 13)
-            .padding(.vertical, compact ? 5 : 6.5)
-            .background {
-                ZStack {
-                    SettingsLiquidGlassBackground(
-                        cornerRadius: cornerRadius,
-                        style: .regular,
-                        tintColor: tintColor,
-                        interactive: isEnabled,
-                        fallbackColor: fallbackFill(isPressed: configuration.isPressed),
-                        fallbackBorderColor: borderColor,
-                        fallbackBorderWidth: 0.75
-                    )
-                    if isEnabled && (configuration.isPressed || isHovered) {
-                        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                            .fill(Color.white.opacity(configuration.isPressed ? 0.14 : 0.07))
-                    }
-                    if surfaceKind == .glass {
-                        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                            .strokeBorder(Color(nsColor: borderColor), lineWidth: 0.75)
-                    }
-                }
-            }
-            .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-            .opacity(isEnabled ? 1.0 : 0.45)
-            .scaleEffect(configuration.isPressed && isEnabled && !reduceMotion ? 0.975 : 1.0)
-            .animation(reduceMotion ? nil : .easeOut(duration: Motion.micro), value: configuration.isPressed)
-            .animation(reduceMotion ? nil : .easeOut(duration: Motion.micro), value: isHovered)
-            .onHover { hovering in isHovered = hovering }
-            .contentShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-    }
-
-    private var foregroundColor: Color {
-        switch variant {
-        case .prominent:
-            return .white
-        case .neutral:
-            return Color(nsColor: Theme.textPrimary)
-        case .destructive:
-            return Color(nsColor: Theme.raspberryDeep)
-        }
-    }
-
-    private var tintColor: NSColor {
-        switch variant {
-        case .prominent:
-            return Theme.raspberryDeepFill.withAlphaComponent(0.55)
-        case .neutral:
-            return Theme.controlGlassTint
-        case .destructive:
-            return Theme.raspberryTint.withAlphaComponent(0.72)
-        }
-    }
-
-    private func fallbackFill(isPressed: Bool) -> NSColor {
-        switch variant {
-        case .prominent:
-            return isPressed ? Theme.raspberryDeepFill : Theme.raspberryDeepFill.withAlphaComponent(0.88)
-        case .neutral:
-            return isPressed ? Theme.controlSurfacePressed : (isHovered ? Theme.controlSurfaceHover : Theme.controlSurface)
-        case .destructive:
-            return isPressed ? Theme.raspberryTint.withAlphaComponent(0.95) : Theme.raspberryTint.withAlphaComponent(0.75)
-        }
-    }
-
-    private var borderColor: NSColor {
-        switch variant {
-        case .prominent:
-            return NSColor(hex: 0xFF8A9E, alpha: 0.34)
-        case .neutral:
-            return NSColor(hex: 0xFFFFFF, alpha: 0.13)
-        case .destructive:
-            return Theme.raspberryBorder.withAlphaComponent(0.9)
-        }
-    }
-}
+/// Settings buttons delegate to the shared style in `GlassSurface.swift`.
+/// Its defaults are the Settings direct-use parameters: `large == false`
+/// (radii 9/11, fonts 12/12.5, paddings 11x5 / 13x6.5), variant-palette
+/// glass tint, interactivity tied to `isEnabled`, and the glass-mode
+/// border stroke overlay. A typealias (not a forwarding wrapper) keeps
+/// `@Environment`/`@State` attached to the style SwiftUI applies.
+typealias SettingsGlassButtonStyle = SharedGlassButtonStyle
 
 struct SettingsGlassButtonModifier: ViewModifier {
     var variant: SettingsGlassButtonVariant

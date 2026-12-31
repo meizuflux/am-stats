@@ -69,21 +69,47 @@ enum GlassButtonVariant {
     case destructive
 }
 
-private struct GlassButtonSolidStyle: ButtonStyle {
+/// The single SwiftUI glass button style.
+///
+/// Renders glass itself when applied directly with `.buttonStyle`, and
+/// solid fallback when a modifier routes glass mode to native styles
+/// first. Glass-branch deltas are parameters defaulting to the former
+/// Settings direct-use presentation; native-routing callers pass
+/// `.none` / `false` / `false` (their glass branch is unreachable).
+struct SharedGlassButtonStyle: ButtonStyle {
+    enum GlassTint {
+        /// No tint in this style's own glass branch.
+        case none
+        /// Per-variant Settings palette: prominent `Theme.raspberryDeepFill`
+        /// at 0.55 alpha, neutral `Theme.controlGlassTint`, destructive
+        /// `Theme.raspberryTint` at 0.72 alpha.
+        case variantPalette
+    }
+
     var variant: GlassButtonVariant = .neutral
     var compact: Bool = false
     var large: Bool = false
+    var glassTint: GlassTint = .variantPalette
+    var glassInteractiveWhenEnabled: Bool = true
+    var glassBorderStroke: Bool = true
 
     @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isHovered = false
 
+    private var surfaceKind: LiquidGlassSurfaceKind {
+        LiquidGlassPolicy.surfaceKind(
+            reduceTransparency: reduceTransparency,
+            increaseContrast: contrast == .increased,
+            forceFallback: LiquidGlassPolicy.environmentForcesFallback()
+        )
+    }
+
     func makeBody(configuration: Configuration) -> some View {
         let cornerRadius: CGFloat = large ? 13 : (compact ? 9 : 11)
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-        let effectiveBorder = contrast == .increased ? Color(nsColor: Theme.borderStrong) : Color(nsColor: borderColor)
-        let borderWidth: CGFloat = contrast == .increased ? 1.0 : 0.75
         configuration.label
             .font(.system(
                 size: large ? 13.5 : (compact ? 12 : 12.5),
@@ -94,12 +120,22 @@ private struct GlassButtonSolidStyle: ButtonStyle {
             .padding(.vertical, large ? 8.5 : (compact ? 5 : 6.5))
             .background {
                 ZStack {
-                    shape
-                        .fill(Color(nsColor: fallbackFill(isPressed: configuration.isPressed)))
-                        .overlay(shape.strokeBorder(effectiveBorder, lineWidth: borderWidth))
+                    GlassSurfaceBackground(
+                        cornerRadius: cornerRadius,
+                        tint: glassTintColor,
+                        style: .regular,
+                        interactive: glassInteractiveWhenEnabled && isEnabled,
+                        fallbackFill: Color(nsColor: fallbackFill(isPressed: configuration.isPressed)),
+                        fallbackBorder: Color(nsColor: borderColor),
+                        fallbackBorderWidth: 0.75
+                    )
                     if isEnabled && (configuration.isPressed || isHovered) {
                         shape
                             .fill(Color.white.opacity(configuration.isPressed ? 0.14 : 0.07))
+                    }
+                    if glassBorderStroke, surfaceKind == .glass {
+                        shape
+                            .strokeBorder(Color(nsColor: borderColor), lineWidth: 0.75)
                     }
                 }
             }
@@ -110,6 +146,22 @@ private struct GlassButtonSolidStyle: ButtonStyle {
             .animation(reduceMotion ? nil : .easeOut(duration: Motion.micro), value: isHovered)
             .onHover { hovering in isHovered = hovering }
             .contentShape(shape)
+    }
+
+    private var glassTintColor: Color? {
+        switch glassTint {
+        case .none:
+            return nil
+        case .variantPalette:
+            switch variant {
+            case .prominent:
+                return Color(nsColor: Theme.raspberryDeepFill.withAlphaComponent(0.55))
+            case .neutral:
+                return Color(nsColor: Theme.controlGlassTint)
+            case .destructive:
+                return Color(nsColor: Theme.raspberryTint.withAlphaComponent(0.72))
+            }
+        }
     }
 
     private var foregroundColor: Color {
@@ -185,10 +237,13 @@ private struct GlassButtonModifier: ViewModifier {
                     .tint(Color(nsColor: Theme.raspberryDeep))
             }
         } else {
-            content.buttonStyle(GlassButtonSolidStyle(
+            content.buttonStyle(SharedGlassButtonStyle(
                 variant: variant,
                 compact: compact,
-                large: controlSize == .large
+                large: controlSize == .large,
+                glassTint: .none,
+                glassInteractiveWhenEnabled: false,
+                glassBorderStroke: false
             ))
         }
     }
