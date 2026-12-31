@@ -180,3 +180,118 @@ def test_excluded_columns_never_reach_the_database(tmp_path):
     for table in et.EXCLUDED:
         columns = {row[0] for row in db.execute(f"DESCRIBE {table}").fetchall()}
         assert not {name.lower().replace(" ", "_") for name in et.EXCLUDED[table]} & columns
+
+
+class _SpyConnection:
+    def __init__(self, db, queries=None):
+        self._db = db
+        self.queries = queries if queries is not None else []
+
+    def execute(self, sql, *args, **kwargs):
+        self.queries.append(str(sql))
+        return self._db.execute(sql, *args, **kwargs)
+
+    def executemany(self, sql, *args, **kwargs):
+        return self._db.executemany(sql, *args, **kwargs)
+
+
+def test_preserve_insertion_order_scoped_to_csv_mirror_creation_and_restored(tmp_path):
+    write_csv(
+        tmp_path / "Apple Music Activity" / "Apple Music - Favorites.csv",
+        "export_favorites",
+        [{"Item Reference": str(i)} for i in range(3)],
+    )
+    for previous in (True, False):
+        db = make_db([(1, "favorites", "available", 3, [40, 41, 42])])
+        db.execute(f"SET preserve_insertion_order={'true' if previous else 'false'}")
+        seen = []
+
+        class Spy(_SpyConnection):
+            def execute(self, sql, *args, **kwargs):
+                if "CREATE TABLE EXPORT_FAVORITES" in str(sql).upper():
+                    seen.append(
+                        self._db.execute(
+                            "SELECT current_setting('preserve_insertion_order')"
+                        ).fetchone()[0]
+                    )
+                return super().execute(sql, *args, **kwargs)
+
+        et.load(Spy(db), tmp_path)
+        assert seen and all(value is False for value in seen)
+        assert db.execute("SELECT current_setting('preserve_insertion_order')").fetchone()[0] is previous
+        assert db.execute(
+            "SELECT ordinal, row_id, item_reference FROM export_favorites ORDER BY ordinal"
+        ).fetchall() == [(1, 40, "0"), (2, 41, "1"), (3, 42, "2")]
+
+
+def test_preserve_insertion_order_restored_when_mirror_write_raises(tmp_path):
+    write_csv(
+        tmp_path / "Apple Music Activity" / "Apple Music - Favorites.csv",
+        "export_favorites",
+        [{"Item Reference": "0"}],
+    )
+    db = make_db([(1, "favorites", "available", 1, [1])])
+    db.execute("SET preserve_insertion_order=false")
+    cols = et._parse(et.COLUMNS["export_favorites"])
+    path = tmp_path / "Apple Music Activity" / "Apple Music - Favorites.csv"
+    real_read_csv = et._read_csv
+
+    def failing_read_csv(*_args, **_kwargs):
+        raise OSError("synthetic mirror failure")
+
+    et._read_csv = failing_read_csv
+    try:
+        try:
+            et._write(
+                db, "export_favorites", path, cols, True,
+                (1, "available", 1), shared=None, kind="favorites",
+            )
+        except OSError:
+            pass
+        else:
+            raise AssertionError("expected mirror failure")
+    finally:
+        et._read_csv = real_read_csv
+    assert db.execute("SELECT current_setting('preserve_insertion_order')").fetchone()[0] is False
+
+
+def test_csv_cast_failures_compare_nonnull_counts_without_recast_probe(tmp_path):
+    write_csv(tmp_path / "Apple Music Activity" / "Playback Activity.csv", PLAYBACK, [
+        {"Item Reference": "a", "Last activity timestamp": "2024-05-06T07:08:09.250Z",
+         "Playback position": "12.5", "Play count": "0", "Has been played?": "Yes"},
+        {"Item Reference": "b", "Last activity timestamp": "garbage",
+         "Playback position": "oops", "Play count": "bad", "Has been played?": "maybe"},
+        {"Item Reference": "c", "Last activity timestamp": "",
+         "Playback position": "N/A", "Play count": "", "Has been played?": ""},
+    ])
+    db = make_db()
+    spy = _SpyConnection(db)
+    report = et.load(spy, tmp_path)
+    assert report[PLAYBACK]["failures"] == {
+        "last_activity_timestamp": 1,
+        "playback_position": 1,
+        "play_count": 1,
+        "has_been_played": 1,
+    }
+    assert not any("sum(CASE WHEN" in query for query in spy.queries)
+
+
+def test_csv_cast_failure_counts_fallback_when_join_not_one_to_one(tmp_path):
+    write_csv(
+        tmp_path / "Apple Music Activity" / "Apple Music - Play History Daily Tracks.csv",
+        "export_daily_tracks",
+        [
+            {"Track Identifier": "1", "Media type": "AUDIO",
+             "Date Played": "bad", "Play Count": "bad"},
+            {"Track Identifier": "2", "Media type": "AUDIO",
+             "Date Played": "20250101", "Play Count": "1"},
+        ],
+    )
+    db = make_db([(1, "daily", "available", 2, [10, 11])])
+    db.execute("INSERT INTO source_rows VALUES (999, 1, 1, 0)")
+    report = et.load(db, tmp_path)
+    assert report["export_daily_tracks"]["failures"] == {
+        "date_played": 1,
+        "play_count": 1,
+    }
+    assert db.execute("SELECT count(*) FROM export_daily_tracks").fetchone() == (3,)

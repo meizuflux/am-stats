@@ -115,12 +115,29 @@ def _shared_csv_extra_indices(kind: str, header, col_index) -> tuple[int, ...]:
     return tuple(sorted(indices))
 
 
+def _shared_csv_layout(header, col_index, wanted_cols, extra_columns):
+    """Map raw header indices to columns already materialized by facts."""
+    columns: dict[int, str] = {}
+    for alias, col_name in wanted_cols:
+        idx = col_index.get(col_name)
+        if idx is not None and idx not in columns:
+            columns[idx] = alias
+    extra: list[int] = []
+    for idx in extra_columns:
+        if idx in columns:
+            continue
+        extra.append(idx)
+        columns[idx] = f"c{idx}"
+    return tuple(extra), columns
+
+
 class Stage:
     """Private unconstrained batches. Fill each final table once, sorted, then check its keys."""
 
     def __init__(self, db):
         self.db = db
         self.columns = {}
+        self._column_sets = {}
         self.batches = defaultdict(list)
         self.row_id = 0
         self.expected = Counter()
@@ -134,6 +151,7 @@ class Stage:
         for table in TABLES:
             db.execute(f"CREATE TEMP TABLE st_{table} AS SELECT * FROM {table} LIMIT 0")
             self.columns[table] = [col[0] for col in db.execute(f"SELECT * FROM {table} LIMIT 0").description]
+            self._column_sets[table] = frozenset(self.columns[table])
 
     def day(self, day):
         if day:
@@ -142,7 +160,7 @@ class Stage:
 
     def add(self, table, **fields):
         columns = self.columns[table]
-        if fields.keys() - columns:
+        if not fields.keys() <= self._column_sets[table]:
             raise ValueError(f"Unknown {table} field")
         batch = self.batches[table]
         batch.append(tuple(map(fields.get, columns)))
@@ -153,8 +171,10 @@ class Stage:
         insert_rows(self.db, "st_" + table, self.batches.pop(table, []), threshold=1)
 
     def source_row(self, subrow=0, disposition="included", reason=None):
-        return self.source_row_at(self.source_id, self.ordinal, subrow,
-                                  disposition=disposition, reason=reason)
+        self.row_id += 1
+        self.add("source_rows", row_id=self.row_id, source_id=self.source_id,
+                 ordinal=self.ordinal, subrow=subrow, disposition=disposition, reason=reason)
+        return self.row_id
 
     def source_row_at(self, source_id, ordinal, subrow, disposition="included", reason=None):
         self.row_id += 1
@@ -473,6 +493,13 @@ OPERATIONS = {
     "Playlist Item Identifiers Appended": "append",
     "Modified Container Identifiers": "modified_container",
 }
+_OPERATIONS_ITEMS = tuple(OPERATIONS.items())
+_CHILD_REF_FIELDS = {
+    "playlist": "Container Identifier",
+    "single_playlist": "Container Identifier",
+    "artist": "Artist Identifier",
+    "album": "Album Identifier",
+}
 
 
 def transaction(stage, rid, row):
@@ -497,7 +524,10 @@ def transaction(stage, rid, row):
               os_version=os_version,
               occurred_at=instant, transaction_day=date_of(instant))
     subrow = 0
-    for field, operation in OPERATIONS.items():
+    stage_add = stage.add
+    stage_source_row = stage.source_row
+    text_fn = text
+    for field, operation in _OPERATIONS_ITEMS:
         items = row.get(field)
         if field == "Playlist" and isinstance(items, dict):
             items = [items]
@@ -505,19 +535,17 @@ def transaction(stage, rid, row):
             continue
         for pos, child in enumerate(items, 1):
             subrow += 1
-            cid = stage.source_row(subrow)
-            ref = text(child)
+            cid = stage_source_row(subrow)
+            ref = text_fn(child)
             if isinstance(child, dict):
-                ref_field = {"playlist": "Container Identifier", "single_playlist": "Container Identifier",
-                             "artist": "Artist Identifier", "album": "Album Identifier"}
-                ref = text(child.get(ref_field.get(operation, "Track Identifier")))
+                ref = text_fn(child.get(_CHILD_REF_FIELDS.get(operation, "Track Identifier")))
                 if operation == "track":
                     track(stage, cid, child, emit_identifiers=False)
-                    if catalog_id := text(child.get("Apple Music Track Identifier")):
+                    if catalog_id := text_fn(child.get("Apple Music Track Identifier")):
                         stage.older_catalog_ids[catalog_id].add(ref)
                 elif operation in ("playlist", "single_playlist"):
                     observe(stage, cid, child.get("Title"))
-            stage.add("transaction_items", row_id=cid, transaction_id=rid, operation=operation,
+            stage_add("transaction_items", row_id=cid, transaction_id=rid, operation=operation,
                       position=pos, parent_subrow=0, item_ref=ref)
             if operation in ("playlist", "single_playlist") and isinstance(child, dict):
                 nested = child.get("Playlist Item Identifiers")
@@ -525,9 +553,9 @@ def transaction(stage, rid, row):
                     parent = subrow
                     for nested_position, item in enumerate(nested, 1):
                         subrow += 1
-                        stage.add("transaction_items", row_id=stage.source_row(subrow), transaction_id=rid,
+                        stage_add("transaction_items", row_id=stage_source_row(subrow), transaction_id=rid,
                                   operation="playlist_item", position=nested_position,
-                                  parent_subrow=parent, item_ref=text(item))
+                                  parent_subrow=parent, item_ref=text_fn(item))
 
 
 def count_children(kind, row):
@@ -541,7 +569,7 @@ def count_children(kind, row):
         positions = row.get("Track Positions")
         return len(positions) if isinstance(positions, list) else 0
     count = 0
-    for key in OPERATIONS:
+    for key, _operation in _OPERATIONS_ITEMS:
         value = row.get(key)
         if isinstance(value, list):
             count += len(value)
@@ -714,12 +742,19 @@ def _ingest_activity_fast(stage, path, shared=None):
     tmp = "_fast_act"
     temps = [tmp, f"{tmp}_dur", f"{tmp}_ts", f"{tmp}_norm", f"{tmp}_txt", f"{tmp}_out"]
     try:
-        extra = _shared_csv_extra_indices("activity", header, col_index) if shared is not None else ()
+        if shared is not None:
+            extra, column_map = _shared_csv_layout(
+                header, col_index, wanted, _shared_csv_extra_indices("activity", header, col_index)
+            )
+        else:
+            extra, column_map = (), {}
         untrimmed = {"song_raw", "artist_raw", "album_raw", "transition_raw", "user_transition_raw", "client_raw"}
         _load_csv_temp(db, tmp, path, header, col_index, wanted,
                        trimmed={alias for alias, _ in wanted} - untrimmed, extra_columns=extra)
         if shared is not None:
-            shared.csv_data["activity"] = {"table": tmp, "header": list(header)}
+            shared.csv_data["activity"] = {
+                "table": tmp, "header": list(header), "columns": column_map,
+            }
         # Check for non-ASCII strings in text-only columns to guarantee Python strip() parity.
         txt_cols = (
             "event_type", "media_type", "item_type_raw", "end_reason_raw",
@@ -1073,10 +1108,17 @@ def _ingest_daily_fast(stage, path, shared=None):
     tmp = "_fast_daily"
     temps = [tmp, f"{tmp}_desc", f"{tmp}_hrs", f"{tmp}_txt", f"{tmp}_out"]
     try:
-        extra = _shared_csv_extra_indices("daily", header, col_index) if shared is not None else ()
+        if shared is not None:
+            extra, column_map = _shared_csv_layout(
+                header, col_index, wanted, _shared_csv_extra_indices("daily", header, col_index)
+            )
+        else:
+            extra, column_map = (), {}
         _load_csv_temp(db, tmp, path, header, col_index, wanted, extra_columns=extra)
         if shared is not None:
-            shared.csv_data["daily"] = {"table": tmp, "header": list(header)}
+            shared.csv_data["daily"] = {
+                "table": tmp, "header": list(header), "columns": column_map,
+            }
         # Distinct media/description/hours/text lookups via Python for 100% parity.
         media_vals = [r[0] for r in db.execute(f"SELECT DISTINCT media_raw FROM temp.{tmp} WHERE media_raw IS NOT NULL").fetchall()]
         non_audio_media = {v for v in media_vals if library.clean_display(v).upper() != "AUDIO"}

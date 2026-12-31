@@ -12,6 +12,7 @@ import shutil
 import stat
 import sys
 import tempfile
+import threading
 import unittest
 import zipfile
 from pathlib import Path
@@ -968,6 +969,245 @@ class FailsafeTests(unittest.TestCase):
         summary = [event for event in events if event["type"] == "complete"][-1]["summary"]
         self.assertEqual(summary["distinctArtists"], 1)
         self.assertEqual(summary["distinctSongs"], 1)
+
+    def test_artwork_thread_start_failure_is_optional(self) -> None:
+        export = test_events.write_export(self.root / "no-worker", [test_events.make_row()])
+        progress = self.root / "progress.jsonl"
+        with mock.patch.object(threading.Thread, "start", side_effect=RuntimeError("cannot start thread")):
+            rc = import_pipeline.run_pipeline(
+                input_path=export, output_dir=self.root / "out", artwork_dir=self.root / "art",
+                progress_jsonl=str(progress),
+            )
+        events = read_events(progress)
+        self.assertEqual(rc, 0)
+        self.assertTrue(any(event.get("level") == "warn" for event in events))
+        self.assertEqual(events[-1]["type"], "complete")
+
+    def test_artwork_starts_only_after_preflight_and_overlaps_core(self) -> None:
+        from amstats.artwork import artist_artwork, library_artwork, playlist_artwork
+
+        export = test_events.write_export(
+            self.root / "export-overlap", [test_events.make_row()]
+        )
+        artwork_root = self.root / "overlap-artwork"
+        out_dir = self.root / "gen-overlap"
+        progress = self.root / "gen-overlap.jsonl"
+        preflight_done = threading.Event()
+        core_started = threading.Event()
+        preflight_seen: list[bool] = []
+        artwork_started = threading.Event()
+
+        def fake_library(_output_dir: Path, **_kwargs):
+            preflight_seen.append(preflight_done.is_set())
+            artwork_started.set()
+            core_started.wait(timeout=2.0)
+            return {
+                "tracks": 1, "matched": 1, "entries": 1, "cloned": 0,
+                "existing_kept": 1, "keys_indexed": 1, "errors": 0,
+                "artwork_db_missing": False,
+            }
+
+        def fake_playlists(_titles, _output_dir: Path, **_kwargs):
+            return {
+                "checked": 0, "saved": 0, "skipped_existing": 0,
+                "no_custom_art": 0, "missing": 0, "errors": 0,
+                "permission_denied": False, "artwork_db_missing": False,
+            }
+
+        def fake_artists(_output_dir: Path, **_kwargs):
+            return {
+                "checked": 0, "saved": 0, "skipped_existing": 0,
+                "no_portrait": 0, "errors": 0, "artwork_db_missing": False,
+            }
+
+        real_preflight = import_pipeline._STAGE_RUNNERS["preflight"]
+        real_reconcile = import_pipeline._STAGE_RUNNERS["reconcile"]
+
+        def preflight_wrapper(ctx):
+            result = real_preflight(ctx)
+            preflight_done.set()
+            return result
+
+        def reconcile_wrapper(ctx):
+            core_started.set()
+            return real_reconcile(ctx)
+
+        with (
+            mock.patch.dict(
+                import_pipeline._STAGE_RUNNERS,
+                {"preflight": preflight_wrapper, "reconcile": reconcile_wrapper},
+            ),
+            mock.patch.object(library_artwork, "export_library_artwork", side_effect=fake_library),
+            mock.patch.object(playlist_artwork, "export_playlist_artwork", side_effect=fake_playlists),
+            mock.patch.object(artist_artwork, "export_artist_artwork", side_effect=fake_artists),
+        ):
+            rc = import_pipeline.run_pipeline(
+                input_path=export,
+                output_dir=out_dir,
+                artwork_dir=artwork_root,
+                progress_jsonl=str(progress),
+            )
+
+        self.assertEqual(rc, 0)
+        self.assertEqual(preflight_seen, [True])
+        self.assertTrue(artwork_started.is_set())
+        self.assertTrue(core_started.is_set())
+        events = read_events(progress)
+        self.assertEqual(events[-1]["type"], "complete")
+
+    def test_artwork_does_not_start_when_preflight_fails(self) -> None:
+        from amstats.artwork import artist_artwork, library_artwork, playlist_artwork
+
+        empty = self.root / "empty-artwork-export"
+        empty.mkdir()
+        artwork_root = self.root / "should-not-exist-artwork"
+        progress = self.root / "empty-artwork.jsonl"
+        with (
+            mock.patch.object(
+                library_artwork, "export_library_artwork",
+                side_effect=AssertionError("artwork must not start before preflight"),
+            ),
+            mock.patch.object(
+                playlist_artwork, "export_playlist_artwork",
+                side_effect=AssertionError("artwork must not start before preflight"),
+            ),
+            mock.patch.object(
+                artist_artwork, "export_artist_artwork",
+                side_effect=AssertionError("artwork must not start before preflight"),
+            ),
+        ):
+            rc = import_pipeline.run_pipeline(
+                input_path=empty,
+                output_dir=self.root / "empty-artwork-out",
+                artwork_dir=artwork_root,
+                progress_jsonl=str(progress),
+            )
+        self.assertEqual(rc, 2)
+        events = read_events(progress)
+        self.assertEqual(events[-1]["type"], "error")
+        self.assertFalse(artwork_root.exists())
+
+    def test_overlapped_artwork_progress_is_monotonic_and_has_no_output_after_terminal(self) -> None:
+        from amstats.artwork import artist_artwork, library_artwork, playlist_artwork
+
+        export = test_events.write_export(
+            self.root / "export-progress-overlap", [test_events.make_row()]
+        )
+        artwork_root = self.root / "progress-overlap-artwork"
+        out_dir = self.root / "gen-progress-overlap"
+        progress = self.root / "gen-progress-overlap.jsonl"
+
+        def fake_library(_output_dir: Path, **_kwargs):
+            import time as _time
+            _time.sleep(0.05)
+            return {
+                "tracks": 1, "matched": 1, "entries": 1, "cloned": 0,
+                "existing_kept": 1, "keys_indexed": 1, "errors": 0,
+                "artwork_db_missing": False,
+            }
+
+        def fake_playlists(_titles, _output_dir: Path, **_kwargs):
+            return {
+                "checked": 0, "saved": 0, "skipped_existing": 0,
+                "no_custom_art": 0, "missing": 0, "errors": 0,
+                "permission_denied": False, "artwork_db_missing": False,
+            }
+
+        def fake_artists(_output_dir: Path, **_kwargs):
+            return {
+                "checked": 0, "saved": 0, "skipped_existing": 0,
+                "no_portrait": 0, "errors": 0, "artwork_db_missing": False,
+            }
+
+        with (
+            mock.patch.object(library_artwork, "export_library_artwork", side_effect=fake_library),
+            mock.patch.object(playlist_artwork, "export_playlist_artwork", side_effect=fake_playlists),
+            mock.patch.object(artist_artwork, "export_artist_artwork", side_effect=fake_artists),
+        ):
+            rc = import_pipeline.run_pipeline(
+                input_path=export,
+                output_dir=out_dir,
+                artwork_dir=artwork_root,
+                progress_jsonl=str(progress),
+            )
+
+        self.assertEqual(rc, 0)
+        events = read_events(progress)
+        order = ["prepare", "read", "merge", "build", "ready"]
+        ranks = [order.index(e["phase"]) for e in events if e.get("phase") in order]
+        self.assertEqual(ranks, sorted(ranks))
+        self.assertEqual(events[-1]["type"], "complete")
+        self.assertEqual(
+            sum(1 for e in events if e["type"] in ("complete", "error")), 1
+        )
+        statuses = {
+            stage_id: [
+                e["status"] for e in events
+                if e.get("type") == "stage" and e.get("stage") == stage_id
+            ]
+            for stage_id in ("library_artwork", "playlist_artwork", "artist_artwork")
+        }
+        self.assertEqual(statuses["library_artwork"], ["started", "done"])
+        self.assertEqual(statuses["playlist_artwork"], ["started", "done"])
+        self.assertEqual(statuses["artist_artwork"], ["started", "done"])
+
+    def test_failed_core_stops_joins_artwork_before_terminal_error(self) -> None:
+        from amstats.artwork import artist_artwork, library_artwork, playlist_artwork
+
+        export = test_events.write_export(
+            self.root / "export-failure-overlap", [test_events.make_row()]
+        )
+        artwork_root = self.root / "failure-overlap-artwork"
+        progress = self.root / "failure-overlap.jsonl"
+        core_failed = threading.Event()
+        saw_core_failure: list[bool] = []
+        artwork_finished = threading.Event()
+
+        def fake_library(_output_dir: Path, **_kwargs):
+            saw_core_failure.append(core_failed.wait(timeout=0.5))
+            artwork_finished.set()
+            return {
+                "tracks": 1, "matched": 1, "entries": 1, "cloned": 0,
+                "existing_kept": 1, "keys_indexed": 1, "errors": 0,
+                "artwork_db_missing": False,
+            }
+
+        def fake_playlists(_titles, _output_dir: Path, **_kwargs):
+            return {
+                "checked": 0, "saved": 0, "skipped_existing": 0,
+                "no_custom_art": 0, "missing": 0, "errors": 0,
+                "permission_denied": False, "artwork_db_missing": False,
+            }
+
+        def fake_artists(_output_dir: Path, **_kwargs):
+            return {
+                "checked": 0, "saved": 0, "skipped_existing": 0,
+                "no_portrait": 0, "errors": 0, "artwork_db_missing": False,
+            }
+
+        def failing_reconcile(_ctx):
+            core_failed.set()
+            raise RuntimeError("synthetic core failure")
+
+        with (
+            mock.patch.dict(import_pipeline._STAGE_RUNNERS, {"reconcile": failing_reconcile}),
+            mock.patch.object(library_artwork, "export_library_artwork", side_effect=fake_library),
+            mock.patch.object(playlist_artwork, "export_playlist_artwork", side_effect=fake_playlists),
+            mock.patch.object(artist_artwork, "export_artist_artwork", side_effect=fake_artists),
+        ):
+            rc = import_pipeline.run_pipeline(
+                input_path=export,
+                output_dir=self.root / "gen-failure-overlap",
+                artwork_dir=artwork_root,
+                progress_jsonl=str(progress),
+            )
+
+        self.assertEqual(rc, 2)
+        self.assertEqual(saw_core_failure, [True])
+        self.assertTrue(artwork_finished.is_set())
+        events = read_events(progress)
+        self.assertEqual(events[-1]["type"], "error")
+        self.assertEqual(sum(1 for e in events if e["type"] in ("complete", "error")), 1)
 
     def test_artwork_dir_runs_all_three_in_process_and_tolerates_failures(self) -> None:
         from amstats.artwork import artist_artwork, library_artwork, playlist_artwork

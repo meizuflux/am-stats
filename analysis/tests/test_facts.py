@@ -976,6 +976,25 @@ class SharedExportDataTests(FactFixture):
                 table,
             )
 
+    def test_shared_csv_tables_reuse_fact_aliases_instead_of_duplicate_raw_columns(self):
+        self.archive(library.TRACKS_ZIP, [{"Title": "Track One", "Track Identifier": 1}])
+        shared = facts.SharedExportData()
+        facts.build(self.db, self.root, "dedup-columns", shared=shared)
+        activity_columns = [
+            row[0] for row in self.db.execute("SELECT * FROM temp._fast_act LIMIT 0").description
+        ]
+        daily_columns = [
+            row[0] for row in self.db.execute("SELECT * FROM temp._fast_daily LIMIT 0").description
+        ]
+        self.assertIn("event_type", activity_columns)
+        self.assertNotIn("c0", activity_columns)
+        self.assertIn("media_raw", daily_columns)
+        self.assertNotIn("c0", daily_columns)
+        from amstats.storage import export_tables
+        report = export_tables.load(self.db, self.root, shared=shared)
+        self.assertEqual(report["export_play_activity"]["availability"], "available")
+        self.assertEqual(report["export_daily_tracks"]["availability"], "available")
+
     def test_shared_json_cache_is_bounded_and_falls_back_to_standalone_read(self):
         from amstats.storage import export_tables
 

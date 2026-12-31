@@ -805,11 +805,20 @@ def _read_csv(db, path, cols, tmp, *, shared=None, kind=None):
     if cached is not None:
         raw_table = cached["table"]
         header = cached["header"]
+        columns = cached.get("columns") or {}
         index = {}
         for position, name in enumerate(header):
             index.setdefault(name, position)
         present = [(position, c) for c in cols if (position := index.get(c[0])) is not None]
-        select = ", ".join(f"nullif(nullif(c{position}, ''), 'N/A') AS \"{c[2]}\"" for position, c in present) or "1 AS _"
+
+        def raw_ref(position):
+            column = columns.get(position)
+            return f'"{column}"' if column is not None else f"c{position}"
+
+        select = ", ".join(
+            f"nullif(nullif({raw_ref(position)}, ''), 'N/A') AS \"{c[2]}\""
+            for position, c in present
+        ) or "1 AS _"
         try:
             db.execute(f"DROP TABLE IF EXISTS temp.{tmp}")
             db.execute(f"CREATE TEMP TABLE {tmp} AS SELECT {select} FROM temp.{raw_table}")
@@ -841,6 +850,46 @@ def _read_csv(db, path, cols, tmp, *, shared=None, kind=None):
             if parallel:
                 raise
     return [c[0] for c in cols if c[0] not in index], {c[2] for _, c in present}
+
+
+def _preserve_insertion_order(db) -> bool:
+    row = db.execute("SELECT current_setting('preserve_insertion_order')").fetchone()
+    return bool(row[0]) if row else True
+
+
+def _set_preserve_insertion_order(db, value: bool) -> None:
+    db.execute(f"SET preserve_insertion_order={'true' if value else 'false'}")
+
+
+def _csv_failure_probe(db, tmp, probe_cols, casts):
+    probe = [
+        f'sum(CASE WHEN "{name}" IS NOT NULL AND ({casts[name]}) IS NULL THEN 1 ELSE 0 END)'
+        for _, _, name in probe_cols
+    ]
+    counts = db.execute(f"SELECT {', '.join(probe) or '0'} FROM {tmp}").fetchone() if probe else ()
+    return dict(zip((name for _, _, name in probe_cols), counts))
+
+
+def _csv_cast_failures(db, tmp, table, probe_cols, casts, raw_rows):
+    names = [name for _, _, name in probe_cols]
+    if not names:
+        return {}
+    typed_rows = db.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
+    if typed_rows != raw_rows:
+        return _csv_failure_probe(db, tmp, probe_cols, casts)
+    # Each SQL_CASTS expression preserves NULL, so only failed conversions
+    # can reduce a column’s non-null count in a one-to-one projection.
+    counts = ", ".join(f'count("{name}")' for name in names)
+    raw_counts = db.execute(f"SELECT {counts} FROM {tmp}").fetchone()
+    typed_counts = db.execute(f"SELECT {counts} FROM {table}").fetchone()
+    failures = {}
+    for name, raw_count, typed_count in zip(names, raw_counts, typed_counts):
+        raw_nonnull = int(raw_count or 0)
+        typed_nonnull = int(typed_count or 0)
+        if typed_nonnull > raw_nonnull:
+            return _csv_failure_probe(db, tmp, probe_cols, casts)
+        failures[name] = raw_nonnull - typed_nonnull
+    return failures
 
 
 def _ddl(table, cols, with_row_id):
@@ -887,31 +936,41 @@ def _write(db, table, path, cols, has_row_id, source, *, shared=None, kind=None)
     tmp = f"x_{table}"
     csv_file = path.name.endswith(".csv")
     if csv_file:
-        missing, present = _read_csv(db, path, cols, tmp, shared=shared, kind=kind)
-        rows = db.execute(f"SELECT count(*) FROM {tmp}").fetchone()[0]
-    else:
-        rows, values, failures, missing = _read_json(path, cols, shared=shared, kind=kind)
-    mapped = bool(source and source[1] in ("available", "partial") and source[2] == rows)
-    if csv_file:
-        casts = {name: (NEVER_FAIL.get(kind) or SQL_CASTS[kind]).format(v=f'"{name}"') for _, kind, name in cols if name in present}
-        probe = [f'sum(CASE WHEN "{name}" IS NOT NULL AND ({casts[name]}) IS NULL THEN 1 ELSE 0 END)'
-                 for _, kind, name in cols if name in present and kind not in NEVER_FAIL]
-        counts = db.execute(f"SELECT {', '.join(probe) or '0'} FROM {tmp}").fetchone() if probe else ()
-        failures = dict(zip((name for _, kind, name in cols if name in present and kind not in NEVER_FAIL), counts))
-        if mapped:
+        previous_order = _preserve_insertion_order(db)
+        try:
+            # Raw CSV ordinals depend on rowid insertion order.
+            _set_preserve_insertion_order(db, True)
+            missing, present = _read_csv(db, path, cols, tmp, shared=shared, kind=kind)
+            rows = db.execute(f"SELECT count(*) FROM {tmp}").fetchone()[0]
+            mapped = bool(source and source[1] in ("available", "partial") and source[2] == rows)
+            casts = {name: (NEVER_FAIL.get(kind) or SQL_CASTS[kind]).format(v=f'"{name}"') for _, kind, name in cols if name in present}
+            probe_cols = [
+                (src, kind, name) for src, kind, name in cols
+                if name in present and kind in SQL_CASTS
+            ]
+            if mapped:
+                db.execute(f"DROP TABLE IF EXISTS temp.m_{table}")
+                db.execute(f"CREATE TEMP TABLE m_{table} AS SELECT ordinal, row_id FROM source_rows "
+                           f"WHERE source_id = {int(source[0])} AND subrow = 0")
+            select = ["t.rowid + 1 AS ordinal"] + (["m.row_id AS row_id" if mapped else "CAST(NULL AS BIGINT) AS row_id"] if has_row_id else [])
+            for _, kind, name in cols:
+                expr = casts[name].replace(f'"{name}"', f't."{name}"') if name in present else "NULL"
+                select.append(f'CAST({expr} AS {TYPES[kind]}) AS "{name}"')
+            join = f"LEFT JOIN m_{table} m ON m.ordinal = t.rowid + 1" if mapped and has_row_id else ""
+            try:
+                _set_preserve_insertion_order(db, False)
+                db.execute(f"CREATE TABLE {table} AS SELECT {', '.join(select)} FROM {tmp} t {join}")
+            finally:
+                _set_preserve_insertion_order(db, previous_order)
+            failures = _csv_cast_failures(db, tmp, table, probe_cols, casts, rows)
+            db.execute(f"DROP TABLE IF EXISTS temp.{tmp}")
             db.execute(f"DROP TABLE IF EXISTS temp.m_{table}")
-            db.execute(f"CREATE TEMP TABLE m_{table} AS SELECT ordinal, row_id FROM source_rows "
-                       f"WHERE source_id = {int(source[0])} AND subrow = 0")
-        select = ["t.rowid + 1 AS ordinal"] + (["m.row_id AS row_id" if mapped else "CAST(NULL AS BIGINT) AS row_id"] if has_row_id else [])
-        for _, kind, name in cols:
-            expr = casts[name].replace(f'"{name}"', f't."{name}"') if name in present else "NULL"
-            select.append(f'CAST({expr} AS {TYPES[kind]}) AS "{name}"')
-        join = f"LEFT JOIN m_{table} m ON m.ordinal = t.rowid + 1" if mapped and has_row_id else ""
-        db.execute(f"CREATE TABLE {table} AS SELECT {', '.join(select)} FROM {tmp} t {join}")
-        db.execute(f"DROP TABLE IF EXISTS temp.{tmp}")
-        db.execute(f"DROP TABLE IF EXISTS temp.m_{table}")
+        finally:
+            _set_preserve_insertion_order(db, previous_order)
     else:
         import polars as pl
+        rows, values, failures, missing = _read_json(path, cols, shared=shared, kind=kind)
+        mapped = bool(source and source[1] in ("available", "partial") and source[2] == rows)
         db.execute(_ddl(table, cols, has_row_id))
         if rows:
             row_ids = dict.fromkeys(range(1, rows + 1))

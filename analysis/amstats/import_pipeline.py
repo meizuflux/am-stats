@@ -23,9 +23,11 @@ import shutil
 import stat
 import sys
 import tempfile
+import threading
 import time
 import traceback
 import zipfile
+from collections import deque
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -144,12 +146,15 @@ class ProgressEmitter:
         self._current_phase: str | None = None
         self._last_progress_at = 0.0
         self._last_overall = 0.0
+        self._background_lock = threading.Lock()
+        self._background_events: deque[dict[str, Any]] = deque()
+        self._terminal = False
 
     def _ts_ms(self) -> int:
         return max(0, int((time.monotonic() - self.start) * 1000))
 
-    def emit(self, event: Mapping[str, Any]) -> None:
-        if self._handle is None:
+    def _write_event(self, event: Mapping[str, Any]) -> None:
+        if self._handle is None or self._terminal:
             return
         payload = {"v": PROGRESS_SCHEMA_VERSION, **event, "tsMs": self._ts_ms()}
         # Keep key order stable and compact: v, type, tsMs, then fields.
@@ -165,7 +170,44 @@ class ProgressEmitter:
         self._handle.write(line + "\n")
         self._handle.flush()
 
+    def enqueue_background(self, event: Mapping[str, Any]) -> None:
+        with self._background_lock:
+            if self._terminal:
+                return
+            self._background_events.append(dict(event))
+
+    def _normalize_background_event(self, event: dict[str, Any]) -> dict[str, Any]:
+        phase = event.get("phase")
+        if isinstance(phase, str) and self._current_phase is not None:
+            order = (*pipeline_stages.PHASES, "ready")
+            if phase in order and self._current_phase in order:
+                if order.index(phase) < order.index(self._current_phase):
+                    event = dict(event)
+                    event["phase"] = self._current_phase
+        return event
+
+    def drain_background(self) -> None:
+        while True:
+            with self._background_lock:
+                if not self._background_events:
+                    return
+                event = self._background_events.popleft()
+            if self._terminal:
+                continue
+            self._write_event(self._normalize_background_event(event))
+
+    def emit(self, event: Mapping[str, Any]) -> None:
+        if self._terminal:
+            return
+        self.drain_background()
+        self._write_event(event)
+        if event.get("type") in ("complete", "error"):
+            self._terminal = True
+
     def close(self) -> None:
+        with self._background_lock:
+            self._terminal = True
+            self._background_events.clear()
         if self._owns_handle and self._handle is not None:
             try:
                 self._handle.flush()
@@ -191,8 +233,12 @@ class ProgressEmitter:
         )
 
     def phase(self, phase: str) -> None:
-        if phase == self._current_phase:
+        if self._terminal or phase == self._current_phase:
             return
+        order = (*pipeline_stages.PHASES, "ready")
+        if self._current_phase in order and phase in order:
+            if order.index(phase) < order.index(self._current_phase):
+                return
         self._current_phase = phase
         headline, detail = pipeline_stages.PHASE_COPY.get(
             phase, (phase.capitalize(), "")
@@ -275,6 +321,8 @@ class ProgressEmitter:
         )
 
     def error(self, error: PipelineError) -> None:
+        if self._terminal:
+            return
         if self._handle is None:
             sys.stderr.write(f"error [{error.stage}:{error.code}]: {error.message}\n")
             if error.code in _SAFE_STDERR_DETAIL_CODES and error.details:
@@ -284,6 +332,7 @@ class ProgressEmitter:
                 if exc_type:
                     sys.stderr.write(f"exception: {exc_type}\n")
             sys.stderr.flush()
+            self._terminal = True
             return
         self.emit(
             {
@@ -1044,11 +1093,53 @@ _STAGE_RUNNERS: dict[str, Callable[[_StageContext], str]] = {
 assert set(_STAGE_RUNNERS) == {stage.id for stage in pipeline_stages.STAGES}
 
 
+class _QueuedProgress:
+    """Queue artwork events for the main-thread ProgressEmitter writer."""
+
+    def __init__(self, emitter: ProgressEmitter) -> None:
+        self._emitter = emitter
+
+    def stage(
+        self,
+        stage_id: str,
+        phase: str,
+        status: str,
+        *,
+        duration_ms: int | None = None,
+        reason_code: str | None = None,
+    ) -> None:
+        event: dict[str, Any] = {
+            "type": "stage",
+            "stage": stage_id,
+            "phase": phase,
+            "status": status,
+        }
+        if duration_ms is not None:
+            event["durationMs"] = max(0, int(duration_ms))
+        if reason_code:
+            event["reasonCode"] = reason_code
+        self._emitter.enqueue_background(event)
+
+    def log(self, level: str, stage: str, message: str) -> None:
+        if not message:
+            return
+        self._emitter.enqueue_background(
+            {
+                "type": "log",
+                "level": level,
+                "stage": stage,
+                "message": message[:500],
+            }
+        )
+
+
 def _run_optional_artwork_exports(
-    emitter: ProgressEmitter,
+    emitter: ProgressEmitter | _QueuedProgress,
     artwork_root: Path,
+    *,
+    stop_event: threading.Event | None = None,
 ) -> None:
-    """Run optional local artwork extraction in-process during prepare.
+    """Run optional local artwork extraction alongside core ingestion.
 
     Mirrors the former standalone subprocess exit codes without aborting the
     core DB import on failure, and emits aggregate counts / enum IDs only.
@@ -1128,6 +1219,8 @@ def _run_optional_artwork_exports(
     )
 
     for stage_id, run_job, skip_note in jobs:
+        if stop_event is not None and stop_event.is_set():
+            break
         emitter.stage(stage_id, "prepare", "started")
         started_at = time.perf_counter()
         try:
@@ -1194,6 +1287,41 @@ def run_pipeline(
         stage_ranges[stage.id] = (cursor, cursor + weight)
         cursor += weight
     build_start_fraction = 1.0 - _BUILD_PROGRESS_WEIGHT
+    artwork_stop = threading.Event()
+    artwork_thread: threading.Thread | None = None
+
+    def start_optional_artwork() -> None:
+        nonlocal artwork_thread
+        if not artwork_dir:
+            return
+        queued = _QueuedProgress(emitter)
+        warning = "Artwork unavailable; continuing import."
+
+        def run_artwork() -> None:
+            try:
+                root = Path(artwork_dir).expanduser().resolve()
+                _run_optional_artwork_exports(queued, root, stop_event=artwork_stop)
+            except Exception:
+                queued.log("warn", "library_artwork", warning)
+
+        thread = threading.Thread(target=run_artwork, name="import-artwork")
+        try:
+            thread.start()
+        except RuntimeError:
+            emitter.log("warn", "library_artwork", warning)
+        else:
+            artwork_thread = thread
+
+    def join_optional_artwork() -> None:
+        nonlocal artwork_thread
+        if artwork_thread is not None:
+            artwork_thread.join()
+            artwork_thread = None
+            emitter.drain_background()
+
+    def stop_and_join_artwork() -> None:
+        artwork_stop.set()
+        join_optional_artwork()
 
     try:
         os.makedirs(output_path, exist_ok=True)
@@ -1279,10 +1407,6 @@ def run_pipeline(
             candidate = Path(itunes_cache).expanduser()
             if candidate.is_file() and not candidate.is_symlink():
                 itunes_cache_path = candidate.resolve()
-
-        if artwork_dir:
-            artwork_root = Path(artwork_dir).expanduser().resolve()
-            _run_optional_artwork_exports(emitter, artwork_root)
 
         total_stages = len(stages)
         completed: list[pipeline_stages.Stage] = []
@@ -1391,6 +1515,8 @@ def run_pipeline(
                     },
                     force=True,
                 )
+                if stage.id == "preflight":
+                    start_optional_artwork()
                 continue
 
             if stage.optional:
@@ -1415,6 +1541,7 @@ def run_pipeline(
                 duration_ms=duration_ms,
                 reason_code="error",
             )
+            stop_and_join_artwork()
             if structured_error is not None:
                 emitter.error(structured_error)
             else:
@@ -1430,6 +1557,9 @@ def run_pipeline(
                     )
                 )
             return 2
+
+        # Join optional artwork before final validation/publication.
+        join_optional_artwork()
 
         # Validate, checkpoint, and atomically publish the staged DuckDB snapshot.
         emitter.phase("build")
@@ -1481,9 +1611,11 @@ def run_pipeline(
             os.replace(temp_db, database_path)
             temp_db = None
         except StageFailure as exc:
+            stop_and_join_artwork()
             emitter.error(exc)
             return 2
         except Exception:
+            stop_and_join_artwork()
             emitter.error(
                 PipelineError(
                     "staged_database_invalid",
@@ -1525,9 +1657,11 @@ def run_pipeline(
         emitter.complete(summary)
         return 0
     except PipelineError as error:
+        stop_and_join_artwork()
         emitter.error(error)
         return 2
     except Exception:
+        stop_and_join_artwork()
         emitter.error(
             PipelineError(
                 "import_failed",
@@ -1540,6 +1674,7 @@ def run_pipeline(
         )
         return 2
     finally:
+        stop_and_join_artwork()
         if db_connection is not None:
             try:
                 db_connection.close()
