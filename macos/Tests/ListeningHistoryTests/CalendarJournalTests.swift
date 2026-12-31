@@ -209,10 +209,11 @@ final class CalendarJournalTests: XCTestCase {
         let staging = dir.appendingPathComponent(".tmp-\(UUID().uuidString).duckdb")
         defer { try? FileManager.default.removeItem(at: staging) }
         do {
+            try DuckDBTestFixture.copyEmptyTemplate(to: staging, includeViews: true)
             let db = try Database(store: .file(at: staging))
             let con = try db.connect()
-            try DuckDBTestFixture.executeV2Schema(on: con)
             try con.execute("""
+                BEGIN TRANSACTION;
                 INSERT INTO metadata VALUES
                     ('schema_version', '2'),
                     ('snapshot_id', '00000000-0000-0000-0000-000000000001'),
@@ -265,7 +266,8 @@ final class CalendarJournalTests: XCTestCase {
                      \(unknownPlays), 1, \(unknownDurationMs), NULL, NULL, NULL, 'missing_identifier',
                      DATE '\(isoDay)', 'unique', 'all_utc_end_hours');
                 """)
-            try DuckDBTestFixture.executeV2Views(on: con)
+            try DuckDBTestFixture.refreshCoverage(on: con)
+            try con.execute("COMMIT;")
             try con.execute("CHECKPOINT;")
             withExtendedLifetime(con) {}
             withExtendedLifetime(db) {}

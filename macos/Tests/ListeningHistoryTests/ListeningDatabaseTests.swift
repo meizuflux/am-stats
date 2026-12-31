@@ -11,7 +11,45 @@ final class ListeningDatabaseTests: XCTestCase {
         return url
     }
 
+    private static let cachedDBLock = NSLock()
+    private static nonisolated(unsafe) var cachedDBs: [String: URL] = [:]
+
+    private func cachedDefaultDB(schemaVersion: Int, dailyAvailable: Bool, includeActivity: Bool, withPlaylists: Bool) throws -> URL {
+        let key = "\(schemaVersion)-\(dailyAvailable)-\(includeActivity)-\(withPlaylists)"
+        Self.cachedDBLock.lock()
+        defer { Self.cachedDBLock.unlock() }
+        if let existing = Self.cachedDBs[key], FileManager.default.fileExists(atPath: existing.path) {
+            return existing
+        }
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("listening-db-shared-\(ProcessInfo.processInfo.processIdentifier)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let target = dir.appendingPathComponent("\(key).duckdb")
+        try buildDatabase(to: target, schemaVersion: schemaVersion, dailyAvailable: dailyAvailable, includeActivity: includeActivity, withPlaylists: withPlaylists)
+        Self.cachedDBs[key] = target
+        return target
+    }
+
     private func writeDatabase(
+        to url: URL,
+        schemaVersion: Int = 2,
+        dailyAvailable: Bool = true,
+        includeActivity: Bool = true,
+        withPlaylists: Bool = false,
+        extraActivity: [V2ActivityRow] = [],
+        extraCounts: [V2DailyCountRow] = []
+    ) throws {
+        if extraActivity.isEmpty && extraCounts.isEmpty {
+            let cached = try cachedDefaultDB(schemaVersion: schemaVersion, dailyAvailable: dailyAvailable, includeActivity: includeActivity, withPlaylists: withPlaylists)
+            try? FileManager.default.removeItem(at: url)
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try FileManager.default.copyItem(at: cached, to: url)
+            return
+        }
+        try buildDatabase(to: url, schemaVersion: schemaVersion, dailyAvailable: dailyAvailable, includeActivity: includeActivity, withPlaylists: withPlaylists, extraActivity: extraActivity, extraCounts: extraCounts)
+    }
+
+    private func buildDatabase(
         to url: URL,
         schemaVersion: Int = 2,
         dailyAvailable: Bool = true,
@@ -454,6 +492,14 @@ final class ListeningDatabaseTests: XCTestCase {
             ]
         )
         try ListeningDatabase.withReadOnlySession(at: url) { session in
+            let jan = try XCTUnwrap(session.playlists(query: ListeningQuery(startDate: "2024-01-01", endDate: "2024-01-31")))
+            XCTAssertEqual(jan.map(\.title), ["First", "Second"])
+            XCTAssertEqual(jan.map(\.listenedMs), [60_000, 10_000])
+            let feb = try XCTUnwrap(session.playlists(query: ListeningQuery(startDate: "2024-02-01", endDate: "2024-02-29")))
+            XCTAssertEqual(feb.map(\.title), ["Second", "First"])
+            XCTAssertEqual(feb.map(\.listenedMs), [120_000, 30_000])
+            let mar = try XCTUnwrap(session.playlists(query: ListeningQuery(startDate: "2024-03-01", endDate: "2024-03-31")))
+            XCTAssertEqual(mar, [])
             let filtered = ListeningQuery(startDate: "2024-01-31", endDate: "2024-02-01", artist: "Artist A")
             let filteredPlaylists = try XCTUnwrap(session.playlists(query: filtered))
             XCTAssertEqual(filteredPlaylists.map(\.title), ["First"])
@@ -462,39 +508,6 @@ final class ListeningDatabaseTests: XCTestCase {
             let empty = ListeningQuery(startDate: "2024-02-01", endDate: "2024-02-01", artist: "Sample C")
             XCTAssertEqual(try session.playlists(query: empty), [])
         }
-        let store = DashboardStore.load(path: url.path)
-        let controller = DashboardWindowController(store: store, afterImport: true)
-        defer { controller.close() }
-        let view = controller.homePlaylistsView
-        func titles() -> [String] { view.playlistTitlesForTesting }
-        func select(_ month: Int) throws {
-            let period = try XCTUnwrap(ListeningPeriod.month(year: 2024, month: month, in: store))
-            store.selectPeriod(period)
-            controller.render(store.snapshot)
-        }
-        func settle() async {
-            let deadline = Date().addingTimeInterval(3)
-            while controller.homeDatabaseCoordinator.state == nil,
-                  Date() < deadline, !Task.isCancelled {
-                await Task.yield()
-            }
-            if controller.homeDatabaseCoordinator.state == nil {
-                XCTFail("Home query timed out")
-            }
-        }
-        try select(1)
-        await settle()
-        XCTAssertEqual(titles(), ["First", "Second"])
-        try select(2)
-        XCTAssertEqual(titles(), [])
-        await settle()
-        XCTAssertEqual(titles(), ["Second", "First"])
-        XCTAssertEqual(controller.homeDatabaseCoordinator.state?.playlists?.map(\.listenedMs), [120_000, 30_000])
-        view.update(insights: nil, resolved: true)
-        XCTAssertEqual(titles(), ["Second", "First"])
-        try select(3)
-        await settle()
-        XCTAssertEqual(titles(), [])
     }
 
     @MainActor

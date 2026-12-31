@@ -12,7 +12,28 @@ final class ActivityOnlySongsTests: XCTestCase {
         return dir
     }
 
+    private static let cacheLock = NSLock()
+    private static nonisolated(unsafe) var cachedMixedURL: URL?
+
     private func writeSnapshotWithActivityOnlyAndInferred(to url: URL) throws {
+        Self.cacheLock.lock()
+        defer { Self.cacheLock.unlock() }
+        if let cached = Self.cachedMixedURL, FileManager.default.fileExists(atPath: cached.path) {
+            try? FileManager.default.removeItem(at: url)
+            try FileManager.default.copyItem(at: cached, to: url)
+            return
+        }
+        let cacheDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("activity-only-shared-\(ProcessInfo.processInfo.processIdentifier)", isDirectory: true)
+        try FileManager.default.createDirectory(at: cacheDir, withIntermediateDirectories: true)
+        let cached = cacheDir.appendingPathComponent("mixed.duckdb")
+        try buildSnapshotWithActivityOnlyAndInferred(to: cached)
+        Self.cachedMixedURL = cached
+        try? FileManager.default.removeItem(at: url)
+        try FileManager.default.copyItem(at: cached, to: url)
+    }
+
+    private func buildSnapshotWithActivityOnlyAndInferred(to url: URL) throws {
         // Standalone track with recording_reason = 'activity_only', recording_id = NULL,
         // artist nullable, preserving title and album (no new view flags).
         // Also includes an inferred-only library track AND a mixed confirmed+inferred song.

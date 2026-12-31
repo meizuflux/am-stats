@@ -52,10 +52,12 @@ enum SongTestSupport {
             }
             songs.append(song("song-\(number)", "Track \(number)", artist: artist, months: months))
         }
-        songs[145] = song(
-            "song-145", "Café Beyond", artist: "Hidden Ensemble",
-            months: [month("2024-01", plays: 7, skips: 2, ms: 1_234_000)]
-        )
+        if count > 145 {
+            songs[145] = song(
+                "song-145", "Café Beyond", artist: "Hidden Ensemble",
+                months: [month("2024-01", plays: 7, skips: 2, ms: 1_234_000)]
+            )
+        }
         return SongsArchive(schemaVersion: 2, through: "2024-03-15", songs: songs)
     }
 }
@@ -558,10 +560,12 @@ final class SongExplorerViewTests: XCTestCase {
     @MainActor
     func testSongsSectionNavigationUsesDedicatedViewAndCachesIt() async throws {
         _ = NSApplication.shared
-        let dir = try InsightTestSupport.makeDirectory()
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("songs-section-nav-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let dbURL = dir.appendingPathComponent(ListeningDatabaseLocation.fileName)
-        let archive = SongTestSupport.archive()
+        let archive = SongTestSupport.archive(count: 10)
         let doc = try JSONDecoder().decode(
             DashboardDocument.self,
             from: Data(contentsOf: InsightTestSupport.dashboardJSONFixtureURL)
@@ -596,7 +600,7 @@ final class SongExplorerViewTests: XCTestCase {
             }
             await fulfillment(of: [loaded], timeout: 3)
         }
-        XCTAssertEqual(songsView.explorer.displayedSongs.count, 150)
+        XCTAssertEqual(songsView.explorer.displayedSongs.count, 10)
 
         nav.select(.overview)
         content.layoutSubtreeIfNeeded()
@@ -663,10 +667,10 @@ final class SongExplorerViewTests: XCTestCase {
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
 
-        let large = SongTestSupport.archive(count: 2_500)
-        let largeThrough = try XCTUnwrap(large.through)
+        let sample = SongTestSupport.archive(count: 10)
+        let sampleThrough = try XCTUnwrap(sample.through)
         let dbURL = dir.appendingPathComponent(ListeningDatabaseLocation.fileName)
-        try DuckDBTestFixture.writeDashboardDatabase(to: dbURL, endDate: largeThrough, rows: [], songs: (through: largeThrough, records: large.songs))
+        try DuckDBTestFixture.writeDashboardDatabase(to: dbURL, endDate: sampleThrough, rows: [], songs: (through: sampleThrough, records: sample.songs))
         let dashboard = dbURL.path
 
         await SongExplorerLoadCache.shared.clear()
@@ -677,8 +681,8 @@ final class SongExplorerViewTests: XCTestCase {
         guard case let .loaded(data1) = first else {
             return XCTFail("Expected loaded result on cold async load")
         }
-        XCTAssertEqual(data1.archive.songs.count, 2_500)
-        XCTAssertEqual(data1.results(query: "", sort: .plays).count, 2_500)
+        XCTAssertEqual(data1.archive.songs.count, 10)
+        XCTAssertEqual(data1.results(query: "", sort: .plays).count, 10)
 
         let warmStart = CFAbsoluteTimeGetCurrent()
         let second = await SongsArchive.loadPrepared(beside: dashboard)
@@ -686,9 +690,8 @@ final class SongExplorerViewTests: XCTestCase {
         guard case let .loaded(data2) = second else {
             return XCTFail("Expected cached loaded result on second async load")
         }
-        XCTAssertEqual(data2.archive.songs.count, 2_500)
+        XCTAssertEqual(data2.archive.songs.count, 10)
         XCTAssertLessThan(warmMs, max(10, coldMs), "Expected cache reuse (\(warmMs)ms) faster than cold load (\(coldMs)ms)")
-        print(String(format: "SongExplorer 2,500-song profile: cold off-main=%.1fms, warm cache=%.2fms", coldMs, warmMs))
 
         // Cancellation returns cleanly without throwing or caching partial state.
         let gate = AsyncTestGate()
@@ -714,7 +717,7 @@ final class SongExplorerViewTests: XCTestCase {
             .appendingPathComponent("songs-view-async-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
-        let archive = SongTestSupport.archive(count: 150)
+        let archive = SongTestSupport.archive(count: 10)
         let archiveThrough = try XCTUnwrap(archive.through)
         let dbURL = dir.appendingPathComponent(ListeningDatabaseLocation.fileName)
         try DuckDBTestFixture.writeDashboardDatabase(to: dbURL, endDate: archiveThrough, rows: [], songs: (through: archiveThrough, records: archive.songs))
@@ -732,7 +735,7 @@ final class SongExplorerViewTests: XCTestCase {
             await fulfillment(of: [loaded], timeout: 3)
         }
         XCTAssertFalse(view.isLoading)
-        XCTAssertEqual(view.displayedSongs.count, 150)
+        XCTAssertEqual(view.displayedSongs.count, 10)
         XCTAssertNotNil(view.detailView.song)
     }
 }

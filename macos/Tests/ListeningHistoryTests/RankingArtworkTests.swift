@@ -59,10 +59,11 @@ final class ArtworkCatalogIndexTests: XCTestCase {
     private func writeV2ArtworkDatabase(to url: URL, appleMusicID: String, purchasedID: String, title: String) throws {
         try? FileManager.default.removeItem(at: url)
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try DuckDBTestFixture.copyEmptyTemplate(to: url, includeViews: true)
         let db = try Database(store: .file(at: url))
         let con = try db.connect()
-        try DuckDBTestFixture.executeV2Schema(on: con)
         try con.execute("""
+            BEGIN TRANSACTION;
             INSERT INTO metadata VALUES
                 ('schema_version', '2'),
                 ('snapshot_id', '00000000-0000-0000-0000-000000000002'),
@@ -90,7 +91,8 @@ final class ArtworkCatalogIndexTests: XCTestCase {
                 (1, 'library', 'LIB-IGNORED', 1, 'confirmed', 'placement'),
                 (1, 'service_matched', 'UNCONFIRMED-SVC', 1, 'source_only', 'pending');
             """)
-        try DuckDBTestFixture.executeV2Views(on: con)
+        try DuckDBTestFixture.refreshCoverage(on: con)
+        try con.execute("COMMIT;")
         try con.execute("CHECKPOINT;")
         withExtendedLifetime(con) {}
         withExtendedLifetime(db) {}

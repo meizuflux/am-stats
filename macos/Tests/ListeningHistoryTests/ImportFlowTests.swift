@@ -1,6 +1,7 @@
 import AppKit
 import DuckDB
 import XCTest
+import zlib
 @testable import ListeningHistory
 
 
@@ -144,25 +145,26 @@ private func writeCoreDatabase(
         snapshotID: snapshotID ?? UUID().uuidString,
         countRows: countRows
     )
-    let db = try Database(store: .file(at: url))
-    let con = try db.connect()
-    if schemaVersion != "2" {
-        try con.execute("UPDATE metadata SET value = '\(schemaVersion)' WHERE key = 'schema_version'")
+    if schemaVersion != "2" || includeLibrary {
+        var sql: [String] = []
+        if schemaVersion != "2" {
+            sql.append("UPDATE metadata SET value = '\(schemaVersion)' WHERE key = 'schema_version'")
+        }
+        if includeLibrary {
+            sql.append("""
+                CREATE TABLE library_summary (id INTEGER, tracks BIGINT);
+                INSERT INTO library_summary VALUES (1, 0);
+                CREATE TABLE library_playlist_summary (id INTEGER);
+                INSERT INTO library_playlist_summary VALUES (1);
+                CREATE TABLE library_listening_summary (id INTEGER);
+                INSERT INTO library_listening_summary VALUES (1);
+                CREATE TABLE library_limitations (position INTEGER PRIMARY KEY, limitation VARCHAR NOT NULL);
+                CREATE TABLE library_stream_months (position INTEGER, month VARCHAR);
+                INSERT OR REPLACE INTO metadata (key, value) VALUES ('library_playback_available', '1')
+                """)
+        }
+        try DuckDBTestFixture.executeSQL(sql.joined(separator: ";\n"), on: url)
     }
-    if includeLibrary {
-        try con.execute("""
-            CREATE TABLE library_summary (id INTEGER, tracks BIGINT);
-            INSERT INTO library_summary VALUES (1, 0);
-            CREATE TABLE library_playlist_summary (id INTEGER);
-            INSERT INTO library_playlist_summary VALUES (1);
-            CREATE TABLE library_listening_summary (id INTEGER);
-            INSERT INTO library_listening_summary VALUES (1);
-            CREATE TABLE library_limitations (position INTEGER PRIMARY KEY, limitation VARCHAR NOT NULL);
-            CREATE TABLE library_stream_months (position INTEGER, month VARCHAR);
-            INSERT OR REPLACE INTO metadata (key, value) VALUES ('library_playback_available', '1');
-            """)
-    }
-    try con.execute("CHECKPOINT")
 }
 
 /// Writes a valid v2 `listening.duckdb` generation into the staged output
@@ -569,17 +571,43 @@ final class ImportResolutionTests: XCTestCase {
         let incompleteInspection = ExportFolderInspector.inspect(root.appendingPathComponent("incomplete"))
         XCTAssertEqual(incompleteInspection.missingRequiredFiles, [ExportFolderInspector.tracksArchiveName])
 
+        func writeStoredZip(entries: [(name: String, data: Data)], to url: URL) throws {
+            var archive = Data()
+            var central = Data()
+            func appendU16(_ d: inout Data, _ v: UInt16) { var le = v.littleEndian; Swift.withUnsafeBytes(of: &le) { d.append(contentsOf: $0) } }
+            func appendU32(_ d: inout Data, _ v: UInt32) { var le = v.littleEndian; Swift.withUnsafeBytes(of: &le) { d.append(contentsOf: $0) } }
+            for entry in entries {
+                let nameData = Data(entry.name.utf8)
+                let crc = entry.data.withUnsafeBytes { buf -> UInt32 in
+                    let base = buf.bindMemory(to: Bytef.self).baseAddress
+                    return UInt32(truncatingIfNeeded: zlib.crc32(0, base, uInt(entry.data.count)))
+                }
+                let size = UInt32(entry.data.count)
+                let offset = UInt32(archive.count)
+                appendU32(&archive, 0x04034b50); appendU16(&archive, 20); appendU16(&archive, 0); appendU16(&archive, 0)
+                appendU16(&archive, 0); appendU16(&archive, 0); appendU32(&archive, crc); appendU32(&archive, size); appendU32(&archive, size)
+                appendU16(&archive, UInt16(nameData.count)); appendU16(&archive, 0)
+                archive.append(nameData); archive.append(entry.data)
+                appendU32(&central, 0x02014b50); appendU16(&central, 20); appendU16(&central, 20); appendU16(&central, 0); appendU16(&central, 0)
+                appendU16(&central, 0); appendU16(&central, 0); appendU32(&central, crc); appendU32(&central, size); appendU32(&central, size)
+                appendU16(&central, UInt16(nameData.count)); appendU16(&central, 0); appendU16(&central, 0); appendU16(&central, 0)
+                appendU16(&central, 0); appendU32(&central, 0); appendU32(&central, offset)
+                central.append(nameData)
+            }
+            let centralOffset = UInt32(archive.count)
+            archive.append(central)
+            appendU32(&archive, 0x06054b50); appendU16(&archive, 0); appendU16(&archive, 0)
+            appendU16(&archive, UInt16(entries.count)); appendU16(&archive, UInt16(entries.count))
+            appendU32(&archive, UInt32(central.count)); appendU32(&archive, centralOffset); appendU16(&archive, 0)
+            try archive.write(to: url)
+        }
+
         // ZIP archives are inspected by names without extracting listening data.
         let zipURL = root.appendingPathComponent("export.zip")
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/zip")
-        process.arguments = ["-q", "-r", zipURL.path, "Apple Music Activity"]
-        process.currentDirectoryURL = export
-        process.standardOutput = FileHandle.nullDevice
-        process.standardError = FileHandle.nullDevice
-        try process.run()
-        process.waitUntilExit()
-        XCTAssertEqual(process.terminationStatus, 0)
+        try writeStoredZip(entries: [
+            ("Apple Music Activity/\(ExportFolderInspector.playActivityCSVName)", Data()),
+            ("Apple Music Activity/\(ExportFolderInspector.tracksArchiveName)", Data())
+        ], to: zipURL)
         XCTAssertTrue(ExportFolderInspector.looksLikeAppleMusicExport(zipURL))
         let archiveInspection = ExportFolderInspector.inspect(zipURL)
         XCTAssertTrue(archiveInspection.isValid)
@@ -594,20 +622,10 @@ final class ImportResolutionTests: XCTestCase {
         XCTAssertEqual(corruptInspection.missingRequiredFiles.count, 2)
 
         // Nested wrapper ZIPs (like Apple privacy exports) are inspected safely without unpacking.
-        let wrapperStage = root.appendingPathComponent("wrapper-stage", isDirectory: true)
-        let wrapperInnerDir = wrapperStage.appendingPathComponent("Wrapper", isDirectory: true)
-        try FileManager.default.createDirectory(at: wrapperInnerDir, withIntermediateDirectories: true)
-        try FileManager.default.copyItem(at: zipURL, to: wrapperInnerDir.appendingPathComponent("Apple_Media_Services.zip"))
         let wrapperZip = root.appendingPathComponent("wrapper.zip")
-        let wrapProc = Process()
-        wrapProc.executableURL = URL(fileURLWithPath: "/usr/bin/zip")
-        wrapProc.arguments = ["-q", "-r", wrapperZip.path, "Wrapper"]
-        wrapProc.currentDirectoryURL = wrapperStage
-        wrapProc.standardOutput = FileHandle.nullDevice
-        wrapProc.standardError = FileHandle.nullDevice
-        try wrapProc.run()
-        wrapProc.waitUntilExit()
-        XCTAssertEqual(wrapProc.terminationStatus, 0)
+        try writeStoredZip(entries: [
+            ("Wrapper/Apple_Media_Services.zip", try Data(contentsOf: zipURL))
+        ], to: wrapperZip)
         let wrapperInspection = ExportFolderInspector.inspect(wrapperZip)
         XCTAssertTrue(wrapperInspection.isValid)
         XCTAssertTrue(wrapperInspection.isArchive)
@@ -615,32 +633,10 @@ final class ImportResolutionTests: XCTestCase {
         XCTAssertTrue(wrapperInspection.foundFiles.contains(ExportFolderInspector.tracksArchiveName))
 
         // Unrelated nested ZIP must not falsely validate.
-        let otherInner = root.appendingPathComponent("other-inner", isDirectory: true)
-        try FileManager.default.createDirectory(at: otherInner, withIntermediateDirectories: true)
-        try Data("hello".utf8).write(to: otherInner.appendingPathComponent("notes.txt"))
         let otherInnerZip = root.appendingPathComponent("other.zip")
-        let otherInnerProc = Process()
-        otherInnerProc.executableURL = URL(fileURLWithPath: "/usr/bin/zip")
-        otherInnerProc.arguments = ["-q", "-r", otherInnerZip.path, "notes.txt"]
-        otherInnerProc.currentDirectoryURL = otherInner
-        otherInnerProc.standardOutput = FileHandle.nullDevice
-        otherInnerProc.standardError = FileHandle.nullDevice
-        try otherInnerProc.run()
-        otherInnerProc.waitUntilExit()
-        XCTAssertEqual(otherInnerProc.terminationStatus, 0)
-        let unrelatedStage = root.appendingPathComponent("unrelated-stage", isDirectory: true)
-        try FileManager.default.createDirectory(at: unrelatedStage, withIntermediateDirectories: true)
-        try FileManager.default.copyItem(at: otherInnerZip, to: unrelatedStage.appendingPathComponent("other.zip"))
+        try writeStoredZip(entries: [("notes.txt", Data("hello".utf8))], to: otherInnerZip)
         let unrelatedWrapperZip = root.appendingPathComponent("unrelated-wrapper.zip")
-        let unrelatedProc = Process()
-        unrelatedProc.executableURL = URL(fileURLWithPath: "/usr/bin/zip")
-        unrelatedProc.arguments = ["-q", "-r", unrelatedWrapperZip.path, "other.zip"]
-        unrelatedProc.currentDirectoryURL = unrelatedStage
-        unrelatedProc.standardOutput = FileHandle.nullDevice
-        unrelatedProc.standardError = FileHandle.nullDevice
-        try unrelatedProc.run()
-        unrelatedProc.waitUntilExit()
-        XCTAssertEqual(unrelatedProc.terminationStatus, 0)
+        try writeStoredZip(entries: [("other.zip", try Data(contentsOf: otherInnerZip))], to: unrelatedWrapperZip)
         XCTAssertFalse(ExportFolderInspector.inspect(unrelatedWrapperZip).isValid)
     }
 

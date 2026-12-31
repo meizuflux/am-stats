@@ -5,7 +5,19 @@ import XCTest
 
 
 private func writeControlsDatabase(to url: URL, snapshotID: String) throws {
-    try DuckDBTestFixture.writeV2Database(to: url, snapshotID: snapshotID)
+    try DuckDBTestFixture.copyEmptyTemplate(to: url, includeViews: true)
+    let idSQL = DuckDBTestFixture.sqlString(snapshotID)
+    try DuckDBTestFixture.executeSQL("""
+        INSERT INTO metadata VALUES
+            ('schema_version', '2'),
+            ('snapshot_id', \(idSQL)),
+            ('resolver_version', '1'),
+            ('normalization_version', '1');
+        INSERT INTO sources VALUES
+            (1, 'activity', 0, 'missing', 'utc_local', NULL, NULL, NULL),
+            (2, 'daily', 0, 'missing', 'source_day', NULL, NULL, NULL),
+            (3, 'library', 0, 'available', 'snapshot', NULL, NULL, NULL);
+        """, on: url)
 }
 
 final class SnapshotDataControlsTests: XCTestCase {

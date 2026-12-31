@@ -4,6 +4,9 @@ import XCTest
 @testable import ListeningHistory
 
 enum ScopedOverviewTestSupport {
+    private static let cacheLock = NSLock()
+    private static nonisolated(unsafe) var cachedURLs: [String: URL] = [:]
+
     static func sql(_ value: String?) -> String {
         guard let value else { return "NULL" }
         return "'" + value.replacingOccurrences(of: "'", with: "''") + "'"
@@ -15,8 +18,19 @@ enum ScopedOverviewTestSupport {
         dailyStart: String = "2024-01-01",
         dailyThrough: String = "2024-01-05"
     ) throws {
-        _ = dailyStart
-        _ = dailyThrough
+        let key = "\(dailyAvailable)-\(dailyStart)-\(dailyThrough)"
+        cacheLock.lock()
+        defer { cacheLock.unlock() }
+        if let existing = cachedURLs[key], FileManager.default.fileExists(atPath: existing.path) {
+            try? FileManager.default.removeItem(at: url)
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try FileManager.default.copyItem(at: existing, to: url)
+            return
+        }
+        let cacheDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("scoped-overview-shared-\(ProcessInfo.processInfo.processIdentifier)", isDirectory: true)
+        try FileManager.default.createDirectory(at: cacheDir, withIntermediateDirectories: true)
+        let cached = cacheDir.appendingPathComponent("\(key).duckdb")
         let activityRows: [V2ActivityRow] = [
             V2ActivityRow(date: "2023-12-15", artist: "Artist A", title: "Song Dec", genre: "Pop", milliseconds: 9_000, playlistRef: "p1", playlistTitle: "Mix One", trackID: 10),
             V2ActivityRow(date: "2024-01-01", artist: "Artist A", title: "Song 1", genre: "Pop", milliseconds: 10_000, playlistRef: "p1", playlistTitle: "Mix One", trackID: 1),
@@ -38,11 +52,15 @@ enum ScopedOverviewTestSupport {
             V2DailyCountRow(sourceDay: "2024-01-05", localDay: "2024-01-05", artist: "Artist F", title: "Song 6", plays: 1, skips: 0, trackID: 6)
         ].filter { $0.sourceDay >= dailyStart && $0.sourceDay <= dailyThrough } : []
         try DuckDBTestFixture.writeV2Database(
-            to: url,
+            to: cached,
             activityRows: activityRows,
             countRows: countRows,
             dailyAvailability: dailyAvailable ? "available" : "missing"
         )
+        cachedURLs[key] = cached
+        try? FileManager.default.removeItem(at: url)
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.copyItem(at: cached, to: url)
     }
 }
 

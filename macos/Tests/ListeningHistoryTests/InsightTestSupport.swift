@@ -41,8 +41,8 @@ enum InsightTestSupport {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("insight-tests-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        try DuckDBTestFixture.writeDatabaseFromSnapshotJSON(
-            dashboardJSONFixtureURL,
+        try FileManager.default.copyItem(
+            at: dashboardFixtureURL,
             to: dir.appendingPathComponent(ListeningDatabaseLocation.fileName)
         )
         return dir

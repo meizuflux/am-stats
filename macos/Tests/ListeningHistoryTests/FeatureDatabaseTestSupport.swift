@@ -55,7 +55,7 @@ enum FeatureDatabaseTestSupport {
 
         let createSongs = includeSongsTables ?? (songs != nil)
         let createDays = includeDayTables ?? (days != nil)
-        let includeViews = createSongs && createDays
+        let allViews = createSongs && createDays
         let dailyAvailability: String? = (days?.playCoverage?.available == true || songs?.through != nil)
             ? "available"
             : "missing"
@@ -64,16 +64,14 @@ enum FeatureDatabaseTestSupport {
             activityRows: activityRows,
             songs: createSongs ? songs.map { (through: $0.through, records: $0.songs) } : nil,
             dailyAvailability: dailyAvailability,
-            includeViews: includeViews,
+            includeViews: true,
             includeSongActivityEvents: days == nil
         )
-        if !includeViews {
-            // Re-run only requested subsets so tests simulating missing views behave cleanly.
-            let db = try Database(store: .file(at: url))
-            let con = try db.connect()
-            try DuckDBTestFixture.executeV2Views(on: con)
+        if !allViews {
+            // Drop only omitted view subsets so tests simulating missing views behave cleanly.
+            var drops: [String] = []
             if !createSongs {
-                try con.execute("""
+                drops.append("""
                     DROP VIEW IF EXISTS v_songs_catalog;
                     DROP VIEW IF EXISTS v_song_months;
                     DROP VIEW IF EXISTS v_song_activity_months;
@@ -81,14 +79,14 @@ enum FeatureDatabaseTestSupport {
                     """)
             }
             if !createDays {
-                try con.execute("""
+                drops.append("""
                     DROP VIEW IF EXISTS v_day_detail_events;
                     DROP VIEW IF EXISTS v_day_play_coverage;
                     """)
             }
-            try con.execute("CHECKPOINT")
-            withExtendedLifetime(con) {}
-            withExtendedLifetime(db) {}
+            if !drops.isEmpty {
+                try DuckDBTestFixture.executeSQL(drops.joined(separator: "\n"), on: url)
+            }
         }
     }
 }

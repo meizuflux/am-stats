@@ -432,7 +432,26 @@ WHERE span.lo IS NOT NULL;
 
 CREATE OR REPLACE VIEW v_song_months AS
 WITH scope AS (
-  SELECT * FROM v_month_coverage WHERE basis = 'source'
+  SELECT month_start,
+         bool_or(complete) FILTER (WHERE measure = 'plays') AS p_complete,
+         bool_or(complete) FILTER (WHERE measure = 'skips') AS s_complete,
+         bool_or(complete) FILTER (WHERE measure = 'reported_ms') AS r_complete,
+         max(partial_days) FILTER (WHERE measure = 'plays') AS p_partial,
+         max(partial_days) FILTER (WHERE measure = 'skips') AS s_partial,
+         max(partial_days) FILTER (WHERE measure = 'reported_ms') AS r_partial,
+         max(observed_days) FILTER (WHERE measure = 'plays') AS p_obs,
+         max(observed_days) FILTER (WHERE measure = 'skips') AS s_obs,
+         max(observed_days) FILTER (WHERE measure = 'reported_ms') AS r_obs,
+         max(unknown_days) FILTER (WHERE measure = 'plays') AS p_unk,
+         max(unknown_days) FILTER (WHERE measure = 'skips') AS s_unk,
+         max(unknown_days) FILTER (WHERE measure = 'reported_ms') AS r_unk,
+         max(gap_days) FILTER (WHERE measure = 'plays') AS p_gap,
+         max(gap_days) FILTER (WHERE measure = 'skips') AS s_gap,
+         max(gap_days) FILTER (WHERE measure = 'reported_ms') AS r_gap,
+         count(*) FILTER (WHERE measure IN ('plays', 'skips', 'reported_ms')) = 3
+           AND coalesce(bool_and(required_sources_available) FILTER (WHERE measure IN ('plays', 'skips', 'reported_ms')), false) AS req_ok
+  FROM v_month_coverage WHERE basis = 'source'
+  GROUP BY month_start
 ), monthly AS (
   SELECT date_trunc('month', source_day)::DATE AS month_start, recording_id,
          CASE WHEN recording_id IS NULL THEN track_id END AS standalone_track_id,
@@ -446,35 +465,31 @@ WITH scope AS (
   FROM v_counts WHERE recording_id IS NULL AND track_id IS NULL
 )
 SELECT m.*,
-       coalesce(p.complete, false) AS plays_complete,
-       coalesce(s.complete, false) AS skips_complete,
-       coalesce(r.complete, false) AS reported_ms_complete,
+       coalesce(sc.p_complete, false) AS plays_complete,
+       coalesce(sc.s_complete, false) AS skips_complete,
+       coalesce(sc.r_complete, false) AS reported_ms_complete,
        u.month_start IS NULL AS attribution_complete,
-       CASE WHEN coalesce(p.complete, false) THEN 'complete'
-            WHEN coalesce(p.partial_days, 0) > 0 OR coalesce(p.observed_days, 0) > 0 THEN 'partial'
+       CASE WHEN coalesce(sc.p_complete, false) THEN 'complete'
+            WHEN coalesce(sc.p_partial, 0) > 0 OR coalesce(sc.p_obs, 0) > 0 THEN 'partial'
             ELSE 'unknown' END AS plays_state,
-       CASE WHEN coalesce(s.complete, false) THEN 'complete'
-            WHEN coalesce(s.partial_days, 0) > 0 OR coalesce(s.observed_days, 0) > 0 THEN 'partial'
+       CASE WHEN coalesce(sc.s_complete, false) THEN 'complete'
+            WHEN coalesce(sc.s_partial, 0) > 0 OR coalesce(sc.s_obs, 0) > 0 THEN 'partial'
             ELSE 'unknown' END AS skips_state,
-       CASE WHEN coalesce(r.complete, false) THEN 'complete'
-            WHEN coalesce(r.partial_days, 0) > 0 OR coalesce(r.observed_days, 0) > 0 THEN 'partial'
+       CASE WHEN coalesce(sc.r_complete, false) THEN 'complete'
+            WHEN coalesce(sc.r_partial, 0) > 0 OR coalesce(sc.r_obs, 0) > 0 THEN 'partial'
             ELSE 'unknown' END AS reported_ms_state,
-       coalesce(p.observed_days, 0) AS plays_observed_days,
-       coalesce(p.unknown_days, 0) AS plays_unknown_days,
-       coalesce(p.gap_days, 0) AS plays_gap_days,
-       coalesce(s.observed_days, 0) AS skips_observed_days,
-       coalesce(s.unknown_days, 0) AS skips_unknown_days,
-       coalesce(s.gap_days, 0) AS skips_gap_days,
-       coalesce(r.observed_days, 0) AS reported_ms_observed_days,
-       coalesce(r.unknown_days, 0) AS reported_ms_unknown_days,
-       coalesce(r.gap_days, 0) AS reported_ms_gap_days,
-       coalesce(p.required_sources_available, false)
-         AND coalesce(s.required_sources_available, false)
-         AND coalesce(r.required_sources_available, false) AS required_sources_available
+       coalesce(sc.p_obs, 0) AS plays_observed_days,
+       coalesce(sc.p_unk, 0) AS plays_unknown_days,
+       coalesce(sc.p_gap, 0) AS plays_gap_days,
+       coalesce(sc.s_obs, 0) AS skips_observed_days,
+       coalesce(sc.s_unk, 0) AS skips_unknown_days,
+       coalesce(sc.s_gap, 0) AS skips_gap_days,
+       coalesce(sc.r_obs, 0) AS reported_ms_observed_days,
+       coalesce(sc.r_unk, 0) AS reported_ms_unknown_days,
+       coalesce(sc.r_gap, 0) AS reported_ms_gap_days,
+       coalesce(sc.req_ok, false) AS required_sources_available
 FROM monthly m
-LEFT JOIN scope p ON m.month_start = p.month_start AND p.measure = 'plays'
-LEFT JOIN scope s ON m.month_start = s.month_start AND s.measure = 'skips'
-LEFT JOIN scope r ON m.month_start = r.month_start AND r.measure = 'reported_ms'
+LEFT JOIN scope sc ON m.month_start = sc.month_start
 LEFT JOIN unresolved u ON m.month_start = u.month_start;
 
 CREATE OR REPLACE VIEW v_song_activity_months AS
@@ -627,42 +642,61 @@ LEFT JOIN events_by_day e USING (day)
 WHERE dm.basis = 'local' AND dm.measure = 'activity_ms';
 
 CREATE OR REPLACE VIEW v_home_daily_counts AS
-WITH days AS (
-  SELECT DISTINCT day FROM v_day_measures WHERE basis = 'source'
-)
-SELECT d.day,
-       p.amount AS plays, p.state AS plays_state, p.reason AS plays_reason,
-       s.amount AS skips, s.state AS skips_state, s.reason AS skips_reason,
-       r.amount AS reported_ms, r.state AS reported_ms_state, r.reason AS reported_ms_reason
-FROM days d
-LEFT JOIN v_day_measures p ON p.day = d.day AND p.basis = 'source' AND p.measure = 'plays'
-LEFT JOIN v_day_measures s ON s.day = d.day AND s.basis = 'source' AND s.measure = 'skips'
-LEFT JOIN v_day_measures r ON r.day = d.day AND r.basis = 'source' AND r.measure = 'reported_ms';
+SELECT day,
+       max(amount) FILTER (WHERE measure = 'plays') AS plays,
+       max(state) FILTER (WHERE measure = 'plays') AS plays_state,
+       max(reason) FILTER (WHERE measure = 'plays') AS plays_reason,
+       max(amount) FILTER (WHERE measure = 'skips') AS skips,
+       max(state) FILTER (WHERE measure = 'skips') AS skips_state,
+       max(reason) FILTER (WHERE measure = 'skips') AS skips_reason,
+       max(amount) FILTER (WHERE measure = 'reported_ms') AS reported_ms,
+       max(state) FILTER (WHERE measure = 'reported_ms') AS reported_ms_state,
+       max(reason) FILTER (WHERE measure = 'reported_ms') AS reported_ms_reason
+FROM v_day_measures
+WHERE basis = 'source'
+GROUP BY day;
 
 CREATE OR REPLACE VIEW v_home_daily_allocated AS
-WITH days AS (
-  SELECT DISTINCT day FROM v_day_measures WHERE basis = 'local'
+WITH dm AS (
+  SELECT day,
+         max(amount) FILTER (WHERE measure = 'plays') AS plays,
+         max(state) FILTER (WHERE measure = 'plays') AS plays_state,
+         max(reason) FILTER (WHERE measure = 'plays') AS plays_reason,
+         max(amount) FILTER (WHERE measure = 'skips') AS skips,
+         max(state) FILTER (WHERE measure = 'skips') AS skips_state,
+         max(reason) FILTER (WHERE measure = 'skips') AS skips_reason,
+         max(amount) FILTER (WHERE measure = 'reported_ms') AS reported_ms,
+         max(state) FILTER (WHERE measure = 'reported_ms') AS reported_ms_state,
+         max(reason) FILTER (WHERE measure = 'reported_ms') AS reported_ms_reason
+  FROM v_day_measures
+  WHERE basis = 'local'
+  GROUP BY day
 ),
-unalloc_p AS (SELECT 1 AS flag FROM v_unallocated_local_measures WHERE measure = 'plays'),
-unalloc_s AS (SELECT 1 AS flag FROM v_unallocated_local_measures WHERE measure = 'skips'),
-unalloc_r AS (SELECT 1 AS flag FROM v_unallocated_local_measures WHERE measure = 'reported_ms')
-SELECT d.day,
-       p.amount AS plays, p.state AS plays_state, p.reason AS plays_reason,
-       s.amount AS skips, s.state AS skips_state, s.reason AS skips_reason,
-       r.amount AS reported_ms, r.state AS reported_ms_state, r.reason AS reported_ms_reason,
-       (EXISTS (SELECT 1 FROM unalloc_p) OR up.day IS NOT NULL) AS plays_unallocated_impact,
-       (EXISTS (SELECT 1 FROM unalloc_s) OR us.day IS NOT NULL) AS skips_unallocated_impact,
-       (EXISTS (SELECT 1 FROM unalloc_r) OR ur.day IS NOT NULL) AS reported_ms_unallocated_impact,
-       (EXISTS (SELECT 1 FROM unalloc_p) OR up.day IS NOT NULL
-        OR EXISTS (SELECT 1 FROM unalloc_s) OR us.day IS NOT NULL
-        OR EXISTS (SELECT 1 FROM unalloc_r) OR ur.day IS NOT NULL) AS has_unallocated_impact
-FROM days d
-LEFT JOIN v_day_measures p ON p.day = d.day AND p.basis = 'local' AND p.measure = 'plays'
-LEFT JOIN v_day_measures s ON s.day = d.day AND s.basis = 'local' AND s.measure = 'skips'
-LEFT JOIN v_day_measures r ON r.day = d.day AND r.basis = 'local' AND r.measure = 'reported_ms'
-LEFT JOIN v_unallocated_local_days up ON up.day = d.day AND up.measure = 'plays'
-LEFT JOIN v_unallocated_local_days us ON us.day = d.day AND us.measure = 'skips'
-LEFT JOIN v_unallocated_local_days ur ON ur.day = d.day AND ur.measure = 'reported_ms';
+um AS (
+  SELECT coalesce(bool_or(measure = 'plays'), false) AS p,
+         coalesce(bool_or(measure = 'skips'), false) AS s,
+         coalesce(bool_or(measure = 'reported_ms'), false) AS r
+  FROM v_unallocated_local_measures
+),
+ud AS (
+  SELECT day,
+         coalesce(bool_or(measure = 'plays'), false) AS p,
+         coalesce(bool_or(measure = 'skips'), false) AS s,
+         coalesce(bool_or(measure = 'reported_ms'), false) AS r
+  FROM v_unallocated_local_days
+  GROUP BY day
+)
+SELECT dm.day,
+       dm.plays, dm.plays_state, dm.plays_reason,
+       dm.skips, dm.skips_state, dm.skips_reason,
+       dm.reported_ms, dm.reported_ms_state, dm.reported_ms_reason,
+       (um.p OR coalesce(ud.p, false)) AS plays_unallocated_impact,
+       (um.s OR coalesce(ud.s, false)) AS skips_unallocated_impact,
+       (um.r OR coalesce(ud.r, false)) AS reported_ms_unallocated_impact,
+       (um.p OR um.s OR um.r OR coalesce(ud.p OR ud.s OR ud.r, false)) AS has_unallocated_impact
+FROM dm
+CROSS JOIN um
+LEFT JOIN ud USING (day);
 
 CREATE OR REPLACE VIEW v_home_hourly AS
 SELECT local_day AS day,
@@ -763,16 +797,33 @@ LEFT JOIN recordings r ON r.recording_id = a.recording_id;
 -- Source basis carries exact per-source-day unallocated sums; local basis sets unallocated_* sums
 -- to NULL while flagging has_unallocated_impact and counting potentially affecting rows.
 CREATE OR REPLACE VIEW v_day_play_coverage AS
-WITH src_unalloc AS (
+WITH dm AS MATERIALIZED (
+  SELECT day, basis,
+         max(amount) FILTER (WHERE measure = 'plays') AS plays,
+         max(state) FILTER (WHERE measure = 'plays') AS plays_state,
+         max(reason) FILTER (WHERE measure = 'plays') AS plays_reason,
+         max(amount) FILTER (WHERE measure = 'skips') AS skips,
+         max(state) FILTER (WHERE measure = 'skips') AS skips_state,
+         max(reason) FILTER (WHERE measure = 'skips') AS skips_reason,
+         max(amount) FILTER (WHERE measure = 'reported_ms') AS reported_ms,
+         max(state) FILTER (WHERE measure = 'reported_ms') AS reported_ms_state,
+         max(reason) FILTER (WHERE measure = 'reported_ms') AS reported_ms_reason
+  FROM v_day_measures
+  WHERE basis IN ('source', 'local')
+  GROUP BY day, basis
+),
+b AS MATERIALIZED (SELECT * FROM v_coverage_bounds),
+unalloc AS MATERIALIZED (SELECT * FROM v_unallocated),
+src_unalloc AS (
   SELECT source_day AS day,
          count(*) AS unallocated_rows,
          CAST(sum(plays) AS BIGINT) AS unallocated_plays,
          CAST(sum(skips) AS BIGINT) AS unallocated_skips,
          CAST(sum(reported_ms) AS BIGINT) AS unallocated_reported_ms
-  FROM v_unallocated
+  FROM unalloc
   GROUP BY source_day
 ),
-back_span AS (
+back_span AS MATERIALIZED (
   SELECT CAST(least(greatest(1, coalesce((
     SELECT max(coalesce(
       least(greatest(0, datediff('day', local_start::DATE, local_end::DATE)), 14),
@@ -783,33 +834,65 @@ back_span AS (
       AND (local_end IS NULL OR local_end >= local_start)
   ), 0)), 14) + 1 AS INTEGER) AS back_days
 ),
-unalloc_by_src_day AS (
+unalloc_by_src_day AS MATERIALIZED (
   SELECT source_day, day_status, count(*) AS row_count
-  FROM v_unallocated
+  FROM unalloc
   GROUP BY source_day, day_status
 ),
 unsupported_count AS (
   SELECT coalesce(sum(row_count), 0) AS n FROM unalloc_by_src_day WHERE day_status = 'unsupported'
 ),
-local_unalloc_rows AS (
-  SELECT d.day,
-         CAST(uc.n + coalesce((
-           SELECT sum(u.row_count) FROM unalloc_by_src_day u CROSS JOIN back_span b
-           WHERE u.day_status = 'unmatched'
-             AND d.day BETWEEN u.source_day - b.back_days AND u.source_day + 1
-         ), 0) + coalesce((
-           SELECT count(DISTINCT u2.count_id) FROM v_unallocated u2 CROSS JOIN back_span b
-           WHERE u2.day_status = 'ambiguous'
-             AND ((d.day BETWEEN u2.source_day - b.back_days AND u2.source_day + 1)
-               OR EXISTS (
-                 SELECT 1 FROM field_evidence e
-                 JOIN activity_events a ON a.event_id = e.evidence_row
-                 WHERE e.row_id = u2.count_id AND e.field_name = 'local_day'
-                   AND a.local_start::DATE = d.day
-               ))
-         ), 0) AS BIGINT) AS unallocated_rows
-  FROM v_home_daily_allocated d
-  CROSS JOIN unsupported_count uc
+um AS (
+  SELECT coalesce(bool_or(measure = 'plays'), false) AS p,
+         coalesce(bool_or(measure = 'skips'), false) AS s,
+         coalesce(bool_or(measure = 'reported_ms'), false) AS r
+  FROM v_unallocated_local_measures
+),
+ud AS (
+  SELECT day,
+         coalesce(bool_or(measure = 'plays'), false) AS p,
+         coalesce(bool_or(measure = 'skips'), false) AS s,
+         coalesce(bool_or(measure = 'reported_ms'), false) AS r
+  FROM v_unallocated_local_days
+  GROUP BY day
+),
+local_dm AS MATERIALIZED (
+  SELECT dm.day, dm.plays, dm.skips, dm.reported_ms,
+         dm.plays_state, dm.plays_reason,
+         dm.skips_state, dm.skips_reason,
+         dm.reported_ms_state, dm.reported_ms_reason,
+         (um.p OR um.s OR um.r OR coalesce(ud.p OR ud.s OR ud.r, false)) AS has_unallocated_impact
+  FROM dm
+  CROSS JOIN um
+  LEFT JOIN ud USING (day)
+  WHERE dm.basis = 'local'
+),
+local_unalloc_unmatched AS (
+  SELECT d.day, sum(u.row_count) AS n
+  FROM local_dm d
+  CROSS JOIN back_span bs
+  JOIN unalloc_by_src_day u
+    ON u.day_status = 'unmatched'
+   AND d.day BETWEEN u.source_day - bs.back_days AND u.source_day + 1
+  GROUP BY d.day
+),
+local_unalloc_ambiguous AS (
+  SELECT day, count(*) AS n
+  FROM (
+    SELECT d.day, u2.count_id
+    FROM local_dm d
+    CROSS JOIN back_span bs
+    JOIN unalloc u2
+      ON u2.day_status = 'ambiguous'
+     AND d.day BETWEEN u2.source_day - bs.back_days AND u2.source_day + 1
+    UNION
+    SELECT a.local_start::DATE AS day, u2.count_id
+    FROM unalloc u2
+    JOIN field_evidence e ON e.row_id = u2.count_id AND e.field_name = 'local_day'
+    JOIN activity_events a ON a.event_id = e.evidence_row
+    WHERE u2.day_status = 'ambiguous'
+  )
+  GROUP BY day
 )
 SELECT c.day, 'source' AS basis,
        c.plays, c.skips, c.reported_ms,
@@ -831,9 +914,10 @@ SELECT c.day, 'source' AS basis,
        u.unallocated_reported_ms,
        b.daily_available,
        b.daily_through_day
-FROM v_home_daily_counts c
+FROM dm c
 LEFT JOIN src_unalloc u USING (day)
-CROSS JOIN v_coverage_bounds b
+CROSS JOIN b
+WHERE c.basis = 'source'
 UNION ALL
 SELECT l.day, 'local' AS basis,
        l.plays, l.skips, l.reported_ms,
@@ -849,15 +933,17 @@ SELECT l.day, 'local' AS basis,
        l.skips_state, l.skips_reason,
        l.reported_ms_state, l.reported_ms_reason,
        l.has_unallocated_impact,
-       CASE WHEN l.has_unallocated_impact THEN lu.unallocated_rows ELSE CAST(0 AS BIGINT) END AS unallocated_rows,
+       CASE WHEN l.has_unallocated_impact THEN CAST(uc.n + coalesce(um2.n, 0) + coalesce(ua.n, 0) AS BIGINT) ELSE CAST(0 AS BIGINT) END AS unallocated_rows,
        NULL::BIGINT AS unallocated_plays,
        NULL::BIGINT AS unallocated_skips,
        NULL::BIGINT AS unallocated_reported_ms,
        b.daily_available,
        b.daily_through_day
-FROM v_home_daily_allocated l
-LEFT JOIN local_unalloc_rows lu USING (day)
-CROSS JOIN v_coverage_bounds b;
+FROM local_dm l
+CROSS JOIN unsupported_count uc
+LEFT JOIN local_unalloc_unmatched um2 USING (day)
+LEFT JOIN local_unalloc_ambiguous ua USING (day)
+CROSS JOIN b;
 
 CREATE OR REPLACE VIEW v_songs_catalog AS
 WITH song_members AS (
@@ -949,14 +1035,20 @@ inferred_activity AS (
   GROUP BY recording_id, standalone_track_id
 ),
 states AS (
-  SELECT basis, measure,
-         CASE WHEN count(*) > 0 AND count(*) FILTER (WHERE state = 'complete') = count(*)
-              THEN 'complete'
-              WHEN count(*) FILTER (WHERE state IN ('partial', 'complete')) > 0
-              THEN 'partial'
-              ELSE 'unknown' END AS state
-  FROM v_day_measures
-  GROUP BY basis, measure
+  SELECT coalesce(max(CASE WHEN basis = 'source' AND measure = 'plays' THEN state END), 'unknown') AS plays_state,
+         coalesce(max(CASE WHEN basis = 'source' AND measure = 'skips' THEN state END), 'unknown') AS skips_state,
+         coalesce(max(CASE WHEN basis = 'source' AND measure = 'reported_ms' THEN state END), 'unknown') AS reported_ms_state,
+         coalesce(max(CASE WHEN basis = 'local' AND measure = 'activity_ms' THEN state END), 'unknown') AS activity_ms_state
+  FROM (
+    SELECT basis, measure,
+           CASE WHEN count(*) > 0 AND count(*) FILTER (WHERE state = 'complete') = count(*)
+                THEN 'complete'
+                WHEN count(*) FILTER (WHERE state IN ('partial', 'complete')) > 0
+                THEN 'partial'
+                ELSE 'unknown' END AS state
+    FROM v_day_measures
+    GROUP BY basis, measure
+  )
 )
 SELECT pt.recording_id,
        pt.standalone_track_id,
@@ -969,10 +1061,10 @@ SELECT pt.recording_id,
        rc.release_count,
        coalesce(pc.playlist_position_count, 0) AS playlist_position_count,
        st.plays, st.skips, st.reported_ms, st.activity_ms,
-       coalesce((SELECT state FROM states WHERE basis = 'source' AND measure = 'plays'), 'unknown') AS plays_state,
-       coalesce((SELECT state FROM states WHERE basis = 'source' AND measure = 'skips'), 'unknown') AS skips_state,
-       coalesce((SELECT state FROM states WHERE basis = 'source' AND measure = 'reported_ms'), 'unknown') AS reported_ms_state,
-       coalesce((SELECT state FROM states WHERE basis = 'local' AND measure = 'activity_ms'), 'unknown') AS activity_ms_state,
+       sv.plays_state,
+       sv.skips_state,
+       sv.reported_ms_state,
+       sv.activity_ms_state,
        coalesce(mu.non_additive_across_artists, false) AS non_additive_across_artists,
        coalesce(df.has_probable_duplicates, false) AS has_probable_duplicates,
        coalesce(df.has_review_candidates, false) AS has_review_candidates,
@@ -982,6 +1074,7 @@ SELECT pt.recording_id,
        coalesce(inf.has_inferred_activity, false) AS has_inferred_activity,
        inf.inferred_activity_ms
 FROM primary_track pt
+CROSS JOIN states sv
 LEFT JOIN v_song_totals st
   ON st.recording_id IS NOT DISTINCT FROM pt.recording_id
  AND st.standalone_track_id IS NOT DISTINCT FROM pt.standalone_track_id

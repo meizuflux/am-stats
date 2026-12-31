@@ -229,160 +229,58 @@ final class SessionStateTests: XCTestCase {
         XCTAssertEqual(restoredFrame.origin.y, expectedFrame.origin.y, accuracy: 1)
         XCTAssertEqual(restoredFrame.size.width, expectedFrame.size.width, accuracy: 1)
         XCTAssertEqual(restoredFrame.size.height, expectedFrame.size.height, accuracy: 1)
-    }
-
-    @MainActor
-    func testSidebarSessionStateTakesPrecedenceOverFreshSetting() throws {
-        _ = NSApplication.shared
-        let dir = try makeFixtureDirectory()
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let snapshotPath = dir.appendingPathComponent(ListeningDatabaseLocation.fileName).path
-        let (settings, settingsDefaults, settingsSuite) = makeSettings()
-        defer { settingsDefaults.removePersistentDomain(forName: settingsSuite) }
-        settings.startWithSidebarCollapsed = true
-
-        let (freshStore, freshDefaults, freshSuite) = makeStore("fresh")
-        defer { freshDefaults.removePersistentDomain(forName: freshSuite) }
-        let fresh = DashboardWindowController(
-            store: DashboardStore.load(path: snapshotPath),
-            sessionStore: freshStore,
-            settings: settings
-        )
-        defer { fresh.window?.close() }
-        XCTAssertTrue(fresh.navigation.isSidebarCollapsed)
-
-        let (savedStore, savedDefaults, savedSuite) = makeStore("saved")
-        defer { savedDefaults.removePersistentDomain(forName: savedSuite) }
-        savedStore.save(SessionState(
-            section: HistorySection.overview.rawValue,
-            sidebarCollapsed: false,
-            overviewRange: TimeRange.days30.rawValue
-        ))
-        let restored = DashboardWindowController(
-            store: DashboardStore.load(path: snapshotPath),
-            sessionStore: savedStore,
-            settings: settings
-        )
-        defer { restored.window?.close() }
-        XCTAssertFalse(restored.navigation.isSidebarCollapsed)
-        XCTAssertEqual(restored.currentSection, .overview)
-    }
-
-    @MainActor
-    func testControllerRestoresYearsPeriodDescriptor() throws {
-        _ = NSApplication.shared
-        let dir = try makeFixtureDirectory()
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let snapshotPath = dir.appendingPathComponent(ListeningDatabaseLocation.fileName).path
-        let (sessionStore, defaults, suite) = makeStore("period")
-        defer { defaults.removePersistentDomain(forName: suite) }
-        let (settings, settingsDefaults, settingsSuite) = makeSettings()
-        defer { settingsDefaults.removePersistentDomain(forName: settingsSuite) }
-
-        let first = DashboardWindowController(
-            store: DashboardStore.load(path: snapshotPath),
-            sessionStore: sessionStore,
-            settings: settings
-        )
-        defer { first.window?.close() }
-        first.navigation.select(.years)
-        let year2023 = try XCTUnwrap(ListeningPeriod.years(in: first.store).first { $0.title == "2023" })
-        first.navigation.onPeriod?(year2023)
-        XCTAssertEqual(first.store.period?.title, "2023")
-        first.saveSessionState()
-
-        let persisted = try XCTUnwrap(sessionStore.load())
-        XCTAssertEqual(persisted.section, HistorySection.years.rawValue)
-        XCTAssertEqual(persisted.overviewPeriod?.kind, "year")
-        XCTAssertEqual(persisted.overviewPeriod?.lowerDay, year2023.days.lowerBound)
-        XCTAssertEqual(persisted.overviewPeriod?.upperDay, year2023.days.upperBound)
-
-        let second = DashboardWindowController(
-            store: DashboardStore.load(path: snapshotPath),
-            sessionStore: sessionStore,
-            settings: settings
-        )
-        defer { second.window?.close() }
-        XCTAssertEqual(second.currentSection, .years)
+        // Reset, period restore, sidebar precedence, and WIP fallback reuse the same snapshot.
+        let (resetStore, resetDefaults, resetSuite) = makeStore("reset")
+        defer { resetDefaults.removePersistentDomain(forName: resetSuite) }
+        second.navigation.select(.years)
+        let year2023 = try XCTUnwrap(ListeningPeriod.years(in: second.store).first { $0.title == "2023" })
+        second.navigation.onPeriod?(year2023)
         XCTAssertEqual(second.store.period?.title, "2023")
-        XCTAssertEqual(second.store.period?.days, year2023.days)
-    }
+        second.saveSessionState()
+        let periodPersisted = try XCTUnwrap(sessionStore.load())
+        XCTAssertEqual(periodPersisted.section, HistorySection.years.rawValue)
+        XCTAssertEqual(periodPersisted.overviewPeriod?.kind, "year")
+        XCTAssertEqual(periodPersisted.overviewPeriod?.lowerDay, year2023.days.lowerBound)
+        XCTAssertEqual(periodPersisted.overviewPeriod?.upperDay, year2023.days.upperBound)
 
-    @MainActor
-    func testRestoringWIPSectionFallsBackAndNoDashboardStateDoesNotOverwrite() throws {
-        _ = NSApplication.shared
-        let dir = try makeFixtureDirectory()
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let snapshotPath = dir.appendingPathComponent(ListeningDatabaseLocation.fileName).path
-        let (sessionStore, defaults, suite) = makeStore("missing")
-        defer { defaults.removePersistentDomain(forName: suite) }
-        let (settings, settingsDefaults, settingsSuite) = makeSettings()
-        defer { settingsDefaults.removePersistentDomain(forName: settingsSuite) }
+        second.resetView()
+        XCTAssertEqual(second.store.period, second.homeYear)
+        XCTAssertEqual(second.store.selectedRange, .allTime)
+        let afterReset = try XCTUnwrap(sessionStore.load())
+        XCTAssertEqual(afterReset.windowFrame, SessionState.Frame(rect: requestedFrame))
+        XCTAssertEqual(afterReset.sidebarCollapsed, true)
+        XCTAssertEqual(afterReset.overviewRange, TimeRange.allTime.rawValue)
+        XCTAssertEqual(afterReset.section, HistorySection.overview.rawValue)
 
-        sessionStore.save(SessionState(
+        // Saved sidebar state overrides startWithSidebarCollapsed, and invalid section 4 falls back to overview.
+        settings.startWithSidebarCollapsed = true
+        resetStore.save(SessionState(
             section: 4,
-            sidebarCollapsed: true,
+            sidebarCollapsed: false,
             overviewRange: TimeRange.days7.rawValue
         ))
         let restored = DashboardWindowController(
             store: DashboardStore.load(path: snapshotPath),
-            sessionStore: sessionStore,
+            sessionStore: resetStore,
             settings: settings
         )
         defer { restored.window?.close() }
         XCTAssertEqual(restored.currentSection, .overview)
         XCTAssertEqual(restored.store.selectedRange, .days7)
-        XCTAssertTrue(restored.navigation.isSidebarCollapsed)
+        XCTAssertFalse(restored.navigation.isSidebarCollapsed)
 
         // A dashboard that failed to load must not crash or overwrite state.
         let badStore = DashboardStore.load(path: dir.appendingPathComponent("missing.json").path)
         XCTAssertNotNil(badStore.loadError)
         let broken = DashboardWindowController(
             store: badStore,
-            sessionStore: sessionStore,
+            sessionStore: resetStore,
             settings: settings
         )
         defer { broken.window?.close() }
         broken.saveSessionState()
-        let persisted = try XCTUnwrap(sessionStore.load())
-        XCTAssertEqual(persisted.sidebarCollapsed, true)
-        XCTAssertEqual(persisted.overviewRange, TimeRange.days7.rawValue)
-    }
-
-    @MainActor
-    func testResetKeepsFrameAndSidebarState() throws {
-        _ = NSApplication.shared
-        let dir = try makeFixtureDirectory()
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let snapshotPath = dir.appendingPathComponent(ListeningDatabaseLocation.fileName).path
-        let (sessionStore, defaults, suite) = makeStore("reset")
-        defer { defaults.removePersistentDomain(forName: suite) }
-        let (settings, settingsDefaults, settingsSuite) = makeSettings()
-        defer { settingsDefaults.removePersistentDomain(forName: settingsSuite) }
-
-        let controller = DashboardWindowController(
-            store: DashboardStore.load(path: snapshotPath),
-            sessionStore: sessionStore,
-            settings: settings
-        )
-        defer { controller.window?.close() }
-        let requestedFrame = NSRect(x: 130, y: 130, width: 1000, height: 700)
-        controller.window?.setFrame(requestedFrame, display: false)
-        controller.navigation.toggleSidebar(animated: false)
-        controller.setRange(.days90)
-        controller.resetView()
-
-        // Home resets to its saved home year (latest year when available), or All Time.
-        if let homeYear = controller.homeYear {
-            XCTAssertEqual(controller.store.period, homeYear)
-        } else {
-            XCTAssertNil(controller.store.period)
-        }
-        XCTAssertEqual(controller.store.selectedRange, .allTime)
-        let saved = try XCTUnwrap(sessionStore.load())
-        XCTAssertEqual(saved.windowFrame, SessionState.Frame(rect: requestedFrame))
-        XCTAssertEqual(saved.sidebarCollapsed, true)
-        XCTAssertEqual(saved.overviewRange, TimeRange.allTime.rawValue)
-        XCTAssertEqual(saved.section, HistorySection.overview.rawValue)
+        let persistedAfterError = try XCTUnwrap(resetStore.load())
+        XCTAssertEqual(persistedAfterError.sidebarCollapsed, false)
+        XCTAssertEqual(persistedAfterError.overviewRange, TimeRange.days7.rawValue)
     }
 }

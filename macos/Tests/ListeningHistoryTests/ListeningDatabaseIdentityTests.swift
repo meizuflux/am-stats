@@ -25,8 +25,12 @@ final class ListeningDatabaseIdentityTests: XCTestCase {
         }
     }
 
-    private func writeDatabase(to url: URL, schemaVersion: Int = 2) throws {
-        try DuckDBTestFixture.writeV2Database(
+    private static let sharedV2URL: URL = {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("listening-db-identity-shared-\(ProcessInfo.processInfo.processIdentifier)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let url = dir.appendingPathComponent("listening.duckdb")
+        try! DuckDBTestFixture.writeV2Database(
             to: url,
             activityRows: [
                 V2ActivityRow(date: "2024-02-01", hour: 10, artist: "Artist A", title: "Alpha Song", milliseconds: 60_000, trackID: 1),
@@ -43,11 +47,15 @@ final class ListeningDatabaseIdentityTests: XCTestCase {
                 V2DailyCountRow(sourceDay: "2024-02-01", localDay: "2024-02-01", artist: "Cafe", title: "Plain Song", plays: 1, skips: 0, trackID: 5)
             ]
         )
+        return url
+    }()
+
+    private func writeDatabase(to url: URL, schemaVersion: Int = 2) throws {
+        try? FileManager.default.removeItem(at: url)
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.copyItem(at: Self.sharedV2URL, to: url)
         if schemaVersion != 2 {
-            let db = try Database(store: .file(at: url))
-            let con = try db.connect()
-            try con.execute("UPDATE metadata SET value = '\(schemaVersion)' WHERE key = 'schema_version'")
-            try con.execute("CHECKPOINT")
+            try DuckDBTestFixture.executeSQL("UPDATE metadata SET value = '\(schemaVersion)' WHERE key = 'schema_version'", on: url)
         }
     }
 

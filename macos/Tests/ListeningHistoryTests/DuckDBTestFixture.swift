@@ -160,22 +160,18 @@ enum DuckDBTestFixture {
         includeViews: Bool = true,
         includeSongActivityEvents: Bool = true
     ) throws {
-        try? FileManager.default.removeItem(at: url)
-        try FileManager.default.createDirectory(
-            at: url.deletingLastPathComponent(),
-            withIntermediateDirectories: true
-        )
+        try copyEmptyTemplate(to: url, includeViews: includeViews)
         let db = try Database(store: .file(at: url))
         let con = try db.connect()
-        try executeV2Schema(on: con)
 
-        // One transaction: committing each INSERT separately dominates large fixtures.
-        try con.execute("BEGIN TRANSACTION")
-        try con.execute("""
+        // Buffer all INSERTs so DuckDB parses and executes the fixture in one call.
+        var statements: [String] = ["BEGIN TRANSACTION"]
+        func emit(_ sql: String) { statements.append(sql) }
+        emit("""
             INSERT INTO metadata VALUES ('schema_version', '2');
             INSERT INTO metadata VALUES ('snapshot_id', \(sqlString(snapshotID)));
             INSERT INTO metadata VALUES ('resolver_version', '1');
-            INSERT INTO metadata VALUES ('normalization_version', '1');
+            INSERT INTO metadata VALUES ('normalization_version', '1')
             """)
 
         var nextRowID: Int64 = 1
@@ -196,7 +192,7 @@ enum DuckDBTestFixture {
         func allocRow(sourceID: Int64) throws -> Int64 {
             let rid = nextRowID
             nextRowID += 1
-            try con.execute("INSERT INTO source_rows VALUES (\(rid), \(sourceID), \(rid), 0, 'included', NULL)")
+            emit("INSERT INTO source_rows VALUES (\(rid), \(sourceID), \(rid), 0, 'included', NULL)")
             return rid
         }
 
@@ -212,7 +208,7 @@ enum DuckDBTestFixture {
             let tk = title.map(ListeningDatabase.canonicalArtistKey)
             let ak = artist.map(ListeningDatabase.canonicalArtistKey)
             let alk = album.map(ListeningDatabase.canonicalArtistKey)
-            try con.execute("""
+            emit("""
                 INSERT INTO observations (row_id, title, artist, album, genre, isrc, duration_ms, title_key, artist_key, album_key)
                 VALUES (\(rowID), \(sqlString(title)), \(sqlString(artist)), \(sqlString(album)),
                         \(sqlString(genre)), \(sqlString(isrc)), \(sqlInt(durationMs)),
@@ -229,7 +225,7 @@ enum DuckDBTestFixture {
 
         let actAvail = activityAvailability ?? (hasActivitySource() ? "available" : "missing")
         let dayAvail = dailyAvailability ?? (hasDailySource() ? "available" : "missing")
-        try con.execute("""
+        emit("""
             INSERT INTO sources VALUES (1, 'activity', 0, \(sqlString(actAvail)), 'utc_local', NULL, NULL, NULL);
             INSERT INTO sources VALUES (2, 'daily', 0, \(sqlString(dayAvail)), 'source_day', NULL, NULL, NULL);
             INSERT INTO sources VALUES (3, 'library', 0, 'available', 'snapshot', NULL, NULL, NULL);
@@ -245,7 +241,7 @@ enum DuckDBTestFixture {
             try insertObservation(rowID: rid, title: nil, artist: trimmed, album: nil, genre: nil)
             let aid = nextArtistID
             nextArtistID += 1
-            try con.execute("INSERT INTO artists VALUES (\(aid), \(rid), NULL, \(sqlString(trimmed)), \(sqlString(key)))")
+            emit("INSERT INTO artists VALUES (\(aid), \(rid), NULL, \(sqlString(trimmed)), \(sqlString(key)))")
             artistIDByKey[key] = aid
             return aid
         }
@@ -260,7 +256,7 @@ enum DuckDBTestFixture {
             try insertObservation(rowID: rid, title: nil, artist: nil, album: trimmed, genre: nil)
             let alid = nextAlbumID
             nextAlbumID += 1
-            try con.execute("""
+            emit("""
                 INSERT INTO albums (album_id, source_row, title, title_key)
                 VALUES (\(alid), \(rid), \(sqlString(trimmed)), \(sqlString(key)))
                 """)
@@ -279,7 +275,7 @@ enum DuckDBTestFixture {
             }
             if !recordingIDs.contains(recID) {
                 let tk = ListeningDatabase.canonicalArtistKey(title)
-                try con.execute("""
+                emit("""
                     INSERT INTO recordings VALUES (\(recID), \(sqlString(title)), \(sqlString(tk)), \(sqlString(isrc)), \(sqlInt(durationMs)))
                     """)
                 recordingIDs.insert(recID)
@@ -329,7 +325,7 @@ enum DuckDBTestFixture {
                 let recStatus = recordingID != nil ? "confirmed" : "unresolved"
                 let recReason = recordingReason ?? (recordingID != nil ? "fixture_confirmed" : "standalone")
                 let tk = ListeningDatabase.canonicalArtistKey(title)
-                try con.execute("""
+                emit("""
                     INSERT INTO tracks (track_id, source_row, album_id, recording_id, title, title_key, genre, duration_ms, recording_status, recording_reason)
                     VALUES (\(tid), \(rid), \(sqlInt(alid)), \(sqlInt(recordingID)), \(sqlString(title)),
                             \(sqlString(tk)), \(sqlString(genre)), \(sqlInt(durationMs)),
@@ -338,13 +334,13 @@ enum DuckDBTestFixture {
                 let allArtists = ([artist].compactMap { $0 } + extraArtists)
                 for (idx, aName) in allArtists.enumerated() {
                     if let aid = try ensureArtist(aName) {
-                        try con.execute("""
+                        emit("""
                             INSERT INTO track_artists VALUES (\(tid), \(idx + 1), \(aid), \(sqlString(aName)), \(idx == 0 ? "'primary'" : "'featured'"))
                             """)
                     }
                 }
                 if let catalogID, !catalogID.isEmpty {
-                    try con.execute("""
+                    emit("""
                         INSERT INTO track_identifiers VALUES (\(rid), 'apple_music', \(sqlString(catalogID)), \(tid), 'confirmed', 'fixture')
                         """)
                 }
@@ -365,7 +361,7 @@ enum DuckDBTestFixture {
             let rid = try allocRow(sourceID: 3)
             let pid = nextPlaylistID
             nextPlaylistID += 1
-            try con.execute("""
+            emit("""
                 INSERT INTO playlists (playlist_id, row_id, playlist_ref, title, imported)
                 VALUES (\(pid), \(rid), \(sqlString(ref)), \(sqlString(title)), TRUE)
                 """)
@@ -403,7 +399,7 @@ enum DuckDBTestFixture {
                     if month.plays > 0 || month.skips > 0 {
                         let rid = try allocRow(sourceID: 2)
                         try insertObservation(rowID: rid, title: record.title, artist: record.artist, album: record.albumTitle, genre: record.genre)
-                        try con.execute("""
+                        emit("""
                             INSERT INTO daily_track_counts (
                                 count_id, source_day, plays, skips, reported_ms,
                                 artist_id, track_id, direct_recording_id, match_reason,
@@ -418,7 +414,7 @@ enum DuckDBTestFixture {
                     if includeSongActivityEvents, month.milliseconds > 0 {
                         let rid = try allocRow(sourceID: 1)
                         try insertObservation(rowID: rid, title: record.title, artist: record.artist, album: record.albumTitle, genre: record.genre, durationMs: month.milliseconds)
-                        try con.execute("""
+                        emit("""
                             INSERT INTO activity_events (
                                 event_id, start_utc, end_utc, offset_s, local_start, local_end, duration_ms,
                                 artist_id, resolved_artist, resolved_genre, track_id, direct_recording_id,
@@ -460,7 +456,7 @@ enum DuckDBTestFixture {
             let pid = try ensurePlaylist(ref: row.playlistRef, title: row.playlistTitle)
             let hh = String(format: "%02d", max(0, min(23, row.hour)))
             let localStart = "\(row.date) \(hh):00:00"
-            try con.execute("""
+            emit("""
                 INSERT INTO activity_events (
                     event_id, start_utc, end_utc, offset_s, local_start, local_end, duration_ms,
                     item_type, end_reason, playlist_id, playlist_ref, playlist_title,
@@ -498,7 +494,7 @@ enum DuckDBTestFixture {
             }
             let directRecID: Int64? = tid == nil ? recID : nil
             let localDaySQL = row.localDay.map { "DATE \(sqlString($0))" } ?? "NULL"
-            try con.execute("""
+            emit("""
                 INSERT INTO daily_track_counts (
                     count_id, source_day, plays, skips, reported_ms,
                     artist_id, track_id, direct_recording_id, match_reason,
@@ -511,10 +507,11 @@ enum DuckDBTestFixture {
                 """)
         }
 
-        try con.execute("COMMIT")
         if includeViews {
-            try executeV2Views(on: con)
+            statements.append(coverageRefreshSQL)
         }
+        statements.append("COMMIT")
+        try con.execute(statements.joined(separator: ";\n"))
         try con.execute("CHECKPOINT")
         withExtendedLifetime(con) {}
         withExtendedLifetime(db) {}
@@ -555,16 +552,104 @@ enum DuckDBTestFixture {
             .deletingLastPathComponent() // repo root
     }
 
+    private static let templateLock = NSLock()
+    private static let schemaSQL: String = {
+        let url = repoRoot().appendingPathComponent("analysis/amstats/storage/schema.sql")
+        return try! String(contentsOf: url, encoding: .utf8)
+    }()
+    private static let viewsSQL: String = {
+        let url = repoRoot().appendingPathComponent("analysis/amstats/storage/views.sql")
+        return try! String(contentsOf: url, encoding: .utf8)
+    }()
+    private static let coverageRefreshSQL: String = {
+        let startMarker = "DELETE FROM coverage WHERE evidence_id IS NULL;"
+        let endMarker = "ON CONFLICT (day, basis, measure) DO NOTHING;"
+        guard let start = viewsSQL.range(of: startMarker)?.lowerBound,
+              let end = viewsSQL.range(of: endMarker, range: start..<viewsSQL.endIndex)?.upperBound else {
+            preconditionFailure("Could not locate coverage refresh block in views.sql")
+        }
+        return String(viewsSQL[start..<end])
+    }()
+
+    private static let templateDirURL: URL = {
+        let fm = FileManager.default
+        let root = repoRoot()
+        func stamp(_ rel: String) -> String {
+            let url = root.appendingPathComponent(rel)
+            let attrs = (try? fm.attributesOfItem(atPath: url.path)) ?? [:]
+            let size = (attrs[.size] as? NSNumber)?.int64Value ?? 0
+            let mtime = Int64(((attrs[.modificationDate] as? Foundation.Date)?.timeIntervalSince1970 ?? 0) * 1000)
+            return "\(size)-\(mtime)"
+        }
+        let tag = "\(stamp("analysis/amstats/storage/schema.sql"))_\(stamp("analysis/amstats/storage/views.sql"))"
+        return fm.temporaryDirectory.appendingPathComponent("amstats-v2-templates-\(tag)", isDirectory: true)
+    }()
+
+    private static func cachedTemplate(name: String, includeViews: Bool) throws -> URL {
+        templateLock.lock()
+        defer { templateLock.unlock() }
+        let dir = templateDirURL
+        let target = dir.appendingPathComponent(name)
+        if FileManager.default.fileExists(atPath: target.path) {
+            return target
+        }
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let staging = dir.appendingPathComponent("\(UUID().uuidString).duckdb")
+        do {
+            let db = try Database(store: .file(at: staging))
+            let con = try db.connect()
+            try con.execute(schemaSQL)
+            if includeViews {
+                try con.execute(viewsSQL)
+            }
+            try con.execute("CHECKPOINT")
+            withExtendedLifetime(con) {}
+            withExtendedLifetime(db) {}
+        }
+        if FileManager.default.fileExists(atPath: target.path) {
+            try? FileManager.default.removeItem(at: staging)
+            return target
+        }
+        do {
+            try FileManager.default.moveItem(at: staging, to: target)
+        } catch {
+            try? FileManager.default.removeItem(at: staging)
+            if FileManager.default.fileExists(atPath: target.path) {
+                return target
+            }
+            throw error
+        }
+        return target
+    }
+
+    static func copyEmptyTemplate(to url: URL, includeViews: Bool = true) throws {
+        try? FileManager.default.removeItem(at: url)
+        try FileManager.default.createDirectory(
+            at: url.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        let templateURL = includeViews ? try emptyTemplateWithViews() : try emptyTemplateNoViews()
+        try FileManager.default.copyItem(at: templateURL, to: url)
+    }
+
+    static func refreshCoverage(on con: Connection) throws {
+        try con.execute(coverageRefreshSQL)
+    }
+
+    private static func emptyTemplateNoViews() throws -> URL {
+        try cachedTemplate(name: "empty-no-views.duckdb", includeViews: false)
+    }
+
+    private static func emptyTemplateWithViews() throws -> URL {
+        try cachedTemplate(name: "empty-with-views.duckdb", includeViews: true)
+    }
+
     static func executeV2Schema(on con: Connection) throws {
-        let schemaURL = repoRoot().appendingPathComponent("analysis/amstats/storage/schema.sql")
-        let sql = try String(contentsOf: schemaURL, encoding: .utf8)
-        try con.execute(sql)
+        try con.execute(schemaSQL)
     }
 
     static func executeV2Views(on con: Connection) throws {
-        let viewsURL = repoRoot().appendingPathComponent("analysis/amstats/storage/views.sql")
-        let sql = try String(contentsOf: viewsURL, encoding: .utf8)
-        try con.execute(sql)
+        try con.execute(viewsSQL)
     }
 
     static func temporaryDatabaseURL(prefix: String = "listening-test") -> URL {

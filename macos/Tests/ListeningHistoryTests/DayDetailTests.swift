@@ -28,7 +28,18 @@ final class DayDetailTests: XCTestCase {
         ])
     }
 
+    private static let cacheLock = NSLock()
+    private static nonisolated(unsafe) var cachedSyntheticDBs: [Bool: URL] = [:]
+
     private func writeSyntheticDashboardAndDays(to dir: URL, includeDays: Bool = true) throws -> (URL, URL) {
+        Self.cacheLock.lock()
+        defer { Self.cacheLock.unlock() }
+        let dbURL = dir.appendingPathComponent("listening.duckdb")
+        if let cached = Self.cachedSyntheticDBs[includeDays], FileManager.default.fileExists(atPath: cached.path) {
+            try? FileManager.default.removeItem(at: dbURL)
+            try FileManager.default.copyItem(at: cached, to: dbURL)
+            return (dbURL, dbURL)
+        }
         let dashboard = """
         {
           "schemaVersion": 1,
@@ -42,17 +53,23 @@ final class DayDetailTests: XCTestCase {
           ]
         }
         """
-        let dbURL = dir.appendingPathComponent("listening.duckdb")
+        let cacheDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("day-detail-shared-\(ProcessInfo.processInfo.processIdentifier)", isDirectory: true)
+        try FileManager.default.createDirectory(at: cacheDir, withIntermediateDirectories: true)
+        let cached = cacheDir.appendingPathComponent(includeDays ? "with-days.duckdb" : "no-days.duckdb")
         let document = try JSONDecoder().decode(DashboardDocument.self, from: Data(dashboard.utf8))
         if includeDays {
             try FeatureDatabaseTestSupport.makeDatabase(
-                at: dbURL,
+                at: cached,
                 dashboard: document,
                 days: syntheticDays()
             )
         } else {
-            try DuckDBTestFixture.writeDashboardDatabase(to: dbURL, endDate: document.endDate, rows: document.rows)
+            try DuckDBTestFixture.writeDashboardDatabase(to: cached, endDate: document.endDate, rows: document.rows)
         }
+        Self.cachedSyntheticDBs[includeDays] = cached
+        try? FileManager.default.removeItem(at: dbURL)
+        try FileManager.default.copyItem(at: cached, to: dbURL)
         return (dbURL, dbURL)
     }
 

@@ -185,22 +185,19 @@ final class RobustnessRegressionTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: dir) }
         let dbPath = try writeDashboard(to: dir, endDate: "2025-01-31")
         let dbURL = URL(fileURLWithPath: dbPath)
-        func writeSongs(sourceDay: String) throws {
-            try DuckDBTestFixture.writeV2Database(
-                to: dbURL,
-                activityRows: [
-                    V2ActivityRow(date: "2025-01-31", artist: "Artist", genre: "Genre", milliseconds: 1_000, trackID: 1)
-                ],
-                countRows: [
-                    V2DailyCountRow(sourceDay: sourceDay, localDay: "2025-01-31", artist: "Artist", title: "T", plays: 2, skips: 1, trackID: 1)
-                ]
-            )
-        }
-        try writeSongs(sourceDay: "2025-01-31")
+        try DuckDBTestFixture.writeV2Database(
+            to: dbURL,
+            activityRows: [
+                V2ActivityRow(date: "2025-01-31", artist: "Artist", genre: "Genre", milliseconds: 1_000, trackID: 1)
+            ],
+            countRows: [
+                V2DailyCountRow(sourceDay: "2025-01-31", localDay: "2025-01-31", artist: "Artist", title: "T", plays: 2, skips: 1, trackID: 1)
+            ]
+        )
         XCTAssertNotNil(SongsArchive.load(beside: dbPath))
-        try writeSongs(sourceDay: "2025-01-25")
+        try DuckDBTestFixture.executeSQL("UPDATE daily_track_counts SET source_day = DATE '2025-01-25'", on: dbURL)
         XCTAssertNotNil(SongsArchive.load(beside: dbPath))
-        try writeSongs(sourceDay: "2025-02-01")
+        try DuckDBTestFixture.executeSQL("UPDATE daily_track_counts SET source_day = DATE '2025-02-01'", on: dbURL)
         XCTAssertNil(SongsArchive.load(beside: dbPath))
     }
 

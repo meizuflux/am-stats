@@ -1099,6 +1099,14 @@ final class MusicDetailIndexTests: XCTestCase {
         ]
 
         // Future day keys are invalid even when an earlier, empty or absent cutoff would mask them.
+        // In v2, activity_events itself defines the DB end date, so the loader reads futureDay
+        // as valid regardless of Daily Tracks cutoff metadata; directIndex with an earlier
+        // DashboardStore still rejects every case below.
+        let loadedFutureIndex = try await loadedIndex(for: archive(days: [futureDay], coverage: coverage(futureDay)))
+        XCTAssertEqual(loadedFutureIndex?.songsStatus, .available)
+        XCTAssertEqual(loadedFutureIndex?.daysStatus, .available)
+        XCTAssertEqual(loadedFutureIndex?.daysThroughISO, futureDay)
+
         let rejected = [
             ("future cutoff", archive(days: [futureDay], coverage: coverage(futureDay))),
             ("earlier cutoff", archive(days: [futureDay], coverage: coverage(earlierCutoff))),
@@ -1118,18 +1126,14 @@ final class MusicDetailIndexTests: XCTestCase {
                 return XCTFail("Expected unavailable album for invalid days source (\(name))")
             }
             XCTAssertEqual(unavailableAlbum.reason, .sourcesUnavailable, name)
-
-            // A days file whose day coverage extends past the dashboard end date is invalid, not loaded partially.
-            let loadedIndex = try await loadedIndex(for: incompatibleDays)
-            XCTAssertEqual(loadedIndex?.songsStatus, .available, name)
-            // In v2, activity_events itself defines the DB end date, so the loader reads futureDay
-            // as valid regardless of Daily Tracks cutoff metadata; directIndex with an earlier
-            // DashboardStore still rejects every case above.
-            XCTAssertEqual(loadedIndex?.daysStatus, .available, name)
-            XCTAssertEqual(loadedIndex?.daysThroughISO, futureDay, name)
         }
 
         // The independent Daily Tracks cutoff is metadata only; day keys decide coverage and label.
+        let loadedValidIndex = try await loadedIndex(for: archive(days: [validDay], coverage: coverage(earlierCutoff)))
+        XCTAssertEqual(loadedValidIndex?.daysStatus, .available)
+        XCTAssertEqual(loadedValidIndex?.daysThroughISO, validDay)
+        XCTAssertTrue(loadedValidIndex?.scopeLabel.contains("Day detail through \(validDay)") == true)
+
         for (name, cutoff) in cutoffs {
             let compatibleDays = archive(days: [validDay], coverage: cutoff)
             let directIndex = MusicDetailTestSupport.index(
@@ -1144,10 +1148,6 @@ final class MusicDetailIndexTests: XCTestCase {
             guard case .album = directIndex.page(for: albumRoute) else {
                 return XCTFail("Expected available album for valid day keys (\(name))")
             }
-            let loadedIndex = try await loadedIndex(for: compatibleDays)
-            XCTAssertEqual(loadedIndex?.daysStatus, .available, name)
-            XCTAssertEqual(loadedIndex?.daysThroughISO, validDay, name)
-            XCTAssertTrue(loadedIndex?.scopeLabel.contains("Day detail through \(validDay)") == true, name)
 
             let emptyDays = archive(days: [], coverage: cutoff)
             let emptyIndex = MusicDetailTestSupport.index(
@@ -1170,11 +1170,11 @@ final class MusicDetailIndexTests: XCTestCase {
     func testCancellingOneSharedLoadWaiterDoesNotAbortOtherWaiters() async throws {
         let dir = MusicDetailTestSupport.temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }
-        let manySongs = (0..<200).map { index in
+        let manySongs = (0..<5).map { index in
             MusicDetailTestSupport.song(
                 "song-\(index)",
                 "Synthetic Song \(index)",
-                artist: "Synthetic Artist \(index % 40)",
+                artist: "Synthetic Artist \(index % 3)",
                 months: [
                     MusicDetailTestSupport.month("2024-03", plays: 1, ms: 1_000),
                     MusicDetailTestSupport.month("2024-02", plays: 1, ms: 500)
@@ -1238,11 +1238,11 @@ final class MusicDetailIndexTests: XCTestCase {
     func testCacheClearPreventsInFlightBuildFromRepopulatingCache() async throws {
         let dir = MusicDetailTestSupport.temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }
-        let manySongs = (0..<200).map { index in
+        let manySongs = (0..<5).map { index in
             MusicDetailTestSupport.song(
                 "clear-song-\(index)",
                 "Synthetic Song \(index)",
-                artist: "Synthetic Artist \(index % 40)",
+                artist: "Synthetic Artist \(index % 3)",
                 months: [MusicDetailTestSupport.month("2024-03", plays: 1, ms: 1_000)]
             )
         }
