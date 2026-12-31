@@ -467,6 +467,22 @@ class UnifiedPipelineTests(unittest.TestCase):
             "missing_export_input",
         )
 
+    def test_complementary_archives_supply_one_export(self) -> None:
+        folder = test_events.write_export(self.root / "split", [test_events.make_row()])
+        tracks = folder / "Apple Music Activity" / library.TRACKS_ZIP
+        second = self.root / "library.zip"
+        with zipfile.ZipFile(second, "w") as archive:
+            archive.write(tracks, "different/wrapper/" + tracks.name)
+        tracks.unlink()
+        first = make_zip_from_directory(folder, self.root / "plays.zip")
+        rc, output, _, _ = self.run_core(input_path=first, additional_inputs=[second])
+        self.assertEqual(rc, 0)
+        with duckdb.connect(str(output / "listening.duckdb"), read_only=True) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM activity_events").fetchone(), (1,))
+        rc, _, events, _ = self.run_core(input_path=first, additional_inputs=[second, second], name="duplicate")
+        self.assertEqual(rc, 2)
+        self.assertEqual(events[-1]["message"], "please only import one export")
+
     def test_multiple_complete_exports_rejected_in_folder_and_zip(self) -> None:
         folder = self.root / "multiple"
         test_events.write_export(folder / "one", [test_events.make_row()], daily=False)

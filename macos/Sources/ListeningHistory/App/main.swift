@@ -31,7 +31,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private var pendingInspectionID: UUID?
 
     private struct ImportJob {
-        let input: URL
+        let inputs: [URL]
         let dataDir: URL
     }
 
@@ -282,7 +282,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         view.onUseExistingLocal = { [weak self] in self?.openExistingLocalDashboard() }
         view.onOpenRecent = { [weak self] source in self?.openRecentSource(source) }
         view.onDropExportFolder = { [weak self] url in self?.handleImportFolder(url) }
-        view.onDropZipArchive = { [weak self] url in self?.handleImportFolder(url) }
+        view.onDropZipArchives = { [weak self] urls in self?.inspectExportAndStartImport(urls) }
         view.onDropSnapshot = { [weak self] url in self?.openSnapshotFromUser(url) }
         view.setFetchArtworkEnabled(AppSettings.shared.fetchMissingArtworkFromApple)
         view.onToggleFetchArtwork = { enabled in AppSettings.shared.fetchMissingArtworkFromApple = enabled }
@@ -343,23 +343,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
 
     private func inspectExportAndStartImport(_ url: URL, dataDir: URL? = nil, replaceExistingWindows: Bool = false) {
-        let standardized = url.standardizedFileURL
+        inspectExportAndStartImport([url], dataDir: dataDir, replaceExistingWindows: replaceExistingWindows)
+    }
+
+    private func inspectExportAndStartImport(_ urls: [URL], dataDir: URL? = nil, replaceExistingWindows: Bool = false) {
+        let inputs = urls.map(\.standardizedFileURL)
+        guard let standardized = inputs.first else { return }
         var isDirectory: ObjCBool = false
         let exists = FileManager.default.fileExists(atPath: standardized.path, isDirectory: &isDirectory)
         let isArchive = exists && !isDirectory.boolValue
-        if isArchive {
+        if isArchive || inputs.count > 1 {
             let token = UUID()
             pendingInspectionID = token
             if welcomeView != nil {
                 welcomeView?.setState(.working("Inspecting export archive…"))
             }
             DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-                let inspection = ExportFolderInspector.inspect(standardized)
+                guard let selected = ExportFolderInspector.inspectSelection(inputs) else { return }
                 DispatchQueue.main.async {
                     guard let self, self.pendingInspectionID == token else { return }
                     self.pendingInspectionID = nil
                     self.completeExportInspection(
-                        inspection, input: standardized, dataDir: dataDir,
+                        selected.inspection, input: selected.input, additionalInputs: selected.additionalInputs, dataDir: dataDir,
                         replaceExistingWindows: replaceExistingWindows
                     )
                 }
@@ -374,7 +379,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
 
     private func completeExportInspection(
-        _ inspection: ExportFolderInspection, input: URL, dataDir: URL?,
+        _ inspection: ExportFolderInspection, input: URL, additionalInputs: [URL] = [], dataDir: URL?,
         replaceExistingWindows: Bool = false
     ) {
         guard inspection.isValid else {
@@ -393,7 +398,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             }
         }
         startImport(
-            input: input, dataDir: destination, inspection: inspection,
+            input: input, additionalInputs: additionalInputs, dataDir: destination, inspection: inspection,
             replaceExistingWindows: replaceExistingWindows
         )
     }
@@ -434,7 +439,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
 
     private func startImport(
-        input: URL, dataDir: URL, inspection: ExportFolderInspection,
+        input: URL, additionalInputs: [URL] = [], dataDir: URL, inspection: ExportFolderInspection,
         replaceExistingWindows: Bool = false
     ) {
         guard FileManager.default.fileExists(atPath: input.path) else {
@@ -461,7 +466,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             return
         }
 
-        let plan = service.commands(input: input, dataDir: dataDir)
+        let plan = service.commands(input: input, additionalInputs: additionalInputs, dataDir: dataDir)
         let view = ImportView(frame: .zero)
         view.configure(
             steps: plan.map { ImportView.Step(id: $0.id, title: $0.title, isOptional: $0.isOptional) },
@@ -497,7 +502,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         let runner = ProcessImportRunner()
         currentImportRunner?.cancel()
         currentImportRunner = runner
-        let job = ImportJob(input: input, dataDir: dataDir)
+        let job = ImportJob(inputs: [input] + additionalInputs, dataDir: dataDir)
         currentImportJob = job
         pendingDashboardURL = nil
         openDashboardWhenReady = false
@@ -520,7 +525,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             do {
                 let dashboard = try SnapshotDataControls.importing(dataDir) { destination in
                     try service.runPipeline(
-                        input: input, dataDir: destination,
+                        input: input, additionalInputs: additionalInputs, dataDir: destination,
                         runner: runner, onProgress: nil, onOutput: { _ in }, onEvent: onEvent
                     )
                 }
@@ -545,7 +550,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
     private func retryCurrentImport() {
         guard let job = currentImportJob else { return }
-        inspectExportAndStartImport(job.input, dataDir: job.dataDir)
+        inspectExportAndStartImport(job.inputs, dataDir: job.dataDir)
     }
 
     private func finishImport(_ result: Result<URL, ImportFailure>, input: URL, dataDir: URL) {
@@ -614,22 +619,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         panel.canChooseDirectories = true
         panel.canChooseFiles = true
         panel.allowedContentTypes = [.folder, .zip]
-        panel.allowsMultipleSelection = false
+        panel.allowsMultipleSelection = true
         panel.canCreateDirectories = false
         panel.title = "Import Apple Music Export"
-        panel.message = reimport == nil
-            ? "Choose the extracted Apple Music export folder or a .zip archive containing Apple Music Activity."
-            : "The original export folder is no longer available. Choose the extracted Apple Music export folder or a .zip archive containing Apple Music Activity."
+        panel.message = "Choose your export folder or select all the ZIPs from one download. The app will find the Apple Music files."
         panel.prompt = reimport == nil ? "Import" : "Reimport"
-        let selection = panel.runModal() == .OK ? panel.url : nil
-        if let reimport {
-            guard currentImportRunner == nil else { return }
-            reimport.reimport(selection: selection) { input, destination in
-                inspectExportAndStartImport(input, dataDir: destination, replaceExistingWindows: true)
-            }
-        } else if let selection {
-            inspectExportAndStartImport(selection, replaceExistingWindows: replaceExistingWindows)
-        }
+        guard panel.runModal() == .OK, currentImportRunner == nil else { return }
+        inspectExportAndStartImport(panel.urls, dataDir: reimport?.root, replaceExistingWindows: replaceExistingWindows)
     }
 
     private func chooseSnapshot() {
