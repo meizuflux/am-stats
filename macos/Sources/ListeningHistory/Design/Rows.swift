@@ -6,9 +6,12 @@ final class GenreRowView: NSView {
     var onSelectGenre: ((GenreStat) -> Void)? {
         didSet {
             updateHoverAppearance()
+            updateAccessibility()
             window?.invalidateCursorRects(for: self)
         }
     }
+
+    private var showsFocusRing = false
 
     private var isHovered = false {
         didSet { updateHoverAppearance() }
@@ -81,6 +84,8 @@ final class GenreRowView: NSView {
         track.addSubview(fill)
 
         [dot, nameLabel, durationLabel, shareLabel, track].forEach { addSubview($0) }
+        [dot, nameLabel, durationLabel, shareLabel, track, fill].forEach { $0.setAccessibilityElement(false) }
+        setAccessibilityElement(true)
 
         let widthC = fill.widthAnchor.constraint(equalToConstant: 4)
         fillWidthConstraint = widthC
@@ -127,12 +132,78 @@ final class GenreRowView: NSView {
         toolTip = genre.isOther
             ? "Other groups \(genre.memberCount) smaller genre\(genre.memberCount == 1 ? "" : "s")"
             : "\(genre.name) · \(FormatSupport.formatMinutes(milliseconds: genre.milliseconds))"
+        updateAccessibility()
         applyColors()
         updateHoverAppearance()
         if wasInteractive != isInteractive {
             window?.invalidateCursorRects(for: self)
         }
         needsLayout = true
+    }
+
+    private func updateAccessibility() {
+        guard let genre else {
+            setAccessibilityLabel(nil)
+            return
+        }
+        setAccessibilityLabel("\(genre.name), \(durationLabel.stringValue), \(shareLabel.stringValue)")
+        setAccessibilityRole(isInteractive ? .button : .staticText)
+    }
+
+    override var acceptsFirstResponder: Bool { isInteractive }
+
+    override func becomeFirstResponder() -> Bool {
+        let result = super.becomeFirstResponder()
+        showsFocusRing = result
+        needsDisplay = true
+        return result
+    }
+
+    override func resignFirstResponder() -> Bool {
+        let result = super.resignFirstResponder()
+        showsFocusRing = false
+        needsDisplay = true
+        return result
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard showsFocusRing else { return }
+        let ringRect = bounds.insetBy(dx: 1.25, dy: 1.25)
+        let ring = NSBezierPath(roundedRect: ringRect, xRadius: 6, yRadius: 6)
+        Theme.focusRing.setStroke()
+        ring.lineWidth = 2
+        ring.stroke()
+    }
+
+    override func accessibilityPerformPress() -> Bool {
+        guard isInteractive, let onSelectGenre, let genre else { return false }
+        onSelectGenre(genre)
+        return true
+    }
+
+    override func keyDown(with event: NSEvent) {
+        switch event.keyCode {
+        case 36, 76, 49: // Return, keypad Enter, Space
+            if !accessibilityPerformPress() {
+                super.keyDown(with: event)
+            }
+        case 125: // Down arrow
+            moveKeyboardFocus(delta: 1)
+        case 126: // Up arrow
+            moveKeyboardFocus(delta: -1)
+        default:
+            super.keyDown(with: event)
+        }
+    }
+
+    private func moveKeyboardFocus(delta: Int) {
+        guard let window, let superview else { return }
+        let rows = superview.subviews
+            .compactMap { $0 as? GenreRowView }
+            .filter { !$0.isHidden && $0.isInteractive }
+        guard let index = rows.firstIndex(where: { $0 === self }),
+              rows.indices.contains(index + delta) else { return }
+        window.makeFirstResponder(rows[index + delta])
     }
 
     private func applyColors() {

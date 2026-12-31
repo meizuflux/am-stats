@@ -478,4 +478,43 @@ final class HomeInteractionTests: XCTestCase {
         XCTAssertTrue(view.scopedItemsForTesting.map(\.name).contains("All Time Artist"))
     }
 
+    @MainActor
+    func testGenreRowAccessibilityAndKeyboardActivation() {
+        let row = GenreRowView()
+        let genre = GenreStat(
+            index: 0, key: "rock", name: "Rock", milliseconds: 60_000, minutes: 1,
+            share: 0.5, windowMilliseconds: 120_000, windowMinutes: 2,
+            shareOfWindowGenre: 0.5, isOther: false, isUnknown: false, memberCount: 1
+        )
+        row.configure(genre: genre)
+        var selected: [GenreStat] = []
+        row.onSelectGenre = { selected.append($0) }
+
+        XCTAssertTrue(row.isAccessibilityElement())
+        XCTAssertEqual(row.accessibilityRole(), .button)
+        XCTAssertEqual(row.accessibilityLabel(), "Rock, 1m, 50.0%")
+        XCTAssertTrue(row.acceptsFirstResponder)
+
+        row.keyDown(with: keyEvent(36))
+        row.keyDown(with: keyEvent(49))
+        XCTAssertEqual(selected, [genre, genre])
+        XCTAssertTrue(row.accessibilityPerformPress())
+        XCTAssertEqual(selected.count, 3)
+
+        let other = GenreRowView()
+        let otherGenre = GenreStat(
+            index: 1, key: "other", name: "Other", milliseconds: 30_000, minutes: 1,
+            share: 0.25, windowMilliseconds: 120_000, windowMinutes: 2,
+            shareOfWindowGenre: 0.25, isOther: true, isUnknown: false, memberCount: 3
+        )
+        other.configure(genre: otherGenre)
+        var otherSelected = 0
+        other.onSelectGenre = { _ in otherSelected += 1 }
+        XCTAssertFalse(other.acceptsFirstResponder)
+        XCTAssertNotEqual(other.accessibilityRole(), .button)
+        other.keyDown(with: keyEvent(36))
+        XCTAssertEqual(otherSelected, 0)
+        XCTAssertFalse(other.accessibilityPerformPress())
+    }
+
 }

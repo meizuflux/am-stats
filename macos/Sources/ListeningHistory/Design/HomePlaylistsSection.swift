@@ -222,6 +222,7 @@ private struct HomePlaylistRowView: View {
 
     @State private var isHovered = false
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var hoverColor: Color {
         reduceTransparency
@@ -244,7 +245,7 @@ private struct HomePlaylistRowView: View {
                 .padding(.leading, 4)
             HomeArtworkView(spec: .playlist(title: row.title), covers: covers)
                 .frame(width: 32, height: 32)
-                .scaleEffect(isHovered ? 1.012 : 1)
+                .scaleEffect(isHovered && !reduceMotion ? 1.012 : 1)
                 .padding(.leading, 8)
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 10) {

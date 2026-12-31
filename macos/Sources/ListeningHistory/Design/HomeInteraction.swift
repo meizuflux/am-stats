@@ -129,13 +129,15 @@ final class HomeGlassTooltipView: NSView {
             tintColor: InteractionMetrics.tooltipGlassTint, interactive: false,
             fallbackColor: Theme.surfaceRaised, fallbackBorderColor: InteractionMetrics.tooltipGlassBorder, fallbackBorderWidth: 0.75, groupingSpacing: nil))
         super.init(frame: .zero)
-        wantsLayer = true; setAccessibilityElement(false)
+        wantsLayer = true; setAccessibilityElement(true); setAccessibilityRole(.staticText)
+        glass.setAccessibilityElement(false)
         addSubview(glass); glass.pin(to: self)
         primaryLabel.font = Self.primaryFont
         primaryLabel.textColor = Theme.textPrimary; primaryLabel.lineBreakMode = .byWordWrapping; primaryLabel.maximumNumberOfLines = 0
         primaryLabel.cell?.wraps = true; primaryLabel.cell?.usesSingleLineMode = false
         secondaryLabel.font = Self.secondaryFont
         secondaryLabel.textColor = Theme.secondaryInk; secondaryLabel.lineBreakMode = .byTruncatingTail; secondaryLabel.maximumNumberOfLines = 1
+        primaryLabel.setAccessibilityElement(false); secondaryLabel.setAccessibilityElement(false)
         addSubview(primaryLabel); addSubview(secondaryLabel); isHidden = true
     }
 
@@ -179,6 +181,7 @@ final class HomeGlassTooltipView: NSView {
         renderedPrimaryLines = primaryLines(for: primary, maxTextWidth: maxTextWidth)
         primaryLabel.stringValue = renderedPrimaryLines.joined(separator: "\n")
         secondaryLabel.stringValue = secondaryText
+        setAccessibilityLabel(secondaryText.isEmpty ? primaryText : "\(primaryText), \(secondaryText)")
         let pWidth = renderedPrimaryLines.map { Self.textWidth($0, font: font) }.max() ?? 0
         let pHeight = renderedPrimaryLines.reduce(0) { $0 + Self.textHeight($1, font: font) }
             + CGFloat(max(0, renderedPrimaryLines.count - 1)) * lineGap

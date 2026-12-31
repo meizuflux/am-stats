@@ -307,7 +307,7 @@ private struct HomeRankingRowView: View {
                     .padding(.leading, 2)
                 HomeArtworkView(spec: artworkSpec, covers: covers)
                     .frame(width: HomeLayout.rankingArtworkSize, height: HomeLayout.rankingArtworkSize)
-                    .scaleEffect(isHovered ? 1.012 : 1)
+                    .scaleEffect(isHovered && !reduceMotion ? 1.012 : 1)
                     .padding(.leading, 8)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(item.title)
