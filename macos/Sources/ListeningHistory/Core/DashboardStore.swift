@@ -96,6 +96,10 @@ final class DashboardStore: @unchecked Sendable {
     static let maxGenreSegments = 8
 
     let entries: [IndexedEntry]
+    /// Entries grouped by calendar day number (`endDayNumber - daysAgo`) in
+    /// `entries` order, built once in init. Immutable thereafter, like
+    /// `entries` itself; day-detail lookups read this instead of scanning.
+    let entriesByDay: [Int: [IndexedEntry]]
     let artistNames: [String]
     let artistIsUnknown: [Bool]
     let genreNames: [String]
@@ -300,7 +304,15 @@ final class DashboardStore: @unchecked Sendable {
             CivilDate.fromDayNumber(endDay - $0)
         }
 
+        // Group entries by day number in `entries` order so per-day lookups
+        // preserve the order a full scan would have walked.
+        var entriesByDay: [Int: [IndexedEntry]] = [:]
+        for entry in indexed {
+            entriesByDay[endDay - entry.daysAgo, default: []].append(entry)
+        }
+
         self.entries = indexed
+        self.entriesByDay = entriesByDay
         self.artistNames = artists
         self.artistIsUnknown = artistUnknown
         self.genreNames = genres

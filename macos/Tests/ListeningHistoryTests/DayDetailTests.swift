@@ -288,4 +288,278 @@ final class DayDetailTests: XCTestCase {
         let afterReplace = await cache.decodeStartCount()
         XCTAssertEqual(afterReplace, 3, "Atomic database replacement must invalidate cached day rows")
     }
+
+    // MARK: - Golden equivalence for DayDetailBuilder per-day lookup
+    //
+    // These tests pin DayDetailBuilder.build aggregates (totals, counts,
+    // ordering, unknown-attribution handling) against the synthetic fixtures
+    // above. They must pass identically whether the builder scans
+    // `store.entries` or reads a per-day index: any drift here means the
+    // indexed lookup changed observable behavior.
+
+    private func makeGoldenStore() throws -> DashboardStore {
+        DashboardStore(
+            rawRows: [
+                DashboardRow(date: "2024-10-28", artist: "Artist Alpha", genre: "Rock", milliseconds: 600_000),
+                DashboardRow(date: "2024-10-28", artist: "Artist Beta", genre: "Jazz", milliseconds: 240_000),
+                DashboardRow(date: "2024-10-28", artist: nil, genre: nil, milliseconds: 180_000),
+                DashboardRow(date: "2024-10-29", artist: "Artist Alpha", genre: "Rock", milliseconds: 300_000),
+                DashboardRow(date: "2024-10-30", artist: "Artist Beta", genre: "Jazz", milliseconds: 420_000)
+            ],
+            endDate: try XCTUnwrap(CivilDate.parseISO("2024-10-30"))
+        )
+    }
+
+    func testBuilderFallbackGoldenAggregates() throws {
+        let store = try makeGoldenStore()
+
+        // Mixed day with unknown attribution (2024-10-28).
+        let mixed = try XCTUnwrap(DayDetailBuilder.build(
+            isoDay: "2024-10-28", store: store, day: nil, selectedArtistIndex: nil))
+        XCTAssertEqual(mixed.source, .aggregateFallback)
+        XCTAssertEqual(mixed.totalMilliseconds, 1_020_000)
+        XCTAssertEqual(mixed.dayTotalMilliseconds, 1_020_000)
+        XCTAssertEqual(mixed.attributedArtistCount, 2)
+        XCTAssertEqual(mixed.unassignedTotalMilliseconds, 180_000)
+        XCTAssertEqual(mixed.artists.map(\.name),
+                       ["Artist Alpha", "Artist Beta", UnassignedArtistStat.displayName])
+        XCTAssertEqual(mixed.artists.map(\.milliseconds), [600_000, 240_000, 180_000])
+        XCTAssertEqual(mixed.artists.map(\.genre), ["Rock", "Jazz", "No artist attribution"])
+        XCTAssertEqual(mixed.artists.map(\.isUnassigned), [false, false, true])
+        XCTAssertTrue(mixed.totalsMatchDashboard)
+        XCTAssertTrue(mixed.songs.isEmpty)
+        XCTAssertTrue(mixed.unassignedReasons.isEmpty)
+        XCTAssertEqual(mixed.missingTitleRowCount, 0)
+        XCTAssertNil(mixed.emptyMessage)
+        XCTAssertFalse(mixed.playCountsAvailable)
+        XCTAssertNil(mixed.playCoverageThrough)
+        XCTAssertNil(mixed.filteredArtistName)
+
+        // Day with no unknown-attribution rows: unassigned total stays 0.
+        let knownOnly = try XCTUnwrap(DayDetailBuilder.build(
+            isoDay: "2024-10-29", store: store, day: nil, selectedArtistIndex: nil))
+        XCTAssertEqual(knownOnly.totalMilliseconds, 300_000)
+        XCTAssertEqual(knownOnly.dayTotalMilliseconds, 300_000)
+        XCTAssertEqual(knownOnly.attributedArtistCount, 1)
+        XCTAssertEqual(knownOnly.unassignedTotalMilliseconds, 0)
+        XCTAssertEqual(knownOnly.artists.map(\.name), ["Artist Alpha"])
+
+        // Empty day inside the covered span.
+        let empty = try XCTUnwrap(DayDetailBuilder.build(
+            isoDay: "2024-10-27", store: store, day: nil, selectedArtistIndex: nil))
+        XCTAssertEqual(empty.totalMilliseconds, 0)
+        XCTAssertEqual(empty.dayTotalMilliseconds, 0)
+        XCTAssertEqual(empty.attributedArtistCount, 0)
+        XCTAssertEqual(empty.unassignedTotalMilliseconds, 0)
+        XCTAssertTrue(empty.artists.isEmpty)
+        XCTAssertEqual(empty.emptyMessage, "No recorded listening on Oct 27, 2024.")
+
+        // Days outside the covered span (far past and future) are empty too.
+        for isoDay in ["2020-01-01", "2025-01-01"] {
+            let outside = try XCTUnwrap(DayDetailBuilder.build(
+                isoDay: isoDay, store: store, day: nil, selectedArtistIndex: nil))
+            XCTAssertEqual(outside.totalMilliseconds, 0, isoDay)
+            XCTAssertEqual(outside.dayTotalMilliseconds, 0, isoDay)
+            XCTAssertTrue(outside.artists.isEmpty, isoDay)
+            XCTAssertNotNil(outside.emptyMessage, isoDay)
+        }
+    }
+
+    func testBuilderMatchesEntryScanOracle() throws {
+        let store = try makeGoldenStore()
+        let alphaIndex = try XCTUnwrap(store.artistNames.firstIndex(of: "Artist Alpha"))
+        let unknownIndex = try XCTUnwrap(store.artistIsUnknown.firstIndex(of: true))
+
+        // Independent oracle: the original full-scan accumulation over
+        // `store.entries`, reimplemented here from the entries themselves.
+        func oracle(isoDay: String) -> (total: Int64, perArtist: [Int: Int64], unassigned: Int64) {
+            let civil = CivilDate.parseISO(isoDay)!
+            let daysAgo = store.endDayNumber - civil.dayNumber
+            var total: Int64 = 0
+            var perArtist: [Int: Int64] = [:]
+            var unassigned: Int64 = 0
+            for entry in store.entries where entry.daysAgo == daysAgo {
+                total += entry.milliseconds
+                perArtist[entry.artistIndex] = (perArtist[entry.artistIndex] ?? 0) + entry.milliseconds
+                if store.artistIsUnknown[entry.artistIndex] {
+                    unassigned += entry.milliseconds
+                }
+            }
+            return (total, perArtist, unassigned)
+        }
+
+        for isoDay in ["2024-10-27", "2024-10-28", "2024-10-29", "2024-10-30", "2020-01-01", "2025-01-01"] {
+            let expected = oracle(isoDay: isoDay)
+            let summary = try XCTUnwrap(DayDetailBuilder.build(
+                isoDay: isoDay, store: store, day: nil, selectedArtistIndex: nil))
+            XCTAssertEqual(summary.dayTotalMilliseconds, expected.total, isoDay)
+            XCTAssertEqual(summary.unassignedTotalMilliseconds, expected.unassigned, isoDay)
+            XCTAssertEqual(summary.artists.reduce(0) { $0 + $1.milliseconds }, expected.total, isoDay)
+            XCTAssertEqual(summary.attributedArtistCount,
+                           expected.perArtist.filter { !store.artistIsUnknown[$0.key] && $0.value > 0 }.count,
+                           isoDay)
+            // Artists stay sorted by milliseconds desc, then name asc, with any
+            // unassigned bucket appended last.
+            let attributed = summary.artists.filter { !$0.isUnassigned }
+            XCTAssertEqual(attributed.map(\.milliseconds),
+                           attributed.map(\.milliseconds).sorted(by: >), isoDay)
+            if summary.artists.last?.isUnassigned == true {
+                XCTAssertEqual(summary.artists.dropLast().allSatisfy { !$0.isUnassigned }, true, isoDay)
+            }
+
+            let alphaFiltered = try XCTUnwrap(DayDetailBuilder.build(
+                isoDay: isoDay, store: store, day: nil, selectedArtistIndex: alphaIndex))
+            XCTAssertEqual(alphaFiltered.totalMilliseconds, expected.perArtist[alphaIndex] ?? 0, isoDay)
+
+            let unknownFiltered = try XCTUnwrap(DayDetailBuilder.build(
+                isoDay: isoDay, store: store, day: nil, selectedArtistIndex: unknownIndex))
+            XCTAssertEqual(unknownFiltered.totalMilliseconds, expected.perArtist[unknownIndex] ?? 0, isoDay)
+            XCTAssertEqual(unknownFiltered.unassignedTotalMilliseconds,
+                           unknownFiltered.totalMilliseconds, isoDay)
+        }
+    }
+
+    func testBuilderFallbackArtistFilterGolden() throws {
+        let store = try makeGoldenStore()
+        let alphaIndex = try XCTUnwrap(store.artistNames.firstIndex(of: "Artist Alpha"))
+        let unknownIndex = try XCTUnwrap(store.artistIsUnknown.firstIndex(of: true))
+
+        let alpha = try XCTUnwrap(DayDetailBuilder.build(
+            isoDay: "2024-10-28", store: store, day: nil, selectedArtistIndex: alphaIndex))
+        XCTAssertEqual(alpha.totalMilliseconds, 600_000)
+        XCTAssertEqual(alpha.dayTotalMilliseconds, 1_020_000)
+        XCTAssertEqual(alpha.attributedArtistCount, 1)
+        XCTAssertEqual(alpha.unassignedTotalMilliseconds, 0)
+        XCTAssertEqual(alpha.artists.map(\.name), ["Artist Alpha"])
+        XCTAssertEqual(alpha.filteredArtistName, "Artist Alpha")
+        XCTAssertFalse(alpha.filteredArtistIsUnassigned)
+
+        let unassigned = try XCTUnwrap(DayDetailBuilder.build(
+            isoDay: "2024-10-28", store: store, day: nil, selectedArtistIndex: unknownIndex))
+        XCTAssertEqual(unassigned.totalMilliseconds, 180_000)
+        XCTAssertEqual(unassigned.dayTotalMilliseconds, 1_020_000)
+        XCTAssertEqual(unassigned.attributedArtistCount, 0)
+        XCTAssertEqual(unassigned.unassignedTotalMilliseconds, 180_000)
+        XCTAssertEqual(unassigned.artists.map(\.name), [UnassignedArtistStat.displayName])
+        XCTAssertEqual(unassigned.artists.map(\.isUnassigned), [true])
+        XCTAssertTrue(unassigned.filteredArtistIsUnassigned)
+
+        // Artist filter with no listening that day keeps the day total honest.
+        let absent = try XCTUnwrap(DayDetailBuilder.build(
+            isoDay: "2024-10-30", store: store, day: nil, selectedArtistIndex: alphaIndex))
+        XCTAssertEqual(absent.totalMilliseconds, 0)
+        XCTAssertEqual(absent.dayTotalMilliseconds, 420_000)
+        XCTAssertEqual(absent.unassignedTotalMilliseconds, 0)
+        XCTAssertTrue(absent.artists.isEmpty)
+        XCTAssertEqual(absent.emptyMessage,
+                       "No recorded listening for Artist Alpha on Oct 30, 2024.")
+    }
+
+    func testBuilderDaysFileGoldenAggregates() throws {
+        let store = try makeGoldenStore()
+        let rows = try XCTUnwrap(syntheticDays().days["2024-10-28"])
+        let day = DayDetailDatabaseDay(rows: rows, coverage: nil)
+
+        let summary = try XCTUnwrap(DayDetailBuilder.build(
+            isoDay: "2024-10-28", store: store, day: day, selectedArtistIndex: nil))
+        XCTAssertEqual(summary.source, .daysFile)
+        XCTAssertEqual(summary.totalMilliseconds, 1_020_000)
+        XCTAssertEqual(summary.dayTotalMilliseconds, 1_020_000)
+        XCTAssertTrue(summary.totalsMatchDashboard)
+        XCTAssertEqual(summary.songs.map(\.title),
+                       ["Track One", "Blue Note", "Track Two", nil, "Unmatched Cut"])
+        XCTAssertEqual(summary.songs.map(\.milliseconds),
+                       [420_000, 240_000, 180_000, 120_000, 60_000])
+        XCTAssertEqual(summary.missingTitleRowCount, 1)
+        XCTAssertEqual(summary.attributedArtistCount, 2)
+        XCTAssertEqual(summary.unassignedTotalMilliseconds, 180_000)
+        XCTAssertEqual(summary.unassignedReasons.map(\.code),
+                       ["missing_title_or_album", "not_in_library"])
+        XCTAssertEqual(summary.unassignedReasons.map(\.milliseconds), [120_000, 60_000])
+        XCTAssertEqual(summary.artists.map(\.name),
+                       ["Artist Alpha", "Artist Beta", UnassignedArtistStat.displayName])
+        XCTAssertNil(summary.playCoverageThrough)
+
+        // Filtered view still validates against the full dashboard day total.
+        let alphaIndex = try XCTUnwrap(store.artistNames.firstIndex(of: "Artist Alpha"))
+        let filtered = try XCTUnwrap(DayDetailBuilder.build(
+            isoDay: "2024-10-28", store: store, day: day, selectedArtistIndex: alphaIndex))
+        XCTAssertEqual(filtered.totalMilliseconds, 600_000)
+        XCTAssertEqual(filtered.dayTotalMilliseconds, 1_020_000)
+        XCTAssertTrue(filtered.totalsMatchDashboard)
+        XCTAssertEqual(filtered.songs.count, 2)
+        XCTAssertEqual(filtered.unassignedTotalMilliseconds, 0)
+
+        // A one-millisecond drift in the day rows must flip the match flag:
+        // dashboard totals come from the store lookup, not the day rows.
+        var drifted = rows
+        drifted[0] = DayDetailRow(
+            title: "Track One", album: "Album A", artist: "Artist Alpha",
+            genre: "Rock", reason: nil, milliseconds: 420_001)
+        let driftDay = DayDetailDatabaseDay(rows: drifted, coverage: nil)
+        let driftedSummary = try XCTUnwrap(DayDetailBuilder.build(
+            isoDay: "2024-10-28", store: store, day: driftDay, selectedArtistIndex: nil))
+        XCTAssertEqual(driftedSummary.dayTotalMilliseconds, 1_020_001)
+        XCTAssertEqual(driftedSummary.totalMilliseconds, 1_020_001)
+        XCTAssertFalse(driftedSummary.totalsMatchDashboard)
+    }
+
+    func testBuilderDaysFileUnassignedWithoutStoreUnknownIndex() throws {
+        // Store has no unknown-attribution rows, so there is no unknown artist
+        // index; the days-file unassigned bucket must report a nil index.
+        let store = DashboardStore(
+            rawRows: [
+                DashboardRow(date: "2024-10-28", artist: "Artist Alpha", genre: "Rock", milliseconds: 600_000)
+            ],
+            endDate: try XCTUnwrap(CivilDate.parseISO("2024-10-30"))
+        )
+        XCTAssertNil(store.artistIsUnknown.firstIndex(of: true))
+        let day = DayDetailDatabaseDay(rows: [
+            DayDetailRow(title: "Track One", album: "Album A", artist: "Artist Alpha",
+                         genre: "Rock", reason: nil, milliseconds: 600_000),
+            DayDetailRow(title: nil, album: nil, artist: nil, genre: nil,
+                         reason: "missing_title_or_album", milliseconds: 120_000)
+        ], coverage: nil)
+
+        let summary = try XCTUnwrap(DayDetailBuilder.build(
+            isoDay: "2024-10-28", store: store, day: day, selectedArtistIndex: nil))
+        XCTAssertEqual(summary.dayTotalMilliseconds, 720_000)
+        XCTAssertFalse(summary.totalsMatchDashboard)
+        XCTAssertEqual(summary.attributedArtistCount, 1)
+        XCTAssertEqual(summary.unassignedTotalMilliseconds, 120_000)
+        let bucket = try XCTUnwrap(summary.artists.last)
+        XCTAssertTrue(bucket.isUnassigned)
+        XCTAssertNil(bucket.artistIndex)
+        XCTAssertEqual(bucket.milliseconds, 120_000)
+    }
+
+    func testBuilderOverflowReturnsNil() throws {
+        // Checked day-total accumulation must overflow to nil identically
+        // regardless of lookup path or row order.
+        for rows in [
+            [
+                DashboardRow(date: "2024-10-28", artist: "Artist Alpha", genre: "Rock", milliseconds: Int64.max),
+                DashboardRow(date: "2024-10-28", artist: "Artist Alpha", genre: "Rock", milliseconds: 1)
+            ],
+            [
+                DashboardRow(date: "2024-10-28", artist: "Artist Alpha", genre: "Rock", milliseconds: 1),
+                DashboardRow(date: "2024-10-28", artist: "Artist Alpha", genre: "Rock", milliseconds: Int64.max)
+            ]
+        ] {
+            let store = DashboardStore(
+                rawRows: rows,
+                endDate: try XCTUnwrap(CivilDate.parseISO("2024-10-30")))
+            XCTAssertNil(DayDetailBuilder.build(
+                isoDay: "2024-10-28", store: store, day: nil, selectedArtistIndex: nil))
+        }
+
+        let single = DashboardStore(
+            rawRows: [
+                DashboardRow(date: "2024-10-28", artist: "Artist Alpha", genre: "Rock", milliseconds: Int64.max)
+            ],
+            endDate: try XCTUnwrap(CivilDate.parseISO("2024-10-30")))
+        let summary = try XCTUnwrap(DayDetailBuilder.build(
+            isoDay: "2024-10-28", store: single, day: nil, selectedArtistIndex: nil))
+        XCTAssertEqual(summary.totalMilliseconds, Int64.max)
+    }
 }
