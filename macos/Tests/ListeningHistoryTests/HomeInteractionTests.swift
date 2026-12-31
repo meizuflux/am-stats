@@ -478,4 +478,93 @@ final class HomeInteractionTests: XCTestCase {
         XCTAssertTrue(view.scopedItemsForTesting.map(\.name).contains("All Time Artist"))
     }
 
+    @MainActor
+    func testGenreRowAccessibilityAndKeyboardActivation() {
+        let row = GenreRowView()
+        let genre = GenreStat(
+            index: 0, key: "rock", name: "Rock", milliseconds: 60_000, minutes: 1,
+            share: 0.5, windowMilliseconds: 120_000, windowMinutes: 2,
+            shareOfWindowGenre: 0.5, isOther: false, isUnknown: false, memberCount: 1
+        )
+        row.configure(genre: genre)
+        var selected: [GenreStat] = []
+        row.onSelectGenre = { selected.append($0) }
+
+        XCTAssertTrue(row.isAccessibilityElement())
+        XCTAssertEqual(row.accessibilityRole(), .button)
+        XCTAssertEqual(row.accessibilityLabel(), "Rock, 1m, 50.0%")
+        XCTAssertTrue(row.acceptsFirstResponder)
+
+        row.keyDown(with: keyEvent(36))
+        row.keyDown(with: keyEvent(49))
+        XCTAssertEqual(selected, [genre, genre])
+        XCTAssertTrue(row.accessibilityPerformPress())
+        XCTAssertEqual(selected.count, 3)
+
+        let other = GenreRowView()
+        let otherGenre = GenreStat(
+            index: 1, key: "other", name: "Other", milliseconds: 30_000, minutes: 1,
+            share: 0.25, windowMilliseconds: 120_000, windowMinutes: 2,
+            shareOfWindowGenre: 0.25, isOther: true, isUnknown: false, memberCount: 3
+        )
+        other.configure(genre: otherGenre)
+        var otherSelected = 0
+        other.onSelectGenre = { _ in otherSelected += 1 }
+        XCTAssertFalse(other.acceptsFirstResponder)
+        XCTAssertNotEqual(other.accessibilityRole(), .button)
+        other.keyDown(with: keyEvent(36))
+        XCTAssertEqual(otherSelected, 0)
+        XCTAssertFalse(other.accessibilityPerformPress())
+    }
+
+    private func makeArtistBrowseStore(pageSize: Int = 100) -> BrowseStore<MusicArtistBrowseEntry> {
+        BrowseStore<MusicArtistBrowseEntry>(
+            items: [
+                MusicArtistBrowseEntry(name: "Beta", creditedMilliseconds: 4000),
+                MusicArtistBrowseEntry(name: "Alpha", creditedMilliseconds: 3000),
+                MusicArtistBrowseEntry(name: "Alphabet", creditedMilliseconds: 2000),
+                MusicArtistBrowseEntry(name: "AlphaTwo", creditedMilliseconds: 1000)
+            ],
+            pageSize: pageSize,
+            matches: { MusicArtistBrowseEntry.matches($0, $1) },
+            order: { MusicArtistBrowseEntry.order($0, $1, sortIndex: $2) }
+        )
+    }
+
+    @MainActor
+    func testBrowseStoreSynchronousSetQueryAppliesImmediately() {
+        let store = makeArtistBrowseStore()
+        store.setQuery("alpha")
+        XCTAssertEqual(store.visible.map(\.name), ["Alpha", "Alphabet", "AlphaTwo"])
+        store.setQuery("")
+        XCTAssertEqual(store.visible.map(\.name), ["Beta", "Alpha", "Alphabet", "AlphaTwo"])
+    }
+
+    @MainActor
+    func testBrowseStoreDebouncedQueryDefersThenAppliesLatestKeystroke() async {
+        let store = makeArtistBrowseStore()
+        store.setQueryDebounced("alp")
+        XCTAssertEqual(store.query, "alp")
+        XCTAssertEqual(store.visible.map(\.name), ["Beta", "Alpha", "Alphabet", "AlphaTwo"])
+        store.setQueryDebounced("beta")
+        await waitUntil { store.visible.map(\.name) == ["Beta"] }
+        try? await Task.sleep(nanoseconds: 300_000_000)
+        XCTAssertEqual(store.visible.map(\.name), ["Beta"])
+    }
+
+    @MainActor
+    func testBrowseStoreSynchronousQueryCancelsPendingDebouncedRecompute() async {
+        let store = makeArtistBrowseStore(pageSize: 1)
+        store.setQueryDebounced("beta")
+        store.setQuery("alpha")
+        XCTAssertEqual(store.visible.map(\.name), ["Alpha", "Alphabet", "AlphaTwo"])
+        store.showMore()
+        store.showMore()
+        let expandedLimit = store.displayLimit
+        XCTAssertEqual(expandedLimit, 3)
+        try? await Task.sleep(nanoseconds: 300_000_000)
+        XCTAssertEqual(store.visible.map(\.name), ["Alpha", "Alphabet", "AlphaTwo"])
+        XCTAssertEqual(store.displayLimit, expandedLimit)
+    }
+
 }

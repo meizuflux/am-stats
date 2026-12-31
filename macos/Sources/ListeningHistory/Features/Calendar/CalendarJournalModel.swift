@@ -139,6 +139,44 @@ struct CalendarJournalMonth: Sendable, Equatable, Identifiable {
     let peakMilliseconds: Int64
     let days: [CalendarJournalDay]
     let quietWeekRows: [Int]
+    /// Set form of `quietWeekRows`, derived once in `init` from `quietWeekRows`.
+    /// Months are immutable values, so this set travels with its month and can
+    /// never be stale for new data: per-frame rendering does set lookups only,
+    /// with no per-frame `Set(month.quietWeekRows)` allocation.
+    let quietWeekRowSet: Set<Int>
+
+    init(
+        year: Int,
+        month: Int,
+        title: String,
+        shortTitle: String,
+        startDayNumber: Int,
+        endDayNumber: Int,
+        firstMondayWeekday: Int,
+        totalMilliseconds: Int64,
+        activeDays: Int,
+        gapDayCount: Int,
+        peakDayISO: String?,
+        peakMilliseconds: Int64,
+        days: [CalendarJournalDay],
+        quietWeekRows: [Int]
+    ) {
+        self.year = year
+        self.month = month
+        self.title = title
+        self.shortTitle = shortTitle
+        self.startDayNumber = startDayNumber
+        self.endDayNumber = endDayNumber
+        self.firstMondayWeekday = firstMondayWeekday
+        self.totalMilliseconds = totalMilliseconds
+        self.activeDays = activeDays
+        self.gapDayCount = gapDayCount
+        self.peakDayISO = peakDayISO
+        self.peakMilliseconds = peakMilliseconds
+        self.days = days
+        self.quietWeekRows = quietWeekRows
+        self.quietWeekRowSet = Set(quietWeekRows)
+    }
 
     var id: Int { year * 100 + month }
     var rowCount: Int { max(1, (firstMondayWeekday + days.count + 6) / 7) }
@@ -497,6 +535,15 @@ struct CalendarMonthLayout: Sendable, Equatable {
     let isCollapsedEmpty: Bool
 }
 
+/// The three overscan-expanded visible-month ranges the journal needs for one
+/// (`scrollY`, `viewportHeight`) pair: Metal rendering (140), the CPU text
+/// overlay (60), and accessibility (100).
+struct CalendarVisibleMonthRanges: Sendable, Equatable {
+    let overscan140: Range<Int>
+    let overscan60: Range<Int>
+    let overscan100: Range<Int>
+}
+
 struct CalendarJournalLayout: Sendable, Equatable {
     let contentWidth: CGFloat
     let contentHeight: CGFloat
@@ -638,6 +685,56 @@ struct CalendarJournalLayout: Sendable, Equatable {
             if i + 1 > upper { upper = i + 1 }
         }
         return lower < upper ? lower..<upper : 0..<0
+    }
+
+    /// Computes all three overscan ranges from `visibleMonthIndices` in a
+    /// single enumeration of `monthLayouts` instead of three separate scans.
+    ///
+    /// Equivalence: each returned range tracks exactly the same
+    /// `frame.maxY >= minY && frame.minY <= maxY` predicate, over the same
+    /// enumerated layouts, with the same lower/upper bounding bookkeeping as
+    /// `visibleMonthIndices(scrollY:viewportHeight:overscan:)` instantiated
+    /// with overscan 140, 60, and 100 respectively — hence identical results
+    /// for every input, including empty layouts and layouts whose frames are
+    /// not monotonic in `y` (where contiguous index expansion from a base
+    /// range would not be valid). `visibleMonthIndices` is kept unchanged as
+    /// the reference implementation.
+    func visibleMonthRanges(scrollY: CGFloat, viewportHeight: CGFloat) -> CalendarVisibleMonthRanges {
+        guard !monthLayouts.isEmpty else {
+            return CalendarVisibleMonthRanges(overscan140: 0..<0, overscan60: 0..<0, overscan100: 0..<0)
+        }
+        let height = max(viewportHeight, 1)
+        let minY140 = scrollY - 140
+        let maxY140 = scrollY + height + 140
+        let minY60 = scrollY - 60
+        let maxY60 = scrollY + height + 60
+        let minY100 = scrollY - 100
+        let maxY100 = scrollY + height + 100
+        var lower140 = monthLayouts.count
+        var upper140 = 0
+        var lower60 = monthLayouts.count
+        var upper60 = 0
+        var lower100 = monthLayouts.count
+        var upper100 = 0
+        for (i, layout) in monthLayouts.enumerated() {
+            if layout.frame.maxY >= minY140 && layout.frame.minY <= maxY140 {
+                if i < lower140 { lower140 = i }
+                if i + 1 > upper140 { upper140 = i + 1 }
+            }
+            if layout.frame.maxY >= minY60 && layout.frame.minY <= maxY60 {
+                if i < lower60 { lower60 = i }
+                if i + 1 > upper60 { upper60 = i + 1 }
+            }
+            if layout.frame.maxY >= minY100 && layout.frame.minY <= maxY100 {
+                if i < lower100 { lower100 = i }
+                if i + 1 > upper100 { upper100 = i + 1 }
+            }
+        }
+        return CalendarVisibleMonthRanges(
+            overscan140: lower140 < upper140 ? lower140..<upper140 : 0..<0,
+            overscan60: lower60 < upper60 ? lower60..<upper60 : 0..<0,
+            overscan100: lower100 < upper100 ? lower100..<upper100 : 0..<0
+        )
     }
 
     struct StickyHeaderState: Sendable, Equatable {

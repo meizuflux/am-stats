@@ -292,15 +292,33 @@ struct ArtworkCatalogIndex: Sendable {
 }
 
 private actor ArtworkCatalogDatabaseCache {
-    private struct CacheKey: Equatable, Sendable {
+    private struct CacheKey: Equatable, Hashable, Sendable {
         let database: HandoffFileStamp
         let itunesCache: HandoffFileStamp?
+
+        func hash(into hasher: inout Hasher) {
+            hasher.combine(database.path)
+            hasher.combine(database.modifiedAt)
+            hasher.combine(database.fileSize)
+            hasher.combine(database.fileNumber)
+            hasher.combine(itunesCache?.path)
+            hasher.combine(itunesCache?.modifiedAt)
+            hasher.combine(itunesCache?.fileSize)
+            hasher.combine(itunesCache?.fileNumber)
+        }
+    }
+
+    private struct InFlightLoad {
+        let token: UInt64
+        let task: Task<ArtworkCatalogIndex?, Never>
     }
 
     static let shared = ArtworkCatalogDatabaseCache()
 
     private var stamp: CacheKey?
     private var value: ArtworkCatalogIndex?
+    private var inFlight: [CacheKey: InFlightLoad] = [:]
+    private var nextInFlightToken: UInt64 = 0
 
     private func makeKey(database: URL) -> CacheKey? {
         guard let databaseStamp = HandoffFileStamp(fileURL: database) else { return nil }
@@ -374,13 +392,34 @@ private actor ArtworkCatalogDatabaseCache {
             stamp = nil
             value = nil
         }
-        let loaded = await Task.detached(priority: .utility) { () -> ArtworkCatalogIndex? in
+
+        // Coalesce concurrent loads for the same stamp onto one detached scan.
+        // The in-flight task is stored before any await, so a second caller
+        // entering the actor while the scan runs joins it instead of spawning
+        // a duplicate scan (mirrors DayDetailLoadCache).
+        if let existing = inFlight[current] {
+            let loaded = await existing.task.value
+            return finishLoad(loaded, currentKey: current, database: database)
+        }
+
+        nextInFlightToken &+= 1
+        let token = nextInFlightToken
+        let task = Task.detached(priority: .utility) { () -> ArtworkCatalogIndex? in
             Self.loadFromDatabase(database)
-        }.value
-        guard let loaded, let after = makeKey(database: database), after == current else {
+        }
+        inFlight[current] = InFlightLoad(token: token, task: task)
+        let loaded = await task.value
+        if inFlight[current]?.token == token {
+            inFlight.removeValue(forKey: current)
+        }
+        return finishLoad(loaded, currentKey: current, database: database)
+    }
+
+    private func finishLoad(_ loaded: ArtworkCatalogIndex?, currentKey: CacheKey, database: URL) -> ArtworkCatalogIndex? {
+        guard let loaded, let after = makeKey(database: database), after == currentKey else {
             return loaded
         }
-        stamp = current
+        stamp = currentKey
         value = loaded
         return loaded
     }

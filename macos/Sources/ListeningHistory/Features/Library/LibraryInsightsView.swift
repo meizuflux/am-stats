@@ -356,50 +356,84 @@ private struct LibraryInsightsPage: View {
 final class LibraryInsightsView: NSView {
     let sourcePath: String?
     private(set) var insights: LibraryInsights?
-    let missingStateView: LibraryMissingStateView?
+    private(set) var missingStateView: LibraryMissingStateView?
     var onOpenArtistDetail: ((String) -> Void)?
     let scrollView = NSScrollView()
     let document = FlippedView()
     let store: LibraryInsightsStore
     private var hostingView: LibraryHostingView<LibraryInsightsPage>?
+    private var loadingView: ObsidianLoadingWellView?
+    private var loadTask: Task<Void, Never>?
+    private var loadGeneration = 0
     var growthMetric: LibraryGrowthMetric { store.growthMetric }
     var growthRange: LibraryGrowthRange { store.growthRange }
     var activityChartRange: LibraryGrowthRange { store.activityChartRange }
     init(snapshotPath: String?) {
         self.sourcePath = snapshotPath
-        let loaded = LibraryInsights.load(beside: snapshotPath)
-        self.insights = loaded
-        self.store = LibraryInsightsStore(insights: loaded)
-        if loaded == nil {
-            let hasDatabase = ListeningDatabaseLocation.url(beside: snapshotPath) != nil
-            let unreadable = hasDatabase
-            missingStateView = LibraryMissingStateView(
+        self.insights = nil
+        self.missingStateView = nil
+        self.store = LibraryInsightsStore(insights: nil)
+        super.init(frame: .zero)
+        wantsLayer = true
+        setAccessibilityRole(.group)
+        applyRootAppearance()
+        let well = ObsidianLoadingWellView(
+            pattern: .rankingRows(count: 5, artworkCircular: false),
+            accessibilityLabel: "Loading library insights")
+        well.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(well)
+        loadingView = well
+        well.setLoading(true)
+        NSLayoutConstraint.activate([
+            well.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 28),
+            well.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -28),
+            well.topAnchor.constraint(equalTo: topAnchor, constant: 18)
+        ])
+        startLoad()
+    }
+    deinit {
+        loadTask?.cancel()
+    }
+    private func startLoad() {
+        loadGeneration &+= 1
+        let token = loadGeneration
+        let snapshotPath = sourcePath
+        loadTask = Task { [weak self] in
+            let result = await Task.detached(priority: .userInitiated) {
+                LibraryInsights.loadResult(beside: snapshotPath)
+            }.value
+            guard !Task.isCancelled, let self, self.loadGeneration == token else { return }
+            self.loadTask = nil
+            self.finishLoad(result)
+        }
+    }
+    private func finishLoad(_ result: LibraryInsightsLoadResult) {
+        loadingView?.setLoading(false)
+        loadingView?.removeFromSuperview()
+        loadingView = nil
+        switch result {
+        case .loaded(let loaded):
+            insights = loaded
+            store.insights = loaded
+            setAccessibilityLabel("Saved library")
+            buildContent()
+        case .missing, .unreadable:
+            let unreadable = result == .unreadable
+            let state = LibraryMissingStateView(
                 title: unreadable ? "Library insights unavailable" : "Library insights not found",
                 message: unreadable
                     ? "Library data could not be read from listening.duckdb schema version 2. Rebuild the snapshot with complete summary, additions, playlists, favorites, activity and listening fields, then reopen this section. Run this from the repository root:"
                     : "Import a snapshot with library data in listening.duckdb, then reopen this section. It must include complete summary, additions, playlists, favorites, activity and listening fields. Run this from the repository root:"
             )
-            super.init(frame: .zero)
-            wantsLayer = true
-            setAccessibilityRole(.group)
+            missingStateView = state
             setAccessibilityLabel("Library unavailable")
-            applyRootAppearance()
-            let state = missingStateView!
             state.translatesAutoresizingMaskIntoConstraints = false
             addSubview(state)
             NSLayoutConstraint.activate([
                 state.leadingAnchor.constraint(equalTo: leadingAnchor), state.trailingAnchor.constraint(equalTo: trailingAnchor),
                 state.topAnchor.constraint(equalTo: topAnchor), state.bottomAnchor.constraint(equalTo: bottomAnchor)
             ])
-            return
         }
-        missingStateView = nil
-        super.init(frame: .zero)
-        wantsLayer = true
-        setAccessibilityRole(.group)
-        setAccessibilityLabel("Saved library")
-        buildContent()
-        applyRootAppearance()
     }
     required init?(coder: NSCoder) { fatalError() }
     private func applyRootAppearance() {

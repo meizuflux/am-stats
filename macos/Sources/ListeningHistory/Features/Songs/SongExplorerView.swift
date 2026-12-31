@@ -245,6 +245,12 @@ final class SongExplorerView: AppSurfaceView, NSSearchFieldDelegate, NSTableView
     let outliersMenu = NSPopUpButton(frame: .zero, pullsDown: true)
     private var loadTask: Task<Void, Never>?
     private var loadGeneration: Int = 0
+    private var searchDebounceTask: Task<Void, Never>?
+    private var searchGeneration: Int = 0
+    /// Typing debounce for the search field. 150ms matches the house artwork
+    /// scroll debounce scale (0.18s in AlbumArtView), slightly shorter for
+    /// direct text feedback.
+    static let searchDebounceIntervalNanoseconds: UInt64 = 150_000_000
     var onArchiveUpdated: ((SongsArchive?) -> Void)?
     var onOpenSongHistory: ((SongRecord) -> Void)?
     var onMetadataChanged: (() -> Void)?
@@ -337,6 +343,7 @@ final class SongExplorerView: AppSurfaceView, NSSearchFieldDelegate, NSTableView
 
     deinit {
         loadTask?.cancel()
+        searchDebounceTask?.cancel()
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -644,6 +651,7 @@ final class SongExplorerView: AppSurfaceView, NSSearchFieldDelegate, NSTableView
 
     func selectSong(id: String) {
         guard hasBuiltContent else { return }
+        flushPendingSearchDebounce()
         let targetID: String
         if scopedSelection != nil {
             guard let target = scopedRecords?.first(where: { $0.id == id || $0.memberIDs.contains(id) }) else { return }
@@ -686,6 +694,7 @@ final class SongExplorerView: AppSurfaceView, NSSearchFieldDelegate, NSTableView
     /// selection; a supplied query instead prefills the explorer search.
     func select(songID: String? = nil, query requestedQuery: String? = nil) {
         guard hasBuiltContent else { return }
+        flushPendingSearchDebounce()
         func lookup(_ raw: String) -> SongRecord? {
             if scopedSelection != nil {
                 return scopedRecords?.first { $0.id == raw || $0.memberIDs.contains(raw) }
@@ -803,7 +812,10 @@ final class SongExplorerView: AppSurfaceView, NSSearchFieldDelegate, NSTableView
         searchField.placeholderString = "Search all songs & artists"
         searchField.controlSize = .regular
         searchField.font = Typography.system(12.5, .regular)
-        searchField.sendsSearchStringImmediately = true
+        // Per-keystroke action sends are off so the debounced delegate path is
+        // the sole typing entry point; explicit submission (Return/search
+        // button) still sends searchChanged synchronously.
+        searchField.sendsSearchStringImmediately = false
         searchField.sendsWholeSearchString = false
         searchField.target = self
         searchField.action = #selector(searchChanged(_:))
@@ -1113,6 +1125,7 @@ final class SongExplorerView: AppSurfaceView, NSSearchFieldDelegate, NSTableView
 
 
     func setSearchQuery(_ value: String) {
+        cancelPendingSearchDebounce()
         if searchField.stringValue != value {
             searchField.stringValue = value
         }
@@ -1135,7 +1148,49 @@ final class SongExplorerView: AppSurfaceView, NSSearchFieldDelegate, NSTableView
 
     func controlTextDidChange(_ obj: Notification) {
         guard let field = obj.object as? NSSearchField, field === searchField else { return }
-        setSearchQuery(field.stringValue)
+        scheduleSearchDebounce()
+    }
+
+    /// Coalesces keystrokes: each new keystroke cancels the pending refresh
+    /// and bumps the generation, so only the final text refreshes results.
+    private func scheduleSearchDebounce() {
+        searchDebounceTask?.cancel()
+        searchGeneration &+= 1
+        let generation = searchGeneration
+        searchDebounceTask = Task { [weak self] in
+            do {
+                try await Task.sleep(nanoseconds: SongExplorerView.searchDebounceIntervalNanoseconds)
+            } catch {
+                return
+            }
+            await MainActor.run {
+                guard let self, self.searchGeneration == generation else { return }
+                self.searchDebounceTask = nil
+                self.setSearchQuery(self.searchField.stringValue)
+            }
+        }
+    }
+
+    private func cancelPendingSearchDebounce() {
+        searchDebounceTask?.cancel()
+        searchDebounceTask = nil
+        searchGeneration &+= 1
+    }
+
+    /// Applies a pending debounced keystroke synchronously so immediate
+    /// (non-keystroke) refreshes see the latest typed query.
+    private func flushPendingSearchDebounce() {
+        guard searchDebounceTask != nil else { return }
+        cancelPendingSearchDebounce()
+        setSearchQuery(searchField.stringValue)
+    }
+
+    /// Query-only consume used at the top of refreshResults: the refresh that
+    /// follows applies the latest typed text exactly once.
+    private func consumePendingSearchDebounceForRefresh() {
+        guard searchDebounceTask != nil else { return }
+        cancelPendingSearchDebounce()
+        query = searchField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
@@ -1163,6 +1218,7 @@ final class SongExplorerView: AppSurfaceView, NSSearchFieldDelegate, NSTableView
 
     private func refreshResults(selectFirst: Bool) {
         guard hasBuiltContent else { return }
+        consumePendingSearchDebounceForRefresh()
         if scopedSelection != nil {
             displayedSongs = results(matching: query, sort: sort)
             let total = scopedRecords?.count ?? 0

@@ -1005,14 +1005,20 @@ final class ImportView: NSView {
                 if running {
                     progressIndicator.isHidden = false
                     progressIndicator.startAnimation(nil)
-                    cancelButton.isHidden = false
-                    cancelButton.isEnabled = true
-                    retryButton.isHidden = true
-                    chooseFolderButton.isHidden = true
-                    backToWelcomeButton.isHidden = true
-                    returnToDashboardButton.isHidden = true
-                    openDashboardButton.isHidden = true
-                    errorBox.isHidden = true
+                    // Stepper already updated above for every active phase;
+                    // only running phases rewrite visibility.
+                    applyVisibility(
+                        stepper: nil,
+                        errorBoxHidden: true,
+                        cancelHidden: false,
+                        cancelEnabled: true,
+                        retryHidden: true,
+                        chooseFolderHidden: true,
+                        backToWelcomeHidden: true,
+                        returnToDashboardHidden: true,
+                        openDashboardHidden: true,
+                        openDashboardKeyEquivalent: nil
+                    )
                 }
                 syncPresentationLayout()
                 heroView.setPhase(
@@ -1113,6 +1119,39 @@ final class ImportView: NSView {
     }
 
 
+    /// Single visibility matrix for the error box and action buttons.
+    /// `stepper == nil` leaves the stepper untouched; `cancelEnabled` and
+    /// `openDashboardKeyEquivalent == nil` leave those properties untouched.
+    private func applyVisibility(
+        stepper: (phase: ImportPhase, failed: Bool, completedPhases: Set<ImportPhase>?)?,
+        errorBoxHidden: Bool,
+        cancelHidden: Bool,
+        cancelEnabled: Bool?,
+        retryHidden: Bool,
+        chooseFolderHidden: Bool,
+        backToWelcomeHidden: Bool,
+        returnToDashboardHidden: Bool,
+        openDashboardHidden: Bool,
+        openDashboardKeyEquivalent: String?
+    ) {
+        if let stepper {
+            stepperView.setPhase(stepper.phase, failed: stepper.failed, completedPhases: stepper.completedPhases)
+        }
+        errorBox.isHidden = errorBoxHidden
+        cancelButton.isHidden = cancelHidden
+        if let cancelEnabled {
+            cancelButton.isEnabled = cancelEnabled
+        }
+        retryButton.isHidden = retryHidden
+        chooseFolderButton.isHidden = chooseFolderHidden
+        backToWelcomeButton.isHidden = backToWelcomeHidden
+        returnToDashboardButton.isHidden = returnToDashboardHidden
+        openDashboardButton.isHidden = openDashboardHidden
+        if let openDashboardKeyEquivalent {
+            openDashboardButton.keyEquivalent = openDashboardKeyEquivalent
+        }
+    }
+
     private func showPublicationFinalizingState() {
         currentPhase = .build
         lastFraction = 1.0
@@ -1123,15 +1162,18 @@ final class ImportView: NSView {
         progressIndicator.startAnimation(nil)
         statusPillsStack.isHidden = true
         summaryStack.isHidden = true
-        errorBox.isHidden = true
-        cancelButton.isHidden = false
-        cancelButton.isEnabled = true
-        retryButton.isHidden = true
-        chooseFolderButton.isHidden = true
-        backToWelcomeButton.isHidden = true
-        returnToDashboardButton.isHidden = true
-        openDashboardButton.isHidden = true
-        openDashboardButton.keyEquivalent = ""
+        applyVisibility(
+            stepper: nil,
+            errorBoxHidden: true,
+            cancelHidden: false,
+            cancelEnabled: true,
+            retryHidden: true,
+            chooseFolderHidden: true,
+            backToWelcomeHidden: true,
+            returnToDashboardHidden: true,
+            openDashboardHidden: true,
+            openDashboardKeyEquivalent: ""
+        )
         syncPresentationLayout()
         heroView.setPhase(.build, progress: 1, running: !heroView.isHidden, failed: false)
         refreshStatusPills()
@@ -1144,23 +1186,26 @@ final class ImportView: NSView {
             currentPhase = .prepare
             titleLabel.stringValue = "Import your listening history"
             heroView.setPhase(.prepare, progress: 0, running: false, failed: false)
-            stepperView.setPhase(.prepare)
             statusLabel.stringValue = "Ready to import."
             progressIndicator.stopAnimation(nil)
             progressIndicator.isHidden = true
             determinateProgressBar.doubleValue = 0
             statusPillsStack.isHidden = true
             summaryStack.isHidden = true
-            errorBox.isHidden = true
             errorLabel.stringValue = ""
             resetErrorDetails()
-            cancelButton.isHidden = true
-            retryButton.isHidden = true
-            chooseFolderButton.isHidden = true
-            backToWelcomeButton.isHidden = true
-            returnToDashboardButton.isHidden = true
-            openDashboardButton.isHidden = true
-            openDashboardButton.keyEquivalent = ""
+            applyVisibility(
+                stepper: (phase: .prepare, failed: false, completedPhases: nil),
+                errorBoxHidden: true,
+                cancelHidden: true,
+                cancelEnabled: nil,
+                retryHidden: true,
+                chooseFolderHidden: true,
+                backToWelcomeHidden: true,
+                returnToDashboardHidden: true,
+                openDashboardHidden: true,
+                openDashboardKeyEquivalent: ""
+            )
 
         case .running(let stepIndex, let total, let stepTitle):
             titleLabel.stringValue = "Preparing your import"
@@ -1169,24 +1214,26 @@ final class ImportView: NSView {
             determinateProgressBar.doubleValue = min(max(lastFraction, 0), 1)
             let mappedPhase = inferredPhase(stepIndex: stepIndex, total: total)
             currentPhase = mappedPhase
-            stepperView.setPhase(mappedPhase, failed: false, completedPhases: completedPhases.count > 1 ? completedPhases : nil)
             statusLabel.stringValue = total > 0
                 ? "Step \(stepIndex + 1) of \(total): \(stepTitle)"
                 : stepTitle
             progressIndicator.isHidden = false
             progressIndicator.startAnimation(nil)
             summaryStack.isHidden = true
-            errorBox.isHidden = true
             errorLabel.stringValue = ""
             resetErrorDetails()
-            cancelButton.isHidden = false
-            cancelButton.isEnabled = true
-            retryButton.isHidden = true
-            chooseFolderButton.isHidden = true
-            backToWelcomeButton.isHidden = true
-            returnToDashboardButton.isHidden = true
-            openDashboardButton.isHidden = true
-            openDashboardButton.keyEquivalent = ""
+            applyVisibility(
+                stepper: (phase: mappedPhase, failed: false, completedPhases: completedPhases.count > 1 ? completedPhases : nil),
+                errorBoxHidden: true,
+                cancelHidden: false,
+                cancelEnabled: true,
+                retryHidden: true,
+                chooseFolderHidden: true,
+                backToWelcomeHidden: true,
+                returnToDashboardHidden: true,
+                openDashboardHidden: true,
+                openDashboardKeyEquivalent: ""
+            )
             syncPresentationLayout()
             heroView.setPhase(mappedPhase, progress: Float(min(max(lastFraction, 0), 1)), running: !heroView.isHidden, failed: false)
             return
@@ -1194,7 +1241,6 @@ final class ImportView: NSView {
         case .failed(let message, let details):
             titleLabel.stringValue = "Import failed"
             heroView.setPhase(currentPhase, progress: Float(lastFraction), running: false, failed: true)
-            stepperView.setPhase(currentPhase, failed: true, completedPhases: completedPhases.count > 1 ? completedPhases : nil)
             statusLabel.stringValue = "Choose another export folder or retry the import."
             progressIndicator.stopAnimation(nil)
             progressIndicator.isHidden = true
@@ -1202,21 +1248,24 @@ final class ImportView: NSView {
             lastSummary = nil
             errorLabel.stringValue = message
             showErrorDetails(details)
-            errorBox.isHidden = false
-            cancelButton.isHidden = true
-            retryButton.isHidden = false
+            applyVisibility(
+                stepper: (phase: currentPhase, failed: true, completedPhases: completedPhases.count > 1 ? completedPhases : nil),
+                errorBoxHidden: false,
+                cancelHidden: true,
+                cancelEnabled: nil,
+                retryHidden: false,
+                chooseFolderHidden: false,
+                backToWelcomeHidden: false,
+                returnToDashboardHidden: !hasExistingDashboard,
+                openDashboardHidden: true,
+                openDashboardKeyEquivalent: ""
+            )
             retryButton.title = "Retry Import"
-            chooseFolderButton.isHidden = false
-            backToWelcomeButton.isHidden = false
-            returnToDashboardButton.isHidden = !hasExistingDashboard
-            openDashboardButton.isHidden = true
-            openDashboardButton.keyEquivalent = ""
 
         case .succeeded:
             currentPhase = .ready
             titleLabel.stringValue = "Your history is ready"
             heroView.setPhase(.ready, progress: 1, running: false, failed: false)
-            stepperView.setPhase(.ready)
             if let summary = lastSummary {
                 populateSummaryStack(with: summary)
                 statusLabel.stringValue = "Explore the music you've lived with."
@@ -1228,15 +1277,19 @@ final class ImportView: NSView {
             progressIndicator.stopAnimation(nil)
             progressIndicator.isHidden = true
             statusPillsStack.isHidden = true
-            errorBox.isHidden = true
-            cancelButton.isHidden = true
-            retryButton.isHidden = true
-            chooseFolderButton.isHidden = true
-            backToWelcomeButton.isHidden = true
-            returnToDashboardButton.isHidden = true
-            openDashboardButton.isHidden = false
+            applyVisibility(
+                stepper: (phase: .ready, failed: false, completedPhases: nil),
+                errorBoxHidden: true,
+                cancelHidden: true,
+                cancelEnabled: nil,
+                retryHidden: true,
+                chooseFolderHidden: true,
+                backToWelcomeHidden: true,
+                returnToDashboardHidden: true,
+                openDashboardHidden: false,
+                openDashboardKeyEquivalent: "\r"
+            )
             openDashboardButton.title = "Explore history"
-            openDashboardButton.keyEquivalent = "\r"
             errorLabel.stringValue = ""
             resetErrorDetails()
 
@@ -1248,14 +1301,18 @@ final class ImportView: NSView {
             progressIndicator.stopAnimation(nil)
             progressIndicator.isHidden = true
             summaryStack.isHidden = true
-            errorBox.isHidden = true
-            cancelButton.isHidden = true
-            retryButton.isHidden = true
-            chooseFolderButton.isHidden = false
-            backToWelcomeButton.isHidden = false
-            returnToDashboardButton.isHidden = !hasExistingDashboard
-            openDashboardButton.isHidden = true
-            openDashboardButton.keyEquivalent = ""
+            applyVisibility(
+                stepper: nil,
+                errorBoxHidden: true,
+                cancelHidden: true,
+                cancelEnabled: nil,
+                retryHidden: true,
+                chooseFolderHidden: false,
+                backToWelcomeHidden: false,
+                returnToDashboardHidden: !hasExistingDashboard,
+                openDashboardHidden: true,
+                openDashboardKeyEquivalent: ""
+            )
         }
         syncPresentationLayout()
     }

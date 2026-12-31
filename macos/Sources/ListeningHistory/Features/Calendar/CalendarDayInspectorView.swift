@@ -119,6 +119,10 @@ final class CalendarDayInspectorView: NSView {
     var externalProvider: ((String) async -> DayDetailSummary?)?
 
     private(set) var summary: DayDetailSummary?
+    /// Honest banner message when the day-detail load definitively failed,
+    /// was missing, or was invalid. Nil for loaded/loading loads and for
+    /// stale/cancelled (superseded) loads, which stay silent.
+    private(set) var dayDetailFailureMessage: String?
     private(set) var selectedDayISO: String?
     private(set) var timeline: CalendarDayTimeline?
     private(set) var timelineSelection: DayHourlyTimelineView.Selection = .allDay
@@ -662,6 +666,7 @@ final class CalendarDayInspectorView: NSView {
         timelineTask = nil
         selectedDayISO = nil
         summary = nil
+        dayDetailFailureMessage = nil
         timeline = nil
         timelineSelection = .allDay
         showingAllSongs = false
@@ -692,6 +697,7 @@ final class CalendarDayInspectorView: NSView {
         canStepNext: Bool
     ) {
         selectedDayISO = isoDay
+        dayDetailFailureMessage = nil
         showingAllSongs = false
         timelineSelection = .allDay
         prevButton.isEnabled = canStepPrevious
@@ -777,6 +783,9 @@ final class CalendarDayInspectorView: NSView {
         }
 
         guard let databaseURL = ListeningDatabaseLocation.url(beside: sourcePath) else {
+            // No resolvable listening.duckdb beside the source is a definitive
+            // missing day-detail source, not a silent aggregate fallback.
+            dayDetailFailureMessage = "Track breakdown unavailable — aggregate totals only"
             if let fallback = DayDetailBuilder.build(
                 isoDay: isoDay,
                 store: store,
@@ -804,13 +813,26 @@ final class CalendarDayInspectorView: NSView {
             let result = await cache.load(isoDay: isoDay, at: databaseURL)
             guard !Task.isCancelled else { return }
             let day: DayDetailDatabaseDay?
-            if case .loaded(let loaded, _) = result {
+            let failureMessage: String?
+            switch result {
+            case .loaded(let loaded, _):
                 day = loaded
-            } else {
+                failureMessage = nil
+            case .missing:
                 day = nil
+                failureMessage = "Track breakdown unavailable — aggregate totals only"
+            case .invalid:
+                day = nil
+                failureMessage = "Track breakdown could not be read — aggregate totals only"
+            case .stale, .cancelled:
+                // Superseded loads are not failures; keep the silent
+                // aggregate fallback without a failure banner.
+                day = nil
+                failureMessage = nil
             }
             await MainActor.run {
                 guard let self, self.loadGeneration == gen else { return }
+                self.dayDetailFailureMessage = failureMessage
                 if let resolved = DayDetailBuilder.build(
                     isoDay: isoDay,
                     store: store,
@@ -863,6 +885,11 @@ final class CalendarDayInspectorView: NSView {
             return
         }
         let hasHourlyData = (timeline?.activeHourCount ?? 0) > 0
+        if let dayDetailFailureMessage, summary.source == .aggregateFallback {
+            statusBanner.stringValue = dayDetailFailureMessage
+            statusBanner.isHidden = false
+            return
+        }
         switch summary.source {
         case .loadingDaysFile:
             statusBanner.stringValue = "Loading track breakdown…"

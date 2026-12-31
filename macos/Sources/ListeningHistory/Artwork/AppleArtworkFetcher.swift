@@ -170,12 +170,20 @@ actor AppleArtworkFetcher {
     private var isQueueBusy = false
     private var queueWaiters: [(priority: Int, seq: UInt64, continuation: CheckedContinuation<Void, Never>)] = []
 
+    /// An image decoded once during response validation, delivered to callers
+    /// without a second decode. `NSImage` instances are already shared across
+    /// callers through `BoundedImageCache`, which is `@unchecked Sendable` too.
+    private struct DecodedArtwork: @unchecked Sendable {
+        let image: NSImage
+        let byteCount: Int
+    }
+
     private final class FetchChunkGroup {
         let token: UInt64
-        let task: Task<[String: Data], Never>
+        let task: Task<[String: DecodedArtwork], Never>
         private var activeIDs: Set<String>
 
-        init(token: UInt64, task: Task<[String: Data], Never>, ids: [String]) {
+        init(token: UInt64, task: Task<[String: DecodedArtwork], Never>, ids: [String]) {
             self.token = token
             self.task = task
             self.activeIDs = Set(ids)
@@ -191,10 +199,10 @@ actor AppleArtworkFetcher {
 
     private final class SharedFetch {
         let token: UInt64
-        let task: Task<Data?, Never>
+        let task: Task<DecodedArtwork?, Never>
         var waiters: Set<UUID> = []
         let group: FetchChunkGroup?
-        init(token: UInt64, task: Task<Data?, Never>, group: FetchChunkGroup? = nil) {
+        init(token: UInt64, task: Task<DecodedArtwork?, Never>, group: FetchChunkGroup? = nil) {
             self.token = token
             self.task = task
             self.group = group
@@ -486,7 +494,7 @@ actor AppleArtworkFetcher {
         } else {
             nextFetchToken &+= 1
             let token = nextFetchToken
-            let task = Task<Data?, Never> { [weak self] in
+            let task = Task<DecodedArtwork?, Never> { [weak self] in
                 guard let self else { return nil }
                 return await self.performSerializedFetch(catalogID: id, keyHash: keyHash, priority: priority)
             }
@@ -498,16 +506,16 @@ actor AppleArtworkFetcher {
         shared.waiters.insert(waiterID)
         let fetchTask = shared.task
 
-        let data: Data? = await withTaskCancellationHandler {
+        let decoded: DecodedArtwork? = await withTaskCancellationHandler {
             await fetchTask.value
         } onCancel: {
             Task { await self.releaseWaiter(for: id, token: token, waiterID: waiterID, cancelled: true) }
         }
         releaseWaiter(for: id, token: token, waiterID: waiterID, cancelled: Task.isCancelled)
 
-        guard !Task.isCancelled, let data, let image = Self.decodeImage(data) else { return nil }
-        memoryCache.set(keyHash, image: image, cost: Self.imageCost(image, byteCount: data.count))
-        return image
+        guard !Task.isCancelled, let decoded else { return nil }
+        memoryCache.set(keyHash, image: decoded.image, cost: Self.imageCost(decoded.image, byteCount: decoded.byteCount))
+        return decoded.image
     }
 
     func images(
@@ -564,14 +572,14 @@ actor AppleArtworkFetcher {
             nextFetchToken &+= 1
             let token = nextFetchToken
             let chunkIDs = chunk.map(\.id)
-            let chunkTask = Task<[String: Data], Never> { [weak self] in
+            let chunkTask = Task<[String: DecodedArtwork], Never> { [weak self] in
                 guard let self else { return [:] }
                 return await self.performBatchedFetchChunk(ids: chunkIDs, priority: priority)
             }
             let group = FetchChunkGroup(token: token, task: chunkTask, ids: chunkIDs)
             for item in chunk {
                 let id = item.id
-                let derivedTask = Task<Data?, Never> {
+                let derivedTask = Task<DecodedArtwork?, Never> {
                     await chunkTask.value[id]
                 }
                 let shared = SharedFetch(token: token, task: derivedTask, group: group)
@@ -598,16 +606,16 @@ actor AppleArtworkFetcher {
             let token = item.shared.token
             let waiterID = item.waiterID
             let shared = item.shared
-            let data: Data? = await withTaskCancellationHandler {
+            let decoded: DecodedArtwork? = await withTaskCancellationHandler {
                 await shared.task.value
             } onCancel: {
                 Task { await self.releaseWaiter(for: id, token: token, waiterID: waiterID, cancelled: true) }
             }
             releaseWaiter(for: id, token: token, waiterID: waiterID, cancelled: Task.isCancelled)
             if Task.isCancelled { continue }
-            guard let data, let image = Self.decodeImage(data) else { continue }
-            memoryCache.set(item.keyHash, image: image, cost: Self.imageCost(image, byteCount: data.count))
-            result[id] = image
+            guard let decoded else { continue }
+            memoryCache.set(item.keyHash, image: decoded.image, cost: Self.imageCost(decoded.image, byteCount: decoded.byteCount))
+            result[id] = decoded.image
         }
         return result
     }
@@ -660,7 +668,7 @@ actor AppleArtworkFetcher {
         }
     }
 
-    private func performSerializedFetch(catalogID id: String, keyHash: String, priority: Int) async -> Data? {
+    private func performSerializedFetch(catalogID id: String, keyHash: String, priority: Int) async -> DecodedArtwork? {
         guard await acquireQueueSlot(priority: priority) else {
             releaseQueueSlot()
             return nil
@@ -669,7 +677,10 @@ actor AppleArtworkFetcher {
         guard !Task.isCancelled else { return nil }
 
         // Re-check disk and negative cache after waiting in queue.
-        if let diskData = readDiskImage(hash: keyHash) { return diskData }
+        if let diskData = readDiskImage(hash: keyHash) {
+            guard let image = Self.decodeImage(diskData) else { return nil }
+            return DecodedArtwork(image: image, byteCount: diskData.count)
+        }
         loadMissCacheIfNeeded()
         if let expiry = missCache.expiresAt[keyHash], expiry > clock().timeIntervalSince1970 {
             return nil
@@ -718,17 +729,17 @@ actor AppleArtworkFetcher {
             recordMiss(hash: keyHash, ttl: Self.transientErrorTTL)
             return nil
         }
-        guard Self.isValidImageResponse(data: imageResponse.data, statusCode: imageResponse.statusCode) else {
+        guard let decoded = Self.validatedImageResponse(data: imageResponse.data, statusCode: imageResponse.statusCode) else {
             recordMiss(hash: keyHash, ttl: Self.notFoundTTL)
             return nil
         }
         writeDiskImage(hash: keyHash, data: imageResponse.data)
         clearMiss(hash: keyHash)
-        return imageResponse.data
+        return decoded
     }
 
-    private func performBatchedFetchChunk(ids: [String], priority: Int) async -> [String: Data] {
-        var results: [String: Data] = [:]
+    private func performBatchedFetchChunk(ids: [String], priority: Int) async -> [String: DecodedArtwork] {
+        var results: [String: DecodedArtwork] = [:]
         guard !ids.isEmpty else { return results }
 
         guard await acquireQueueSlot(priority: priority) else {
@@ -747,7 +758,9 @@ actor AppleArtworkFetcher {
         for id in ids {
             guard let keyHash = ArtworkKeyHasher.catalogID(id) else { continue }
             if let diskData = readDiskImage(hash: keyHash) {
-                results[id] = diskData
+                if let image = Self.decodeImage(diskData) {
+                    results[id] = DecodedArtwork(image: image, byteCount: diskData.count)
+                }
                 continue
             }
             if let expiry = missCache.expiresAt[keyHash], expiry > nowEpoch {
@@ -812,13 +825,13 @@ actor AppleArtworkFetcher {
                 }
                 break
             }
-            guard Self.isValidImageResponse(data: imageResponse.data, statusCode: imageResponse.statusCode) else {
+            guard let decoded = Self.validatedImageResponse(data: imageResponse.data, statusCode: imageResponse.statusCode) else {
                 recordMiss(hash: item.keyHash, ttl: Self.notFoundTTL)
                 continue
             }
             writeDiskImage(hash: item.keyHash, data: imageResponse.data)
             clearMiss(hash: item.keyHash)
-            results[item.id] = imageResponse.data
+            results[item.id] = decoded
         }
         return results
     }
@@ -852,10 +865,13 @@ actor AppleArtworkFetcher {
         return true
     }
 
-    private static func isValidImageResponse(data: Data, statusCode: Int) -> Bool {
-        (200...299).contains(statusCode)
-            && data.count <= maxArtworkBytes
-            && decodeImage(data) != nil
+    private static func validatedImageResponse(data: Data, statusCode: Int) -> DecodedArtwork? {
+        guard (200...299).contains(statusCode),
+              data.count <= maxArtworkBytes,
+              let image = decodeImage(data) else {
+            return nil
+        }
+        return DecodedArtwork(image: image, byteCount: data.count)
     }
 
     private func ensureCacheDirectory() -> URL? {

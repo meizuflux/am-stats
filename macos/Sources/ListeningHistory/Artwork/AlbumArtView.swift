@@ -6,6 +6,7 @@ import AppKit
 final class CoverLibrary {
     let sourcePath: String
     private let artworkCache: AppArtworkCache
+    private var loadedLocalStore: ArtworkStore?
     private lazy var loading = Task { [sourcePath] in
         let manifestURL = ArtworkStore.manifestURL(beside: URL(fileURLWithPath: sourcePath))
         return await Task.detached(priority: .utility) {
@@ -98,6 +99,37 @@ final class CoverLibrary {
         await playlistStore.image(title: title)
     }
 
+    /// Synchronous memory-only probe used to avoid placeholder flicker on cell
+    /// reuse. Returns nil on any miss — including before the manifest has
+    /// loaded — so callers fall back to the async `localImage` path unchanged.
+    /// Catalog-index and remote fallbacks stay on the async path.
+    func cachedLocalImage(
+        id: String?,
+        title: String?,
+        artist: String?,
+        album: String?,
+        preferAlbumArtist: Bool = false
+    ) -> NSImage? {
+        if id == nil, title == nil, album == nil, let artist, !artist.isEmpty,
+           let portrait = artistStore.cachedImage(title: artist) {
+            return portrait
+        }
+        guard let localStore = loadedLocalStore,
+              let matched = matchingEntry(
+                  in: localStore,
+                  catalogID: id,
+                  title: title,
+                  artist: artist,
+                  album: album,
+                  preferAlbumArtist: preferAlbumArtist
+              ) else { return nil }
+        return localStore.cachedImage(for: matched)
+    }
+
+    func cachedPlaylistImage(title: String?) -> NSImage? {
+        playlistStore.cachedImage(title: title)
+    }
+
     func artistImage(name: String?) async -> NSImage? {
         await artistStore.image(title: name)
     }
@@ -116,6 +148,7 @@ final class CoverLibrary {
             return portrait
         }
         guard let localStore = await loading.value, !Task.isCancelled else { return nil }
+        loadedLocalStore = localStore
         var matched = matchingEntry(
             in: localStore,
             catalogID: id,
@@ -345,13 +378,18 @@ final class AlbumArtView: NSView {
         fallbackArtist: String? = nil
     ) {
         cancelActiveRequest(clearPending: true)
-        artwork = nil
         colorSeedText = playlistTitle.trimmingCharacters(in: .whitespacesAndNewlines)
         monogram = Self.monogram(from: playlistTitle)
         guard let library else {
+            artwork = nil
             observedRemoteFetchEnabled = false
             return
         }
+        if let custom = library.cachedPlaylistImage(title: playlistTitle) {
+            artwork = custom
+            return
+        }
+        artwork = nil
         let generation = requestGeneration
         let task = Task { [weak self] in
             let custom = await library.playlistImage(title: playlistTitle)
@@ -380,7 +418,6 @@ final class AlbumArtView: NSView {
                  artist: String? = nil, album: String? = nil,
                  preferAlbumArtist: Bool = false, allowTitleOnlyFallback: Bool = true) {
         cancelActiveRequest(clearPending: true)
-        artwork = nil
         let name = title ?? album ?? artist ?? ""
         colorSeedText = [title, album, artist]
             .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -388,10 +425,25 @@ final class AlbumArtView: NSView {
             .joined(separator: "\u{1F}")
         monogram = Self.monogram(from: name)
         guard let library, !name.isEmpty else {
+            artwork = nil
             observedRemoteFetchEnabled = false
             return
         }
         observedRemoteFetchEnabled = library.canFetchRemotely
+        // Memory hit: show immediately without nil-ing artwork into a
+        // placeholder flash, and skip the async chain. The generation was
+        // already bumped by cancelActiveRequest, so a newer display() wins.
+        if let cached = library.cachedLocalImage(
+            id: id,
+            title: title,
+            artist: artist,
+            album: album,
+            preferAlbumArtist: preferAlbumArtist
+        ) {
+            artwork = cached
+            return
+        }
+        artwork = nil
 
         let generation = requestGeneration
         let pending = PendingDisplay(

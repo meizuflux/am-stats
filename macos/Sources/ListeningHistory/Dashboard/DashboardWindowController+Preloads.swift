@@ -2,10 +2,6 @@ import AppKit
 
 extension DashboardWindowController {
     func startBackgroundPreloads() {
-        if let path = store.sourcePath, ListeningDatabaseLocation.acceptsSourcePath(path),
-           covers?.canFetchRemotely == true {
-            scheduleTier1ArtworkPrefetch()
-        }
         preloads.start(beside: store.sourcePath) { [weak self] update in
             self?.applyPreload(update)
         }

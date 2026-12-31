@@ -354,7 +354,17 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
     func windowWillClose(_ notification: Notification) {
         homeChartsPair.finishOpening()
         isImportMorphAnimating = false
+        unregisterMusicDetailSettingsObserver()
         saveSessionState()
+    }
+
+    private func unregisterMusicDetailSettingsObserver() {
+        if let musicDetailSettingsObserver {
+            NotificationCenter.default.removeObserver(musicDetailSettingsObserver)
+            self.musicDetailSettingsObserver = nil
+        }
+        musicDetailPreloadGate?.cancel()
+        musicDetailPreloadGate = nil
     }
 
     func applyInitialDarkAppearance() {
@@ -382,6 +392,12 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
     }
 
     deinit {
+        // Window controllers are released on the main thread; assumeIsolated
+        // lets deinit unregister the block-based settings observer, which
+        // removeObserver(self) alone does not remove.
+        MainActor.assumeIsolated {
+            unregisterMusicDetailSettingsObserver()
+        }
         NotificationCenter.default.removeObserver(self)
     }
 

@@ -110,7 +110,7 @@ final class AppSettings: ObservableObject {
     static let fallbackDefaultRange: TimeRange = .days30
     static let fallbackReduceMotionPolicy: ReduceMotionPolicy = .followSystem
     static let fallbackStartWithSidebarCollapsed = false
-    static let fallbackFetchMissingArtworkFromApple = true
+    static let fallbackFetchMissingArtworkFromApple = false
     static let fallbackArtworkCacheMaxBytes = 500 * 1024 * 1024
     static let fallbackStartAtSubscription = SubscriptionScope.fallbackEnabled
 

@@ -744,6 +744,148 @@ final class MusicDetailNavigationTests: XCTestCase {
     }
 
     @MainActor
+    func testCoordinatorPresentsUnavailableOnFailedIndexLoadInsteadOfDeadClick() async throws {
+        _ = NSApplication.shared
+        let root = NSView(frame: NSRect(x: 0, y: 0, width: 900, height: 700))
+        let sourceButton = NSButton(title: "Source", target: nil, action: nil)
+        sourceButton.frame = NSRect(x: 10, y: 10, width: 80, height: 28)
+        let host = NSView(frame: root.bounds)
+        host.isHidden = true
+        root.addSubview(sourceButton)
+        root.addSubview(host)
+
+        let window = NSWindow(
+            contentRect: root.bounds,
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.contentView = root
+        defer { window.close() }
+
+        let expectedOrigin = MusicOriginState(section: .songs, timeRange: .allTime, scrollY: 120)
+        let coordinator = MusicDetailCoordinator(
+            store: makeStore(),
+            hostView: host,
+            indexLoader: { _, _ in .failed },
+            makeOrigin: { expectedOrigin }
+        )
+
+        // A failed index build on a user-initiated open presents the existing
+        // unavailable page instead of silently doing nothing (dead click).
+        XCTAssertTrue(window.makeFirstResponder(sourceButton))
+        coordinator.open(.artist(id: nil, name: "Artist A"))
+        await waitUntil {
+            coordinator.isVisible && coordinator.detailView?.currentPage != nil
+        }
+        XCTAssertTrue(coordinator.isVisible)
+        XCTAssertNil(coordinator.currentIndex, "No index data may be fabricated on load failure")
+        XCTAssertEqual(coordinator.navigation.current, .artist(id: nil, name: "Artist A"))
+        XCTAssertEqual(coordinator.navigation.depth, 1)
+        let detailView = try XCTUnwrap(coordinator.detailView)
+        guard case .unavailable(let page)? = detailView.currentPage else {
+            return XCTFail("Expected unavailable page on failed index load")
+        }
+        XCTAssertEqual(page.kind, .artist)
+        XCTAssertEqual(page.reason, .sourcesUnavailable)
+        XCTAssertEqual(page.title, "Artist unavailable")
+        XCTAssertEqual(page.query, "Artist A")
+        XCTAssertEqual(detailView.displayedTitle, "Artist unavailable")
+        XCTAssertTrue(window.firstResponder === detailView)
+
+        // Back from the failure page closes the overlay and restores focus.
+        XCTAssertTrue(coordinator.handleBack())
+        XCTAssertFalse(coordinator.isVisible)
+        XCTAssertEqual(coordinator.navigation.depth, 0)
+        XCTAssertTrue(window.firstResponder === sourceButton)
+    }
+
+    @MainActor
+    func testCoordinatorSidebarFailedIndexLoadReplacesOptimisticPreviewWithUnavailable() async throws {
+        _ = NSApplication.shared
+        let root = NSView(frame: NSRect(x: 0, y: 0, width: 900, height: 700))
+        let sourceButton = NSButton(title: "Source", target: nil, action: nil)
+        sourceButton.frame = NSRect(x: 10, y: 10, width: 80, height: 28)
+        let host = NSView(frame: root.bounds)
+        host.isHidden = true
+        root.addSubview(sourceButton)
+        root.addSubview(host)
+
+        let window = NSWindow(
+            contentRect: root.bounds,
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.contentView = root
+        defer { window.close() }
+
+        let coordinator = MusicDetailCoordinator(
+            store: makeStore(),
+            hostView: host,
+            indexLoader: { _, _ in .failed },
+            makeOrigin: { MusicOriginState(section: .overview) }
+        )
+        coordinator.isSidebarMode = true
+
+        // Sidebar optimistic preview still shows synchronously in frame 0...
+        XCTAssertTrue(window.makeFirstResponder(sourceButton))
+        coordinator.open(.album(id: nil, title: "Greatest Hits", artist: "Artist A", artistIsKnown: true))
+        XCTAssertTrue(coordinator.isVisible)
+        let detailView = try XCTUnwrap(coordinator.detailView)
+        XCTAssertEqual(detailView.displayedTitle, "Greatest Hits")
+
+        // ...and a failed load replaces it with the unavailable page rather
+        // than silently hiding the overlay.
+        await waitUntil {
+            if case .unavailable = detailView.currentPage { return true }
+            return false
+        }
+        XCTAssertTrue(coordinator.isVisible)
+        guard case .unavailable(let page)? = detailView.currentPage else {
+            return XCTFail("Expected unavailable page after sidebar preview load failure")
+        }
+        XCTAssertEqual(page.kind, .album)
+        XCTAssertEqual(page.reason, .sourcesUnavailable)
+        XCTAssertEqual(page.title, "Album unavailable")
+        XCTAssertEqual(coordinator.navigation.current, .album(id: nil, title: "Greatest Hits", artist: "Artist A", artistIsKnown: true))
+    }
+
+    func testLoaderMapsNilBuildWithoutCallerCancellationToFailed() async throws {
+        let dir = MusicDetailTestSupport.temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let snapshot = try MusicDetailTestSupport.writeSnapshot(
+            directory: dir,
+            rows: [MusicDetailTestSupport.row(0, artist: "Artist A", genre: "Pop", milliseconds: 1_000)],
+            songs: MusicDetailTestSupport.songs([]),
+            days: MusicDetailTestSupport.days([])
+        )
+        let store = DashboardStore.load(path: snapshot.dashboardPath)
+
+        let cache = MusicDetailIndexCache()
+        let gate = AsyncGate()
+        gate.arm()
+        let decodeStarted = expectation(description: "detached index build reached decode gate")
+        gate.setOnWait { decodeStarted.fulfill() }
+        await cache.setDecodeStartHookForTesting { await gate.waitIfArmed() }
+        let loadTask = Task { await cache.load(store: store, beside: snapshot.dashboardPath) }
+        await fulfillment(of: [decodeStarted], timeout: 3)
+
+        // Cancelling the in-flight build via clear() makes the detached build
+        // return nil while this caller stays uncancelled: that is a failed
+        // load, not a stale/superseded one.
+        await cache.clear()
+        gate.release()
+        let result = await loadTask.value
+        await cache.setDecodeStartHookForTesting(nil)
+        if case .failed = result {} else {
+            XCTFail("Expected .failed for nil build without caller cancellation, got \(result)")
+        }
+    }
+
+    @MainActor
     func testCoordinatorBackInvalidatesInFlightReplacementLoadAndOpenBeforeAttachIsNoOp() async throws {
         _ = NSApplication.shared
         let index = makeIndex()

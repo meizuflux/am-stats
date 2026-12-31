@@ -102,6 +102,20 @@ final class CalendarJournalMetalView: NSView, MTKViewDelegate {
     private var lastA11yVisibleRange: Range<Int> = 0..<0
     private var lastA11yDatasetID = 0
     private var datasetGeneration = 0
+    /// Bumped in `recomputeLayout` whenever `layoutModel` is replaced by a
+    /// different layout, so memoized visible ranges can never be served for
+    /// a different layout (e.g. after a width/inset-driven relayout that left
+    /// the dataset untouched).
+    private var layoutGeneration = 0
+
+    private struct VisibleMonthRangesCacheKey: Equatable {
+        let scrollY: CGFloat
+        let viewportHeight: CGFloat
+        let datasetGeneration: Int
+        let layoutGeneration: Int
+    }
+    private var cachedVisibleRangesKey: VisibleMonthRangesCacheKey?
+    private var cachedVisibleRanges: CalendarVisibleMonthRanges?
 
     var onSelectDay: ((String) -> Void)?
     var onClearDay: (() -> Void)?
@@ -277,6 +291,7 @@ final class CalendarJournalMetalView: NSView, MTKViewDelegate {
         let w = widthOverride ?? bounds.width
         guard w > 0 else {
             let changed = !layoutModel.monthLayouts.isEmpty || layoutModel.contentHeight != 0
+            if changed { layoutGeneration &+= 1 }
             layoutModel = .empty
             return changed
         }
@@ -294,8 +309,35 @@ final class CalendarJournalMetalView: NSView, MTKViewDelegate {
             trailingInset: layoutTrailingInset
         )
         let changed = (nextLayout != layoutModel)
+        if changed { layoutGeneration &+= 1 }
         layoutModel = nextLayout
         return changed
+    }
+
+    /// Visible-month ranges for the Metal (140), CPU-overlay (60), and
+    /// accessibility (100) consumers, computed with one layout scan and
+    /// memoized for the current (`scrollY`, effective viewport height,
+    /// `datasetGeneration`, `layoutGeneration`). A scroll, resize, dataset
+    /// configure, or relayout changes the key and forces a rescan, so a
+    /// stale range is never served; callers that pass a different height
+    /// than the cached entry simply rescan for that height. A `NaN`
+    /// `scrollY` never equals its cache key, so it always rescans (and
+    /// yields the empty range, exactly as the reference scan does).
+    private func visibleMonthRanges(scrollY: CGFloat, viewportHeight: CGFloat) -> CalendarVisibleMonthRanges {
+        let effectiveHeight = max(1, viewportHeight)
+        let key = VisibleMonthRangesCacheKey(
+            scrollY: scrollY,
+            viewportHeight: effectiveHeight,
+            datasetGeneration: datasetGeneration,
+            layoutGeneration: layoutGeneration
+        )
+        if cachedVisibleRangesKey == key, let cachedVisibleRanges {
+            return cachedVisibleRanges
+        }
+        let ranges = layoutModel.visibleMonthRanges(scrollY: scrollY, viewportHeight: effectiveHeight)
+        cachedVisibleRangesKey = key
+        cachedVisibleRanges = ranges
+        return ranges
     }
 
     func requestRedraw() {
@@ -366,11 +408,10 @@ final class CalendarJournalMetalView: NSView, MTKViewDelegate {
         let vpWidth = max(1.0, Float(view.bounds.width))
         let vpHeight = max(1.0, Float(view.bounds.height))
         let scrollY = scrollOffsetY
-        let visibleRange = layoutModel.visibleMonthIndices(
+        let visibleRange = visibleMonthRanges(
             scrollY: scrollY,
-            viewportHeight: max(1, view.bounds.height),
-            overscan: 140
-        )
+            viewportHeight: max(1, view.bounds.height)
+        ).overscan140
 
         buildVisibleInstances(for: visibleRange)
 
@@ -509,7 +550,6 @@ final class CalendarJournalMetalView: NSView, MTKViewDelegate {
                 ))
             }
 
-            let quietRowSet = Set(month.quietWeekRows)
             for (dIdx, day) in month.days.enumerated() where monthLayout.dayRects.indices.contains(dIdx) {
                 let rect = monthLayout.dayRects[dIdx]
                 let isSelected = (day.iso == selectedDayISO)
@@ -521,7 +561,7 @@ final class CalendarJournalMetalView: NSView, MTKViewDelegate {
                 if day.inRange { flags |= CalendarDayFlags.inRange }
                 if isFocused && isKeyboardFocusVisible && !isSelected { flags |= CalendarDayFlags.focused }
                 if day.isGapStretch { flags |= CalendarDayFlags.gapStretch }
-                if day.isGapStretch && day.milliseconds <= 0 && quietRowSet.contains(gridRow) {
+                if day.isGapStretch && day.milliseconds <= 0 && month.quietWeekRowSet.contains(gridRow) {
                     flags |= CalendarDayFlags.inQuietBand
                 }
                 if day.isPeakDay { flags |= CalendarDayFlags.peakDay }
@@ -556,7 +596,7 @@ final class CalendarJournalMetalView: NSView, MTKViewDelegate {
     }
 
     fileprivate func drawOverlays(in bounds: NSRect) {
-        let visibleRange = layoutModel.visibleMonthIndices(scrollY: scrollOffsetY, viewportHeight: bounds.height, overscan: 60)
+        let visibleRange = visibleMonthRanges(scrollY: scrollOffsetY, viewportHeight: bounds.height).overscan60
         guard !visibleRange.isEmpty else { return }
 
         let titleFont = Self.monthHeaderTitleFont
@@ -845,7 +885,7 @@ final class CalendarJournalMetalView: NSView, MTKViewDelegate {
     }
 
     private func rebuildAccessibilityIfNeeded(force: Bool) {
-        let range = layoutModel.visibleMonthIndices(scrollY: scrollOffsetY, viewportHeight: max(1, bounds.height), overscan: 100)
+        let range = visibleMonthRanges(scrollY: scrollOffsetY, viewportHeight: max(1, bounds.height)).overscan100
         if !force && range == lastA11yVisibleRange && datasetGeneration == lastA11yDatasetID {
             return
         }

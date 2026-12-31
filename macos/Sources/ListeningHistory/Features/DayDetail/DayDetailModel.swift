@@ -130,7 +130,6 @@ enum DayDetailBuilder {
         selectedArtistIndex: Int?
     ) -> DayDetailSummary? {
         guard let civil = CivilDate.parseISO(isoDay) else { return nil }
-        let daysAgo = store.endDayNumber - civil.dayNumber
 
         let selectedName: String?
         let selectedIsUnassigned: Bool
@@ -143,10 +142,12 @@ enum DayDetailBuilder {
         }
 
         // Compute dashboard aggregate totals for this exact day (for validation & fallback).
+        // The per-day index bucket preserves `store.entries` order, so the
+        // accumulation (including overflow-to-nil) matches a full scan exactly.
         var dashboardDayTotalMs: Int64 = 0
         var dashboardArtistTotals: [Int: Int64] = [:]
         var dashboardUnassignedMs: Int64 = 0
-        for entry in store.entries where entry.daysAgo == daysAgo {
+        for entry in store.entriesByDay[civil.dayNumber] ?? [] {
             guard let nextDay = SafeMath.adding(dashboardDayTotalMs, entry.milliseconds),
                   let nextArtist = SafeMath.adding(dashboardArtistTotals[entry.artistIndex] ?? 0, entry.milliseconds) else {
                 return nil

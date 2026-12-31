@@ -151,7 +151,11 @@ final class HomeActivityChartView: NSView {
         self.selectedKey = selectedKey
         let changed = self.inputSeries != next
         self.inputSeries = next
-        rebuildPresentation()
+        // Presentation is a pure function of (inputSeries, plot width); skip the
+        // rebuild when both are unchanged. layout() rebuilds on width change.
+        if changed || presentation.width != plotRect().width {
+            rebuildPresentation()
+        }
         let shouldShowLoading = loading && next.buckets.isEmpty
         if shouldShowLoading != isLoading || loadingWell.isHidden == shouldShowLoading {
             isLoading = shouldShowLoading
@@ -711,6 +715,11 @@ final class HomeHeatmapView: NSView {
     }
 
     private var availability: Availability = .missingArchive
+    private(set) var cachedHeatScale: HomeHeatScale?
+    private(set) var cachedPeakCell: (day: Int, hour: Int)?
+    private(set) var cachedCellColors: [[NSColor?]] = []
+    private var cachedHeatGrid: [[Int64?]] = []
+    private var cachedHeatMaxMs: Int64 = Int64.min
     private var scopeSubtitle = "By day of week and local hour"
     private var hoveredCell: (day: Int, hour: Int)?
     private var hoverPointer: NSPoint?
@@ -858,9 +867,15 @@ final class HomeHeatmapView: NSView {
             } else {
                 allTimeButton.isHidden = true
             }
-            if case .available = next {
+            if case .available(let grid, let maxMs) = next {
+                rebuildHeatCache(grid: grid, maxMs: maxMs)
                 revealChartUpdate()
             } else {
+                cachedHeatScale = nil
+                cachedPeakCell = nil
+                cachedCellColors = []
+                cachedHeatGrid = []
+                cachedHeatMaxMs = Int64.min
                 hoveredCell = nil
                 hoverPointer = nil
                 focusedCell = nil
@@ -873,6 +888,11 @@ final class HomeHeatmapView: NSView {
     }
 
     func refreshAppearance() {
+        // Cached cell colors are blended from Theme colors; recompute them so
+        // an appearance change never serves stale-resolved colors.
+        if case .available(let grid, let maxMs) = availability {
+            rebuildHeatCache(grid: grid, maxMs: maxMs)
+        }
         syncTooltip()
         needsDisplay = true
     }
@@ -908,7 +928,14 @@ final class HomeHeatmapView: NSView {
     }
 
     private func peakCell() -> (day: Int, hour: Int)? {
-        guard case .available(let grid, _) = availability else { return nil }
+        guard case .available(let grid, let maxMs) = availability else { return nil }
+        if cachedHeatGrid != grid || cachedHeatMaxMs != maxMs {
+            rebuildHeatCache(grid: grid, maxMs: maxMs)
+        }
+        return cachedPeakCell
+    }
+
+    static func computePeakCell(grid: [[Int64?]]) -> (day: Int, hour: Int)? {
         var best: (day: Int, hour: Int, ms: Int64) = (0, 0, -1)
         for day in 0..<min(7, grid.count) {
             for hour in 0..<min(24, grid[day].count) {
@@ -1114,6 +1141,51 @@ final class HomeHeatmapView: NSView {
         ]
     }
 
+    /// Recomputes the numeric scale, peak cell, and per-cell fill colors for a
+    /// grid. Called from apply()/refreshAppearance() and guarded in draw();
+    /// the per-cell draw loop only reads the cached colors.
+    private func rebuildHeatCache(grid: [[Int64?]], maxMs: Int64) {
+        let scale = HomeHeatScale(cells: grid, maxMilliseconds: maxMs)
+        cachedHeatScale = scale
+        cachedHeatGrid = grid
+        cachedHeatMaxMs = maxMs
+        cachedPeakCell = Self.computePeakCell(grid: grid)
+        let rampStops = heatRampStops()
+        func rampColor(for t: CGFloat) -> NSColor {
+            let clamped = max(0, min(1, t))
+            for i in 0..<(rampStops.count - 1) {
+                let a = rampStops[i]
+                let b = rampStops[i + 1]
+                if clamped >= a.0 && clamped <= b.0 {
+                    let span = max(0.0001, b.0 - a.0)
+                    let local = (clamped - a.0) / span
+                    return a.1.blended(withFraction: local, of: b.1) ?? b.1
+                }
+            }
+            return rampStops[rampStops.count - 1].1
+        }
+        var colors: [[NSColor?]] = []
+        colors.reserveCapacity(grid.count)
+        for day in grid.indices {
+            var row: [NSColor?] = []
+            row.reserveCapacity(grid[day].count)
+            for hour in grid[day].indices {
+                guard let ms = grid[day][hour] else { row.append(nil); continue }
+                let color: NSColor
+                if ms <= 0 {
+                    color = Theme.surfaceSubtle.withAlphaComponent(0.22)
+                } else if scale.isFlat {
+                    color = Theme.raspberry
+                } else {
+                    color = rampColor(for: CGFloat(scale.position(ms)))
+                }
+                row.append(color)
+            }
+            colors.append(row)
+        }
+        cachedCellColors = colors
+    }
+
 
     override func draw(_ dirtyRect: NSRect) {
         guard bounds.width > 100, bounds.height > 80 else { return }
@@ -1158,23 +1230,10 @@ final class HomeHeatmapView: NSView {
 
         switch availability {
         case .available(let matrix, let maxMs):
-            let heatScale = HomeHeatScale(cells: matrix, maxMilliseconds: maxMs)
-
-            let rampStops = heatRampStops()
-
-            func rampColor(for t: CGFloat) -> NSColor {
-                let clamped = max(0, min(1, t))
-                for i in 0..<(rampStops.count - 1) {
-                    let a = rampStops[i]
-                    let b = rampStops[i + 1]
-                    if clamped >= a.0 && clamped <= b.0 {
-                        let span = max(0.0001, b.0 - a.0)
-                        let local = (clamped - a.0) / span
-                        return a.1.blended(withFraction: local, of: b.1) ?? b.1
-                    }
-                }
-                return rampStops[rampStops.count - 1].1
+            if cachedHeatGrid != matrix || cachedHeatMaxMs != maxMs {
+                rebuildHeatCache(grid: matrix, maxMs: maxMs)
             }
+            let cellColors = cachedCellColors
 
             for day in 0..<7 {
                 for hour in 0..<24 {
@@ -1191,10 +1250,8 @@ final class HomeHeatmapView: NSView {
                     let isActive = active?.day == day && active?.hour == hour
                     let value = matrix[day][hour]
                     var color = Theme.canvas
-                    if let ms = value {
-                        if ms <= 0 { color = neutralBase.withAlphaComponent(0.22) }
-                        else if heatScale.isFlat { color = Theme.raspberry }
-                        else { color = rampColor(for: CGFloat(heatScale.position(ms))) }
+                    if value != nil {
+                        color = cellColors[day][hour] ?? Theme.canvas
                         color.setFill(); path.fill()
                         if isActive { NSColor.white.withAlphaComponent(0.14).setFill(); path.fill() }
                     } else {

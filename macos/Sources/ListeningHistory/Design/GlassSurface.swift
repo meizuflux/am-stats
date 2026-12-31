@@ -76,6 +76,7 @@ private struct GlassButtonSolidStyle: ButtonStyle {
 
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isHovered = false
 
     func makeBody(configuration: Configuration) -> some View {
@@ -104,9 +105,9 @@ private struct GlassButtonSolidStyle: ButtonStyle {
             }
             .clipShape(shape)
             .opacity(isEnabled ? 1.0 : 0.45)
-            .scaleEffect(configuration.isPressed && isEnabled ? 0.975 : 1.0)
-            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
-            .animation(.easeOut(duration: 0.12), value: isHovered)
+            .scaleEffect(configuration.isPressed && isEnabled && !reduceMotion ? 0.975 : 1.0)
+            .animation(reduceMotion ? nil : .easeOut(duration: Motion.micro), value: configuration.isPressed)
+            .animation(reduceMotion ? nil : .easeOut(duration: Motion.micro), value: isHovered)
             .onHover { hovering in isHovered = hovering }
             .contentShape(shape)
     }

@@ -36,18 +36,9 @@ final class DashboardSessionCoordinator {
     }
 
     func resolvePeriod(_ saved: SessionState.Period, in store: DashboardStore) -> ListeningPeriod? {
-        let periods: [ListeningPeriod]
-        switch saved.kind {
-        case "year":
-            periods = ListeningPeriod.years(in: store)
-        default:
-            return nil
-        }
-        return periods.first {
-            let kind = "year"
-            return kind == saved.kind
-                && $0.days.lowerBound == saved.lowerDay
-                && $0.days.upperBound == saved.upperDay
+        guard saved.kind == "year" else { return nil }
+        return ListeningPeriod.years(in: store).first {
+            $0.days.lowerBound == saved.lowerDay && $0.days.upperBound == saved.upperDay
         }
     }
 }

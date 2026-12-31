@@ -1864,4 +1864,61 @@ final class WelcomeImportViewTests: XCTestCase {
         XCTAssertFalse(view.openDashboardButton.isHidden)
     }
 
+    func testImportViewVisibilityMatrixPinsReturnAndRunningButtons() throws {
+        let view = configuredImportView()
+
+        // Idle (from configure): every action button and the error box stay hidden.
+        XCTAssertTrue(view.errorBox.isHidden)
+        XCTAssertTrue(view.chooseFolderButton.isHidden)
+        XCTAssertTrue(view.backToWelcomeButton.isHidden)
+        XCTAssertTrue(view.returnToDashboardButton.isHidden)
+        XCTAssertTrue(view.openDashboardButton.isHidden)
+
+        view.setHasExistingDashboard(true)
+
+        // A running phase event shows only Cancel (enabled).
+        view.apply(event: .phase(
+            tsMs: 10, phase: .read, status: .active,
+            headline: "Reading listening history", detail: "Scanning"
+        ))
+        XCTAssertFalse(view.cancelButton.isHidden)
+        XCTAssertTrue(view.cancelButton.isEnabled)
+        XCTAssertTrue(view.retryButton.isHidden)
+        XCTAssertTrue(view.chooseFolderButton.isHidden)
+        XCTAssertTrue(view.backToWelcomeButton.isHidden)
+        XCTAssertTrue(view.returnToDashboardButton.isHidden)
+        XCTAssertTrue(view.openDashboardButton.isHidden)
+        XCTAssertTrue(view.errorBox.isHidden)
+
+        // Failed offers Return to Dashboard because one exists.
+        view.apply(.failed(message: "Import failed.", details: "exit 1"))
+        XCTAssertFalse(view.returnToDashboardButton.isHidden)
+        XCTAssertFalse(view.errorBox.isHidden)
+
+        // Cancelled offers it too, still without Retry.
+        view.apply(.cancelled)
+        XCTAssertTrue(view.retryButton.isHidden)
+        XCTAssertFalse(view.returnToDashboardButton.isHidden)
+        XCTAssertTrue(view.errorBox.isHidden)
+
+        // The gated finalizing state shows only Cancel again.
+        view.gatesReadyOnPublication = true
+        view.apply(.running(stepIndex: 0, total: 1, stepTitle: "Import listening history"))
+        view.apply(event: .phase(
+            tsMs: 20, phase: .ready, status: .active,
+            headline: "Your history is ready", detail: "All views ready"
+        ))
+        XCTAssertFalse(view.cancelButton.isHidden)
+        XCTAssertTrue(view.cancelButton.isEnabled)
+        XCTAssertTrue(view.retryButton.isHidden)
+        XCTAssertTrue(view.returnToDashboardButton.isHidden)
+        XCTAssertTrue(view.openDashboardButton.isHidden)
+        XCTAssertTrue(view.errorBox.isHidden)
+
+        // Succeeded hides Return again and shows only Explore history.
+        view.apply(.succeeded(dataDir: "/tmp/data"))
+        XCTAssertTrue(view.returnToDashboardButton.isHidden)
+        XCTAssertFalse(view.openDashboardButton.isHidden)
+    }
+
 }

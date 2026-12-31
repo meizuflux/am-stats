@@ -1260,4 +1260,84 @@ final class ArtworkTests: XCTestCase {
         XCTAssertTrue(transport.requestedURLs.isEmpty)
     }
 
+    @MainActor
+    func testAlbumArtViewMemoryHitIsSynchronousAndGenerationSafe() async throws {
+        let dir = ArtworkFixture.temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let entry = ArtworkFixture.entry(id: "cover", file: "images/cover.png")
+        let manifest = ArtworkManifest(source: "synthetic", entries: [entry], index: ArtworkFixture.index(entryID: entry.id))
+        let appCache = AppArtworkCache(directoryURL: dir.appendingPathComponent("app-cache", isDirectory: true))
+        try appCache.ensureDirectories()
+        let snapshotURL = dir.appendingPathComponent("snapshots/\(UUID().uuidString)/listening.duckdb")
+        let artworkRoot = ArtworkStore.artworkRootURL(beside: snapshotURL)
+        let imagesDir = artworkRoot.appendingPathComponent("images", isDirectory: true)
+        try FileManager.default.createDirectory(at: imagesDir, withIntermediateDirectories: true)
+        try makePNG(width: 32, height: 32, red: 1, green: 0, blue: 0)
+            .write(to: artworkRoot.appendingPathComponent(entry.file))
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        try encoder.encode(manifest).write(to: ArtworkStore.manifestURL(beside: snapshotURL))
+        let library = try XCTUnwrap(CoverLibrary(sourcePath: snapshotURL.path, artworkCache: appCache))
+
+        let view = AlbumArtView(frame: NSRect(x: 0, y: 0, width: 44, height: 44))
+        view.display(using: library, id: "123456", title: "Different Name")
+        await view.request?.value
+        let first = try XCTUnwrap(view.artwork)
+
+        // Cell reuse for the same song: memory hit must land synchronously,
+        // with no intervening nil placeholder frame and no async task.
+        view.display(using: library, id: "123456", title: "Different Name")
+        XCTAssertTrue(view.artwork === first)
+        XCTAssertNil(view.request)
+
+        // A stale async miss started before a newer sync hit must not win.
+        view.display(using: library, id: "other", title: "Missing Cover")
+        let stale = view.request
+        XCTAssertNil(view.artwork)
+        view.display(using: library, id: "123456", title: "Different Name")
+        XCTAssertTrue(view.artwork === first)
+        await stale?.value
+        XCTAssertTrue(view.artwork === first)
+    }
+
+    func testPlaylistArtworkStoreNegativeCacheSuppressesReprobeUntilCleared() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("playlist-negative-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = PlaylistArtworkStore(directoryURL: dir)
+        let firstMiss = await store.image(title: "Later Mix")
+        XCTAssertNil(firstMiss)
+
+        // The file appears after the miss (e.g. extraction finished later);
+        // the negative cache suppresses reprobing until explicitly cleared.
+        let key = try XCTUnwrap(ArtworkKeyHasher.playlist(title: "Later Mix"))
+        try makePNG(width: 16, height: 16, red: 0.2, green: 0.8, blue: 0.2)
+            .write(to: dir.appendingPathComponent("\(key).png"))
+        let suppressed = await store.image(title: "Later Mix")
+        XCTAssertNil(suppressed)
+        store.clearCache()
+        let afterClear = await store.image(title: "Later Mix")
+        XCTAssertNotNil(afterClear)
+    }
+
+    func testPlaylistArtworkStoreNegativeCacheIsBounded() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("playlist-negative-bound-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = PlaylistArtworkStore(directoryURL: dir, cacheEntryLimit: 2)
+        for title in ["Bound A", "Bound B", "Bound C"] {
+            let miss = await store.image(title: title)
+            XCTAssertNil(miss)
+        }
+        // Oldest miss was evicted at the entry limit, so it reprobes and finds
+        // the file that appeared in the meantime.
+        let key = try XCTUnwrap(ArtworkKeyHasher.playlist(title: "Bound A"))
+        try makePNG(width: 16, height: 16, red: 0.2, green: 0.2, blue: 0.8)
+            .write(to: dir.appendingPathComponent("\(key).png"))
+        let reprobed = await store.image(title: "Bound A")
+        XCTAssertNotNil(reprobed)
+    }
+
 }

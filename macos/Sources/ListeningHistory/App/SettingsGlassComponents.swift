@@ -176,6 +176,7 @@ struct SettingsGlassButtonStyle: ButtonStyle {
     var compact: Bool = false
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorSchemeContrast) private var contrast
     @State private var isHovered = false
 
@@ -217,9 +218,9 @@ struct SettingsGlassButtonStyle: ButtonStyle {
             }
             .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
             .opacity(isEnabled ? 1.0 : 0.45)
-            .scaleEffect(configuration.isPressed && isEnabled ? 0.975 : 1.0)
-            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
-            .animation(.easeOut(duration: 0.12), value: isHovered)
+            .scaleEffect(configuration.isPressed && isEnabled && !reduceMotion ? 0.975 : 1.0)
+            .animation(reduceMotion ? nil : .easeOut(duration: Motion.micro), value: configuration.isPressed)
+            .animation(reduceMotion ? nil : .easeOut(duration: Motion.micro), value: isHovered)
             .onHover { hovering in isHovered = hovering }
             .contentShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
     }
