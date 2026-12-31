@@ -135,6 +135,175 @@ final class CalendarJournalTests: XCTestCase {
     }
 
 
+    func testVisibleMonthRangesMatchReferenceVisibleMonthIndices() {
+        // Real monotonic layout spanning two years (includes collapsed-empty months).
+        let start = CivilDate(year: 2024, month: 1, day: 1).dayNumber
+        let end = CivilDate(year: 2025, month: 12, day: 31).dayNumber
+        let dataset = CalendarJournalDataset.build(
+            years: [2024, 2025],
+            dailyTotals: [start: 3_600_000, end: 7_200_000],
+            validRange: start...end
+        )
+        let journal = CalendarJournalLayout.build(dataset: dataset, width: 820)
+
+        // Synthetic layout whose frames are deliberately NOT monotonic in y
+        // (and overlap): index-expansion derivations would diverge here, so
+        // equality over this layout proves the single-scan ranges reproduce
+        // the reference bounding-range semantics for arbitrary layouts.
+        let syntheticFrames = [
+            CGRect(x: 0, y: 500, width: 100, height: 120),
+            CGRect(x: 0, y: 0, width: 100, height: 80),
+            CGRect(x: 0, y: 900, width: 100, height: 100),
+            CGRect(x: 0, y: 200, width: 100, height: 60),
+            CGRect(x: 0, y: 200, width: 100, height: 300),
+            CGRect(x: 0, y: 1500, width: 100, height: 50)
+        ]
+        let syntheticLayouts = syntheticFrames.enumerated().map { index, frame in
+            CalendarMonthLayout(
+                monthIndex: index,
+                frame: frame,
+                headerFrame: .zero,
+                weekdayFrame: .zero,
+                gridFrame: .zero,
+                cellSize: .zero,
+                cellGap: 0,
+                cornerRadius: 0,
+                dayRects: [],
+                gapBandRects: [],
+                isCollapsedEmpty: false
+            )
+        }
+        let synthetic = CalendarJournalLayout(
+            contentWidth: 100,
+            contentHeight: 2000,
+            columns: 1,
+            rows: syntheticLayouts.count,
+            monthLayouts: syntheticLayouts,
+            stickyHeaderHeight: 40
+        )
+
+        let layouts: [CalendarJournalLayout] = [journal, synthetic, .empty]
+
+        var scrollPositions: [CGFloat] = [-600, -141, -140, -100, -60, -1, 0, 1, 40, 60, 100, 140]
+        for step in 0...220 {
+            scrollPositions.append(CGFloat(step) * 53.7 - 300)
+        }
+        for layout in layouts {
+            for monthLayout in layout.monthLayouts {
+                // Exact frame edges and exact overscan-boundary alignments.
+                let minY: CGFloat = monthLayout.frame.minY
+                let maxY: CGFloat = monthLayout.frame.maxY
+                scrollPositions.append(minY)
+                scrollPositions.append(maxY)
+                scrollPositions.append(minY - CGFloat(140))
+                scrollPositions.append(minY - CGFloat(100))
+                scrollPositions.append(minY - CGFloat(60))
+                scrollPositions.append(maxY - CGFloat(140))
+                scrollPositions.append(maxY - CGFloat(100))
+                scrollPositions.append(maxY - CGFloat(60))
+                scrollPositions.append(minY + CGFloat(1))
+                scrollPositions.append(maxY - CGFloat(1))
+            }
+        }
+
+        for layout in layouts {
+            for viewportHeight in [CGFloat(0), 1, 40, 420, 1000] {
+                for scrollY in scrollPositions {
+                    let ranges = layout.visibleMonthRanges(scrollY: scrollY, viewportHeight: viewportHeight)
+                    XCTAssertEqual(
+                        ranges.overscan140,
+                        layout.visibleMonthIndices(scrollY: scrollY, viewportHeight: viewportHeight, overscan: 140),
+                        "overscan140 scrollY=\(scrollY) viewportHeight=\(viewportHeight)"
+                    )
+                    XCTAssertEqual(
+                        ranges.overscan60,
+                        layout.visibleMonthIndices(scrollY: scrollY, viewportHeight: viewportHeight, overscan: 60),
+                        "overscan60 scrollY=\(scrollY) viewportHeight=\(viewportHeight)"
+                    )
+                    XCTAssertEqual(
+                        ranges.overscan100,
+                        layout.visibleMonthIndices(scrollY: scrollY, viewportHeight: viewportHeight, overscan: 100),
+                        "overscan100 scrollY=\(scrollY) viewportHeight=\(viewportHeight)"
+                    )
+                }
+                // Non-finite scroll positions take the same predicates in both implementations.
+                for scrollY in [CGFloat.nan, .infinity, -.infinity] {
+                    let ranges = layout.visibleMonthRanges(scrollY: scrollY, viewportHeight: viewportHeight)
+                    XCTAssertEqual(ranges.overscan140, layout.visibleMonthIndices(scrollY: scrollY, viewportHeight: viewportHeight, overscan: 140))
+                    XCTAssertEqual(ranges.overscan60, layout.visibleMonthIndices(scrollY: scrollY, viewportHeight: viewportHeight, overscan: 60))
+                    XCTAssertEqual(ranges.overscan100, layout.visibleMonthIndices(scrollY: scrollY, viewportHeight: viewportHeight, overscan: 100))
+                }
+            }
+        }
+    }
+
+    func testQuietWeekRowSetMatchesQuietWeekRowsMembership() {
+        // Every month of built datasets: set membership must equal array
+        // membership for every candidate grid row (in-range rows are 0...5,
+        // plus out-of-range probes on both sides), for both a dataset with
+        // confirmed quiet stretches and one without any.
+        let start = CivilDate(year: 2024, month: 1, day: 1).dayNumber
+        let end = CivilDate(year: 2024, month: 12, day: 31).dayNumber
+        var totals: [Int: Int64] = [:]
+        for d in 1...5 {
+            totals[CivilDate(year: 2024, month: 1, day: d).dayNumber] = 1_800_000
+        }
+        var confirmedCoverage: [Int: CalendarDayCoverage] = [:]
+        for day in start...end {
+            confirmedCoverage[day] = (totals[day] ?? 0) > 0 ? .observed : .confirmedZero
+        }
+        let datasets = [
+            CalendarJournalDataset.build(
+                years: [2024],
+                dailyTotals: totals,
+                validRange: start...end,
+                quietStretchThresholdDays: 14,
+                coverageByDay: confirmedCoverage
+            ),
+            CalendarJournalDataset.build(
+                years: [2024],
+                dailyTotals: totals,
+                validRange: start...end,
+                quietStretchThresholdDays: 14
+            )
+        ]
+        for dataset in datasets {
+            for month in dataset.months {
+                XCTAssertEqual(month.quietWeekRowSet, Set(month.quietWeekRows))
+                for row in -1...7 {
+                    XCTAssertEqual(
+                        month.quietWeekRowSet.contains(row),
+                        month.quietWeekRows.contains(row),
+                        "month \(month.year)-\(month.month) row \(row)"
+                    )
+                }
+            }
+        }
+
+        // Direct construction derives the set from the rows argument,
+        // including duplicate/unsorted rows.
+        let synthetic = CalendarJournalMonth(
+            year: 2024,
+            month: 2,
+            title: "February 2024",
+            shortTitle: "Feb",
+            startDayNumber: 0,
+            endDayNumber: 28,
+            firstMondayWeekday: 3,
+            totalMilliseconds: 0,
+            activeDays: 0,
+            gapDayCount: 0,
+            peakDayISO: nil,
+            peakMilliseconds: 0,
+            days: [],
+            quietWeekRows: [3, 1, 3, 0]
+        )
+        XCTAssertEqual(synthetic.quietWeekRowSet, [0, 1, 3])
+        for row in -1...7 {
+            XCTAssertEqual(synthetic.quietWeekRowSet.contains(row), synthetic.quietWeekRows.contains(row))
+        }
+    }
+
     func testVelocityTrackerClampsAndDecaysToExactZero() {
         var tracker = CalendarVelocityTracker()
         XCTAssertFalse(tracker.isActive)
