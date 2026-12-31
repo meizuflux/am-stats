@@ -145,7 +145,7 @@ final class ArtistAlbumDetailPageView: NSStackView {
         cover.setAccessibilityElement(true)
         identityRow.addSubview(cover)
 
-        titleLabel.font = FontSupport.system(size: 24, weight: .bold)
+        titleLabel.font = Typography.system(24, .bold)
         titleLabel.textColor = Theme.textPrimary
         titleLabel.maximumNumberOfLines = 3
         titleLabel.lineBreakMode = .byWordWrapping

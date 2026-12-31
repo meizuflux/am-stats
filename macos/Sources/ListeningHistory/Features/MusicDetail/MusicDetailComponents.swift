@@ -619,7 +619,7 @@ enum MusicDetailUI {
         surface.translatesAutoresizingMaskIntoConstraints = false
 
         let caption = NSTextField(labelWithString: title)
-        caption.font = FontSupport.system(size: 14.5, weight: .semibold)
+        caption.font = Typography.system(14.5, .semibold)
         caption.textColor = Theme.textPrimary
         caption.translatesAutoresizingMaskIntoConstraints = false
         caption.toolTip = nil
