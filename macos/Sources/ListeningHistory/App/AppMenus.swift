@@ -30,7 +30,7 @@ enum MenuContent {
 
     static let privacyTitle = "Privacy & Data"
     static let privacyBody = """
-    Listening History analyzes your listening data locally. It reads the listening.duckdb database and optional sibling JSON files you point it at, plus your export folder while importing.
+    Listening History analyzes your listening data locally. It reads the listening.duckdb database you point it at, plus your export folder while importing.
 
     No analytics, no tracking, no accounts, and no network calls are made during imports, tests, headless checks, or captures. The import pipeline runs offline with UV_OFFLINE=1.
 

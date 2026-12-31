@@ -12,7 +12,6 @@ struct LaunchOptions: Equatable, Sendable {
     let dataDir: String?
     let generate: Bool
     let noGenerate: Bool
-    let skipDiscovery: Bool
     let importOnly: Bool
     let showSettings: Bool
     let parseError: String?
@@ -24,7 +23,7 @@ struct LaunchOptions: Equatable, Sendable {
     static let usage = """
     Usage: ListeningHistory [listening.duckdb | --snapshot PATH]
                             [--input EXPORT_FOLDER] [--data-dir DIR]
-                            [--generate | --no-generate] [--skip-discovery]
+                            [--generate | --no-generate]
                             [--import-only] [--show-settings] [--verify] [--capture-dir DIR]
 
       --snapshot PATH      Open a specific listening.duckdb snapshot.
@@ -32,7 +31,6 @@ struct LaunchOptions: Equatable, Sendable {
       --data-dir DIR       Output directory for generated files (default: analysis/local).
       --generate           Force rebuilding the pipeline even if listening.duckdb exists.
       --no-generate        Never run the pipeline; use an existing snapshot only.
-      --skip-discovery     Skip the optional ML discovery step when importing.
       --import-only        Run the import pipeline headlessly and exit.
       --show-settings      Open the Settings window on launch.
       --verify             Print an aggregate-only verification JSON report and exit.
@@ -47,7 +45,6 @@ struct LaunchOptions: Equatable, Sendable {
         var dataDir: String?
         var generate = false
         var noGenerate = false
-        var skipDiscovery = false
         var importOnly = false
         var showSettings = false
         var parseError: String?
@@ -81,8 +78,6 @@ struct LaunchOptions: Equatable, Sendable {
                 generate = true
             case "--no-generate":
                 noGenerate = true
-            case "--skip-discovery":
-                skipDiscovery = true
             case "--import-only":
                 importOnly = true
             case "--show-settings":
@@ -148,7 +143,6 @@ struct LaunchOptions: Equatable, Sendable {
             dataDir: dataDir,
             generate: generate,
             noGenerate: noGenerate,
-            skipDiscovery: skipDiscovery,
             importOnly: importOnly,
             showSettings: showSettings,
             parseError: parseError
@@ -163,7 +157,6 @@ struct LaunchOptions: Equatable, Sendable {
         dataDir: String?,
         generate: Bool,
         noGenerate: Bool,
-        skipDiscovery: Bool,
         importOnly: Bool,
         showSettings: Bool,
         parseError: String?
@@ -175,7 +168,6 @@ struct LaunchOptions: Equatable, Sendable {
         self.dataDir = dataDir
         self.generate = generate
         self.noGenerate = noGenerate
-        self.skipDiscovery = skipDiscovery
         self.importOnly = importOnly
         self.showSettings = showSettings
         self.parseError = parseError

@@ -19,7 +19,6 @@ final class LibraryInsightsStore: ObservableObject {
     func setGrowthMetric(_ metric: LibraryGrowthMetric) { if growthMetric != metric { growthMetric = metric } }
     func setGrowthRange(_ range: LibraryGrowthRange) { if growthRange != range { growthRange = range } }
     func setActivityChartRange(_ range: LibraryGrowthRange) { if activityChartRange != range { activityChartRange = range } }
-    func setGrowth(metric: LibraryGrowthMetric, range: LibraryGrowthRange) { setGrowthMetric(metric); setGrowthRange(range) }
 }
 
 /// Reports intrinsic height only so wrapping SwiftUI content never inflates the document width.

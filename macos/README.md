@@ -60,7 +60,6 @@ The demo data is synthetic and lives under `analysis/local/demo/`; it never repl
 - `--data-dir <dir>`: data directory for generation lookup and pipeline output (default `<repo>/analysis/local`).
 - `--generate`: force a new generation and update `current.json`, even when a matching generation exists. With no `--input`, uses `<repo>/temp`.
 - `--no-generate`: never run the pipeline; resolve an existing generation or flat database, or error.
-- `--skip-discovery`: accepted for compatibility; optional ML Discovery is no longer part of the import path.
 - `--show-settings`: open Settings on launch.
 - `--import-only`: run the pipeline headlessly into a new generation, validate output, update `current.json`, print aggregate progress, and exit 0/1 without opening a window.
 - `--verify`: resolve/generate the snapshot, load it, check the Metal engine, and print aggregate-only JSON (counts, totals, coverage, device, shader source). Never prints artist or genre names; exits non-zero on error or unavailable Metal.

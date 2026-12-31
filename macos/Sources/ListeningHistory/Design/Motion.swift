@@ -11,9 +11,6 @@ enum Motion {
     static let standard: TimeInterval = 0.20
     static let emphasis: TimeInterval = 0.30
 
-    static let chartDuration: TimeInterval = 0.28
-    static let chartStaggerFraction: Double = 0.22
-
     /// Subtle opacity floor used for content handoffs. Content never starts invisible.
     static let contentFadeFrom: Float = 0.78
     static let softFadeFrom: Float = 0.86

@@ -155,7 +155,7 @@ enum ListeningDatabase {
                   \(artistSQL)
                 GROUP BY 1
                 ORDER BY total DESC, 1
-                LIMIT 6
+                LIMIT 5
                 """, [query.startDate, query.endDate])
             let keys = result[0].cast(to: String.self)
             let titles = result[1].cast(to: String.self)

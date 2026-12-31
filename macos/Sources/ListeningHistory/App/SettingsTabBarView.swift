@@ -79,13 +79,6 @@ final class SettingsTabButton: NSButton {
         return NSSize(width: width, height: pillHeight)
     }
 
-    var labelRectInBounds: NSRect {
-        let size = labelSize
-        let total = 16 + iconLabelGap + size.width
-        let x = (bounds.width - total) / 2
-        return NSRect(x: x + 16 + iconLabelGap, y: (bounds.height - size.height) / 2, width: size.width, height: size.height)
-    }
-
 
     override func draw(_ dirtyRect: NSRect) {
         let pillRect = bounds.insetBy(dx: 0.75, dy: 0.75)

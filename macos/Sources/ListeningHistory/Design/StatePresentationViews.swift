@@ -474,7 +474,6 @@ final class ObsidianLoadingWellView: NSView {
     private let highlightGradient = CAGradientLayer()
     private var isLoading = false
     private var reduceMotionOverride: Bool?
-    var windowVisibleOverrideForTesting: Bool?
 
     override var isFlipped: Bool { true }
     override var isOpaque: Bool { false }
@@ -609,11 +608,10 @@ final class ObsidianLoadingWellView: NSView {
 
     private func syncShimmer() {
         guard !isLoading else {
-            let visibleWindow = windowVisibleOverrideForTesting
-                ?? (window?.isVisible == true
-                    && window?.occlusionState.contains(.visible) == true
-                    && !isHiddenOrHasHiddenAncestor
-                    && window?.isMiniaturized != true)
+            let visibleWindow = window?.isVisible == true
+                && window?.occlusionState.contains(.visible) == true
+                && !isHiddenOrHasHiddenAncestor
+                && window?.isMiniaturized != true
             let animate = visibleWindow && !effectiveReduceMotion && bounds.width > 0 && bounds.height > 0
             highlightClip.isHidden = !animate
             if animate {
@@ -637,16 +635,6 @@ final class ObsidianLoadingWellView: NSView {
         highlightGradient.removeAnimation(forKey: Self.shimmerAnimationKey)
     }
 
-    var isLoadingForTesting: Bool { isLoading }
-    var isShimmerAnimatingForTesting: Bool {
-        highlightGradient.animation(forKey: Self.shimmerAnimationKey) != nil
-    }
-    var shimmerAnimationForTesting: CAAnimation? {
-        highlightGradient.animation(forKey: Self.shimmerAnimationKey)
-    }
-    var baseHiddenForTesting: Bool { baseLayer.isHidden }
-    var highlightHiddenForTesting: Bool { highlightClip.isHidden }
-    var shapesForTesting: [ObsidianLoadingShape] { pattern.shapes(in: bounds.size) }
 }
 
 @MainActor

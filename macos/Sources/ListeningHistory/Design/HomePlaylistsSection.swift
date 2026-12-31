@@ -45,9 +45,6 @@ final class HomePlaylistsView: NSStackView {
         model.hoverResetToken &+= 1
     }
 
-    var isLoadingForTesting: Bool { model.isLoading }
-    var loadingViewForTesting: ObsidianLoadingWellView { model.loadingView }
-    var subtitleTextForTesting: String { model.subtitle }
     var emptyTextForTesting: String { model.emptyText ?? "" }
     var playlistTitlesForTesting: [String] { model.rows.map(\.title) }
     var playlistRowIDsForTesting: [String] { model.rows.map(\.id) }

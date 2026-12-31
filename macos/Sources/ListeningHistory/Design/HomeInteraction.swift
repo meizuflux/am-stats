@@ -16,11 +16,8 @@ enum InteractionMetrics {
     static let sidebarHoverIn: TimeInterval = 0.12
     static let sidebarHoverOut: TimeInterval = 0.16
     static let sidebarHoverPeakOpacity: CGFloat = 0.05
-    static let rankingScale: CGFloat = 1.012
-    static let rankingScaleDuration: TimeInterval = 0.18
     static let warmWhite = NSColor(hex: 0xF7F2EA)
     static let rowHoverWhite: CGFloat = 0.03
-    static let artworkEdgeGlintWhite: CGFloat = 0.03
     static let tooltipCellClearance: CGFloat = 10
     static let tooltipGlassTint = Theme.canvas.withAlphaComponent(0.84)
     static let tooltipGlassBorder = NSColor(hex: 0xFFFFFF, alpha: 0.16)
@@ -93,12 +90,6 @@ enum Interaction {
         CATransaction.commit()
     }
 
-    static func scaleTransform(_ scale: CGFloat, around center: CGPoint) -> CATransform3D {
-        CATransform3DConcat(CATransform3DConcat(CATransform3DMakeTranslation(center.x, center.y, 0), CATransform3DMakeScale(scale, scale, 1)),
-                            CATransform3DMakeTranslation(-center.x, -center.y, 0))
-    }
-
-    /// Scales only artwork; hover enters over 180ms and returns with a soft spring, never changing layout.
     static func contrastingRim(for color: NSColor) -> NSColor {
         guard let rgb = color.usingColorSpace(.sRGB) else { return Theme.textPrimary }
         let luminance = 0.2126 * rgb.redComponent + 0.7152 * rgb.greenComponent + 0.0722 * rgb.blueComponent
@@ -122,7 +113,7 @@ final class HomeGlassTooltipView: NSView {
     private(set) var secondaryText = ""
     private(set) var contentSize = CGSize.zero
     private(set) var renderedPrimaryLines: [String] = []
-    private(set) var primaryFrameForTesting = NSRect.zero
+    private(set) var primaryFrame = NSRect.zero
     static let primaryFont = FontSupport.monospacedDigit(size: 11, weight: .semibold)
     static let secondaryFont = FontSupport.system(size: 10.5, weight: .regular)
 
@@ -206,8 +197,8 @@ final class HomeGlassTooltipView: NSView {
             + CGFloat(max(0, renderedPrimaryLines.count - 1)) * lineGap
         // Offset by NSTextFieldCell's 2pt default horizontal padding so measured lines
         // never wrap a trailing token (e.g. "PM") onto a clipped second line.
-        primaryFrameForTesting = NSRect(x: Self.padH - 2, y: padV, width: max(0, bounds.width - Self.padH * 2 + 4), height: ceil(pHeight))
-        primaryLabel.frame = primaryFrameForTesting
+        primaryFrame = NSRect(x: Self.padH - 2, y: padV, width: max(0, bounds.width - Self.padH * 2 + 4), height: ceil(pHeight))
+        primaryLabel.frame = primaryFrame
         if secondaryText.isEmpty { secondaryLabel.frame = .zero; return }
         let sHeight = Self.textHeight(secondaryText, font: Self.secondaryFont)
         secondaryLabel.frame = NSRect(x: Self.padH - 2, y: padV + ceil(pHeight) + lineGap, width: max(0, bounds.width - Self.padH * 2 + 4), height: sHeight)

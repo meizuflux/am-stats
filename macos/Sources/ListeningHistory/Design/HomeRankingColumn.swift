@@ -106,10 +106,6 @@ final class HomeRankingColumn: NSView {
         invalidateIntrinsicContentSize()
     }
 
-    var isLoadingForTesting: Bool { model.isLoading }
-    var loadingViewForTesting: ObsidianLoadingWellView { model.loadingView }
-    var emptyMessageForTesting: String? { model.emptyMessage }
-    var titleForTesting: String { model.title }
     var subtitleForTesting: String? { model.subtitle }
     var showsSeeAllForTesting: Bool { model.showsSeeAll }
     var isInteractiveForTesting: Bool { model.isInteractive }

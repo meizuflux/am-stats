@@ -77,11 +77,6 @@ struct ImportCommand: Equatable, Sendable {
     let arguments: [String]
     let isOptional: Bool
 
-    var displayCommand: String {
-        ([executable] + arguments)
-            .map { $0.contains(" ") ? "'\($0)'" : $0 }
-            .joined(separator: " ")
-    }
 }
 
 
@@ -171,15 +166,6 @@ enum PythonRunner: Equatable, Sendable {
     case virtualEnvironment(python: URL)
     case uv(executable: URL)
 
-    var usesUV: Bool {
-        if case .uv = self { return true }
-        return false
-    }
-
-    var isBundled: Bool {
-        if case .bundled = self { return true }
-        return false
-    }
 }
 
 enum PythonRunnerResolver {

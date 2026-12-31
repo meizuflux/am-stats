@@ -52,11 +52,6 @@ struct DayDetailSummary: Sendable, Equatable {
         let plays: Int?
         let skips: Int?
 
-        var isUnassignedArtist: Bool {
-            let trimmed = artist?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            return trimmed.isEmpty
-        }
-
     }
 
     struct ArtistItem: Sendable, Equatable {
@@ -94,7 +89,6 @@ struct DayDetailSummary: Sendable, Equatable {
     let playCountsAvailable: Bool
     let playCoverageThrough: String?
 
-    var hasUnassigned: Bool { unassignedTotalMilliseconds > 0 }
 }
 
 enum DayDetailBuilder {

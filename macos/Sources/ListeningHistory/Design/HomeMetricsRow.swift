@@ -8,9 +8,6 @@ enum HomeLayout {
     static let secondaryMetricAlpha: CGFloat = 0.86
 
     static let chartsHeight: CGFloat = 215
-    static let chartsStackThreshold: CGFloat = 700
-    static let chartsGutter: CGFloat = 24
-
     static let rankingRowHeight: CGFloat = 50
     static let rankingArtworkSize: CGFloat = 40
     static let rankingColumnGutter: CGFloat = 48

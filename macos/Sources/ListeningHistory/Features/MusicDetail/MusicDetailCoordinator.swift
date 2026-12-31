@@ -325,11 +325,6 @@ final class MusicDetailCoordinator {
         open(route)
     }
 
-    func openSong(id: String?, title: String?, artist: String?) {
-        guard let route = MusicRoute.songLink(id: id, title: title, artist: artist) else { return }
-        open(route)
-    }
-
     func dismiss(restoreFocus: Bool = true) {
         discardForwardRoutes()
         _ = navigation.close()

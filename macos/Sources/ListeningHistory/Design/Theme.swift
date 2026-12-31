@@ -3,9 +3,6 @@ import simd
 
 
 extension NSAppearance {
-    var isDarkAppearance: Bool {
-        bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-    }
 }
 
 extension NSView {

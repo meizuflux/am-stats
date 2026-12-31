@@ -3,7 +3,6 @@ import AppKit
 
 final class GenreRowView: NSView {
     private var genre: GenreStat?
-    var genreKey: String? { genre?.key }
     var onSelectGenre: ((GenreStat) -> Void)? {
         didSet {
             updateHoverAppearance()
@@ -230,6 +229,4 @@ final class GenreRowView: NSView {
     }
 
     var isRowHoverActiveForTesting: Bool { showsHover }
-    var dotColorForTesting: CGColor? { dot.layer?.backgroundColor }
-    var fillColorForTesting: CGColor? { fill.layer?.backgroundColor }
 }

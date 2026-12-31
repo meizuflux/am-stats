@@ -56,7 +56,7 @@ struct ImportHeroUniforms {
     var viewportSize: SIMD2<Float>
     var time: Float
     var phase: Float          // 0.0...5.0 smoothly damped
-    var stageProgress: Float  // 0.0...1.0 within current phase
+    var progress: Float       // 0.0...1.0 across the whole import
     var failed: Float         // 0 or 1
     var intensity: Float      // 0...1 visual energy
     var reducedMotion: Float  // 0 or 1

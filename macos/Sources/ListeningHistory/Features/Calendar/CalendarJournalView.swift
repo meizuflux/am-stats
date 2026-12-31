@@ -790,32 +790,8 @@ final class CalendarJournalView: NSView {
     private var activeMonthIndexValue: Int?
     private var inspectorDragGrabOffsetY: CGFloat = 6
 
-    var stickyHeaderMonthTitle: String? {
-        stickyHeader.isHidden ? nil : stickyHeader.displayedTitle
-    }
-    var isStickyHeaderVisible: Bool { !stickyHeader.isHidden }
-    var currentScrollY: CGFloat { scrollView.contentView.bounds.origin.y }
-    var yearOptionCount: Int { yearPill.optionCount }
     var displayedYear: Int? { yearPill.displayedYear }
-    var displayedActiveMonth: Int? {
-        guard let idx = activeMonthIndexValue, dataset.months.indices.contains(idx) else { return nil }
-        return dataset.months[idx].month
-    }
-    var isMonthDockVisible: Bool { !monthWheel.isHidden }
-    var monthShortcutCount: Int { monthWheel.visibleSlotCount }
-    var wheelVisibleMonthTitles: [String] { monthWheel.visibleSlotTitles }
-    var wheelCenterHighlightFrame: NSRect { monthWheel.centerHighlightFrame }
-    var inspectorHeight: CGFloat { inspectorHeightConstraint?.constant ?? preferredInspectorHeight }
-    var floatingYearPillFrame: NSRect {
-        viewportContainer.convert(yearPill.bounds, from: yearPill)
-    }
-    var floatingMonthWheelFrame: NSRect {
-        viewportContainer.convert(monthWheel.bounds, from: monthWheel)
-    }
-    var floatingLegendPillFrame: NSRect { floatingLegendPill.frame }
     var isFilterChipVisible: Bool { !filterChip.isHidden }
-    var filterChipFrame: NSRect { filterChip.frame }
-
     override var isFlipped: Bool { true }
 
     override init(frame frameRect: NSRect) {

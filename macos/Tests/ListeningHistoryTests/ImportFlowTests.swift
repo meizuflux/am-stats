@@ -357,7 +357,6 @@ final class LaunchOptionsTests: XCTestCase {
         XCTAssertNil(options.dataDir)
         XCTAssertFalse(options.generate)
         XCTAssertFalse(options.noGenerate)
-        XCTAssertFalse(options.skipDiscovery)
         XCTAssertFalse(options.importOnly)
     }
 
@@ -369,7 +368,6 @@ final class LaunchOptionsTests: XCTestCase {
             "--data-dir", "local/out",
             "--capture-dir", "/tmp/caps",
             "--generate",
-            "--skip-discovery",
             "--import-only"
         ])
         XCTAssertNil(options.parseError)
@@ -379,7 +377,6 @@ final class LaunchOptionsTests: XCTestCase {
         XCTAssertEqual(options.captureDir, "/tmp/caps")
         XCTAssertTrue(options.generate)
         XCTAssertFalse(options.noGenerate)
-        XCTAssertTrue(options.skipDiscovery)
         XCTAssertTrue(options.importOnly)
         XCTAssertNil(options.snapshotPath)
     }
@@ -1303,7 +1300,7 @@ final class SnapshotPreparerTests: XCTestCase {
             return runner
         }
         let options = LaunchOptions(args: [
-            "app", "--input", export.path, "--data-dir", dataDir.path, "--skip-discovery"
+            "app", "--input", export.path, "--data-dir", dataDir.path
         ])
         let result = try SnapshotPreparer.resolveSnapshotPath(
             options: options,
