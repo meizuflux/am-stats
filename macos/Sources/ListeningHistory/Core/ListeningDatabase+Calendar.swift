@@ -250,7 +250,7 @@ extension ListeningDatabase {
         do {
             let handle = try ReadOnlyDatabaseHandleCache.shared.acquire(for: url)
             let connection = try handle.database.connect()
-            let result = try body(connection, handle.coverage)
+            let result = try body(connection, handle.coverage.applyingSubscriptionScope())
             withExtendedLifetime(connection) {}
             return result
         } catch let error as ListeningDatabaseError {

@@ -175,7 +175,7 @@ final class HomeRankings: NSStackView, NSSearchFieldDelegate {
             resolved = true
             buildDatabaseItems(state)
             let current = state.current
-            let songUsesPlays = current.dailyTracksCoverage != .none
+            let songUsesPlays = current.dailyTracksCoverage != .none && !current.playsCoverageIsSparse
             let songMeasure = songUsesPlays
                 ? "Plays"
                 : (current.activityCoverage != .none ? "Listening time" : "Unavailable")
@@ -189,7 +189,10 @@ final class HomeRankings: NSStackView, NSSearchFieldDelegate {
             let artistSubtitle = current.activityCoverage == .partial && artistUsesTime
                 ? "\(artistMeasure) · partial"
                 : artistMeasure
-            if !songUsesPlays && current.activityCoverage != .none {
+            if current.playsCoverageIsSparse {
+                caption.stringValue = "Daily Tracks plays cover only \(current.playsCoveredDayCount) of \(current.windowDayCount) days in this range; songs ranked by listening time."
+                caption.isHidden = false
+            } else if !songUsesPlays && current.activityCoverage != .none {
                 caption.stringValue = "Daily Tracks plays are not covered in this range; songs ranked by recorded listening time."
                 caption.isHidden = false
             } else {
@@ -213,7 +216,7 @@ final class HomeRankings: NSStackView, NSSearchFieldDelegate {
         let current = state.current
         let covers = self.covers
 
-        let songUsesPlays = current.dailyTracksCoverage != .none
+        let songUsesPlays = current.dailyTracksCoverage != .none && !current.playsCoverageIsSparse
         let previewSongs = songUsesPlays ? current.topSongs.filter { $0.plays != nil } : current.topSongs
         let songMetric: (ListeningRankItem) -> Double = { item in
             if let plays = item.plays { return Double(plays) }

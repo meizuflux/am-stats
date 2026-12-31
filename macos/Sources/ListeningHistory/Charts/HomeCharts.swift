@@ -401,9 +401,8 @@ final class HomeActivityChartView: NSView {
 
         // Quiet dashed horizontal average reference line over observed buckets.
         // Label lives in the header subtitle so it never collides with the line or hover pill.
-        let observedMinutes = series.buckets.compactMap { $0.isGap ? nil : $0.minutes }
-        if observedMinutes.count >= 2 {
-            let avgMinutes = observedMinutes.reduce(0, +) / Double(observedMinutes.count)
+        if let average = HomeActivitySeriesBuilder.average(buckets: series.buckets, granularity: series.granularity) {
+            let avgMinutes = Double(average.milliseconds) / 60_000.0
             let avgY = yPosition(for: avgMinutes, in: plot)
             if avgY >= plot.minY + 8 && avgY <= plot.maxY - 6 {
                 ctx.saveGState()
@@ -604,14 +603,11 @@ final class HomeActivityChartView: NSView {
             .foregroundColor: Theme.textTertiary
         ]
         var subParts: [String] = [presentation.resolution.title]
-        let observedMinutes = series.buckets.compactMap { $0.isGap ? nil : $0.minutes }
-        if observedMinutes.count >= 2 {
-            let avgMinutes = observedMinutes.reduce(0, +) / Double(observedMinutes.count)
-            let avgMs = Int64((avgMinutes * 60_000).rounded())
-            subParts.append("Avg \(FormatSupport.formatDuration(milliseconds: avgMs))")
+        if let average = HomeActivitySeriesBuilder.average(buckets: series.buckets, granularity: series.granularity) {
+            subParts.append(average.label)
         }
         if let trimmed = series.trimmedNote { subParts.append(trimmed) }
-        if series.hasGaps { subParts.append("Gaps broken") }
+        if series.hasGaps { subParts.append("Empty periods shown as gaps") }
         let subtitleText = series.buckets.isEmpty ? "" : subParts.joined(separator: " · ")
 
         let style = NSMutableParagraphStyle()
@@ -1178,26 +1174,7 @@ final class HomeHeatmapView: NSView {
 
         switch availability {
         case .available(let matrix, let maxMs):
-            var positiveValues: [Int64] = []
-            positiveValues.reserveCapacity(168)
-            for row in matrix { for ms in row.compactMap({ $0 }) where ms > 0 { positiveValues.append(ms) } }
-            positiveValues.sort()
-
-            func percentile(_ sorted: [Int64], p: Double) -> Int64 {
-                guard !sorted.isEmpty else { return 0 }
-                let idx = Int((Double(sorted.count - 1) * p).rounded())
-                return sorted[max(0, min(sorted.count - 1, idx))]
-            }
-
-            // Use p5–p95 bounds for color mapping only so one outlier cell doesn't
-            // crush the rest of the schedule or jump to pastel pink. Tooltips and
-            // accessibility still report exact unclipped totals.
-            let usePercentiles = positiveValues.count >= 12
-            let pLow = usePercentiles ? percentile(positiveValues, p: 0.05) : (positiveValues.first ?? 0)
-            let pHigh = usePercentiles ? percentile(positiveValues, p: 0.95) : maxMs
-            let floorValue: Int64 = (pHigh > pLow) ? pLow : 0
-            let ceilingValue: Int64 = (pHigh > floorValue) ? pHigh : maxMs
-            let denom = max(1.0, Double(ceilingValue - floorValue))
+            let heatScale = HomeHeatScale(cells: matrix, maxMilliseconds: maxMs)
 
             let rampStops = heatRampStops()
 
@@ -1232,8 +1209,8 @@ final class HomeHeatmapView: NSView {
                     var color = Theme.canvas
                     if let ms = value {
                         if ms <= 0 { color = neutralBase.withAlphaComponent(0.22) }
-                        else if ceilingValue == floorValue { color = Theme.raspberry }
-                        else { color = rampColor(for: CGFloat(pow(max(0, min(1, Double(ms - floorValue) / denom)), 0.88))) }
+                        else if heatScale.isFlat { color = Theme.raspberry }
+                        else { color = rampColor(for: CGFloat(heatScale.position(ms))) }
                         color.setFill(); path.fill()
                         if isActive { NSColor.white.withAlphaComponent(0.14).setFill(); path.fill() }
                     } else {

@@ -95,12 +95,17 @@ extension ListeningDatabase {
         }
 
         // Never mix source_day (Daily Tracks) and local_day (Play Activity) in one ListeningRankItem.
+        // When Daily Tracks covers under half the window, plays would rank a few days
+        // against the whole range, so rank by listening time instead.
+        let playsTooSparse = activityCoverage != .none && playsCoverageIsSparse(
+            coveredDays: coverage.dailyTracksDayCount(in: query),
+            windowDays: ListeningDatabaseCoverage.dayCount(query.startDate, query.endDate))
         let songs = try loadTopSongs(
             connection: connection,
             query: query,
             artistScope: artistScope,
             activityCoverage: activityCoverage,
-            dailyCoverage: dailyCoverage
+            dailyCoverage: playsTooSparse ? .none : dailyCoverage
         )
         let artists = try loadTopArtists(
             connection: connection,
@@ -135,6 +140,11 @@ extension ListeningDatabase {
             dailyActivity: dailyActivity,
             heatmap: heatmap
         )
+    }
+
+    /// True when the Daily Tracks bounds cover some, but fewer than half, of the window's days.
+    static func playsCoverageIsSparse(coveredDays: Int, windowDays: Int) -> Bool {
+        coveredDays > 0 && windowDays > 0 && coveredDays * 2 < windowDays
     }
 
     private static func loadObservedActivityDays(

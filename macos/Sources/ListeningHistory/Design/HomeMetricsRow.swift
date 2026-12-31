@@ -14,7 +14,7 @@ enum HomeLayout {
     static let rankingRowHeight: CGFloat = 50
     static let rankingArtworkSize: CGFloat = 40
     static let rankingColumnGutter: CGFloat = 48
-    static let rankingsStackThreshold: CGFloat = 600
+    static let rankingsStackThreshold: CGFloat = 500
 }
 
 

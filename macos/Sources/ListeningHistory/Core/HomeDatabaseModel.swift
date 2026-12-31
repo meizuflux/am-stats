@@ -3,6 +3,13 @@ import Foundation
 struct HomePlaylist: Equatable, Sendable {
     let title: String
     let listenedMs: Int64
+    /// Stable identity from Play Activity (`id:<playlist_id>` or `ref:<playlist_ref>`);
+    /// two playlists can share a title, so rows and lookups key off this.
+    var key: String? = nil
+    /// Tracks currently in the playlist and creation day, used only to tell
+    /// same-titled playlists apart.
+    var trackCount: Int? = nil
+    var createdISO: String? = nil
 }
 
 /// One Home scope (inclusive current and optional equal prior range) resolved

@@ -3,9 +3,22 @@ import AppKit
 extension DashboardWindowController {
     func configureMusicDetail() {
         musicDetailCoordinator.isSidebarMode = true
+        musicDetailCoordinator.snapshotKey = { [weak self] in
+            self.map { MusicDetailIndexCache.snapshotKey(store: $0.store) }
+        }
         musicDetailCoordinator.makeScope = { [weak self] in self?.currentMusicDetailScope() ?? .allTime }
         musicDetailCoordinator.onHistoryChange = { [weak self] in self?.updateHistoryButtons() }
-        musicDetailCoordinator.onVisibilityChange = { [weak self] _ in self?.updateMusicInspectorLayout() }
+        musicDetailCoordinator.onPresent = { [weak self] in self?.playlistDetailPanel.hide() }
+        musicDetailCoordinator.animateHide = { [weak self] finish in
+            // The slide-out is driven by `updateMusicInspectorLayout` (called from
+            // `onVisibilityChange(false)` right after this closure is stored).
+            guard let self else { finish(); return }
+            self.inspectorLayout.finishHide = finish
+        }
+        musicDetailCoordinator.onVisibilityChange = { [weak self] visible in
+            guard let self else { return }
+            self.updateMusicInspectorLayout(animated: true)
+        }
         musicDetailCoordinator.onCommitRoute = { [weak self] in
             self?.navigationRouter.commitMusicRoute()
         }
@@ -44,6 +57,36 @@ extension DashboardWindowController {
 
     func openMusicDetail(_ route: MusicRoute, origin: MusicOriginState? = nil) {
         musicDetailCoordinator.open(route, origin: origin)
+    }
+
+    /// Opens one Overview playlist in the right-hand panel for the current period.
+    /// Falls back to the Library page when the row has no stable playlist identity.
+    func openPlaylistDetail(_ playlist: HomePlaylist) {
+        guard let key = playlist.key, let request = homeDatabaseCoordinator.request else {
+            navigation.select(.library)
+            return
+        }
+        let detail = PlaylistDetailRequest(
+            key: key,
+            title: playlist.title,
+            startDate: request.startDate,
+            endDate: request.endDate,
+            periodLabel: currentMusicDetailScope().label,
+            artist: request.artist,
+            artistKey: request.artistKey,
+            artistIsUnknown: request.artistIsUnknown
+        )
+        let wasVisible = musicDetailCoordinator.isVisible
+        musicDetailCoordinator.cancelHideForSiblingPanel()
+        musicDetailCoordinator.detailView?.isHidden = true
+        playlistDetailPanel.show(
+            detail,
+            databaseURL: ListeningDatabaseLocation.url(beside: store.sourcePath),
+            covers: covers
+        )
+        let wasHidden = musicDetailHost.isHidden || !wasVisible
+        musicDetailHost.isHidden = false
+        if wasHidden { updateMusicInspectorLayout(animated: true) }
     }
 
     func openArtistDetail(_ name: String?) {

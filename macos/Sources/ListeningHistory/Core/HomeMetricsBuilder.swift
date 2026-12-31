@@ -38,7 +38,7 @@ enum HomeMetricsBuilder {
     static func canonicalGenreName(_ name: String) -> String {
         let key = name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         switch key {
-        case "hip-hop", "hip hop", "hip-hop/rap", "rap/hip-hop":
+        case "hip-hop", "hip hop", "hip-hop/rap", "rap/hip-hop", "rap":
             return "Hip-Hop/Rap"
         default:
             return name
@@ -395,9 +395,17 @@ enum HomeMetricsBuilder {
             if let ms = current.durationMilliseconds, let average = policy.activity.dailyAverage(ms) {
                 dbListening = formatGroupedDuration(milliseconds: ms)
                 let avgMs = Int64(exactly: average.rounded()) ?? Int64.max
-                let gapTag = policy.activity.hasUnverifiedGaps ? " · gaps" : ""
-                let partialTag = policy.activity.current == .partial ? " · partial" : ""
-                dbListeningFoot = "\(formatGroupedDuration(milliseconds: avgMs)) / day · \(FormatSupport.groupedInteger(activeDays)) active \(activeDays == 1 ? "day" : "days")\(partialTag)\(gapTag)"
+                // Coverage detail lives in the tooltip; the footnote only calls out
+                // export bounds that materially cut the window. Quiet days inside the
+                // bounds are not missing coverage.
+                let windowDays = current.dailyActivity.count
+                let trackedNote: String = {
+                    guard windowDays > 0, current.activityCoverage == .partial else { return "" }
+                    let coveredDays = current.coverage.activityDayCount(in: current.query)
+                    guard coveredDays > 0, Double(coveredDays) < 0.9 * Double(windowDays) else { return "" }
+                    return " · \(FormatSupport.groupedInteger(coveredDays)) of \(FormatSupport.groupedInteger(windowDays)) days tracked"
+                }()
+                dbListeningFoot = "\(formatGroupedDuration(milliseconds: avgMs)) / day · \(FormatSupport.groupedInteger(activeDays)) active \(activeDays == 1 ? "day" : "days")\(trackedNote)"
                 dbListeningDelta = database.delta(
                     current: ms,
                     prior: prior?.durationMilliseconds,
@@ -423,14 +431,29 @@ enum HomeMetricsBuilder {
             var dbPlaysHelp: String
             if let plays = current.plays, let average = policy.dailyTracks.dailyAverage(plays) {
                 dbPlays = FormatSupport.groupedInteger(Int(clamping: plays))
-                let gapTag = policy.dailyTracks.hasUnverifiedGaps ? " · gaps" : ""
-                let partialTag = policy.dailyTracks.current == .partial ? " · partial" : ""
-                dbPlaysFoot = formatRate(average, unit: "/ day") + partialTag + gapTag
-                let matchedPlays = database.playsDelta()
+                let sparse = current.playsCoverageIsSparse
+                if current.playsCoverPartOfWindow {
+                    // Plays end earlier than listening time: say how much of the window they cover.
+                    var note = "\(FormatSupport.groupedInteger(current.playsCoveredDayCount)) of \(FormatSupport.groupedInteger(current.windowDayCount)) days"
+                    if let through = current.playsThroughISO, through < (current.dailyActivity.last?.date ?? through),
+                       let civil = CivilDate.parseISO(through) {
+                        note += " · through \(CivilDate.monthNames[civil.month - 1].prefix(3)) \(civil.day)"
+                    }
+                    dbPlaysFoot = note
+                } else {
+                    dbPlaysFoot = formatRate(average, unit: "/ day")
+                }
+                // A delta from a sliver of the window would mislead; suppress it.
+                let matchedPlays = sparse ? nil : database.playsDelta()
                 dbPlaysDelta = matchedPlays?.delta
                 dbPlaysAvailable = true
                 let gapNote = policy.dailyTracks.hasUnverifiedGaps ? " Includes unverified internal gaps." : ""
                 dbPlaysHelp = "Total Daily Tracks plays for this range.\(coverageNote(policy.dailyTracks.current))\(gapNote)"
+                if current.playsCoverPartOfWindow {
+                    dbPlaysHelp += " Daily Tracks covers \(current.playsCoveredDayCount) of \(current.windowDayCount) days in this range"
+                        + (current.playsThroughISO.map { ", through \($0)" } ?? "") + "."
+                    if sparse { dbPlaysHelp += " Coverage is under half the range, so no comparison is shown and top songs are ranked by listening time." }
+                }
                 if let matchedPlays {
                     dbPlaysHelp += " Compared to \(matchedPlays.priorLabel) (\(FormatSupport.groupedInteger(Int(clamping: matchedPlays.priorValue)))), \(matchedPlays.delta.text)."
                 }
@@ -448,7 +471,7 @@ enum HomeMetricsBuilder {
             var dbArtistsHelp = "Unique credited artists from Play Activity durations in this range. Click to browse Artists."
             if let artists = current.distinctArtists, policy.activity.current != .none {
                 dbArtists = FormatSupport.groupedInteger(artists)
-                dbArtistsFoot = artistsFootnote + (policy.activity.current == .partial ? " · partial" : "")
+                dbArtistsFoot = artistsFootnote
                 dbArtistsDelta = database.delta(
                     current: Int64(artists),
                     prior: prior?.distinctArtists.map(Int64.init),
@@ -473,7 +496,12 @@ enum HomeMetricsBuilder {
             var dbSongsHelp = "Unique song identities from Play Activity durations in this range. Click to browse Songs."
             if let songs = current.distinctSongs, policy.activity.current != .none {
                 dbSongs = FormatSupport.groupedInteger(songs)
-                dbSongsFoot = "Open songs" + (policy.activity.current == .partial ? " · partial" : "")
+                // Listening time per song uses one population (Play Activity), so it stays honest.
+                if let ms = current.durationMilliseconds, ms > 0, songs > 0 {
+                    dbSongsFoot = "\(formatGroupedDuration(milliseconds: ms / Int64(songs))) listened / song"
+                } else {
+                    dbSongsFoot = ""
+                }
                 let matchedSongs = database.songsDelta()
                 dbSongsDelta = matchedSongs?.delta
                 dbSongsAvailable = true

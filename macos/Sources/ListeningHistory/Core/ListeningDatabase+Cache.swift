@@ -245,7 +245,8 @@ extension ListeningDatabase {
                 activityEndDate: validatedDate(bounds[1].cast(to: String.self)[0]),
                 dailyTracksAvailable: dailyAvailable,
                 dailyTracksStartDate: validatedDate(bounds[3].cast(to: String.self)[0]),
-                dailyTracksThroughDate: validatedDate(bounds[4].cast(to: String.self)[0]))
+                dailyTracksThroughDate: validatedDate(bounds[4].cast(to: String.self)[0]),
+                subscription: SubscriptionScope.load(connection: connection))
             return (metadata, coverage)
         } catch let error as ListeningDatabaseError {
             throw error

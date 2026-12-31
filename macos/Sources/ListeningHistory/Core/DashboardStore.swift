@@ -107,6 +107,10 @@ final class DashboardStore: @unchecked Sendable {
     let allTimeDayCount: Int
     let sourcePath: String?
     let loadError: String?
+    /// Subscription-era scope info for this snapshot (nil when the optional export is absent).
+    let subscriptionScope: SubscriptionScopeInfo?
+    /// True when the displayed history was cut at `subscriptionScope.firstDay`.
+    let isSubscriptionScoped: Bool
 
     private let artistIndexByName: [String: Int]
     private let dayMetadataCache: [CivilDate]
@@ -132,10 +136,14 @@ final class DashboardStore: @unchecked Sendable {
         endDate: CivilDate,
         sourcePath: String? = nil,
         loadError: String? = nil,
-        archiveStartDate: CivilDate? = nil
+        archiveStartDate: CivilDate? = nil,
+        subscriptionScope: SubscriptionScopeInfo? = nil,
+        isSubscriptionScoped: Bool = false
     ) {
         self.sourcePath = sourcePath
         self.loadError = loadError
+        self.subscriptionScope = subscriptionScope
+        self.isSubscriptionScoped = isSubscriptionScoped
         self.endDate = endDate
         self.endDayNumber = endDate.dayNumber
 
@@ -363,7 +371,9 @@ final class DashboardStore: @unchecked Sendable {
                 endDate: endDate,
                 sourcePath: url.path,
                 loadError: nil,
-                archiveStartDate: archiveStart
+                archiveStartDate: archiveStart,
+                subscriptionScope: snapshot.coverage.subscription,
+                isSubscriptionScoped: SubscriptionScope.activeFirstDay(snapshot.coverage) != nil
             )
         } catch let error as ListeningDatabaseError {
             let detail = error.errorDescription ?? "The listening database could not be read."

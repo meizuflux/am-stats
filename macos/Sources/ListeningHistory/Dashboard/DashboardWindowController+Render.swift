@@ -202,19 +202,165 @@ extension DashboardWindowController {
         breakdownSection.isHidden = !isHome
     }
 
-    func updateMusicInspectorLayout() {
-        let isVisible = musicDetailCoordinator.isVisible
-        musicDetailDivider.isHidden = !isVisible
+    /// Docks, slides and (when needed) makes room for the music detail panel.
+    /// `animated` only takes effect for a visible window with Reduce Motion off;
+    /// otherwise the final state is applied synchronously.
+    func updateMusicInspectorLayout(animated: Bool = false) {
+        let state = inspectorLayout
+        guard let trailing = state.trailing else { return }
+        let visible = musicDetailCoordinator.isVisible
+        let hidden = musicDetailHost.isHidden
+        let width = Self.musicInspectorWidth
+
+        // Finish any in-flight slide so we start from a settled state.
+        state.settler.settle()
+
+        let wasOpen = state.isOpen
+        if visible && !wasOpen {
+            captureInspectorScrollAnchor()
+            state.userToggledSidebar = false
+        }
+
+        let sidebarChanged = adjustSidebarForInspector(visible: visible)
+        _ = sidebarChanged
+
         let containerWidth = detailContainer.bounds.width
-        let shouldDock = isVisible && (containerWidth == 0 || containerWidth >= Self.musicInspectorDockMinWidth)
-        if shouldDock {
+        let canDock = containerWidth == 0 || containerWidth >= Self.musicInspectorDockMinWidth
+        let dock = visible ? canDock : state.docked
+        state.docked = dock
+        state.isOpen = visible
+        if dock {
             mainAreaTrailingToDetail?.isActive = false
             mainAreaTrailingToInspector?.isActive = true
         } else {
             mainAreaTrailingToInspector?.isActive = false
             mainAreaTrailingToDetail?.isActive = true
         }
+
+        let target: CGFloat = visible ? 0 : width
+        let shouldAnimate = animated
+            && window?.isVisible == true
+            && !Motion.reducedMotion(reduceMotionOverride)
+            && trailing.constant != target
+        if visible {
+            // Opening starts fully off-screen (unless interrupting a close mid-slide).
+            if hidden || !wasOpen && trailing.constant > width { trailing.constant = width }
+            musicDetailDivider.isHidden = false
+            startInspectorScrollTracking()
+        }
+
+        let finish: () -> Void = { [weak self] in
+            guard let self else { return }
+            trailing.constant = target
+            if !visible {
+                state.docked = false
+                self.mainAreaTrailingToInspector?.isActive = false
+                self.mainAreaTrailingToDetail?.isActive = true
+                self.musicDetailDivider.isHidden = true
+                state.finishHide?()
+                state.finishHide = nil
+                self.playlistDetailPanel.hide()
+            }
+            self.detailContainer.layoutSubtreeIfNeeded()
+            self.restoreInspectorScrollAnchor()
+            if !visible { self.stopInspectorScrollTracking() }
+            self.updateHomeResponsiveSpacing()
+        }
+        if shouldAnimate {
+            state.settler.animate(
+                duration: Motion.standard,
+                curve: .standard,
+                changes: { trailing.animator().constant = target },
+                settle: finish
+            )
+        } else {
+            trailing.constant = target
+            detailContainer.layoutSubtreeIfNeeded()
+            finish()
+        }
         updateHomeResponsiveSpacing()
+    }
+
+    /// Collapses the sidebar to its rail when that is what lets the panel dock,
+    /// and puts it back on close. Not persisted and never fights a manual toggle.
+    @discardableResult
+    private func adjustSidebarForInspector(visible: Bool) -> Bool {
+        let state = inspectorLayout
+        let gain = HistoryNavigation.expandedWidth - HistoryNavigation.collapsedWidth
+        let width = detailContainer.bounds.width
+        if !visible {
+            state.userToggledSidebar = false
+        }
+        if visible, width > 0, width < Self.musicInspectorDockMinWidth,
+           !navigation.isSidebarCollapsed, !state.userToggledSidebar,
+           width + gain >= Self.musicInspectorDockMinWidth {
+            state.applyingSidebarChange = true
+            navigation.setSidebarCollapsed(true, animated: false)
+            state.applyingSidebarChange = false
+            state.autoCollapsedSidebar = true
+            return true
+        }
+        let roomToRestore = visible && width > 0 && width - gain >= Self.musicInspectorDockMinWidth
+        if state.autoCollapsedSidebar, !visible || roomToRestore {
+            state.autoCollapsedSidebar = false
+            if navigation.isSidebarCollapsed {
+                state.applyingSidebarChange = true
+                navigation.setSidebarCollapsed(false, animated: false)
+                state.applyingSidebarChange = false
+            }
+            return true
+        }
+        return false
+    }
+
+    // MARK: Scroll anchoring
+
+    /// Remembers which Overview view the user just clicked and where it sits in
+    /// the viewport, so opening/closing the panel does not move it.
+    private func captureInspectorScrollAnchor() {
+        inspectorLayout.anchor = nil
+        guard currentSection == .overview, let window,
+              let event = NSApp.currentEvent, event.window === window,
+              event.type == .leftMouseUp || event.type == .leftMouseDown,
+              let host = scrollDocument.superview else { return }
+        let point = host.convert(event.locationInWindow, from: nil)
+        guard let hit = scrollDocument.hitTest(point), hit !== scrollDocument else { return }
+        inspectorLayout.anchor = (hit, inspectorViewportY(of: hit))
+    }
+
+    private func inspectorViewportY(of view: NSView) -> CGFloat {
+        let clip = scrollView.contentView
+        let rect = view.convert(view.bounds, to: clip)
+        return (clip.isFlipped ? rect.minY : rect.maxY) - clip.bounds.origin.y
+    }
+
+    func restoreInspectorScrollAnchor() {
+        guard let anchor = inspectorLayout.anchor, anchor.view.window === window else { return }
+        let clip = scrollView.contentView
+        let delta = inspectorViewportY(of: anchor.view) - anchor.offset
+        guard abs(delta) > 0.5 else { return }
+        let maxY = max(0, scrollDocument.frame.height - clip.bounds.height)
+        let y = min(max(clip.bounds.origin.y + (clip.isFlipped ? delta : -delta), 0), maxY)
+        clip.setBoundsOrigin(NSPoint(x: clip.bounds.origin.x, y: y))
+        scrollView.reflectScrolledClipView(clip)
+    }
+
+    private func startInspectorScrollTracking() {
+        guard inspectorLayout.frameObserver == nil, inspectorLayout.anchor != nil else { return }
+        scrollDocument.postsFrameChangedNotifications = true
+        inspectorLayout.frameObserver = NotificationCenter.default.addObserver(
+            forName: NSView.frameDidChangeNotification, object: scrollDocument, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.restoreInspectorScrollAnchor() }
+        }
+    }
+
+    private func stopInspectorScrollTracking() {
+        if let observer = inspectorLayout.frameObserver {
+            NotificationCenter.default.removeObserver(observer)
+        }
+        inspectorLayout.frameObserver = nil
+        inspectorLayout.anchor = nil
     }
 
     func updateHomeResponsiveSpacing() {

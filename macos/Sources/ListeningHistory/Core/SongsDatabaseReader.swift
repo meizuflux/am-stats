@@ -8,6 +8,10 @@ enum SongsDatabaseReader {
     static func read(_ database: URL) throws -> SongsArchive? {
         let db = try ListeningDatabase.readOnlyDatabase(at: database)
         let connection = try db.connect()
+        // Subscription-era scope: nil when off, unavailable, or nothing is hidden.
+        let scopeStart: String? = (try? ListeningDatabase.coverage(at: database))
+            .flatMap { SubscriptionScope.activeFirstDay($0) }
+        let activityDayFilter = scopeStart.map { "AND local_day >= CAST('\($0)' AS DATE)" } ?? ""
         let viewsResult = try connection.query("""
             SELECT table_name FROM information_schema.tables
             WHERE table_schema = 'main'
@@ -56,6 +60,7 @@ enum SongsDatabaseReader {
                 FROM v_activity
                 WHERE match_reason = 'local_duration_inferred'
                   AND (recording_id IS NOT NULL OR track_id IS NOT NULL)
+                  \(activityDayFilter)
                 GROUP BY 1, 2
             ),
             artist_conflicts AS (
@@ -64,6 +69,7 @@ enum SongsDatabaseReader {
                 JOIN field_evidence fe ON fe.row_id = a.event_id
                 WHERE a.recording_id IS NULL
                   AND a.track_id IS NOT NULL
+                  \(activityDayFilter.replacingOccurrences(of: "local_day", with: "a.local_day"))
                   AND fe.field_name = 'resolved_artist'
                   AND fe.direction = 'conflicts'
                   AND fe.selected = FALSE
@@ -123,11 +129,28 @@ enum SongsDatabaseReader {
 
         // Load monthly plays/skips (source_day) and activity_ms (local_day) keyed by canonical song key.
         var monthlyBySong: [String: [String: (plays: Int64, skips: Int64, ms: Int64)]] = [:]
-        let playsMonths = try connection.query("""
-            SELECT recording_id, standalone_track_id, strftime(month_start, '%Y-%m'),
-                   CAST(plays AS BIGINT), CAST(skips AS BIGINT)
-            FROM v_song_months
-            """)
+        let playsMonthsSQL: String
+        if let scopeStart {
+            // v_song_months is month-granular; recompute from the day-level counts so
+            // the first subscription-era month keeps only its in-scope days.
+            playsMonthsSQL = """
+                SELECT recording_id,
+                       CASE WHEN recording_id IS NULL THEN track_id END AS standalone_track_id,
+                       strftime(date_trunc('month', source_day), '%Y-%m'),
+                       CAST(sum(plays) AS BIGINT), CAST(sum(skips) AS BIGINT)
+                FROM v_counts
+                WHERE (recording_id IS NOT NULL OR track_id IS NOT NULL)
+                  AND source_day >= CAST('\(scopeStart)' AS DATE)
+                GROUP BY 1, 2, 3
+                """
+        } else {
+            playsMonthsSQL = """
+                SELECT recording_id, standalone_track_id, strftime(month_start, '%Y-%m'),
+                       CAST(plays AS BIGINT), CAST(skips AS BIGINT)
+                FROM v_song_months
+                """
+        }
+        let playsMonths = try connection.query(playsMonthsSQL)
         let pmRecIDs = playsMonths[0].cast(to: Int64.self)
         let pmTrackIDs = playsMonths[1].cast(to: Int64.self)
         let pmMonths = playsMonths[2].cast(to: String.self)
@@ -145,11 +168,25 @@ enum SongsDatabaseReader {
             monthlyBySong[songID, default: [:]][month] = bucket
         }
 
-        let activityMonths = try connection.query("""
-            SELECT recording_id, standalone_track_id, strftime(month_start, '%Y-%m'),
-                   CAST(activity_ms AS BIGINT)
-            FROM v_song_activity_months
-            """)
+        let activityMonthsSQL: String
+        if let scopeStart {
+            activityMonthsSQL = """
+                SELECT recording_id, standalone_track_id,
+                       strftime(date_trunc('month', day), '%Y-%m'),
+                       CAST(sum(activity_ms) AS BIGINT)
+                FROM v_song_facts
+                WHERE basis = 'local' AND (recording_id IS NOT NULL OR standalone_track_id IS NOT NULL)
+                  AND day >= CAST('\(scopeStart)' AS DATE)
+                GROUP BY 1, 2, 3
+                """
+        } else {
+            activityMonthsSQL = """
+                SELECT recording_id, standalone_track_id, strftime(month_start, '%Y-%m'),
+                       CAST(activity_ms AS BIGINT)
+                FROM v_song_activity_months
+                """
+        }
+        let activityMonths = try connection.query(activityMonthsSQL)
         let amRecIDs = activityMonths[0].cast(to: Int64.self)
         let amTrackIDs = activityMonths[1].cast(to: Int64.self)
         let amMonths = activityMonths[2].cast(to: String.self)
@@ -163,6 +200,25 @@ enum SongsDatabaseReader {
             var bucket = monthlyBySong[songID]?[month] ?? (0, 0, 0)
             bucket.ms = SafeMath.saturatingAdd(bucket.ms, amMillis[i] ?? 0)
             monthlyBySong[songID, default: [:]][month] = bucket
+        }
+
+        // Songs heard only before the scope start are hidden, not shown with zeros.
+        var heardBeforeScopeOnly = Set<String>()
+        if scopeStart != nil {
+            let ever = try connection.query("""
+                SELECT recording_id, standalone_track_id FROM v_song_months
+                UNION
+                SELECT recording_id, standalone_track_id FROM v_song_activity_months
+                """)
+            let eRec = ever[0].cast(to: Int64.self)
+            let eTrack = ever[1].cast(to: Int64.self)
+            for index in 0..<ever.rowCount {
+                let i = DBInt(index)
+                if let key = ListeningDatabase.canonicalSongKey(recordingID: eRec[i], trackID: eTrack[i]),
+                   monthlyBySong[key] == nil {
+                    heardBeforeScopeOnly.insert(key)
+                }
+            }
         }
 
         var songs: [SongRecord] = []
@@ -197,6 +253,7 @@ enum SongsDatabaseReader {
             guard let id = ListeningDatabase.canonicalSongKey(recordingID: recID, trackID: trackID) else {
                 throw ListeningDatabaseError.invalidDatabase
             }
+            if heardBeforeScopeOnly.contains(id) { continue }
             let title = titles[i].flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 } ?? id
             let hasProbable = (probableDups[i] ?? 0) != 0
             let hasReview = (reviewDups[i] ?? 0) != 0

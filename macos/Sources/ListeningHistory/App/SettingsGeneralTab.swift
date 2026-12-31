@@ -5,9 +5,40 @@ import SwiftUI
 @MainActor
 struct GeneralSettingsSection: View {
     @ObservedObject var settings: AppSettings
+    var subscriptionScope: SubscriptionScopeInfo?
     @State private var showResetConfirmation = false
 
     var body: some View {
+        SettingsGlassCard("History range") {
+            SettingsCardRow {
+                VStack(alignment: .leading, spacing: 7) {
+                    HStack(spacing: 12) {
+                        Text(Self.subscriptionToggleTitle)
+                            .font(.system(size: 13))
+                            .foregroundStyle(Color(nsColor: Theme.textPrimary))
+                        Spacer(minLength: 12)
+                        Toggle(
+                            Self.subscriptionToggleTitle,
+                            isOn: Binding(
+                                get: { settings.startAtSubscription },
+                                set: { settings.startAtSubscription = $0 }
+                            )
+                        )
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                        .tint(Color(nsColor: Theme.raspberry))
+                        .disabled(!Self.isToggleAvailable(subscriptionScope))
+                        .accessibilityLabel(Self.subscriptionToggleTitle)
+                        .accessibilityHint("Applies immediately. Earlier listening is hidden, not deleted.")
+                    }
+                    Text(Self.subscriptionDetail(scope: subscriptionScope, enabled: settings.startAtSubscription))
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+
         SettingsGlassCard(
             "Startup",
             footer: "Preferences are stored locally in your user defaults."
@@ -108,7 +139,7 @@ struct GeneralSettingsSection: View {
 
         SettingsGlassCard(
             "Reset",
-            footer: "Restores the default time range (30 Days), Follow System motion, artwork lookup, an expanded sidebar, and hidden work-in-progress sections."
+            footer: "Restores the default time range (30 Days), subscription start, Follow System motion, artwork lookup, an expanded sidebar, and hidden work-in-progress sections."
         ) {
             SettingsCardRow {
                 Button("Reset All Settings to Defaults…", role: .destructive) {
@@ -126,6 +157,28 @@ struct GeneralSettingsSection: View {
         } message: {
             Text("Your snapshot data is not affected.")
         }
+    }
+
+    static let subscriptionToggleTitle = "Start at my first Apple Music subscription"
+
+    static func isToggleAvailable(_ scope: SubscriptionScopeInfo?) -> Bool {
+        scope?.hidesListening == true
+    }
+
+    /// Plain-language explanation naming the start date and the amount hidden.
+    static func subscriptionDetail(scope: SubscriptionScopeInfo?, enabled: Bool) -> String {
+        guard let scope else {
+            return "Unavailable: this import has no Apple Music subscription history, so all listening is shown."
+        }
+        guard scope.hidesListening else {
+            return "Nothing to hide: no listening was recorded before your subscription began (\(scope.firstDay))."
+        }
+        let hidden = FormatSupport.formatDuration(milliseconds: scope.hiddenMilliseconds)
+        let days = scope.hiddenDayCount == 1 ? "1 day" : "\(scope.hiddenDayCount) days"
+        if enabled {
+            return "Listening before \(scope.firstDay) is hidden everywhere, not deleted (\(hidden) across \(days)). Turn this off to show your full history."
+        }
+        return "Showing your full history. Turning this on starts every view at \(scope.firstDay) and hides \(hidden) of earlier listening across \(days); nothing is deleted."
     }
 
     private func rangeTitle(_ range: TimeRange) -> String {

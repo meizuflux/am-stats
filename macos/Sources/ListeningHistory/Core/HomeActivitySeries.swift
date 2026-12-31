@@ -74,12 +74,60 @@ enum HomeActivitySeriesBuilder {
             case .era:
                 if snapshot.dayCount <= 120 { return .day }
                 if snapshot.dayCount <= 400 { return .week }
-                return snapshot.dayCount <= 1826 ? .month : .year
+                return snapshot.dayCount <= monthlyMaxDays ? .month : .year
             }
         }
         if snapshot.dayCount <= 120 { return .day }
         if snapshot.dayCount <= 400 { return .week }
-        return snapshot.dayCount <= 1826 ? .month : .year
+        return snapshot.dayCount <= monthlyMaxDays ? .month : .year
+    }
+
+    /// Spans up to about six years read better as monthly bars than as a few yearly ones.
+    static let monthlyMaxDays = 2200
+
+    struct BucketAverage: Equatable, Sendable {
+        let milliseconds: Int64
+        let bucketCount: Int
+        /// "day", "week", "month" or "year".
+        let unit: String
+        /// Text for a subtitle, e.g. "Avg 112h / month (36 months with listening)".
+        var label: String {
+            let base = "Avg \(FormatSupport.formatDuration(milliseconds: milliseconds)) / \(unit)"
+            guard unit != "day" else { return base }
+            return "\(base) (\(bucketCount) \(unit)s with listening)"
+        }
+    }
+
+    /// Average listening per complete bucket with listening. Boundary buckets that
+    /// cover part of a period and empty buckets are left out; quiet ones count.
+    static func average(buckets: [HomeActivityBucket], granularity: HomeActivityGranularity) -> BucketAverage? {
+        let unit: String
+        switch granularity {
+        case .day: unit = "day"
+        case .week: unit = "week"
+        case .month: unit = "month"
+        case .year: unit = "year"
+        }
+        func isFull(_ b: HomeActivityBucket) -> Bool {
+            let start = CivilDate.fromDayNumber(b.startDayNumber)
+            let end = CivilDate.fromDayNumber(b.endDayNumber)
+            switch granularity {
+            case .day: return true
+            case .week: return b.endDayNumber - b.startDayNumber == 6
+            case .month:
+                return start.day == 1
+                    && b.endDayNumber - b.startDayNumber + 1 == HomeMetricsBuilder.daysInMonth(year: start.year, month: start.month)
+                    && end.month == start.month
+            case .year:
+                return start.month == 1 && start.day == 1 && end.month == 12 && end.day == 31
+            }
+        }
+        let observed = buckets.filter { !$0.isGap && $0.milliseconds > 0 }
+        var full = observed.filter(isFull)
+        if full.count < 2 { full = observed }
+        guard full.count >= 2 else { return nil }
+        let total = full.reduce(Int64(0)) { SafeMath.saturatingAdd($0, $1.milliseconds) }
+        return BucketAverage(milliseconds: total / Int64(full.count), bucketCount: full.count, unit: unit)
     }
 
     static func build(

@@ -305,8 +305,55 @@ final class SongMonthlyTableView: NSView, NSTableViewDataSource, NSTableViewDele
     }
 }
 
+/// One calendar month on the chart's time axis. `entry` is nil for months with
+/// no recorded row: the chart keeps the slot so time stays to scale, but never
+/// claims "0 plays" for it (no row means nothing was recorded, not a measured zero).
+struct SongMonthSlot: Equatable {
+    let month: String
+    let entry: SongMonth?
+}
+
+enum SongMonthlyChartModel {
+    /// Every calendar month from the first to the last recorded month, in order.
+    static func slots(for months: [SongMonth]) -> [SongMonthSlot] {
+        let byKey = Dictionary(months.map { ($0.month, $0) }, uniquingKeysWith: { first, _ in first })
+        let keys = byKey.keys.sorted()
+        guard let first = keys.first, let last = keys.last,
+              let start = parse(first), let end = parse(last), start <= end else {
+            return months.map { SongMonthSlot(month: $0.month, entry: $0) }
+        }
+        var slots: [SongMonthSlot] = []
+        var cursor = start
+        while cursor <= end {
+            let key = String(format: "%04d-%02d", cursor / 12, cursor % 12 + 1)
+            slots.append(SongMonthSlot(month: key, entry: byKey[key]))
+            cursor += 1
+        }
+        return slots
+    }
+
+    /// Month index (year * 12 + zero-based month) or nil for malformed keys.
+    private static func parse(_ key: String) -> Int? {
+        let parts = key.split(separator: "-")
+        guard parts.count == 2, let year = Int(parts[0]), let month = Int(parts[1]), (1...12).contains(month) else { return nil }
+        return year * 12 + month - 1
+    }
+
+    static func readout(for slot: SongMonthSlot, playsUnavailable: Bool) -> String {
+        let title = SongsPresentation.monthTitle(slot.month)
+        guard let m = slot.entry else {
+            return playsUnavailable ? "\(title) · no recorded listening" : "\(title) · no recorded plays"
+        }
+        if playsUnavailable {
+            return "\(title) · Plays unavailable · \(FormatSupport.formatDuration(milliseconds: m.milliseconds))"
+        }
+        let playsWord = m.plays == 1 ? "play" : "plays"
+        return "\(title) · \(m.plays) \(playsWord) · \(m.skips) skip\(m.skips == 1 ? "" : "s") · \(FormatSupport.formatDuration(milliseconds: m.milliseconds))"
+    }
+}
+
 final class SongMonthlySparkChartView: NSView {
-    private var months: [SongMonth] = []
+    private(set) var slots: [SongMonthSlot] = []
     private var peakMonthKey: String?
     private var playsUnavailable: Bool = false
     private var hoveredIndex: Int?
@@ -315,7 +362,7 @@ final class SongMonthlySparkChartView: NSView {
     override var isFlipped: Bool { true }
 
     func update(months: [SongMonth], peakMonthKey: String?, playsUnavailable: Bool = false) {
-        self.months = months
+        self.slots = SongMonthlyChartModel.slots(for: months)
         self.peakMonthKey = peakMonthKey
         self.playsUnavailable = playsUnavailable
         hoveredIndex = nil
@@ -357,33 +404,27 @@ final class SongMonthlySparkChartView: NSView {
         return NSRect(x: 0, y: top, width: max(20, bounds.width), height: max(20, bounds.height - top - bottom))
     }
 
-    private func barIndex(at pt: NSPoint) -> Int? {
-        guard !months.isEmpty else { return nil }
+    func barIndex(at pt: NSPoint) -> Int? {
+        guard !slots.isEmpty else { return nil }
         let area = barArea()
         guard pt.x >= area.minX && pt.x <= area.maxX && pt.y >= area.minY - 6 && pt.y <= area.maxY + 6 else {
             return nil
         }
-        let step = area.width / CGFloat(months.count)
+        let step = area.width / CGFloat(slots.count)
         let idx = Int((pt.x - area.minX) / max(1, step))
-        return months.indices.contains(idx) ? idx : nil
+        return slots.indices.contains(idx) ? idx : nil
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        guard !months.isEmpty, bounds.width > 40, bounds.height > 40 else { return }
+        guard !slots.isEmpty, bounds.width > 40, bounds.height > 40 else { return }
         let area = barArea()
 
         let readoutText: String
         let readoutColor: NSColor
-        if let idx = hoveredIndex, months.indices.contains(idx) {
-            let m = months[idx]
-            if playsUnavailable {
-                readoutText = "\(SongsPresentation.monthTitle(m.month)) · Plays unavailable · \(FormatSupport.formatDuration(milliseconds: m.milliseconds))"
-            } else {
-                let playsWord = m.plays == 1 ? "play" : "plays"
-                readoutText = "\(SongsPresentation.monthTitle(m.month)) · \(m.plays) \(playsWord) · \(m.skips) skip\(m.skips == 1 ? "" : "s") · \(FormatSupport.formatDuration(milliseconds: m.milliseconds))"
-            }
+        if let idx = hoveredIndex, slots.indices.contains(idx) {
+            readoutText = SongMonthlyChartModel.readout(for: slots[idx], playsUnavailable: playsUnavailable)
             readoutColor = Theme.textPrimary
-        } else if let peakKey = peakMonthKey, let peak = months.first(where: { $0.month == peakKey }) {
+        } else if let peakKey = peakMonthKey, let peak = slots.first(where: { $0.month == peakKey })?.entry {
             let playsWord = peak.plays == 1 ? "play" : "plays"
             readoutText = "Peak: \(SongsPresentation.monthTitle(peak.month)) · \(peak.plays) \(playsWord)"
             readoutColor = Theme.textTertiary
@@ -402,13 +443,22 @@ final class SongMonthlySparkChartView: NSView {
         Theme.hairline.setFill()
         NSRect(x: area.minX, y: area.maxY, width: area.width, height: 1).fill()
 
-        let maxPlays = max(1, months.map(\.plays).max() ?? 1)
-        let maxMillis = max(1, months.map(\.milliseconds).max() ?? 1)
-        let slotWidth = area.width / CGFloat(months.count)
-        let gap = min(5, max(2, slotWidth * 0.22))
-        let barWidth = max(4, min(28, slotWidth - gap))
-        for (i, m) in months.enumerated() {
+        let entries = slots.compactMap(\.entry)
+        let maxPlays = max(1, entries.map(\.plays).max() ?? 1)
+        let maxMillis = max(1, entries.map(\.milliseconds).max() ?? 1)
+        let slotWidth = area.width / CGFloat(slots.count)
+        let gap = min(5, max(1.5, slotWidth * 0.22))
+        let barWidth = max(3, min(28, slotWidth - gap))
+        for (i, slot) in slots.enumerated() {
             let centerX = area.minX + (CGFloat(i) + 0.5) * slotWidth
+            let isHovered = i == hoveredIndex
+            guard let m = slot.entry else {
+                // Month with no recorded row: a faint baseline tick keeps the
+                // time axis honest without asserting a measured zero.
+                (isHovered ? Theme.textTertiary : Theme.hairline).setFill()
+                NSRect(x: centerX - barWidth * 0.5, y: area.maxY - 2, width: barWidth, height: 2).fill()
+                continue
+            }
             let activeMetric = playsUnavailable ? m.milliseconds > 0 : m.plays > 0
             let frac = playsUnavailable
                 ? CGFloat(m.milliseconds) / CGFloat(maxMillis)
@@ -416,7 +466,6 @@ final class SongMonthlySparkChartView: NSView {
             let h = activeMetric ? max(4, frac * (area.height - 2)) : 1
             let rect = NSRect(x: centerX - barWidth * 0.5, y: area.maxY - h, width: barWidth, height: h)
             let isPeak = m.month == peakMonthKey
-            let isHovered = i == hoveredIndex
             let color: NSColor
             if !activeMetric {
                 color = Theme.surfaceSubtle
@@ -432,19 +481,28 @@ final class SongMonthlySparkChartView: NSView {
             NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius).fill()
         }
 
+        // January ticks below the baseline give long ranges a visible year rhythm.
+        if slots.count > 12 {
+            Theme.textTertiary.withAlphaComponent(0.5).setFill()
+            for (i, slot) in slots.enumerated() where slot.month.hasSuffix("-01") && i > 0 {
+                let x = area.minX + CGFloat(i) * slotWidth
+                NSRect(x: x - 0.5, y: area.maxY + 1, width: 1, height: 3).fill()
+            }
+        }
+
         // Sparse month labels (first, middle if roomy, last).
         let labelIndices: [Int]
-        if months.count <= 2 {
-            labelIndices = Array(months.indices)
+        if slots.count <= 2 {
+            labelIndices = Array(slots.indices)
         } else {
-            labelIndices = [0, months.count / 2, months.count - 1]
+            labelIndices = [0, slots.count / 2, slots.count - 1]
         }
         let labelAttrs: [NSAttributedString.Key: Any] = [
             .font: FontSupport.system(size: 10, weight: .regular),
             .foregroundColor: Theme.textTertiary
         ]
         for (pos, idx) in labelIndices.enumerated() {
-            let title = SongsPresentation.monthTitle(months[idx].month)
+            let title = SongsPresentation.monthTitle(slots[idx].month)
             let size = (title as NSString).size(withAttributes: labelAttrs)
             let x: CGFloat
             if pos == 0 {
@@ -455,7 +513,7 @@ final class SongMonthlySparkChartView: NSView {
                 let centerX = area.minX + (CGFloat(idx) + 0.5) * slotWidth
                 x = max(48, min(area.maxX - size.width - 48, centerX - size.width * 0.5))
             }
-            (title as NSString).draw(at: NSPoint(x: x, y: area.maxY + 4), withAttributes: labelAttrs)
+            (title as NSString).draw(at: NSPoint(x: x, y: area.maxY + 5), withAttributes: labelAttrs)
         }
     }
 }

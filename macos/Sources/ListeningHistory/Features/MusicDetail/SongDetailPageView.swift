@@ -75,6 +75,8 @@ final class SongDetailPageView: NSView {
     }
     var canPop = false
 
+    private var columnsTopToTopBar: NSLayoutConstraint?
+    private var columnsTopToScopeBar: NSLayoutConstraint?
     private var recordCoverSizeConstraint: NSLayoutConstraint?
     private var dayOnlyCoverSizeConstraint: NSLayoutConstraint?
     private var monthsHeightConstraint: NSLayoutConstraint?
@@ -206,9 +208,15 @@ final class SongDetailPageView: NSView {
 
             columnsView.leadingAnchor.constraint(equalTo: leadingAnchor),
             columnsView.trailingAnchor.constraint(equalTo: trailingAnchor),
-            columnsView.topAnchor.constraint(equalTo: scopeBar.bottomAnchor, constant: 14),
             columnsView.bottomAnchor.constraint(equalTo: bottomAnchor)
         ])
+        // A hidden scope bar must not leave a blank strip: the content hangs off
+        // whichever of the two bars is actually showing.
+        let toTopBar = columnsView.topAnchor.constraint(equalTo: topBar.bottomAnchor, constant: 8)
+        let toScopeBar = columnsView.topAnchor.constraint(equalTo: scopeBar.bottomAnchor, constant: 14)
+        columnsTopToTopBar = toTopBar
+        columnsTopToScopeBar = toScopeBar
+        toTopBar.isActive = true
     }
 
     private func buildRecordContentView() {
@@ -374,6 +382,13 @@ final class SongDetailPageView: NSView {
     func updateScopeBar(activeScope: MusicDetailScope) {
         let showBar = !activeScope.isAllTime
         scopeBar.isHidden = !showBar
+        if showBar {
+            columnsTopToTopBar?.isActive = false
+            columnsTopToScopeBar?.isActive = true
+        } else {
+            columnsTopToScopeBar?.isActive = false
+            columnsTopToTopBar?.isActive = true
+        }
         exploreButton.isHidden = true
         if showBar {
             scopeLabel.stringValue = "Showing \(activeScope.label)"

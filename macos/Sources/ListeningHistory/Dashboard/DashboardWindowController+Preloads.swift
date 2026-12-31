@@ -9,6 +9,39 @@ extension DashboardWindowController {
         preloads.start(beside: store.sourcePath) { [weak self] update in
             self?.applyPreload(update)
         }
+        scheduleMusicDetailPreload()
+    }
+
+    /// Warms the song/artist panel index once the Overview queries have settled,
+    /// so startup and the first Overview render are not slowed by it. Re-runs
+    /// whenever settings change, because the data scope is part of the cache key.
+    func scheduleMusicDetailPreload() {
+        guard !usesSynchronousStatisticsCapture, store.loadError == nil,
+              let path = store.sourcePath, ListeningDatabaseLocation.acceptsSourcePath(path) else { return }
+        musicDetailPreloadGate?.cancel()
+        musicDetailPreloadGate = Task { @MainActor [weak self] in
+            // Wait (bounded) for the Overview database load, then a short grace.
+            var waited = 0
+            while let self, self.homeDatabaseCoordinator.isLoading, waited < 150 {
+                try? await Task.sleep(for: .milliseconds(100))
+                waited += 1
+            }
+            guard !Task.isCancelled, let self else { return }
+            try? await Task.sleep(for: .milliseconds(250))
+            guard !Task.isCancelled else { return }
+            self.startMusicDetailPreload()
+        }
+        if musicDetailSettingsObserver == nil {
+            musicDetailSettingsObserver = NotificationCenter.default.addObserver(
+                forName: .appSettingsDidChange, object: nil, queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated { self?.scheduleMusicDetailPreload() }
+            }
+        }
+    }
+
+    func startMusicDetailPreload() {
+        musicDetailCoordinator.preloadIndex()
     }
 
     private func applyPreload(_ update: DashboardPreloadCoordinator.Update) {

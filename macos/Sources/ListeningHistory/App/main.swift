@@ -55,6 +55,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         )
         buildMainMenu()
         refreshRecentMenu()
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(subscriptionScopeSettingChanged(_:)),
+            name: .appSettingsDidChange,
+            object: nil
+        )
         launchInitialFlow()
         if options.showSettings, windowController != nil {
             showSettings(nil)
@@ -171,14 +177,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
 
 
-    private func openDashboard(snapshotURL: URL, afterImport: Bool = false) {
+    /// Reopens the current snapshot when the subscription-start preference flips,
+    /// so every view, cache and window state is rebuilt at the new scope without a relaunch.
+    @objc private func subscriptionScopeSettingChanged(_ notification: Notification) {
+        guard let controller = windowController,
+              controller.store.loadError == nil,
+              let path = controller.store.sourcePath else { return }
+        let wanted = SubscriptionScope.isEnabled()
+            && controller.store.subscriptionScope?.hidesListening == true
+        guard wanted != controller.store.isSubscriptionScoped else { return }
+        controller.saveSessionState()
+        openDashboard(snapshotURL: URL(fileURLWithPath: path), reloadingForScope: true)
+    }
+
+    private func openDashboard(snapshotURL: URL, afterImport: Bool = false, reloadingForScope: Bool = false) {
         let store = DashboardStore.load(path: snapshotURL.path)
         if let error = store.loadError {
             showWelcome(error: "Could not open that listening database.\n\(error)")
             return
         }
         let settings = AppSettings.shared
-        if !afterImport { store.setRange(settings.defaultRange) }
+        if !afterImport && !reloadingForScope { store.setRange(settings.defaultRange) }
         ArtworkFetchPolicy.setImportInProgress(false)
         currentImportRunner?.cancel()
         currentImportRunner = nil

@@ -55,7 +55,7 @@ struct SettingsRootView: View {
             SettingsGlassContainer(spacing: 18) {
                 switch section {
                 case .general:
-                    GeneralSettingsSection(settings: settings)
+                    GeneralSettingsSection(settings: settings, subscriptionScope: store.subscriptionScope)
                 case .data:
                     DataSettingsSection(
                         settings: settings,

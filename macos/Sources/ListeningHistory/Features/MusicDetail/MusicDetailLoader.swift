@@ -32,8 +32,11 @@ private struct MusicDetailSnapshotKey: Hashable, Sendable {
     let sourcePath: String?
     let dashboardEndDateISO: String
     let database: MusicDetailFileStamp?
+    /// First shown day, so toggling the subscription scope never reuses an index.
+    let allTimeStartDayNumber: Int
 
     init(store: DashboardStore, path: String?) {
+        allTimeStartDayNumber = store.allTimeStartDayNumber
         let resolved = path ?? store.sourcePath
         sourcePath = resolved
         dashboardEndDateISO = store.endDate.isoString
@@ -81,6 +84,12 @@ actor MusicDetailIndexCache {
     private var decodeStartHook: (@Sendable () async -> Void)?
     private var cacheEpoch = 0
 
+    /// Opaque identity of the data a load would build from; changes on re-import,
+    /// a new end date, or anything else folded into the snapshot key.
+    nonisolated static func snapshotKey(store: DashboardStore, beside path: String? = nil) -> AnyHashable {
+        AnyHashable(MusicDetailSnapshotKey(store: store, path: path))
+    }
+
     func clear() {
         cacheEpoch &+= 1
         cachedKey = nil
@@ -119,7 +128,12 @@ actor MusicDetailIndexCache {
         let epoch = cacheEpoch
         let decodeStartHook = self.decodeStartHook
         decodesStarted += 1
-        let task = Task.detached(priority: .userInitiated) { () -> MusicDetailIndex? in
+        // Background preloads keep their low priority; any waiter that joins
+        // from a higher-priority task escalates the build.
+        let callerPriority = Task.currentPriority
+        let buildPriority: TaskPriority = (callerPriority == .utility || callerPriority == .background)
+            ? callerPriority : .userInitiated
+        let task = Task.detached(priority: buildPriority) { () -> MusicDetailIndex? in
             if Task.isCancelled { return nil }
             if let decodeStartHook { await decodeStartHook() }
             if Task.isCancelled { return nil }

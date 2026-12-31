@@ -140,9 +140,15 @@ enum ListeningDatabase {
                               FILTER (WHERE a.playlist_title IS NOT NULL))[1],
                            'Untitled playlist'
                        ) AS title,
-                       CAST(SUM(a.duration_ms) AS BIGINT) AS total
+                       CAST(SUM(a.duration_ms) AS BIGINT) AS total,
+                       CAST(max(pc.n) AS BIGINT) AS track_count,
+                       CAST(CAST(min(p.added_at) FILTER (
+                           WHERE p.added_at IS NOT NULL AND p.added_at > TIMESTAMP '1970-01-02'
+                       ) AS DATE) AS VARCHAR) AS created
                 FROM v_activity a
                 LEFT JOIN playlists p ON p.playlist_id = a.playlist_id
+                LEFT JOIN (SELECT playlist_id, count(*) AS n FROM playlist_items GROUP BY 1) pc
+                       ON pc.playlist_id = a.playlist_id
                 \(obsJoin)
                 WHERE a.local_day BETWEEN CAST(? AS DATE) AND CAST(? AS DATE)
                   AND (a.playlist_id IS NOT NULL OR a.playlist_ref IS NOT NULL)
@@ -151,14 +157,20 @@ enum ListeningDatabase {
                 ORDER BY total DESC, 1
                 LIMIT 6
                 """, [query.startDate, query.endDate])
+            let keys = result[0].cast(to: String.self)
             let titles = result[1].cast(to: String.self)
             let totals = result[2].cast(to: Int64.self)
+            let trackCounts = result[3].cast(to: Int64.self)
+            let created = result[4].cast(to: String.self)
             return try (0..<result.rowCount).map { index in
                 let i = DBInt(index)
                 guard let title = titles[i], let ms = totals[i] else {
                     throw ListeningDatabaseError.invalidDatabase
                 }
-                return HomePlaylist(title: title, listenedMs: ms)
+                return HomePlaylist(
+                    title: title, listenedMs: ms, key: keys[i],
+                    trackCount: trackCounts[i].map { Int($0) }, createdISO: created[i]
+                )
             }
         }
 
@@ -209,12 +221,26 @@ enum ListeningDatabase {
         }
 
         func unattributedSummary() throws -> [(matchReason: String?, itemType: String?, milliseconds: Int64)] {
-            let result = try connection.query("""
-                SELECT match_reason, item_type, CAST(SUM(activity_ms) AS BIGINT)
-                FROM v_home_unattributed_summary
-                WHERE basis = 'local'
-                GROUP BY match_reason, item_type
-                """)
+            let result: ResultSet
+            if let first = SubscriptionScope.activeFirstDay(coverage) {
+                // The summary view is not day-addressable; recompute it from the
+                // same predicate, starting at the subscription-era first day.
+                result = try ListeningDatabase.statement(connection, """
+                    SELECT match_reason, item_type, CAST(SUM(duration_ms) AS BIGINT)
+                    FROM v_activity
+                    WHERE ((track_id IS NULL AND recording_id IS NULL)
+                           OR recording_reason = 'activity_only')
+                      AND local_day >= CAST(? AS DATE)
+                    GROUP BY match_reason, item_type
+                    """, [first])
+            } else {
+                result = try connection.query("""
+                    SELECT match_reason, item_type, CAST(SUM(activity_ms) AS BIGINT)
+                    FROM v_home_unattributed_summary
+                    WHERE basis = 'local'
+                    GROUP BY match_reason, item_type
+                    """)
+            }
             let reasons = result[0].cast(to: String.self)
             let itemTypes = result[1].cast(to: String.self)
             let totals = result[2].cast(to: Int64.self)
@@ -331,7 +357,7 @@ enum ListeningDatabase {
             session = Session(
                 connection: connection,
                 metadata: handle.metadata,
-                coverage: handle.coverage)
+                coverage: handle.coverage.applyingSubscriptionScope())
         } catch let error as ListeningDatabaseError {
             throw error
         } catch {
@@ -386,6 +412,21 @@ enum ListeningDatabase {
             return try session.distinctSongsCount(
                 query: ListeningQuery(startDate: start, endDate: end)
             )
+        }
+    }
+
+    /// Distinct credited `artist_id`s heard in the range; the same definition the
+    /// Overview Artists tile uses, so sidebar and tile agree for the same scope.
+    static func distinctArtistsCount(at url: URL, startDate: String, endDate: String) throws -> Int {
+        let query = ListeningQuery(startDate: startDate, endDate: endDate)
+        try validateRange(query)
+        return try withReadOnlySession(at: url) { session in
+            Int(try scalarInt64(session.connection, """
+                SELECT CAST(COUNT(DISTINCT fa.artist_id) AS BIGINT)
+                FROM v_activity a
+                LEFT JOIN v_fact_artists fa ON fa.row_id = a.event_id
+                WHERE a.local_day BETWEEN CAST(? AS DATE) AND CAST(? AS DATE)
+                """, [startDate, endDate]))
         }
     }
 

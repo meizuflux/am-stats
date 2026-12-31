@@ -94,15 +94,17 @@ final class ArtistAlbumDetailPageView: NSStackView {
         topRow.spacing = 10
         topRow.translatesAutoresizingMaskIntoConstraints = false
 
-        heroCard.cornerRadius = 16
-        heroCard.fillColor = Theme.surface
-        heroCard.borderColor = Theme.borderSubtle
-        heroCard.borderWidth = 1
+        // Flat header (no card, no wash) to match the song panel.
+        heroCard.cornerRadius = 0
+        heroCard.fillColor = .clear
+        heroCard.borderColor = .clear
+        heroCard.borderWidth = 0
         heroCard.shadowOpacity = 0
         heroCard.translatesAutoresizingMaskIntoConstraints = false
         heroCard.setAccessibilityRole(.group)
         heroCard.setAccessibilityLabel("Detail summary")
 
+        heroWash.isHidden = true
         heroCard.addSubview(heroWash)
         NSLayoutConstraint.activate([
             heroWash.leadingAnchor.constraint(equalTo: heroCard.leadingAnchor),
@@ -118,10 +120,10 @@ final class ArtistAlbumDetailPageView: NSStackView {
         heroStack.translatesAutoresizingMaskIntoConstraints = false
         heroCard.addSubview(heroStack)
         NSLayoutConstraint.activate([
-            heroStack.leadingAnchor.constraint(equalTo: heroCard.leadingAnchor, constant: 20),
-            heroStack.trailingAnchor.constraint(equalTo: heroCard.trailingAnchor, constant: -20),
-            heroStack.topAnchor.constraint(equalTo: heroCard.topAnchor, constant: 16),
-            heroStack.bottomAnchor.constraint(equalTo: heroCard.bottomAnchor, constant: -16)
+            heroStack.leadingAnchor.constraint(equalTo: heroCard.leadingAnchor),
+            heroStack.trailingAnchor.constraint(equalTo: heroCard.trailingAnchor),
+            heroStack.topAnchor.constraint(equalTo: heroCard.topAnchor),
+            heroStack.bottomAnchor.constraint(equalTo: heroCard.bottomAnchor)
         ])
 
         heroStack.addArrangedSubview(topRow)
@@ -143,7 +145,7 @@ final class ArtistAlbumDetailPageView: NSStackView {
         cover.setAccessibilityElement(true)
         identityRow.addSubview(cover)
 
-        titleLabel.font = Typography.system(26, .bold)
+        titleLabel.font = FontSupport.system(size: 24, weight: .bold)
         titleLabel.textColor = Theme.textPrimary
         titleLabel.maximumNumberOfLines = 3
         titleLabel.lineBreakMode = .byWordWrapping
@@ -153,7 +155,7 @@ final class ArtistAlbumDetailPageView: NSStackView {
         titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
 
-        subtitleLabel.font = Typography.system(12.5, .regular)
+        subtitleLabel.font = Typography.system(13, .medium)
         subtitleLabel.textColor = Theme.textSecondary
         subtitleLabel.maximumNumberOfLines = 4
         subtitleLabel.lineBreakMode = .byWordWrapping
@@ -173,9 +175,9 @@ final class ArtistAlbumDetailPageView: NSStackView {
         NSLayoutConstraint.activate([
             cover.leadingAnchor.constraint(equalTo: identityRow.leadingAnchor),
             cover.topAnchor.constraint(equalTo: identityRow.topAnchor),
-            cover.widthAnchor.constraint(equalToConstant: 76),
+            cover.widthAnchor.constraint(equalToConstant: 88),
             cover.heightAnchor.constraint(equalTo: cover.widthAnchor),
-            identityRow.heightAnchor.constraint(greaterThanOrEqualToConstant: 76),
+            identityRow.heightAnchor.constraint(greaterThanOrEqualToConstant: 88),
 
             titleStack.leadingAnchor.constraint(equalTo: cover.trailingAnchor, constant: 14),
             titleStack.trailingAnchor.constraint(equalTo: identityRow.trailingAnchor),
@@ -253,7 +255,7 @@ final class ArtistAlbumDetailPageView: NSStackView {
 
         sectionsStack.orientation = .vertical
         sectionsStack.alignment = .leading
-        sectionsStack.spacing = 12
+        sectionsStack.spacing = 18
         sectionsStack.translatesAutoresizingMaskIntoConstraints = false
 
         for view in [heroCard, kpiRow, notesLabel, scopeBox, sectionsStack] {

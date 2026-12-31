@@ -396,9 +396,10 @@ enum FormatSupport {
         let safe = max(0, minutes)
         let hours = safe / 60
         let mins = safe % 60
+        let hoursText = groupedInteger(hours)
         if hours == 0 { return "\(mins)m" }
-        if mins == 0 { return "\(hours)h" }
-        return "\(hours)h \(mins)m"
+        if mins == 0 { return "\(hoursText)h" }
+        return "\(hoursText)h \(mins)m"
     }
 
     static func formatDuration(milliseconds: Int64) -> String {

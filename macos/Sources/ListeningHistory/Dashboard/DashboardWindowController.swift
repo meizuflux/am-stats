@@ -130,6 +130,8 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
     // Background preloads so opening Songs never blocks UI.
     var usesSynchronousStatisticsCapture = false
     let preloads = DashboardPreloadCoordinator()
+    var musicDetailPreloadGate: Task<Void, Never>?
+    var musicDetailSettingsObserver: NSObjectProtocol?
     let sectionLoader = DashboardSectionLoader()
     lazy var covers: CoverLibrary? = CoverLibrary(sourcePath: store.sourcePath)
     var artworkCatalog: ArtworkCatalogIndex?
@@ -143,6 +145,8 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
     let detailContainer = LayerSurfaceView()
     let mainAreaContainer = NSView()
     let musicDetailHost = LayerSurfaceView()
+    let playlistDetailPanel = PlaylistDetailPanel()
+    let inspectorLayout = MusicInspectorLayoutState()
     let musicDetailDivider = HairlineView(axis: .vertical, color: Theme.hairline)
     var mainAreaTrailingToDetail: NSLayoutConstraint?
     var mainAreaTrailingToInspector: NSLayoutConstraint?

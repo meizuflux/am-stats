@@ -62,6 +62,25 @@ struct ListeningDatabaseCoverage: Equatable, Sendable {
     let dailyTracksAvailable: Bool
     let dailyTracksStartDate: String?
     let dailyTracksThroughDate: String?
+    /// Subscription-era scope for this snapshot when the optional export table exists.
+    var subscription: SubscriptionScopeInfo? = nil
+
+    /// Window days inside the Play Activity bounds; 0 when unavailable or disjoint.
+    func activityDayCount(in query: ListeningQuery) -> Int {
+        guard let start = activityStartDate, let end = activityEndDate else { return 0 }
+        return Self.dayCount(max(start, query.startDate), min(end, query.endDate))
+    }
+
+    /// Window days inside the Daily Tracks bounds; 0 when unavailable or disjoint.
+    func dailyTracksDayCount(in query: ListeningQuery) -> Int {
+        guard dailyTracksAvailable, let start = dailyTracksStartDate, let end = dailyTracksThroughDate else { return 0 }
+        return Self.dayCount(max(start, query.startDate), min(end, query.endDate))
+    }
+
+    static func dayCount(_ start: String, _ end: String) -> Int {
+        guard let a = CivilDate.parseISO(start), let b = CivilDate.parseISO(end) else { return 0 }
+        return max(0, b.dayNumber - a.dayNumber + 1)
+    }
 
     func activityCoverage(for query: ListeningQuery) -> ListeningMetricCoverage {
         Self.coverage(query, start: activityStartDate, end: activityEndDate)
@@ -225,4 +244,17 @@ struct ListeningSummary: Equatable, Sendable {
     let topArtists: [ListeningRankItem]
     let dailyActivity: [ListeningDayActivity]
     let heatmap: ListeningHeatmap
+
+    /// Days in the window inside the Daily Tracks date bounds. A day without
+    /// plays inside those bounds is a quiet day, not missing coverage.
+    var playsCoveredDayCount: Int { coverage.dailyTracksDayCount(in: query) }
+    var windowDayCount: Int { ListeningDatabaseCoverage.dayCount(query.startDate, query.endDate) }
+    /// Plays cover only part of the window.
+    var playsCoverPartOfWindow: Bool { playsCoveredDayCount > 0 && playsCoveredDayCount < windowDayCount }
+    /// Plays cover under half the window: no comparison, rank by listening time.
+    var playsCoverageIsSparse: Bool {
+        ListeningDatabase.playsCoverageIsSparse(coveredDays: playsCoveredDayCount, windowDays: windowDayCount)
+    }
+    /// Last window day the Daily Tracks export reaches.
+    var playsThroughISO: String? { coverage.dailyTracksThroughDate.map { min($0, query.endDate) } }
 }

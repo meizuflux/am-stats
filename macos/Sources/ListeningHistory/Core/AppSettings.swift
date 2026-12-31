@@ -96,12 +96,14 @@ final class AppSettings: ObservableObject {
         static let startWithSidebarCollapsed = prefix + "startWithSidebarCollapsed"
         static let fetchMissingArtworkFromApple = prefix + "fetchMissingArtworkFromApple"
         static let artworkCacheMaxBytes = prefix + "artworkCacheMaxBytes"
+        static let startAtSubscription = SubscriptionScope.settingKey
         static let all: [String] = [
             defaultRange,
             reduceMotionPolicy,
             startWithSidebarCollapsed,
             fetchMissingArtworkFromApple,
-            artworkCacheMaxBytes
+            artworkCacheMaxBytes,
+            startAtSubscription
         ]
     }
 
@@ -111,6 +113,7 @@ final class AppSettings: ObservableObject {
     static let fallbackShowWorkInProgressSections = false
     static let fallbackFetchMissingArtworkFromApple = true
     static let fallbackArtworkCacheMaxBytes = 500 * 1024 * 1024
+    static let fallbackStartAtSubscription = SubscriptionScope.fallbackEnabled
 
     let defaults: UserDefaults
 
@@ -170,6 +173,16 @@ final class AppSettings: ObservableObject {
         }
         set {
             defaults.set(newValue, forKey: Key.fetchMissingArtworkFromApple)
+            didChange()
+        }
+    }
+
+    /// When on, every "all time" display starts at the first listening day of the
+    /// user's Apple Music subscription. Earlier listening is hidden, not deleted.
+    var startAtSubscription: Bool {
+        get { SubscriptionScope.isEnabled(defaults: defaults) }
+        set {
+            defaults.set(newValue, forKey: Key.startAtSubscription)
             didChange()
         }
     }

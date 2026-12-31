@@ -54,6 +54,7 @@ extension DashboardWindowController {
     }
 
     @objc func beginScrolling() {
+        inspectorLayout.anchor = nil
         homeChartsPair.activityChart.suspendHover = true
         homeChartsPair.heatmap.suspendHover = true
         homeChartsPair.activityChart.clearHover()
@@ -145,7 +146,13 @@ extension DashboardWindowController {
             self?.onShowSettings?()
         }
         navigation.onSidebarCollapsedChanged = { [weak self] _ in
-            self?.saveSessionState()
+            guard let self else { return }
+            // A manual toggle while the panel is open wins: never auto-restore or re-collapse.
+            if !self.inspectorLayout.applyingSidebarChange, self.musicDetailCoordinator.isVisible {
+                self.inspectorLayout.autoCollapsedSidebar = false
+                self.inspectorLayout.userToggledSidebar = true
+            }
+            self.saveSessionState()
         }
 
         mainAreaContainer.translatesAutoresizingMaskIntoConstraints = false
@@ -219,8 +226,12 @@ extension DashboardWindowController {
 
         let trailingToInspector = mainAreaContainer.trailingAnchor.constraint(equalTo: musicDetailHost.leadingAnchor)
         mainAreaTrailingToInspector = trailingToInspector
+        // The host slides in by animating this constant (hidden = fully off to the right).
+        let hostTrailing = musicDetailHost.trailingAnchor.constraint(
+            equalTo: detailContainer.trailingAnchor, constant: Self.musicInspectorWidth)
+        inspectorLayout.trailing = hostTrailing
         NSLayoutConstraint.activate([
-            musicDetailHost.trailingAnchor.constraint(equalTo: detailContainer.trailingAnchor),
+            hostTrailing,
             musicDetailHost.topAnchor.constraint(equalTo: detailContainer.topAnchor),
             musicDetailHost.bottomAnchor.constraint(equalTo: detailContainer.bottomAnchor),
             musicDetailHost.widthAnchor.constraint(equalToConstant: Self.musicInspectorWidth),
@@ -230,6 +241,17 @@ extension DashboardWindowController {
             musicDetailDivider.bottomAnchor.constraint(equalTo: musicDetailHost.bottomAnchor)
         ])
         musicDetailCoordinator.attach(hostView: musicDetailHost, covers: covers)
+        musicDetailHost.addSubview(playlistDetailPanel)
+        NSLayoutConstraint.activate([
+            playlistDetailPanel.leadingAnchor.constraint(equalTo: musicDetailHost.leadingAnchor),
+            playlistDetailPanel.trailingAnchor.constraint(equalTo: musicDetailHost.trailingAnchor),
+            playlistDetailPanel.topAnchor.constraint(equalTo: musicDetailHost.topAnchor),
+            playlistDetailPanel.bottomAnchor.constraint(equalTo: musicDetailHost.bottomAnchor)
+        ])
+        playlistDetailPanel.onClose = { [weak self] in self?.dismissMusicDetail() }
+        playlistDetailPanel.onOpenSong = { [weak self] song in
+            self?.musicDetailCoordinator.openSong(id: nil, title: song.title, artist: song.artist)
+        }
 
         scrollDocument.translatesAutoresizingMaskIntoConstraints = false
         scrollView.documentView = scrollDocument
@@ -272,6 +294,9 @@ extension DashboardWindowController {
         }
         homePlaylistsView.onSeeAll = { [weak self] in
             self?.navigation.select(.library)
+        }
+        homePlaylistsView.onOpenPlaylist = { [weak self] playlist in
+            self?.openPlaylistDetail(playlist)
         }
         homeRankings.onRecoveryAction = { [weak self] in
             guard let self else { return }

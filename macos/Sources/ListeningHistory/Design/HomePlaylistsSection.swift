@@ -10,6 +10,10 @@ final class HomePlaylistsView: NSStackView {
         }
     }
 
+    /// Opens one playlist from its row. Rows without a stable playlist key fall back to `onSeeAll`.
+    var onOpenPlaylist: ((HomePlaylist) -> Void)? {
+        didSet { model.onOpenPlaylist = onOpenPlaylist }
+    }
     private var hasLibraryPlaylists = false
     private var hasDatabasePlaylists = false
     private func updateSeeAllVisibility() {
@@ -46,6 +50,9 @@ final class HomePlaylistsView: NSStackView {
     var subtitleTextForTesting: String { model.subtitle }
     var emptyTextForTesting: String { model.emptyText ?? "" }
     var playlistTitlesForTesting: [String] { model.rows.map(\.title) }
+    var playlistRowIDsForTesting: [String] { model.rows.map(\.id) }
+    var playlistDisambiguationsForTesting: [String?] { model.rows.map(\.detail) }
+    func pressRowForTesting(at index: Int) { model.press(model.rows[index]) }
     var seeAllTitleForTesting: String { model.seeAllTitle }
 
     func update(insights: LibraryInsights?, covers: CoverLibrary? = nil, resolved: Bool) {
@@ -89,15 +96,27 @@ final class HomePlaylistsView: NSStackView {
         }
         model.emptyText = nil
         let maxMs = Double(max(1, leader.listenedMs))
+        let duplicateTitles = Dictionary(grouping: items, by: \.title).filter { $0.value.count > 1 }.keys
         model.rows = items.enumerated().map { index, item in
             HomePlaylistRow(
                 rank: index + 1,
-                title: item.title,
+                playlist: item,
                 duration: FormatSupport.formatDuration(milliseconds: item.listenedMs),
                 shareRatio: Double(item.listenedMs) / maxMs,
-                isLeader: index == 0
+                isLeader: index == 0,
+                detail: duplicateTitles.contains(item.title) ? Self.disambiguation(for: item) : nil
             )
         }
+    }
+}
+
+extension HomePlaylistsView {
+    /// Secondary text shown only for same-titled playlists: track count and creation date.
+    static func disambiguation(for item: HomePlaylist) -> String {
+        var parts: [String] = []
+        if let count = item.trackCount { parts.append("\(count) \(count == 1 ? "song" : "songs")") }
+        if let iso = item.createdISO, let civil = CivilDate.parseISO(iso) { parts.append("added \(civil.monthDayYear)") }
+        return parts.isEmpty ? "another playlist" : parts.joined(separator: " · ")
     }
 }
 
@@ -116,15 +135,30 @@ private final class HomePlaylistsModel: ObservableObject {
     @Published var hoverResetToken = 0
     var covers: CoverLibrary?
     var onSeeAll: (() -> Void)?
+    var onOpenPlaylist: ((HomePlaylist) -> Void)?
+
+    var isRowInteractive: Bool { onOpenPlaylist != nil || onSeeAll != nil }
+
+    func press(_ row: HomePlaylistRow) {
+        if row.playlist.key != nil, let onOpenPlaylist {
+            onOpenPlaylist(row.playlist)
+        } else {
+            onSeeAll?()
+        }
+    }
 }
 
 private struct HomePlaylistRow: Identifiable {
     let rank: Int
-    let title: String
+    let playlist: HomePlaylist
     let duration: String
     let shareRatio: Double
     let isLeader: Bool
-    var id: String { "\(rank)-\(title)" }
+    /// Only set for playlists that share a title with another row.
+    let detail: String?
+    var title: String { playlist.title }
+    /// Stable identity (playlist key), never rank + title: two playlists can share a title.
+    var id: String { playlist.key ?? "rank-\(rank)" }
 }
 
 private struct HomePlaylistsRootView: View {
@@ -162,9 +196,9 @@ private struct HomePlaylistsRootView: View {
                                 HomePlaylistRowView(
                                     row: row,
                                     covers: model.covers,
-                                    isInteractive: model.onSeeAll != nil,
+                                    isInteractive: model.isRowInteractive,
                                     resetToken: model.hoverResetToken,
-                                    onPress: { model.onSeeAll?() }
+                                    onPress: { model.press(row) }
                                 )
                             }
                         }
@@ -222,6 +256,13 @@ private struct HomePlaylistRowView: View {
                         .foregroundStyle(Color(nsColor: Theme.textPrimary))
                         .lineLimit(1)
                         .truncationMode(.tail)
+                    if let detail = row.detail {
+                        Text(detail)
+                            .font(.system(size: 11))
+                            .foregroundStyle(Color(nsColor: Theme.textTertiary))
+                            .lineLimit(1)
+                            .layoutPriority(-1)
+                    }
                     Spacer(minLength: 0)
                     Text(row.duration)
                         .font(.system(size: 12, weight: .medium).monospacedDigit())
@@ -263,7 +304,7 @@ private struct HomePlaylistRowView: View {
                 .fill(isHovered ? hoverColor : Color.clear)
         )
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(row.rank), \(row.title), \(row.duration)")
+        .accessibilityLabel("\(row.rank), \(row.title)\(row.detail.map { ", " + $0 } ?? ""), \(row.duration)")
         .accessibilityAddTraits(isInteractive ? .isButton : [])
     }
 }

@@ -77,7 +77,8 @@ extension DashboardWindowController {
         var state = SessionState(
             windowFrame: frame,
             section: currentSection.rawValue,
-            sidebarCollapsed: navigation.isSidebarCollapsed,
+            // A sidebar collapsed only to dock the panel is not the user's choice.
+            sidebarCollapsed: navigation.isSidebarCollapsed && !inspectorLayout.autoCollapsedSidebar,
             overviewRange: periodNavigation.overviewContext.range.rawValue,
             overviewCustomDays: periodNavigation.overviewContext.range == .custom
                 ? periodNavigation.overviewContext.customDays : nil,

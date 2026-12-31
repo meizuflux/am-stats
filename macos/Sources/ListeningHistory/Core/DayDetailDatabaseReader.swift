@@ -20,10 +20,21 @@ enum DayDetailDatabaseReader {
         }
         return try withConnection(at: url) { connection in
             guard try hasViews(in: connection) else { return nil }
+            let scopeStart: String? = (try? ListeningDatabase.coverage(at: url))
+                .flatMap { SubscriptionScope.activeFirstDay($0) }
+            let whereClause: String
+            let binds: [String?]
+            if let scopeStart {
+                whereClause = "WHERE e.local_day = CAST(? AS DATE) AND e.local_day >= CAST(? AS DATE)"
+                binds = [normalized, scopeStart]
+            } else {
+                whereClause = "WHERE e.local_day = CAST(? AS DATE)"
+                binds = [normalized]
+            }
             let rows = try loadRows(
                 connection: connection,
-                whereClause: "WHERE e.local_day = CAST(? AS DATE)",
-                binds: [normalized]
+                whereClause: whereClause,
+                binds: binds
             )
             let coverage = try loadCoverage(connection: connection)
             return DayDetailDatabaseDay(rows: rows, coverage: coverage)
@@ -33,8 +44,15 @@ enum DayDetailDatabaseReader {
     static func readAll(at url: URL) throws -> DayDetailArchive? {
         try withConnection(at: url) { connection in
             guard try hasViews(in: connection) else { return nil }
-            let artistMap = try loadEventArtists(connection: connection, whereClause: "", binds: [])
-            let result = try connection.query("""
+            // Subscription-era scope (nil when off or nothing is hidden).
+            let scopeStart: String? = (try? ListeningDatabase.coverage(at: url))
+                .flatMap { SubscriptionScope.activeFirstDay($0) }
+            let artistMap = try loadEventArtists(
+                connection: connection,
+                whereClause: scopeStart == nil ? "" : "WHERE e.local_day >= CAST(? AS DATE)",
+                binds: scopeStart.map { [$0] } ?? []
+            )
+            let result = try ListeningDatabase.statement(connection, """
                 SELECT CAST(e.local_day AS VARCHAR),
                        e.event_id,
                        e.title,
@@ -47,8 +65,9 @@ enum DayDetailDatabaseReader {
                        e.recording_id,
                        e.track_id
                 FROM v_day_detail_events e
+                \(scopeStart == nil ? "" : "WHERE e.local_day >= CAST(? AS DATE)")
                 ORDER BY e.local_day, e.local_start, e.event_id
-                """)
+                """, scopeStart.map { [$0] } ?? [])
             let dates = result[0].cast(to: String.self)
             let eventIDs = result[1].cast(to: Int64.self)
             let titles = result[2].cast(to: String.self)

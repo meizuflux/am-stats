@@ -51,12 +51,30 @@ enum SongExplorerLoadResult: Sendable {
 /// In-memory cache keyed by file path, modification timestamp, byte size and
 /// inode so revisiting Statistics reuses the prepared song explorer, while
 /// atomic file replacement always invalidates the single retained entry.
+enum SongExplorerScopeToken {
+    private static let lock = NSLock()
+    private nonisolated(unsafe) static var current = ""
+
+    /// Stores the token and reports whether it differed from the previous one.
+    static func replace(with token: String) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        let changed = token != current
+        current = token
+        return changed
+    }
+}
+
 enum SongExplorerLoadCache {
     static let shared = FileStampedLoadCache<SongExplorerPreparedData>()
 }
 
 extension FileStampedLoadCache where Value == SongExplorerPreparedData {
     func loadDatabase(_ database: URL) async -> SongExplorerLoadResult {
+        // The cache key is file identity only, so drop it when the subscription scope changed.
+        let scope = (try? ListeningDatabase.coverage(at: database))
+            .flatMap { SubscriptionScope.activeFirstDay($0) } ?? ""
+        if SongExplorerScopeToken.replace(with: scope) { clear() }
         let result = await loadSource(fileURL: database) { url in
             do {
                 guard let archive = try SongsDatabaseReader.read(url) else { return .missing }

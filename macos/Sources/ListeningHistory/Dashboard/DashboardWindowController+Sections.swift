@@ -113,7 +113,10 @@ extension DashboardWindowController {
         let state = currentHomeDatabaseState(for: store.snapshot)
         switch kind {
         case .songs:
-            let usesPlays = state.map { $0.current.dailyTracksCoverage != .none } ?? false
+            // Same measure as the ranking: sparse Daily Tracks coverage ranks by listening time.
+            let usesPlays = state.map {
+                $0.current.dailyTracksCoverage != .none && !$0.current.playsCoverageIsSparse
+            } ?? false
             openScopedSongs(measure: usesPlays ? .plays : .songs)
         case .artists:
             let usesPlays = state.map {

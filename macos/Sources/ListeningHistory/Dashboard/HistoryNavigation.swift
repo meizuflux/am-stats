@@ -425,7 +425,9 @@ struct SidebarArchiveSummary: Equatable, Sendable {
         integerFormatter.string(from: NSNumber(value: value)) ?? "\(value)"
     }
 
-    static func build(from store: DashboardStore, uniqueSongs: Int? = nil) -> SidebarArchiveSummary? {
+    /// `uniqueArtists` overrides the name-based count with the database's distinct
+    /// `artist_id` figure (the Overview tile's definition) when available.
+    static func build(from store: DashboardStore, uniqueSongs: Int? = nil, uniqueArtists: Int? = nil) -> SidebarArchiveSummary? {
         var total: Int64 = 0
         var artistIndices = Set<Int>()
         for entry in store.entries where entry.daysAgo >= 0 && entry.milliseconds > 0 {
@@ -437,7 +439,7 @@ struct SidebarArchiveSummary: Equatable, Sendable {
         guard total > 0 else { return nil }
         return SidebarArchiveSummary(
             totalMilliseconds: total,
-            uniqueArtists: artistIndices.count,
+            uniqueArtists: uniqueArtists ?? artistIndices.count,
             uniqueSongs: uniqueSongs
         )
     }
@@ -536,6 +538,8 @@ final class HistoryNavigation: NSView {
     private(set) var isSidebarCollapsed = false
     private(set) var sectionButtons: [SidebarItemButton] = []
     private(set) var archiveSummaryView: SidebarArchiveSummaryView?
+    private var archiveSongCount: Int?
+    private var archiveArtistCount: Int?
     private let archiveWrapper = NSView()
     private let footerColumn = NSStackView()
     private var widthConstraint: NSLayoutConstraint?
@@ -718,6 +722,7 @@ final class HistoryNavigation: NSView {
                 summaryView.bottomAnchor.constraint(equalTo: archiveWrapper.bottomAnchor, constant: -8)
             ])
             archiveSummaryView = summaryView
+            loadArchiveArtistCount()
         } else {
             archiveWrapper.isHidden = true
         }
@@ -845,11 +850,39 @@ final class HistoryNavigation: NSView {
     }
 
     func updateArchiveSongCount(_ count: Int?) {
+        archiveSongCount = count
+        refreshArchiveSummary()
+    }
+
+    func updateArchiveArtistCount(_ count: Int?) {
+        archiveArtistCount = count
+        refreshArchiveSummary()
+    }
+
+    private func refreshArchiveSummary() {
         guard let summaryView = archiveSummaryView,
-              let updated = SidebarArchiveSummary.build(from: store, uniqueSongs: count) else {
+              let updated = SidebarArchiveSummary.build(
+                from: store, uniqueSongs: archiveSongCount, uniqueArtists: archiveArtistCount
+              ) else {
             return
         }
         summaryView.update(summary: updated)
+    }
+
+    /// Replaces the name-based footer artist count with the database's distinct
+    /// artist ids for the all-time scope, off the main thread.
+    private func loadArchiveArtistCount() {
+        guard let url = ListeningDatabaseLocation.url(beside: store.sourcePath),
+              store.loadError == nil else { return }
+        let start = CivilDate.fromDayNumber(store.allTimeStartDayNumber).isoString
+        let end = store.endDate.isoString
+        Task { [weak self] in
+            let count = await Task.detached(priority: .utility) {
+                try? ListeningDatabase.distinctArtistsCount(at: url, startDate: start, endDate: end)
+            }.value
+            guard let count else { return }
+            self?.updateArchiveArtistCount(count)
+        }
     }
 
     @objc private func toggleSidebarAction() {

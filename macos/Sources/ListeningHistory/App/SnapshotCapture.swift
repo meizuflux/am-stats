@@ -127,7 +127,6 @@ enum SnapshotCapture {
         try preparePrivateDirectory(dirURL)
         guard let window = controller.window,
               let content = window.contentView else { return }
-
         let sizes = [
             NSSize(width: 1140, height: 854),
             NSSize(width: 900, height: 660),

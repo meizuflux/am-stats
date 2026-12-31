@@ -457,7 +457,10 @@ final class ListeningDatabaseTests: XCTestCase {
         )
         try ListeningDatabase.withReadOnlySession(at: url) { session in
             let filtered = ListeningQuery(startDate: "2024-01-31", endDate: "2024-02-01", artist: "Artist A")
-            XCTAssertEqual(try session.playlists(query: filtered), [HomePlaylist(title: "First", listenedMs: 90_000)])
+            let filteredPlaylists = try XCTUnwrap(session.playlists(query: filtered))
+            XCTAssertEqual(filteredPlaylists.map(\.title), ["First"])
+            XCTAssertEqual(filteredPlaylists.map(\.listenedMs), [90_000])
+            XCTAssertNotNil(filteredPlaylists.first?.key, "rows carry a stable playlist identity")
             let empty = ListeningQuery(startDate: "2024-02-01", endDate: "2024-02-01", artist: "Sample C")
             XCTAssertEqual(try session.playlists(query: empty), [])
         }

@@ -30,8 +30,8 @@ final class HomeMetricCoverageTests: XCTestCase {
     func testDatabaseRatioFailsClosedOnCoverageAndScopeMismatch() throws {
         let mismatch = try build(summary(coverage: coverage(dailyStart: "2024-01-22"), plays: 55, songs: 91))
         XCTAssertEqual(mismatch.totalPlays, "55"); XCTAssertEqual(mismatch.uniqueSongs, "91")
-        XCTAssertEqual(mismatch.playsFootnote, "6.1 / day · partial")
-        XCTAssertEqual(mismatch.songsFootnote, "Open songs")
+        XCTAssertEqual(mismatch.playsFootnote, "9 of 30 days")
+        XCTAssertEqual(mismatch.songsFootnote, "<1m listened / song")
         XCTAssertFalse(mismatch.songsFootnote.contains("plays / song"))
         let scoped = try build(summary(queryEnd: "2024-01-29", coverage: coverage(), plays: 55, songs: 11), request: request())
         XCTAssertEqual(scoped.totalPlays, "—")
@@ -40,9 +40,9 @@ final class HomeMetricCoverageTests: XCTestCase {
     }
     func testDatabaseRatioUnavailableEvenWithMatchingDatesOrZeroDenominator() throws {
         let valid = try build(summary(coverage: coverage(), plays: 180, songs: 60))
-        XCTAssertEqual(valid.totalPlays, "180"); XCTAssertEqual(valid.uniqueSongs, "60"); XCTAssertEqual(valid.songsFootnote, "Open songs")
+        XCTAssertEqual(valid.totalPlays, "180"); XCTAssertEqual(valid.uniqueSongs, "60"); XCTAssertEqual(valid.songsFootnote, "<1m listened / song")
         let zero = try build(summary(coverage: coverage(), plays: 180, songs: 0))
-        XCTAssertEqual(zero.totalPlays, "180"); XCTAssertEqual(zero.uniqueSongs, "0"); XCTAssertEqual(zero.songsFootnote, "Open songs")
+        XCTAssertEqual(zero.totalPlays, "180"); XCTAssertEqual(zero.uniqueSongs, "0"); XCTAssertEqual(zero.songsFootnote, "")
     }
     func testDatabaseSourcesRemainIndependent() throws {
         let dailyOnly = ListeningDatabaseCoverage(activityStartDate: nil, activityEndDate: nil,
@@ -57,7 +57,7 @@ final class HomeMetricCoverageTests: XCTestCase {
         let activity = try build(summary(coverage: activityOnly, plays: nil, songs: 12))
         XCTAssertFalse(activity.playsAvailable)
         XCTAssertEqual(activity.uniqueSongs, "12")
-        XCTAssertEqual(activity.songsFootnote, "Open songs")
+        XCTAssertEqual(activity.songsFootnote, "<1m listened / song")
         XCTAssertTrue(activity.listeningHelp.contains("across 30 observed days"))
     }
 

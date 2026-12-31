@@ -14,7 +14,17 @@ final class MusicDetailCoordinator {
 
     let navigation = MusicNavigationModel()
     private(set) var detailView: MusicDetailView?
-    private(set) var currentIndex: MusicDetailIndex?
+    private(set) var currentIndex: MusicDetailIndex? {
+        didSet { if currentIndex == nil { currentIndexKey = nil } }
+    }
+    /// Snapshot key `currentIndex` was built for. The synchronous fast path in
+    /// `open` only trusts the index while this still matches the live key, so a
+    /// re-import or a changed data scope never serves a stale index.
+    private var currentIndexKey: AnyHashable?
+    /// Identifies the data an index would be built from (nil when unknown).
+    var snapshotKey: () -> AnyHashable? = { nil }
+    private var preloadTask: Task<Void, Never>?
+    private var preloadGeneration = 0
 
     private weak var hostView: NSView?
     private let store: DashboardStore
@@ -30,6 +40,9 @@ final class MusicDetailCoordinator {
     private var loadGeneration = 0
     private var forwardRoutes: [(route: MusicRoute, origin: MusicOriginState?)] = []
     var onHistoryChange: (() -> Void)?
+    /// Called right before a song/artist/album page takes over the host, so a
+    /// sibling panel (e.g. playlist detail) can step aside.
+    var onPresent: (() -> Void)?
     var onVisibilityChange: ((Bool) -> Void)?
     var isSidebarMode = false {
         didSet {
@@ -62,6 +75,7 @@ final class MusicDetailCoordinator {
             let store = store
             let path = store.sourcePath
             let loader = indexLoader
+            let keyBefore = snapshotKey()
             loadTask = Task { [weak self] in
                 let result = await loader(store, path)
                 guard !Task.isCancelled else { return }
@@ -69,7 +83,7 @@ final class MusicDetailCoordinator {
                     guard let self, self.loadGeneration == generation else { return }
                     self.loadTask = nil
                     guard case .loaded(let loadedIndex) = result else { return }
-                    self.currentIndex = loadedIndex
+                    self.adopt(loadedIndex, key: self.snapshotKey() == keyBefore ? keyBefore : nil)
                     self.forwardRoutes = location.forward
                     self.capturePreviousResponder()
                     self.navigation.open(first, from: location.origin)
@@ -104,9 +118,71 @@ final class MusicDetailCoordinator {
     }
     private weak var previousResponder: NSResponder?
 
+    var hasCurrentIndex: Bool {
+        guard currentIndex != nil else { return false }
+        return currentIndexKey == snapshotKey()
+    }
+
+    private func adopt(_ index: MusicDetailIndex, key: AnyHashable?) {
+        currentIndex = index
+        currentIndexKey = key
+    }
+
+    /// Builds the detail index in the background at utility priority through
+    /// the shared cache, so the first panel open is synchronous. A click while
+    /// this runs joins the same in-flight build (the cache coalesces by key and
+    /// the waiter's higher priority escalates the build) instead of starting a
+    /// second one. Safe to call repeatedly; no-ops when the index is current.
+    func preloadIndex() {
+        guard !hasCurrentIndex else { return }
+        preloadTask?.cancel()
+        preloadGeneration &+= 1
+        let generation = preloadGeneration
+        let store = store
+        let path = store.sourcePath
+        let loader = indexLoader
+        let keyBefore = snapshotKey()
+        preloadTask = Task(priority: .utility) { [weak self] in
+            let result = await loader(store, path)
+            await MainActor.run {
+                guard let self, self.preloadGeneration == generation else { return }
+                self.preloadTask = nil
+                guard case .loaded(let index) = result else { return }
+                guard self.snapshotKey() == keyBefore else { return }
+                self.adopt(index, key: keyBefore)
+            }
+        }
+    }
+
+    /// Test seam: awaits the preload started by `preloadIndex()`.
+    func waitForPreloadForTesting() async {
+        await preloadTask?.value
+    }
+
+    /// Logically visible: the host is shown and not in the middle of a close animation.
     var isVisible: Bool {
         guard let hostView else { return false }
-        return !hostView.isHidden
+        return !hostView.isHidden && !isHiding
+    }
+
+    /// Lets the hosting controller animate the host out. It must call `finish`
+    /// exactly when the animation is done (immediately if it does not animate).
+    /// `isVisible` is already false while the animation runs, and reopening
+    /// cancels the pending hide.
+    var animateHide: ((_ finish: @escaping () -> Void) -> Void)?
+    private var isHiding = false
+    private var hideToken = 0
+
+    private func cancelPendingHide() {
+        guard isHiding else { return }
+        isHiding = false
+        hideToken &+= 1
+    }
+
+    /// Stops an in-flight close animation before a sibling panel (playlist detail)
+    /// takes over the host, so its pending finish cannot hide the new panel.
+    func cancelHideForSiblingPanel() {
+        cancelPendingHide()
     }
 
     init(
@@ -129,6 +205,7 @@ final class MusicDetailCoordinator {
 
     deinit {
         loadTask?.cancel()
+        preloadTask?.cancel()
     }
 
     func attach(hostView: NSView, covers: CoverLibrary? = nil) {
@@ -157,10 +234,11 @@ final class MusicDetailCoordinator {
             capturePreviousResponder()
         }
         cancelPendingLoad()
+        onPresent?()
         guard let view = ensureDetailView() else { return }
 
         // Fast path in sidebar mode: index is already cached in memory — open synchronously in frame 0.
-        if isSidebarMode, let cachedIndex = currentIndex {
+        if isSidebarMode, let cachedIndex = currentIndex, hasCurrentIndex {
             discardForwardRoutes()
             onCommitRoute?()
             originScope = targetScope
@@ -173,7 +251,8 @@ final class MusicDetailCoordinator {
         }
 
         if isSidebarMode {
-            let wasHidden = host.isHidden
+            let wasHidden = host.isHidden || isHiding
+            cancelPendingHide()
             host.isHidden = false
             view.isHidden = false
             view.canPop = false
@@ -187,6 +266,7 @@ final class MusicDetailCoordinator {
         let store = store
         let path = store.sourcePath
         let loader = indexLoader
+        let keyBefore = snapshotKey()
         loadTask = Task { [weak self] in
             let result = await loader(store, path)
             guard !Task.isCancelled else { return }
@@ -206,7 +286,7 @@ final class MusicDetailCoordinator {
                 self.originScope = targetScope
                 self.activeScope = targetScope
                 self.navigation.open(route, from: state)
-                self.currentIndex = index
+                self.adopt(index, key: self.snapshotKey() == keyBefore ? keyBefore : nil)
                 if let current = self.navigation.current {
                     self.render(index, route: current, canGoBack: self.navigation.canGoBack)
                 }
@@ -326,7 +406,9 @@ final class MusicDetailCoordinator {
 
     private func render(_ index: MusicDetailIndex, route: MusicRoute, canGoBack: Bool) {
         guard let view = detailView, let host = hostView else { return }
-        let wasHidden = host.isHidden
+        onPresent?()
+        let wasHidden = host.isHidden || isHiding
+        cancelPendingHide()
         host.isHidden = false
         view.isHidden = false
         view.canPop = navigation.stack.count > 1
@@ -393,10 +475,23 @@ final class MusicDetailCoordinator {
 
     private func hideOverlay(restoreFocus: Bool) {
         defer { onHistoryChange?() }
-        let wasVisible = hostView.map { !$0.isHidden } ?? false
-        hostView?.isHidden = true
-        if wasVisible {
+        let wasVisible = isVisible
+        if wasVisible, let host = hostView, let animateHide {
+            isHiding = true
+            hideToken &+= 1
+            let token = hideToken
+            animateHide { [weak self, weak host] in
+                guard let self, self.hideToken == token else { return }
+                self.isHiding = false
+                host?.isHidden = true
+            }
             onVisibilityChange?(false)
+        } else {
+            cancelPendingHide()
+            hostView?.isHidden = true
+            if wasVisible {
+                onVisibilityChange?(false)
+            }
         }
         let saved = previousResponder
         previousResponder = nil

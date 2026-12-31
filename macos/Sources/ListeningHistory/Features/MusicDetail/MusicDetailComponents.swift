@@ -360,11 +360,12 @@ enum MusicDetailUI {
     }
 
     static func makeKPICard(title: String, value: String, detail: String, toolTip: String? = nil) -> NSView {
+        // Flat like the Overview metrics: no card chrome.
         let surface = AppSurfaceView()
-        surface.cornerRadius = 12
-        surface.fillColor = Theme.surface
-        surface.borderColor = Theme.borderSubtle
-        surface.borderWidth = 1
+        surface.cornerRadius = 0
+        surface.fillColor = .clear
+        surface.borderColor = .clear
+        surface.borderWidth = 0
         surface.shadowOpacity = 0
         surface.translatesAutoresizingMaskIntoConstraints = false
         surface.setAccessibilityRole(.group)
@@ -402,11 +403,11 @@ enum MusicDetailUI {
         stack.translatesAutoresizingMaskIntoConstraints = false
         surface.addSubview(stack)
         NSLayoutConstraint.activate([
-            surface.heightAnchor.constraint(equalToConstant: 92),
-            stack.leadingAnchor.constraint(equalTo: surface.leadingAnchor, constant: 14),
-            stack.trailingAnchor.constraint(equalTo: surface.trailingAnchor, constant: -14),
-            stack.topAnchor.constraint(equalTo: surface.topAnchor, constant: 12),
-            stack.bottomAnchor.constraint(lessThanOrEqualTo: surface.bottomAnchor, constant: -12),
+            surface.heightAnchor.constraint(equalToConstant: 68),
+            stack.leadingAnchor.constraint(equalTo: surface.leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: surface.trailingAnchor),
+            stack.topAnchor.constraint(equalTo: surface.topAnchor),
+            stack.bottomAnchor.constraint(lessThanOrEqualTo: surface.bottomAnchor),
             titleLabel.widthAnchor.constraint(equalTo: stack.widthAnchor),
             valueLabel.widthAnchor.constraint(equalTo: stack.widthAnchor),
             detailLabel.widthAnchor.constraint(equalTo: stack.widthAnchor)
@@ -420,7 +421,7 @@ enum MusicDetailUI {
 
     static func makeShareBar(fraction: Double, color: NSColor = Theme.raspberry) -> BentoShareBarView {
         let bar = BentoShareBarView(fraction: fraction, fillColor: color)
-        bar.heightAnchor.constraint(equalToConstant: 8).isActive = true
+        bar.heightAnchor.constraint(equalToConstant: 4).isActive = true
         return bar
     }
 
@@ -608,20 +609,18 @@ enum MusicDetailUI {
     }
 
     static func makeBentoCard(title: String, source: String? = nil, body: [NSView]) -> NSView {
+        // Flat section with the same heading style as the song panel and Overview.
         let surface = AppSurfaceView()
-        surface.cornerRadius = 14
-        surface.fillColor = Theme.surface
-        surface.borderColor = Theme.borderSubtle
-        surface.borderWidth = 1
+        surface.cornerRadius = 0
+        surface.fillColor = .clear
+        surface.borderColor = .clear
+        surface.borderWidth = 0
         surface.shadowOpacity = 0
         surface.translatesAutoresizingMaskIntoConstraints = false
 
-        let caption = NSTextField(labelWithString: title.uppercased())
-        caption.attributedStringValue = NSAttributedString(string: title.uppercased(), attributes: [
-            .font: Typography.system(9.5, .semibold),
-            .foregroundColor: Theme.textTertiary,
-            .kern: 0.75
-        ])
+        let caption = NSTextField(labelWithString: title)
+        caption.font = FontSupport.system(size: 14.5, weight: .semibold)
+        caption.textColor = Theme.textPrimary
         caption.translatesAutoresizingMaskIntoConstraints = false
         caption.toolTip = nil
         surface.setAccessibilityRole(.group)
@@ -637,16 +636,16 @@ enum MusicDetailUI {
         stack.spacing = 8
         stack.translatesAutoresizingMaskIntoConstraints = false
         appendFullWidth(caption, to: stack)
-        stack.setCustomSpacing(10, after: caption)
+        stack.setCustomSpacing(8, after: caption)
         for view in body {
             appendFullWidth(view, to: stack)
         }
         surface.addSubview(stack)
         NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: surface.leadingAnchor, constant: 18),
-            stack.trailingAnchor.constraint(equalTo: surface.trailingAnchor, constant: -18),
-            stack.topAnchor.constraint(equalTo: surface.topAnchor, constant: 14),
-            stack.bottomAnchor.constraint(equalTo: surface.bottomAnchor, constant: -14)
+            stack.leadingAnchor.constraint(equalTo: surface.leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: surface.trailingAnchor),
+            stack.topAnchor.constraint(equalTo: surface.topAnchor),
+            stack.bottomAnchor.constraint(equalTo: surface.bottomAnchor)
         ])
         return surface
     }
