@@ -508,14 +508,13 @@ class DateParsingTests(unittest.TestCase):
 
 
 class FixtureContractTests(unittest.TestCase):
-    def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.root = Path(self.tmp.name)
-        self.activity = build_fixture(self.root)
-        self.payload = build_payload(self.root)
-
-    def tearDown(self):
-        self.tmp.cleanup()
+    @classmethod
+    def setUpClass(cls):
+        cls._tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(cls._tmp.cleanup)
+        cls.root = Path(cls._tmp.name)
+        cls.activity = build_fixture(cls.root)
+        cls.payload = build_payload(cls.root)
 
     def test_schema_contract_types(self):
         payload = self.payload
@@ -717,11 +716,10 @@ class FixtureContractTests(unittest.TestCase):
             )
 
     def test_determinism(self):
-        first = build_payload(self.root)
         second = build_payload(self.root)
-        self.assertEqual(first, second)
+        self.assertEqual(self.payload, second)
         self.assertEqual(
-            json.dumps(first, ensure_ascii=False, sort_keys=True),
+            json.dumps(self.payload, ensure_ascii=False, sort_keys=True),
             json.dumps(second, ensure_ascii=False, sort_keys=True),
         )
 

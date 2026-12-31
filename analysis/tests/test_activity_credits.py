@@ -5,7 +5,7 @@ import json
 import duckdb
 
 from amstats.ingestion import library, recording_sources as rs
-from amstats.storage import facts, songs
+from amstats.storage import facts
 from tests.test_resolution import MusicFixture
 
 
@@ -59,7 +59,6 @@ class ActivityCreditsTests(MusicFixture):
             utc_end=True,
             supplements=supplements or {},
         )
-        songs.install(self.db)
 
     def _write_json(self, name, payload):
         path = self.root / name

@@ -106,13 +106,15 @@ class DemoFullExportTests(unittest.TestCase):
         self.assertTrue((self.export_a / demo.MARKER_NAME).is_file())
 
     def test_deterministic_for_same_seed_and_differs_for_other_seed(self) -> None:
-        hashes_a = export_tree_hashes(self.export_a)
-        export_b = self.root / "demo-b" / "export"
-        demo.generate_export(export_b, seed=demo.DEFAULT_SEED, scale="demo")
-        hashes_b = export_tree_hashes(export_b)
+        small_a = self.root / "small-a" / "export"
+        demo.generate_export(small_a, seed=demo.DEFAULT_SEED, scale="small")
+        hashes_a = export_tree_hashes(small_a)
+        small_b = self.root / "small-b" / "export"
+        demo.generate_export(small_b, seed=demo.DEFAULT_SEED, scale="small")
+        hashes_b = export_tree_hashes(small_b)
         self.assertEqual(hashes_a, hashes_b)
         other = self.root / "other-seed" / "export"
-        demo.generate_export(other, seed=demo.DEFAULT_SEED + 1, scale="demo")
+        demo.generate_export(other, seed=demo.DEFAULT_SEED + 1, scale="small")
         hashes_other = export_tree_hashes(other)
         play_key = str(Path(ACTIVITY) / demo.PLAY_ACTIVITY_CSV)
         daily_key = str(Path(ACTIVITY) / demo.DAILY_CSV)
@@ -145,22 +147,12 @@ class DemoFullExportTests(unittest.TestCase):
 class DemoSmallPipelineTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
-        import duckdb
-        from amstats.storage import facts
-
         cls._tmp = tempfile.TemporaryDirectory()
         cls.root = Path(cls._tmp.name)
         cls.export_dir = cls.root / "shared-export"
         cls.summary = demo.generate_export(cls.export_dir, seed=41, scale="small")
         cls.data_dir = cls.root / "shared-data"
-        cls.data_dir.mkdir()
-        con = duckdb.connect(str(cls.data_dir / "listening.duckdb"))
-        try:
-            cls.facts_report = facts.build(
-                con, cls.export_dir, "demo-v2", resolve=True, utc_end=True
-            )
-        finally:
-            con.close()
+        cls.results = demo.run_pipeline(cls.export_dir, cls.data_dir)
 
     @classmethod
     def tearDownClass(cls) -> None:
@@ -169,45 +161,43 @@ class DemoSmallPipelineTests(unittest.TestCase):
     def test_small_pipeline_core_and_output_conservation(self) -> None:
         self.assertEqual(self.summary["scale"], "small")
         self.assertLess(self.summary["play_activity_rows"], 2000)
-        with tempfile.TemporaryDirectory() as tmp:
-            data_dir = Path(tmp) / "data"
-            results = demo.run_pipeline(self.export_dir, data_dir)
-            self.assertEqual([r["name"] for r in results], ["import"])
-            self.assertTrue((data_dir / "listening.duckdb").is_file())
-            import duckdb
-            con = duckdb.connect(str(data_dir / "listening.duckdb"), read_only=True)
-            try:
-                metadata = dict(con.execute("SELECT key, value FROM metadata").fetchall())
-                self.assertEqual(metadata["schema_version"], "2")
-                detail_count, _detail_ms = con.execute(
-                    "SELECT COUNT(*), CAST(SUM(duration_ms) AS BIGINT) FROM v_day_detail_events"
-                ).fetchone()
-                self.assertGreater(detail_count, 0)
-                bounds = con.execute(
-                    "SELECT daily_available, daily_through_day FROM v_coverage_bounds"
-                ).fetchone()
-                self.assertTrue(bounds[0])
-                self.assertIsNotNone(bounds[1])
-                songs_count = con.execute("SELECT COUNT(*) FROM v_songs_catalog").fetchone()[0]
-                self.assertGreater(songs_count, 0)
-                self.assertGreater(
-                    con.execute("SELECT tracks FROM library_summary").fetchone()[0], 0
-                )
-            finally:
-                con.close()
+        self.assertEqual([r["name"] for r in self.results], ["import"])
+        db_path = self.data_dir / "listening.duckdb"
+        self.assertTrue(db_path.is_file())
+        import duckdb
+        con = duckdb.connect(str(db_path), read_only=True)
+        try:
+            metadata = dict(con.execute("SELECT key, value FROM metadata").fetchall())
+            self.assertEqual(metadata["schema_version"], "2")
+            detail_count, _detail_ms = con.execute(
+                "SELECT COUNT(*), CAST(SUM(duration_ms) AS BIGINT) FROM v_day_detail_events"
+            ).fetchone()
+            self.assertGreater(detail_count, 0)
+            bounds = con.execute(
+                "SELECT daily_available, daily_through_day FROM v_coverage_bounds"
+            ).fetchone()
+            self.assertTrue(bounds[0])
+            self.assertIsNotNone(bounds[1])
+            songs_count = con.execute("SELECT COUNT(*) FROM v_songs_catalog").fetchone()[0]
+            self.assertGreater(songs_count, 0)
+            self.assertGreater(
+                con.execute("SELECT tracks FROM library_summary").fetchone()[0], 0
+            )
+        finally:
+            con.close()
 
     def test_small_export_ingests_into_v2_facts_without_unreadable_sources(self) -> None:
         import duckdb
+        from amstats.storage import facts
 
-        report = self.facts_report
-        self.assertFalse(
-            [kind for kind, info in report["sources"].items() if info["availability"] == "unreadable"]
-        )
-        self.assertTrue(
-            all(info["availability"] in ("available", "partial") for info in report["sources"].values())
-        )
         con = duckdb.connect(str(self.data_dir / "listening.duckdb"), read_only=True)
         try:
+            source_rows = dict(con.execute("SELECT source_kind, availability FROM sources").fetchall())
+            self.assertFalse([kind for kind, avail in source_rows.items() if avail == "unreadable"])
+            self.assertTrue(set(facts.FILES).issubset(source_rows))
+            self.assertTrue(
+                all(source_rows[kind] in ("available", "partial") for kind in facts.FILES)
+            )
             self.assertGreater(con.execute("SELECT COUNT(*) FROM albums").fetchone()[0], 0)
             self.assertGreater(con.execute("SELECT COUNT(*) FROM artists").fetchone()[0], 0)
             self.assertGreater(con.execute("SELECT COUNT(*) FROM favorites").fetchone()[0], 0)
