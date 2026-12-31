@@ -118,21 +118,22 @@ extension HomePlaylistsView {
 }
 
 @MainActor
-private final class HomePlaylistsModel: ObservableObject {
-    let loadingView = ObsidianLoadingWellView(
+@Observable
+private final class HomePlaylistsModel {
+    @ObservationIgnored let loadingView = ObsidianLoadingWellView(
         pattern: .playlistRows(count: 5), accessibilityLabel: "Loading playlist activity"
     )
-    @Published var isLoading = true
-    @Published var subtitle = ""
-    @Published var subtitleHelp = "Only plays with an explicit playlist ID in Play Activity are counted."
-    @Published var rows: [HomePlaylistRow] = []
-    @Published var emptyText: String?
-    @Published var showsSeeAll = false
-    @Published var seeAllTitle = "See all playlists"
-    @Published var hoverResetToken = 0
-    var covers: CoverLibrary?
-    var onSeeAll: (() -> Void)?
-    var onOpenPlaylist: ((HomePlaylist) -> Void)?
+    var isLoading = true
+    var subtitle = ""
+    var subtitleHelp = "Only plays with an explicit playlist ID in Play Activity are counted."
+    var rows: [HomePlaylistRow] = []
+    var emptyText: String?
+    var showsSeeAll = false
+    var seeAllTitle = "See all playlists"
+    var hoverResetToken = 0
+    @ObservationIgnored var covers: CoverLibrary?
+    @ObservationIgnored var onSeeAll: (() -> Void)?
+    @ObservationIgnored var onOpenPlaylist: ((HomePlaylist) -> Void)?
 
     var isRowInteractive: Bool { onOpenPlaylist != nil || onSeeAll != nil }
 
@@ -159,7 +160,7 @@ private struct HomePlaylistRow: Identifiable {
 }
 
 private struct HomePlaylistsRootView: View {
-    @ObservedObject var model: HomePlaylistsModel
+    var model: HomePlaylistsModel
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {

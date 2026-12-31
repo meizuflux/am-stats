@@ -44,8 +44,8 @@ struct SettingsActions {
 
 @MainActor
 struct SettingsRootView: View {
-    @ObservedObject var settings: AppSettings
-    @ObservedObject var artworkCache: ArtworkCacheInspectorModel
+    var settings: AppSettings
+    @Bindable var artworkCache: ArtworkCacheInspectorModel
     let section: SettingsSection
     let store: DashboardStore
     let actions: SettingsActions

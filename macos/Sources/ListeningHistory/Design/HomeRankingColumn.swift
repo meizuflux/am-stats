@@ -22,23 +22,24 @@ final class HomeLinkButton: NSButton {
 }
 
 @MainActor
-private final class HomeRankingColumnModel: ObservableObject {
-    let loadingView: ObsidianLoadingWellView
-    @Published var isLoading = false
-    @Published var title: String
-    @Published var subtitle: String?
-    @Published var rows: [HomeRankItem] = []
-    @Published var covers: CoverLibrary?
-    @Published var emptyMessage: String?
-    @Published var emptyActionTitle: String?
-    @Published var showsSeeAll = false
-    @Published var isInteractive = false
-    @Published var hoverResetToken = 0
+@Observable
+private final class HomeRankingColumnModel {
+    @ObservationIgnored let loadingView: ObsidianLoadingWellView
+    var isLoading = false
+    var title: String
+    var subtitle: String?
+    var rows: [HomeRankItem] = []
+    var covers: CoverLibrary?
+    var emptyMessage: String?
+    var emptyActionTitle: String?
+    var showsSeeAll = false
+    var isInteractive = false
+    var hoverResetToken = 0
 
-    let artworkStyle: AlbumArtView.CornerStyle
-    var onSelect: ((MusicRoute) -> Void)?
-    var onSeeAll: (() -> Void)?
-    var onEmptyAction: (() -> Void)?
+    @ObservationIgnored let artworkStyle: AlbumArtView.CornerStyle
+    @ObservationIgnored var onSelect: ((MusicRoute) -> Void)?
+    @ObservationIgnored var onSeeAll: (() -> Void)?
+    @ObservationIgnored var onEmptyAction: (() -> Void)?
 
     init(title: String, artworkStyle: AlbumArtView.CornerStyle) {
         loadingView = ObsidianLoadingWellView(
@@ -160,7 +161,7 @@ final class HomeRankingColumn: NSView {
 }
 
 private struct HomeRankingColumnRootView: View {
-    @ObservedObject var model: HomeRankingColumnModel
+    var model: HomeRankingColumnModel
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {

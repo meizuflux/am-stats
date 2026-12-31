@@ -1,14 +1,14 @@
 import AppKit
-import Combine
 import SwiftUI
 private typealias P = LibraryInsightsPresentation
 
 @MainActor
-final class LibraryInsightsStore: ObservableObject {
-    @Published var insights: LibraryInsights?
-    @Published var growthMetric: LibraryGrowthMetric
-    @Published var growthRange: LibraryGrowthRange
-    @Published var activityChartRange: LibraryGrowthRange
+@Observable
+final class LibraryInsightsStore {
+    var insights: LibraryInsights?
+    var growthMetric: LibraryGrowthMetric
+    var growthRange: LibraryGrowthRange
+    var activityChartRange: LibraryGrowthRange
     init(insights: LibraryInsights? = nil, growthMetric: LibraryGrowthMetric = .tracks,
          growthRange: LibraryGrowthRange = .year, activityChartRange: LibraryGrowthRange = .year) {
         self.insights = insights
@@ -29,7 +29,7 @@ final class LibraryHostingView<Content: View>: NSHostingView<Content> {
 }
 @MainActor
 private struct LibraryInsightsPage: View {
-    @ObservedObject var store: LibraryInsightsStore
+    var store: LibraryInsightsStore
     let onOpenArtistDetail: (String) -> Void
     var body: some View {
         if let insights = store.insights {

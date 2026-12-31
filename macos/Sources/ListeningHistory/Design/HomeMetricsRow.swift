@@ -23,25 +23,26 @@ enum HomeListeningCoverageState: Equatable, Sendable {
 }
 
 @MainActor
-private final class HomeMetricsModel: ObservableObject {
-    @Published var data: HomeMetricsData?
-    @Published var isCompact = false
-    @Published var suspendHover = false
-    @Published var hoverResetToken = 0
-    @Published var canOpenPlays = false
-    @Published var canOpenArtists = false
-    @Published var canOpenSongs = false
-    @Published var coverageScope: HomeListeningCoverageScope?
-    @Published var canLoadCoverageBreakdown = false
-    @Published var showsCoveragePopover = false
-    @Published var coverageState: HomeListeningCoverageState = .idle
+@Observable
+private final class HomeMetricsModel {
+    var data: HomeMetricsData?
+    var isCompact = false
+    var suspendHover = false
+    var hoverResetToken = 0
+    var canOpenPlays = false
+    var canOpenArtists = false
+    var canOpenSongs = false
+    var coverageScope: HomeListeningCoverageScope?
+    var canLoadCoverageBreakdown = false
+    var showsCoveragePopover = false
+    var coverageState: HomeListeningCoverageState = .idle
 
-    var onOpenPlays: (() -> Void)?
-    var onOpenArtists: (() -> Void)?
-    var onOpenSongs: (() -> Void)?
-    var onLoadCoverageBreakdown: ((HomeListeningCoverageScope) async -> Result<ListeningActivityCoverageBreakdown, ListeningDatabaseError>)?
-    private var coverageTask: Task<Void, Never>?
-    private var coverageGeneration = 0
+    @ObservationIgnored var onOpenPlays: (() -> Void)?
+    @ObservationIgnored var onOpenArtists: (() -> Void)?
+    @ObservationIgnored var onOpenSongs: (() -> Void)?
+    @ObservationIgnored var onLoadCoverageBreakdown: ((HomeListeningCoverageScope) async -> Result<ListeningActivityCoverageBreakdown, ListeningDatabaseError>)?
+    @ObservationIgnored private var coverageTask: Task<Void, Never>?
+    @ObservationIgnored private var coverageGeneration = 0
 
     var canOpenCoverageBreakdown: Bool {
         canLoadCoverageBreakdown && coverageScope != nil
@@ -103,7 +104,7 @@ private final class HomeMetricsModel: ObservableObject {
 }
 
 private struct HomeMetricsRowView: View {
-    @ObservedObject var model: HomeMetricsModel
+    var model: HomeMetricsModel
 
     var body: some View {
         Group {

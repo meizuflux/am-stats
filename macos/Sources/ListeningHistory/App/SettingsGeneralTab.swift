@@ -4,7 +4,7 @@ import SwiftUI
 
 @MainActor
 struct GeneralSettingsSection: View {
-    @ObservedObject var settings: AppSettings
+    var settings: AppSettings
     var subscriptionScope: SubscriptionScopeInfo?
     @State private var showResetConfirmation = false
 

@@ -4,8 +4,8 @@ import SwiftUI
 
 @MainActor
 struct DataSettingsSection: View {
-    @ObservedObject var settings: AppSettings
-    @ObservedObject var artworkCache: ArtworkCacheInspectorModel
+    var settings: AppSettings
+    var artworkCache: ArtworkCacheInspectorModel
     @State private var showClearAllConfirmation = false
     let store: DashboardStore
     let actions: SettingsActions

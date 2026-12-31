@@ -2,14 +2,15 @@ import AppKit
 import SwiftUI
 
 @MainActor
-final class PlaylistDetailModel: ObservableObject {
+@Observable
+final class PlaylistDetailModel {
     enum Phase: Equatable { case loading, loaded(PlaylistDetailData), failed }
-    @Published var title = ""
-    @Published var periodLabel = ""
-    @Published var phase: Phase = .loading
-    var covers: CoverLibrary?
-    var onClose: (() -> Void)?
-    var onOpenSong: ((PlaylistDetailSong) -> Void)?
+    var title = ""
+    var periodLabel = ""
+    var phase: Phase = .loading
+    @ObservationIgnored var covers: CoverLibrary?
+    @ObservationIgnored var onClose: (() -> Void)?
+    @ObservationIgnored var onOpenSong: ((PlaylistDetailSong) -> Void)?
 }
 
 /// Right-hand panel for one playlist, in the same flat style as the song panel.
@@ -84,7 +85,7 @@ final class PlaylistDetailPanel: NSView {
 }
 
 private struct PlaylistDetailRootView: View {
-    @ObservedObject var model: PlaylistDetailModel
+    var model: PlaylistDetailModel
 
     private func subtitle(_ data: PlaylistDetailData) -> String {
         var parts = ["Playlist"]

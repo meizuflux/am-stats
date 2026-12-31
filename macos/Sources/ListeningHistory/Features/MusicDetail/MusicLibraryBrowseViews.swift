@@ -1,5 +1,4 @@
 import AppKit
-import Combine
 import SwiftUI
 
 
@@ -119,22 +118,23 @@ private let browsePageSize = 100
 private let browseQueryDebounce: Duration = .milliseconds(150)
 
 @MainActor
-final class BrowseStore<Item: Equatable & Identifiable>: ObservableObject {
-    @Published var previewOnly = false
-    @Published var loadFailed = false
-    @Published private(set) var query = ""
-    @Published private(set) var sortIndex = 0
-    @Published private(set) var items: [Item] = []
-    @Published private(set) var visible: [Item] = []
-    @Published private(set) var displayLimit: Int
-    @Published var scopedBanner: ScopedFilterBanner?
-    var onClearScopedFilter: (() -> Void)?
-    var onAllTime: (() -> Void)?
-    let pageSize: Int
-    private let matches: @MainActor (Item, String) -> Bool
-    private let order: @MainActor (Item, Item, Int) -> Bool
-    private var pendingQueryTask: Task<Void, Never>?
-    private var queryGeneration: UInt64 = 0
+@Observable
+final class BrowseStore<Item: Equatable & Identifiable> {
+    var previewOnly = false
+    var loadFailed = false
+    private(set) var query = ""
+    private(set) var sortIndex = 0
+    private(set) var items: [Item] = []
+    private(set) var visible: [Item] = []
+    private(set) var displayLimit: Int
+    var scopedBanner: ScopedFilterBanner?
+    @ObservationIgnored var onClearScopedFilter: (() -> Void)?
+    @ObservationIgnored var onAllTime: (() -> Void)?
+    @ObservationIgnored let pageSize: Int
+    @ObservationIgnored private let matches: @MainActor (Item, String) -> Bool
+    @ObservationIgnored private let order: @MainActor (Item, Item, Int) -> Bool
+    @ObservationIgnored private var pendingQueryTask: Task<Void, Never>?
+    @ObservationIgnored private var queryGeneration: UInt64 = 0
     init(items: [Item] = [], pageSize: Int = browsePageSize, matches: @escaping @MainActor (Item, String) -> Bool, order: @escaping @MainActor (Item, Item, Int) -> Bool) {
         self.pageSize = pageSize
         self.displayLimit = pageSize
@@ -303,7 +303,7 @@ private struct BrowseSortControl: NSViewRepresentable {
 
 @MainActor
 private struct MusicBrowseRootView<Item: MusicBrowseModel>: View {
-    @ObservedObject var store: BrowseStore<Item>
+    var store: BrowseStore<Item>
     let index: MusicDetailIndex?
     let covers: CoverLibrary?
     let onOpen: (MusicRoute) -> Void

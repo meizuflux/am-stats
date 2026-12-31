@@ -1,5 +1,5 @@
-import Combine
 import Foundation
+import Observation
 
 extension Notification.Name {
     static let appSettingsDidChange = Notification.Name("ListeningHistory.appSettingsDidChange")
@@ -86,7 +86,8 @@ enum ArtworkCacheLimit: Int, CaseIterable, Sendable {
 }
 
 @MainActor
-final class AppSettings: ObservableObject {
+@Observable
+final class AppSettings {
     static let shared = AppSettings()
 
     enum Key {
@@ -114,7 +115,11 @@ final class AppSettings: ObservableObject {
     static let fallbackArtworkCacheMaxBytes = 500 * 1024 * 1024
     static let fallbackStartAtSubscription = SubscriptionScope.fallbackEnabled
 
-    let defaults: UserDefaults
+    @ObservationIgnored let defaults: UserDefaults
+
+    /// Coarse change signal for the UserDefaults-backed computed properties
+    /// below: getters touch it so SwiftUI tracks reads, `didChange()` bumps it.
+    private var changeRevision = 0
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -122,6 +127,7 @@ final class AppSettings: ObservableObject {
 
     var defaultRange: TimeRange {
         get {
+            _ = changeRevision
             guard let stored = defaults.object(forKey: Key.defaultRange) as? NSNumber,
                   let range = TimeRange(rawValue: stored.intValue) else {
                 return Self.fallbackDefaultRange
@@ -136,6 +142,7 @@ final class AppSettings: ObservableObject {
 
     var reduceMotionPolicy: ReduceMotionPolicy {
         get {
+            _ = changeRevision
             guard let raw = defaults.object(forKey: Key.reduceMotionPolicy) as? String,
                   let policy = ReduceMotionPolicy(rawValue: raw) else {
                 return Self.fallbackReduceMotionPolicy
@@ -150,6 +157,7 @@ final class AppSettings: ObservableObject {
 
     var startWithSidebarCollapsed: Bool {
         get {
+            _ = changeRevision
             guard let stored = defaults.object(forKey: Key.startWithSidebarCollapsed) as? NSNumber,
                   CFGetTypeID(stored) == CFBooleanGetTypeID() else {
                 return Self.fallbackStartWithSidebarCollapsed
@@ -164,6 +172,7 @@ final class AppSettings: ObservableObject {
 
     var fetchMissingArtworkFromApple: Bool {
         get {
+            _ = changeRevision
             guard let stored = defaults.object(forKey: Key.fetchMissingArtworkFromApple) as? NSNumber,
                   CFGetTypeID(stored) == CFBooleanGetTypeID() else {
                 return Self.fallbackFetchMissingArtworkFromApple
@@ -179,7 +188,10 @@ final class AppSettings: ObservableObject {
     /// When on, every "all time" display starts at the first listening day of the
     /// user's Apple Music subscription. Earlier listening is hidden, not deleted.
     var startAtSubscription: Bool {
-        get { SubscriptionScope.isEnabled(defaults: defaults) }
+        get {
+            _ = changeRevision
+            return SubscriptionScope.isEnabled(defaults: defaults)
+        }
         set {
             defaults.set(newValue, forKey: Key.startAtSubscription)
             didChange()
@@ -189,6 +201,7 @@ final class AppSettings: ObservableObject {
     /// Persisted byte budget for the app-wide Apple CDN artwork cache.
     var artworkCacheMaxBytes: Int {
         get {
+            _ = changeRevision
             guard let stored = defaults.object(forKey: Key.artworkCacheMaxBytes) as? NSNumber else {
                 return Self.fallbackArtworkCacheMaxBytes
             }
@@ -205,7 +218,8 @@ final class AppSettings: ObservableObject {
 
     var artworkCacheLimit: ArtworkCacheLimit {
         get {
-            ArtworkCacheLimit(maxBytes: artworkCacheMaxBytes)
+            _ = changeRevision
+            return ArtworkCacheLimit(maxBytes: artworkCacheMaxBytes)
         }
         set {
             defaults.set(newValue.maxBytesForDefaults, forKey: Key.artworkCacheMaxBytes)
@@ -232,7 +246,7 @@ final class AppSettings: ObservableObject {
     }
 
     private func didChange() {
-        objectWillChange.send()
+        changeRevision &+= 1
         NotificationCenter.default.post(name: .appSettingsDidChange, object: self)
     }
 }

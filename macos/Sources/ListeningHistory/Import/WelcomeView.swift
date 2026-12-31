@@ -81,11 +81,11 @@ final class RecentSourcesStore {
 }
 
 
-@MainActor final class WelcomeStore: ObservableObject {
-    @Published var state: WelcomeView.State = .idle
-    @Published var recentSources: [RecentSource] = []
-    @Published var showsUseExistingLocal = false
-    @Published var fetchArtworkEnabled = true
+@MainActor @Observable final class WelcomeStore {
+    var state: WelcomeView.State = .idle
+    var recentSources: [RecentSource] = []
+    var showsUseExistingLocal = false
+    var fetchArtworkEnabled = true
 }
 
 @MainActor final class WelcomeView: NSView {
@@ -368,7 +368,7 @@ final class RecentSourcesStore {
 }
 
 @MainActor private struct WelcomeRootView: View {
-    @ObservedObject var store: WelcomeStore
+    var store: WelcomeStore
     weak var owner: WelcomeView?
 
     @State private var showsArtworkHelp = false

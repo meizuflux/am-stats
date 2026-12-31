@@ -1,5 +1,4 @@
 import AppKit
-import Combine
 import SwiftUI
 
 
@@ -32,15 +31,16 @@ enum ArtworkCacheFilter: String, CaseIterable, Identifiable, Sendable {
 
 
 @MainActor
-final class ArtworkCacheInspectorModel: ObservableObject {
-    @Published private(set) var stats: ArtworkCacheStats?
-    @Published private(set) var entries: [ArtworkCachePreviewItem] = []
-    @Published private(set) var isLoading = false
-    @Published private(set) var errorMessage: String?
-    @Published private(set) var prefetchMessage: String?
-    @Published var filter: ArtworkCacheFilter = .all
-    @Published var isInspectorPresented = false
-    let inspector: ArtworkCacheInspector
+@Observable
+final class ArtworkCacheInspectorModel {
+    private(set) var stats: ArtworkCacheStats?
+    private(set) var entries: [ArtworkCachePreviewItem] = []
+    private(set) var isLoading = false
+    private(set) var errorMessage: String?
+    private(set) var prefetchMessage: String?
+    var filter: ArtworkCacheFilter = .all
+    var isInspectorPresented = false
+    @ObservationIgnored let inspector: ArtworkCacheInspector
 
     init(inspector: ArtworkCacheInspector = .shared) {
         self.inspector = inspector
@@ -114,7 +114,7 @@ final class ArtworkCacheInspectorModel: ObservableObject {
 
 @MainActor
 struct ArtworkCacheInspectorSheet: View {
-    @ObservedObject var model: ArtworkCacheInspectorModel
+    var model: ArtworkCacheInspectorModel
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {

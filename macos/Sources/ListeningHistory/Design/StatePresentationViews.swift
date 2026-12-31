@@ -81,8 +81,9 @@ struct StatePanelAction {
 }
 
 @MainActor
-final class StatePanelStore: ObservableObject {
-    @Published private(set) var revision = 0
+@Observable
+final class StatePanelStore {
+    private(set) var revision = 0
     func refresh() { revision &+= 1 }
 }
 
@@ -288,9 +289,12 @@ final class StatePanelView: NSView {
 }
 
 @MainActor private struct StatePanelContentView: View {
-    @ObservedObject var store: StatePanelStore
+    var store: StatePanelStore
     weak var owner: StatePanelView?
     var body: some View {
+        // `refresh()` only bumps `revision`; reading it here re-runs the body
+        // so imperatively-updated owner labels repaint on refresh.
+        let _ = store.revision
         if let owner {
             VStack(alignment: .leading, spacing: StatePresentation.stackSpacing) {
                 HStack(alignment: .center, spacing: 12) {
