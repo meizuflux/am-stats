@@ -82,14 +82,20 @@ final class MusicDetailCoordinator {
                 await MainActor.run {
                     guard let self, self.loadGeneration == generation else { return }
                     self.loadTask = nil
-                    guard case .loaded(let loadedIndex) = result else { return }
-                    self.adopt(loadedIndex, key: self.snapshotKey() == keyBefore ? keyBefore : nil)
-                    self.forwardRoutes = location.forward
-                    self.capturePreviousResponder()
-                    self.navigation.open(first, from: location.origin)
-                    for route in location.stack.dropFirst() { self.navigation.push(route) }
-                    if let route = self.navigation.current {
-                        self.render(loadedIndex, route: route, canGoBack: true)
+                    switch result {
+                    case .loaded(let loadedIndex):
+                        self.adopt(loadedIndex, key: self.snapshotKey() == keyBefore ? keyBefore : nil)
+                        self.forwardRoutes = location.forward
+                        self.capturePreviousResponder()
+                        self.navigation.open(first, from: location.origin)
+                        for route in location.stack.dropFirst() { self.navigation.push(route) }
+                        if let route = self.navigation.current {
+                            self.render(loadedIndex, route: route, canGoBack: true)
+                        }
+                    case .stale, .cancelled, .failed:
+                        // Restoration only replays a previously committed stack;
+                        // a load that did not produce an index leaves it unopened.
+                        return
                     }
                 }
             }
@@ -224,8 +230,9 @@ final class MusicDetailCoordinator {
     /// attached (via `init` or `attach(hostView:covers:)`); when unattached,
     /// this is a safe no-op that does not mutate navigation or launch a load.
     /// The navigation stack is only mutated once the index load finishes with
-    /// `.loaded`, keeping the stack aligned with the visible overlay if a load
-    /// is cancelled or stale.
+    /// `.loaded` (or `.failed`, which presents the existing unavailable page),
+    /// keeping the stack aligned with the visible overlay if a load is
+    /// cancelled or stale.
     func open(_ route: MusicRoute, origin: MusicOriginState? = nil, scope: MusicDetailScope? = nil) {
         guard let host = hostView else { return }
         let state = origin ?? makeOrigin()
@@ -273,22 +280,32 @@ final class MusicDetailCoordinator {
             await MainActor.run {
                 guard let self, self.loadGeneration == generation else { return }
                 self.loadTask = nil
-                guard case .loaded(let index) = result else {
+                switch result {
+                case .loaded(let index):
+                    self.discardForwardRoutes()
+                    self.onCommitRoute?()
+                    self.originScope = targetScope
+                    self.activeScope = targetScope
+                    self.navigation.open(route, from: state)
+                    self.adopt(index, key: self.snapshotKey() == keyBefore ? keyBefore : nil)
+                    if let current = self.navigation.current {
+                        self.render(index, route: current, canGoBack: self.navigation.canGoBack)
+                    }
+                case .failed:
+                    // A user-initiated open whose index build failed must not be
+                    // a dead click: present the existing unavailable page for
+                    // the requested route in the overlay instead of returning
+                    // silently. Focus follows the normal render path.
+                    self.renderUnavailable(for: route, origin: state, scope: targetScope)
+                case .stale, .cancelled:
+                    // Superseded loads are not errors; keep the previous
+                    // silent handling exactly (sidebar preview closes, a
+                    // never-shown overlay leaves no captured responder).
                     if self.isSidebarMode {
                         self.hideOverlay(restoreFocus: true)
                     } else if !self.isVisible {
                         self.previousResponder = nil
                     }
-                    return
-                }
-                self.discardForwardRoutes()
-                self.onCommitRoute?()
-                self.originScope = targetScope
-                self.activeScope = targetScope
-                self.navigation.open(route, from: state)
-                self.adopt(index, key: self.snapshotKey() == keyBefore ? keyBefore : nil)
-                if let current = self.navigation.current {
-                    self.render(index, route: current, canGoBack: self.navigation.canGoBack)
                 }
             }
         }
@@ -402,6 +419,67 @@ final class MusicDetailCoordinator {
         ])
         detailView = view
         return view
+    }
+
+    /// Presents the existing unavailable page (`ArtistAlbumDetailPageView`
+    /// via `MusicDetailView.display`) for a user-initiated open whose index
+    /// load failed, committing navigation exactly as the loaded path does so
+    /// Back returns to the captured origin. No index data is invented.
+    private func renderUnavailable(for route: MusicRoute, origin: MusicOriginState?, scope targetScope: MusicDetailScope) {
+        guard let view = detailView, let host = hostView else { return }
+        // Mirror `render`'s presentation exactly (onPresent sibling-panel
+        // step-aside, pending-hide cancellation) so Back/focus behavior for
+        // the failure page matches the loaded path.
+        onPresent?()
+        discardForwardRoutes()
+        onCommitRoute?()
+        originScope = targetScope
+        activeScope = targetScope
+        navigation.open(route, from: origin)
+        let wasHidden = host.isHidden || isHiding
+        cancelPendingHide()
+        host.isHidden = false
+        view.isHidden = false
+        view.canPop = navigation.stack.count > 1
+        view.show(
+            page: .unavailable(Self.unavailablePage(for: route)),
+            route: route,
+            canGoBack: navigation.canGoBack
+        )
+        if wasHidden {
+            onVisibilityChange?(true)
+        }
+        view.layoutSubtreeIfNeeded()
+        host.window?.makeFirstResponder(view)
+        onHistoryChange?()
+    }
+
+    private static func unavailablePage(for route: MusicRoute) -> MusicUnavailablePage {
+        let title: String
+        let query: String?
+        let message: String
+        switch route {
+        case .artist(_, let name):
+            title = "Artist unavailable"
+            query = name
+            message = "Artist details are unavailable because listening.duckdb could not be read."
+        case .album(_, let albumTitle, _, _):
+            title = "Album unavailable"
+            query = albumTitle
+            message = "Album details are unavailable because listening.duckdb could not be read."
+        case .song(_, _, let id, let songTitle, _):
+            title = "Song unavailable"
+            query = songTitle ?? id
+            message = "Song details are unavailable because listening.duckdb could not be read."
+        }
+        return MusicUnavailablePage(
+            kind: route.kind,
+            query: query,
+            reason: .sourcesUnavailable,
+            title: title,
+            message: message,
+            notes: []
+        )
     }
 
     private func render(_ index: MusicDetailIndex, route: MusicRoute, canGoBack: Bool) {

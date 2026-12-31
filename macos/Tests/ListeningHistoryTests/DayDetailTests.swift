@@ -562,4 +562,105 @@ final class DayDetailTests: XCTestCase {
             isoDay: "2024-10-28", store: single, day: nil, selectedArtistIndex: nil))
         XCTAssertEqual(summary.totalMilliseconds, Int64.max)
     }
+
+    @MainActor
+    private func waitForInspectorAggregateFallback(
+        _ inspector: CalendarDayInspectorView,
+        timeout: TimeInterval = 3
+    ) async {
+        let deadline = Date().addingTimeInterval(timeout)
+        while inspector.summary?.source != .aggregateFallback, Date() < deadline, !Task.isCancelled {
+            await Task.yield()
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+    }
+
+    @MainActor
+    private func statusBannerFields(in view: NSView) -> [NSTextField] {
+        var fields = (view as? NSTextField).map { [$0] } ?? []
+        for subview in view.subviews {
+            fields.append(contentsOf: statusBannerFields(in: subview))
+        }
+        return fields
+    }
+
+    @MainActor
+    func testInspectorSurfacesMissingDayDetailInsteadOfSilentAggregateFallback() async throws {
+        _ = NSApplication.shared
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let (dashURL, _) = try writeSyntheticDashboardAndDays(to: dir, includeDays: true)
+        let store = DashboardStore.load(path: dashURL.path)
+        XCTAssertNil(store.loadError)
+
+        let inspector = CalendarDayInspectorView(frame: NSRect(x: 0, y: 0, width: 900, height: 304))
+        // Reader returning nil is the cache's .missing signal (no day-detail capability).
+        inspector.loadCache = DayDetailLoadCache(maxSnapshots: 2, reader: { _, _ in nil })
+        inspector.load(
+            isoDay: "2024-10-28",
+            store: store,
+            selectedArtistIndex: nil,
+            canStepPrevious: false,
+            canStepNext: false
+        )
+        await waitForInspectorAggregateFallback(inspector)
+
+        let summary = try XCTUnwrap(inspector.summary)
+        XCTAssertEqual(summary.source, .aggregateFallback)
+        XCTAssertEqual(summary.totalMilliseconds, 1_020_000, "Aggregate totals must remain visible on day-detail failure")
+        XCTAssertTrue(summary.songs.isEmpty, "No track breakdown may be fabricated on day-detail failure")
+
+        let banners = statusBannerFields(in: inspector).filter {
+            $0.stringValue.contains("Track breakdown")
+        }
+        XCTAssertFalse(banners.isEmpty, "Inspector must surface a distinct track-breakdown failure in the status banner")
+        let banner = try XCTUnwrap(banners.first)
+        XCTAssertFalse(banner.isHidden)
+        XCTAssertNotEqual(banner.stringValue, "Aggregate totals only")
+        XCTAssertTrue(
+            banner.stringValue.contains("unavailable") || banner.stringValue.contains("could not be read"),
+            "Failure banner should be honest about the missing breakdown, got: \(banner.stringValue)"
+        )
+    }
+
+    @MainActor
+    func testInspectorSurfacesInvalidDayDetailInsteadOfSilentAggregateFallback() async throws {
+        _ = NSApplication.shared
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let (dashURL, _) = try writeSyntheticDashboardAndDays(to: dir, includeDays: true)
+        let store = DashboardStore.load(path: dashURL.path)
+        XCTAssertNil(store.loadError)
+
+        struct ForcedReadFailure: Error {}
+        let inspector = CalendarDayInspectorView(frame: NSRect(x: 0, y: 0, width: 900, height: 304))
+        inspector.loadCache = DayDetailLoadCache(maxSnapshots: 2, reader: { _, _ in
+            throw ForcedReadFailure()
+        })
+        inspector.load(
+            isoDay: "2024-10-28",
+            store: store,
+            selectedArtistIndex: nil,
+            canStepPrevious: false,
+            canStepNext: false
+        )
+        await waitForInspectorAggregateFallback(inspector)
+
+        let summary = try XCTUnwrap(inspector.summary)
+        XCTAssertEqual(summary.source, .aggregateFallback)
+        XCTAssertEqual(summary.totalMilliseconds, 1_020_000)
+        XCTAssertTrue(summary.songs.isEmpty, "No track breakdown may be fabricated on day-detail failure")
+
+        let banners = statusBannerFields(in: inspector).filter {
+            $0.stringValue.contains("Track breakdown")
+        }
+        XCTAssertFalse(banners.isEmpty, "Inspector must surface a distinct track-breakdown failure in the status banner")
+        let banner = try XCTUnwrap(banners.first)
+        XCTAssertFalse(banner.isHidden)
+        XCTAssertNotEqual(banner.stringValue, "Aggregate totals only")
+        XCTAssertTrue(
+            banner.stringValue.contains("could not be read") || banner.stringValue.contains("unavailable"),
+            "Failure banner should be honest about the unreadable breakdown, got: \(banner.stringValue)"
+        )
+    }
 }

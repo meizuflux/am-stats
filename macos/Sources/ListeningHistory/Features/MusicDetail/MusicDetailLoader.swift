@@ -5,6 +5,11 @@ enum MusicDetailLoadResult: Sendable {
     case loaded(MusicDetailIndex)
     case stale
     case cancelled
+    /// The detached index build finished without producing an index and the
+    /// caller was not cancelled. Distinct from `.stale` (superseded by a newer
+    /// snapshot) so user-initiated opens can surface an unavailable page
+    /// instead of silently doing nothing.
+    case failed
 }
 
 struct MusicDetailFileStamp: Hashable, Sendable {
@@ -167,7 +172,9 @@ actor MusicDetailIndexCache {
         let built = await task.value
         if inFlight[key] == task { inFlight.removeValue(forKey: key) }
         guard let built else {
-            return Task.isCancelled ? .cancelled : .stale
+            // A nil build that was not caller cancellation is a load failure,
+            // not a superseded (stale) result.
+            return Task.isCancelled ? .cancelled : .failed
         }
         guard epoch == cacheEpoch else {
             return Task.isCancelled ? .cancelled : .stale
