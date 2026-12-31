@@ -73,32 +73,15 @@ class SupplementTests(MusicFixture):
             FROM activity_events a LEFT JOIN tracks t ON t.track_id=a.track_id
             CROSS JOIN daily_track_counts d"""),
             [(False, None, "Credit", "Rock", "unmatched", None)])
+        self.assertEqual(self.query("""SELECT a.match_reason, t.recording_reason
+            FROM activity_events a LEFT JOIN tracks t ON t.track_id=a.track_id"""),
+                         [("supplement_credit_only", "activity_only")])
 
     def test_identical_metadata_multi_id_tie_breaks_deterministically(self):
         self.assertEqual(self.build_stream([100, 101]),
                          [(True, True, "Credit", "Rock", "unique", None)])
         self.assertEqual(self.query("SELECT match_reason, library_match, item_id FROM activity_events"),
                          [("itunes_lookup_us", "unmatched", None)])
-
-    def test_multi_id_explicitness_conflict_stays_blocked(self):
-        self.music(["Album"], [20000])
-        self.archive(library.TRACKS_ZIP, [])
-        cache = self.root / "cache.json"
-        cache.write_text(json.dumps(dict(schemaVersion=1, provider="itunes-lookup", entries={
-            "itunes-lookup:us:100": dict(provider="itunes-lookup", scope="us",
-                catalogId="100", status="ok", attributes=dict(trackId=100, kind="song",
-                    country="USA", trackName="Test", artistName="Credit", collectionName="Album",
-                    trackTimeMillis=20000, primaryGenreName="Rock", trackExplicitness="explicit")),
-            "itunes-lookup:us:101": dict(provider="itunes-lookup", scope="us",
-                catalogId="101", status="ok", attributes=dict(trackId=101, kind="song",
-                    country="USA", trackName="Test", artistName="Credit", collectionName="Album",
-                    trackTimeMillis=20000, primaryGenreName="Rock", trackExplicitness="cleaned")),
-        })))
-        facts.build(self.db, self.root, "test", resolve=True, utc_end=True,
-                    supplements={"itunes_lookup_us": cache})
-        self.assertEqual(self.query("""SELECT a.match_reason, t.recording_reason
-            FROM activity_events a LEFT JOIN tracks t ON t.track_id=a.track_id"""),
-                         [("supplement_credit_only", "activity_only")])
 
     def test_supplement_saved_prefers_complete_match_over_blank_album_shadow(self):
         self.archive(library.ARTISTS_ZIP, [{"Artist Identifier": "a1", "Artist Name": "Credit"}])

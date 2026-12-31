@@ -67,16 +67,19 @@ def _summarize_reason(reasons, *, complete, total_days, required_sources_availab
     return "mixed_coverage"
 
 
-def _window_coverage(db, basis, measures, first=None, last=None):
+def _window_coverage_multi(db, scopes, first=None, last=None):
+    bases = list(scopes)
     lo, hi = _resolve_window(db, first, last)
+    placeholders = ", ".join("?" for _ in bases)
     if lo is None:
-        source_sql = "SELECT * FROM v_day_measures WHERE basis=?"
-        source_args = [basis]
+        source_sql = f"SELECT * FROM v_day_measures WHERE basis IN ({placeholders})"
+        source_args = list(bases)
     else:
-        source_sql = "SELECT * FROM day_measures(?::DATE, ?::DATE) WHERE basis=?"
-        source_args = [lo, hi, basis]
+        source_sql = f"SELECT * FROM day_measures(?::DATE, ?::DATE) WHERE basis IN ({placeholders})"
+        source_args = [lo, hi, *bases]
     rows = query(db, f"""
-        SELECT dm.measure,
+        SELECT dm.basis,
+               dm.measure,
                count(*) AS total_days,
                count(dm.amount) AS observed_days,
                count(*) FILTER (WHERE dm.state = 'complete') AS complete_days,
@@ -90,60 +93,68 @@ def _window_coverage(db, basis, measures, first=None, last=None):
                )) AS unallocated_days,
                list_sort(list_distinct(list(dm.reason))) AS reasons
         FROM ({source_sql}) dm
-        GROUP BY dm.measure
+        GROUP BY dm.basis, dm.measure
     """, source_args)
-    by_measure = {r["measure"]: r for r in rows}
-    src_rows = query(db, """
-        SELECT measure, required_sources_available FROM v_measure_sources WHERE basis=?
-    """, [basis])
-    src_ok = {r["measure"]: bool(r["required_sources_available"]) for r in src_rows}
-    result = {}
-    for measure in measures:
-        req_ok = src_ok.get(measure, False)
-        stat = by_measure.get(measure)
-        if stat is None:
-            total_days = observed_days = complete_days = partial_days = unknown_days = 0
-            gap_days = outside_range_days = no_observation_days = unallocated_days = 0
-            reasons = []
-        else:
-            total_days = stat["total_days"]
-            observed_days = stat["observed_days"]
-            complete_days = stat["complete_days"]
-            partial_days = stat["partial_days"]
-            unknown_days = stat["unknown_days"]
-            gap_days = stat["gap_days"]
-            outside_range_days = stat["outside_range_days"]
-            no_observation_days = stat["no_observation_days"]
-            unallocated_days = stat["unallocated_days"]
-            reasons = stat["reasons"] or []
-        complete = total_days > 0 and complete_days == total_days
-        if complete:
-            state = "complete"
-        elif partial_days > 0 or complete_days > 0:
-            state = "partial"
-        else:
-            state = "unknown"
-        reason = _summarize_reason(
-            reasons, complete=complete, total_days=total_days, required_sources_available=req_ok
-        )
-        result[measure] = {
-            "basis": basis,
-            "state": state,
-            "reason": reason,
-            "reasons": reasons,
-            "total_days": total_days,
-            "observed_days": observed_days,
-            "complete_days": complete_days,
-            "partial_days": partial_days,
-            "unknown_days": unknown_days,
-            "gap_days": gap_days,
-            "outside_range_days": outside_range_days,
-            "no_observation_days": no_observation_days,
-            "unallocated_days": unallocated_days,
-            "required_sources_available": req_ok,
-            "complete": complete,
-        }
-    return result
+    by_key = {(r["basis"], r["measure"]): r for r in rows}
+    src_rows = query(db, f"""
+        SELECT basis, measure, required_sources_available
+        FROM v_measure_sources WHERE basis IN ({placeholders})
+    """, bases)
+    src_ok = {(r["basis"], r["measure"]): bool(r["required_sources_available"]) for r in src_rows}
+    out = {}
+    for basis, measures in scopes.items():
+        result = {}
+        for measure in measures:
+            req_ok = src_ok.get((basis, measure), False)
+            stat = by_key.get((basis, measure))
+            if stat is None:
+                total_days = observed_days = complete_days = partial_days = unknown_days = 0
+                gap_days = outside_range_days = no_observation_days = unallocated_days = 0
+                reasons = []
+            else:
+                total_days = stat["total_days"]
+                observed_days = stat["observed_days"]
+                complete_days = stat["complete_days"]
+                partial_days = stat["partial_days"]
+                unknown_days = stat["unknown_days"]
+                gap_days = stat["gap_days"]
+                outside_range_days = stat["outside_range_days"]
+                no_observation_days = stat["no_observation_days"]
+                unallocated_days = stat["unallocated_days"]
+                reasons = stat["reasons"] or []
+            complete = total_days > 0 and complete_days == total_days
+            if complete:
+                state = "complete"
+            elif partial_days > 0 or complete_days > 0:
+                state = "partial"
+            else:
+                state = "unknown"
+            reason = _summarize_reason(
+                reasons, complete=complete, total_days=total_days, required_sources_available=req_ok
+            )
+            result[measure] = {
+                "basis": basis,
+                "state": state,
+                "reason": reason,
+                "reasons": reasons,
+                "total_days": total_days,
+                "observed_days": observed_days,
+                "complete_days": complete_days,
+                "partial_days": partial_days,
+                "unknown_days": unknown_days,
+                "gap_days": gap_days,
+                "outside_range_days": outside_range_days,
+                "no_observation_days": no_observation_days,
+                "unallocated_days": unallocated_days,
+                "required_sources_available": req_ok,
+                "complete": complete,
+            }
+        out[basis] = result
+    return out
+
+
+def _window_coverage(db, basis, measures, first=None, last=None):
+    return _window_coverage_multi(db, {basis: measures}, first, last)[basis]
 
 
 def _unallocated_summary(db, first=None, last=None):
@@ -201,10 +212,9 @@ def detail(db, track_id):
     members = f"SELECT track_id FROM tracks WHERE {key}=?"
     scope = f"FROM v_song_facts WHERE {key}=?"
 
-    coverage = {
-        "source": _window_coverage(db, "source", SOURCE_MEASURES),
-        "local": _window_coverage(db, "local", LOCAL_MEASURES),
-    }
+    coverage = _window_coverage_multi(
+        db, {"source": SOURCE_MEASURES, "local": LOCAL_MEASURES}
+    )
     totals = query(db, f"SELECT {SUMS} {scope}", args)[0]
     totals.update({
         "plays_state": coverage["source"]["plays"]["state"],
@@ -220,15 +230,25 @@ def detail(db, track_id):
                  CAST(sum(reported_ms) AS BIGINT) AS reported_ms
           FROM v_song_facts WHERE basis='source' AND {key}=?
           GROUP BY day
+        ),
+        dm AS (
+          SELECT day,
+                 max(state) FILTER (WHERE measure='plays') AS plays_state,
+                 max(reason) FILTER (WHERE measure='plays') AS plays_reason,
+                 max(state) FILTER (WHERE measure='skips') AS skips_state,
+                 max(reason) FILTER (WHERE measure='skips') AS skips_reason,
+                 max(state) FILTER (WHERE measure='reported_ms') AS reported_ms_state,
+                 max(reason) FILTER (WHERE measure='reported_ms') AS reported_ms_reason
+          FROM v_day_measures
+          WHERE basis='source'
+          GROUP BY day
         )
         SELECT d.day, 'source' AS basis,
-               d.plays, p.state AS plays_state, p.reason AS plays_reason,
-               d.skips, s.state AS skips_state, s.reason AS skips_reason,
-               d.reported_ms, r.state AS reported_ms_state, r.reason AS reported_ms_reason
+               d.plays, dm.plays_state, dm.plays_reason,
+               d.skips, dm.skips_state, dm.skips_reason,
+               d.reported_ms, dm.reported_ms_state, dm.reported_ms_reason
         FROM daily d
-        LEFT JOIN v_day_measures p ON p.day=d.day AND p.basis='source' AND p.measure='plays'
-        LEFT JOIN v_day_measures s ON s.day=d.day AND s.basis='source' AND s.measure='skips'
-        LEFT JOIN v_day_measures r ON r.day=d.day AND r.basis='source' AND r.measure='reported_ms'
+        LEFT JOIN dm ON dm.day=d.day
         ORDER BY d.day
     """, args)
     local_days = query(db, f"""
@@ -240,17 +260,28 @@ def detail(db, track_id):
                  CAST(sum(reported_ms) AS BIGINT) AS allocated_reported_ms
           FROM v_local_song_facts WHERE {key}=?
           GROUP BY day
+        ),
+        dm AS (
+          SELECT day,
+                 max(state) FILTER (WHERE measure='activity_ms') AS activity_ms_state,
+                 max(reason) FILTER (WHERE measure='activity_ms') AS activity_ms_reason,
+                 max(state) FILTER (WHERE measure='plays') AS plays_state,
+                 max(reason) FILTER (WHERE measure='plays') AS plays_reason,
+                 max(state) FILTER (WHERE measure='skips') AS skips_state,
+                 max(reason) FILTER (WHERE measure='skips') AS skips_reason,
+                 max(state) FILTER (WHERE measure='reported_ms') AS reported_ms_state,
+                 max(reason) FILTER (WHERE measure='reported_ms') AS reported_ms_reason
+          FROM v_day_measures
+          WHERE basis='local'
+          GROUP BY day
         )
         SELECT d.day, 'local' AS basis,
-               d.activity_ms, a.state AS activity_ms_state, a.reason AS activity_ms_reason,
-               d.allocated_plays, p.state AS plays_state, p.reason AS plays_reason,
-               d.allocated_skips, s.state AS skips_state, s.reason AS skips_reason,
-               d.allocated_reported_ms, r.state AS reported_ms_state, r.reason AS reported_ms_reason
+               d.activity_ms, dm.activity_ms_state, dm.activity_ms_reason,
+               d.allocated_plays, dm.plays_state, dm.plays_reason,
+               d.allocated_skips, dm.skips_state, dm.skips_reason,
+               d.allocated_reported_ms, dm.reported_ms_state, dm.reported_ms_reason
         FROM daily d
-        LEFT JOIN v_day_measures a ON a.day=d.day AND a.basis='local' AND a.measure='activity_ms'
-        LEFT JOIN v_day_measures p ON p.day=d.day AND p.basis='local' AND p.measure='plays'
-        LEFT JOIN v_day_measures s ON s.day=d.day AND s.basis='local' AND s.measure='skips'
-        LEFT JOIN v_day_measures r ON r.day=d.day AND r.basis='local' AND r.measure='reported_ms'
+        LEFT JOIN dm ON dm.day=d.day
         ORDER BY d.day
     """, args)
     releases = query(db, f"""
@@ -320,10 +351,10 @@ def rankings(db, *, first=None, last=None, artist_id=None, measure="activity_ms"
         clauses = ["(f.recording_id IS NOT NULL OR f.standalone_track_id IS NOT NULL)"]
         unallocated = _unallocated_summary(db, first_day, last_day)
     else:
-        coverage = {
-            **_window_coverage(db, "source", SOURCE_MEASURES),
-            **_window_coverage(db, "local", ("activity_ms",)),
-        }
+        both = _window_coverage_multi(
+            db, {"source": SOURCE_MEASURES, "local": ("activity_ms",)}
+        )
+        coverage = {**both["source"], **both["local"]}
         table = "v_song_facts"
         clauses = ["(f.recording_id IS NOT NULL OR f.standalone_track_id IS NOT NULL)"]
         unallocated = _unallocated_summary(db)

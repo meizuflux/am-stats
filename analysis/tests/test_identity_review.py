@@ -20,10 +20,15 @@ class Build:
     def __init__(self, path):
         self.db = duckdb.connect(str(path))
         self.db.execute(SCHEMA.read_text())
+        self.db.execute("BEGIN TRANSACTION")
         self.db.execute("INSERT INTO sources VALUES (1,'play_activity',0,'available','t',NULL,NULL,NULL)")
         self.n = 0
         self.db.execute("INSERT INTO artists VALUES (1, %d, NULL, 'Band', 'band')" % self.row())
         self.recording = 0
+
+    def finish(self):
+        self.db.execute("COMMIT")
+        self.db.close()
 
     def row(self):
         self.n += 1
@@ -79,16 +84,22 @@ def make_db(path, relink=False, broken=False):
     for i in range(10):
         b.play(f"Rare{i}", 5, "popular", count=1, ms=100 + i)
     b.daily("d1", "Band - Alpha", 1, "daily_id")
-    b.db.close()
+    b.finish()
 
 
 class IdentityReviewTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(tmp.cleanup)
+        cls.shared_dir = Path(tmp.name)
+        cls.db_path = cls.shared_dir / "a.duckdb"
+        make_db(cls.db_path)
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.dir = Path(tmp.name)
-        self.db_path = self.dir / "a.duckdb"
-        make_db(self.db_path)
 
     def sample(self, per_rule=3, seed=0, path=None):
         db = ir.duckdb.connect(str(path or self.db_path), read_only=True)
@@ -126,7 +137,7 @@ class IdentityReviewTests(unittest.TestCase):
         b.track(1, "Alpha", album="A First", recording=7)
         b.track(2, "Alpha", album="Zed", recording=7)
         b.play("Alpha", 2, "exact")
-        b.db.close()
+        b.finish()
         item, = self.sample(path=path)
         self.assertEqual((item["proposed"]["album"], item["shown"]["album"]), ("A First", "Zed"))
 
@@ -196,7 +207,7 @@ class IdentityReviewTests(unittest.TestCase):
         b = Build(only)
         b.track(1, "Omega", recording=8)
         b.play("Omega", None, "recording_only", count=2, rec=8)
-        b.db.close()
+        b.finish()
         self.assertEqual(self.score(path, only)["overall"]["correct"], 1)
 
     def test_artistless_mention_gets_title_alternatives(self):
