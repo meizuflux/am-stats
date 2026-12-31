@@ -517,3 +517,30 @@ final class LibraryInsightsPresentationTests: XCTestCase {
 }
 
 
+final class LibraryInsightsLoadResultTests: XCTestCase {
+    func testLoadResultDistinguishesMissingDatabase() throws {
+        XCTAssertEqual(LibraryInsights.loadResult(beside: nil), .missing)
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("LibraryInsightsLoadResultTests-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let missing = dir.appendingPathComponent("listening.duckdb")
+        XCTAssertEqual(LibraryInsights.loadResult(beside: missing.path), .missing)
+        XCTAssertNil(LibraryInsights.load(beside: missing.path))
+    }
+
+    func testLoadResultDistinguishesUnreadableDatabase() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("LibraryInsightsLoadResultTests-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        // A real v2 database without the staged library tables: present and
+        // resolvable, but not readable as library insights.
+        let database = dir.appendingPathComponent("listening.duckdb")
+        try FeatureDatabaseTestSupport.makeDatabase(at: database)
+        XCTAssertEqual(LibraryInsights.loadResult(beside: database.path), .unreadable)
+        XCTAssertNil(LibraryInsights.load(beside: database.path))
+    }
+}
+
+

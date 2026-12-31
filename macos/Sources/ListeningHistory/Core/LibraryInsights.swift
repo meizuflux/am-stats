@@ -164,10 +164,19 @@ struct LibraryInsights: Codable, Equatable, Sendable {
     let limitations: [String]
     let extended: LibraryExtendedInsights?
 
+    /// Loads library data from `listening.duckdb`, distinguishing a snapshot
+    /// with no resolvable database (`.missing`) from one whose database exists
+    /// but cannot be read as library insights (`.unreadable`).
+    static func loadResult(beside snapshotPath: String?) -> LibraryInsightsLoadResult {
+        guard let database = ListeningDatabaseLocation.url(beside: snapshotPath) else { return .missing }
+        guard let insights = try? LibraryDatabaseReader.read(database) else { return .unreadable }
+        return .loaded(insights)
+    }
+
     /// Loads library data from `listening.duckdb`.
     static func load(beside snapshotPath: String?) -> LibraryInsights? {
-        guard let database = ListeningDatabaseLocation.url(beside: snapshotPath) else { return nil }
-        return try? LibraryDatabaseReader.read(database)
+        guard case .loaded(let insights) = loadResult(beside: snapshotPath) else { return nil }
+        return insights
     }
 
     /// Validates schema version 1, finite non-negative counts, shares in 0...1,
@@ -271,4 +280,12 @@ struct LibraryInsights: Codable, Equatable, Sendable {
         !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
+}
+
+/// Outcome of `LibraryInsights.loadResult(beside:)`: whether the snapshot has
+/// no resolvable `listening.duckdb` at all, or one that cannot be read.
+enum LibraryInsightsLoadResult: Equatable, Sendable {
+    case loaded(LibraryInsights)
+    case missing
+    case unreadable
 }
