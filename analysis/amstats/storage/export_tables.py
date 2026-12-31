@@ -17,8 +17,10 @@ import csv
 import json
 import os
 import re
+import threading
 import zipfile
-from datetime import datetime
+from contextlib import contextmanager
+from datetime import datetime, timezone
 from pathlib import Path
 
 import duckdb
@@ -861,33 +863,37 @@ def _set_preserve_insertion_order(db, value: bool) -> None:
     db.execute(f"SET preserve_insertion_order={'true' if value else 'false'}")
 
 
-def _csv_failure_probe(db, tmp, probe_cols, casts):
+def _csv_failure_probe(db, tmp, probe_cols, casts, raw_exprs=None):
+    exprs = raw_exprs or {}
     probe = [
-        f'sum(CASE WHEN "{name}" IS NOT NULL AND ({casts[name]}) IS NULL THEN 1 ELSE 0 END)'
+        f'sum(CASE WHEN ({exprs.get(name, f"{chr(34)}{name}{chr(34)}")}) IS NOT NULL '
+        f'AND ({casts[name]}) IS NULL THEN 1 ELSE 0 END)'
         for _, _, name in probe_cols
     ]
     counts = db.execute(f"SELECT {', '.join(probe) or '0'} FROM {tmp}").fetchone() if probe else ()
     return dict(zip((name for _, _, name in probe_cols), counts))
 
 
-def _csv_cast_failures(db, tmp, table, probe_cols, casts, raw_rows):
+def _csv_cast_failures(db, tmp, table, probe_cols, casts, raw_rows, raw_exprs=None):
     names = [name for _, _, name in probe_cols]
     if not names:
         return {}
     typed_rows = db.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
     if typed_rows != raw_rows:
-        return _csv_failure_probe(db, tmp, probe_cols, casts)
+        return _csv_failure_probe(db, tmp, probe_cols, casts, raw_exprs=raw_exprs)
     # Each SQL_CASTS expression preserves NULL, so only failed conversions
     # can reduce a column’s non-null count in a one-to-one projection.
-    counts = ", ".join(f'count("{name}")' for name in names)
-    raw_counts = db.execute(f"SELECT {counts} FROM {tmp}").fetchone()
-    typed_counts = db.execute(f"SELECT {counts} FROM {table}").fetchone()
+    exprs = raw_exprs or {}
+    raw_sql = ", ".join(f'count({exprs.get(name, f"{chr(34)}{name}{chr(34)}")})' for name in names)
+    typed_sql = ", ".join(f'count("{name}")' for name in names)
+    raw_counts = db.execute(f"SELECT {raw_sql} FROM {tmp}").fetchone()
+    typed_counts = db.execute(f"SELECT {typed_sql} FROM {table}").fetchone()
     failures = {}
     for name, raw_count, typed_count in zip(names, raw_counts, typed_counts):
         raw_nonnull = int(raw_count or 0)
         typed_nonnull = int(typed_count or 0)
         if typed_nonnull > raw_nonnull:
-            return _csv_failure_probe(db, tmp, probe_cols, casts)
+            return _csv_failure_probe(db, tmp, probe_cols, casts, raw_exprs=raw_exprs)
         failures[name] = raw_nonnull - typed_nonnull
     return failures
 
@@ -898,7 +904,58 @@ def _ddl(table, cols, with_row_id):
     return f"CREATE TABLE {table} ({', '.join(body)})"
 
 
-def load(db, root, shared=None):
+@contextmanager
+def preload_click_activity(db, root):
+    """Build the independent ``export_click_activity`` mirror on a cursor during ``facts.build``.
+
+    Leaves ``preserve_insertion_order`` untouched on the worker cursor so it never races
+    with the main connection; falls back to normal loading in ``load`` on any failure.
+    """
+    preloaded = {}
+    table = "export_click_activity"
+    thread = None
+    try:
+        path = _find(Path(root)).get(FILES[table])
+        cursor = db.cursor() if path is not None and _preserve_insertion_order(db) else None
+    except (duckdb.Error, OSError, AttributeError):
+        cursor = None
+    if cursor is not None:
+        cols = _parse(COLUMNS[table])
+
+        def run():
+            try:
+                preloaded[table] = _write(
+                    cursor, table, path, cols, False, None, toggle_insertion_order=False
+                )
+            except (duckdb.Error, OSError, ValueError, OverflowError,
+                    zipfile.BadZipFile, UnicodeDecodeError, csv.Error):
+                try:
+                    cursor.execute(f"DROP TABLE IF EXISTS {table}")
+                except duckdb.Error:
+                    pass
+            finally:
+                try:
+                    cursor.close()
+                except duckdb.Error:
+                    pass
+
+        thread = threading.Thread(target=run, name="import-click-activity")
+        try:
+            thread.start()
+        except RuntimeError:
+            thread = None
+            try:
+                cursor.close()
+            except duckdb.Error:
+                pass
+    try:
+        yield preloaded
+    finally:
+        if thread is not None:
+            thread.join()
+
+
+def load(db, root, shared=None, preloaded=None):
     """Create every export table plus ``export_files``; returns ``{table: info}`` for reporting."""
     root = Path(root)
     found = _find(root)
@@ -913,7 +970,12 @@ def load(db, root, shared=None):
         info = dict(rows=None, failures={}, missing=[], availability="missing")
         report[table] = info
         written = False
-        if path is not None:
+        cached_result = preloaded.pop(table, None) if preloaded is not None else None
+        if cached_result is not None:
+            _, info = cached_result
+            written = True
+            report[table] = info
+        elif path is not None:
             info["availability"] = "unreadable"
             try:
                 _, info = _write(db, table, path, cols, kind is not None, source, shared=shared, kind=kind)
@@ -931,16 +993,95 @@ def load(db, root, shared=None):
     return report
 
 
-def _write(db, table, path, cols, has_row_id, source, *, shared=None, kind=None):
+def _write_from_shared_csv(db, table, cols, has_row_id, source, cached, *, toggle_insertion_order=True):
+    """Cast straight from a ``facts`` temp table without materializing an intermediate copy."""
+    raw_table = cached["table"]
+    header = cached["header"]
+    columns = cached.get("columns") or {}
+    index = {}
+    for position, name in enumerate(header):
+        index.setdefault(name, position)
+    present = [(position, c) for c in cols if (position := index.get(c[0])) is not None]
+    present_names = {c[2] for _, c in present}
+    missing = [c[0] for c in cols if c[0] not in index]
+    pos_by_name = {c[2]: position for position, c in present}
+
+    def raw_expr(position):
+        column = columns.get(position)
+        ref = f'"{column}"' if column is not None else f"c{position}"
+        return f"nullif(nullif({ref}, ''), 'N/A')"
+
+    raw_exprs = {name: raw_expr(pos_by_name[name]) for name in present_names}
+    raw_exprs_t = {
+        name: f"nullif(nullif({f't.{chr(34)}{columns[pos_by_name[name]]}{chr(34)}' if pos_by_name[name] in columns else f't.c{pos_by_name[name]}'}, ''), 'N/A')"
+        for name in present_names
+    }
+    casts = {name: (NEVER_FAIL.get(kind) or SQL_CASTS[kind]).format(v=raw_exprs[name])
+             for _, kind, name in cols if name in present_names}
+    probe_cols = [(src, kind, name) for src, kind, name in cols if name in present_names and kind in SQL_CASTS]
+    previous_order = _preserve_insertion_order(db) if toggle_insertion_order else None
+    try:
+        rows = db.execute(f"SELECT count(*) FROM temp.{raw_table}").fetchone()[0]
+        mapped = bool(source and source[1] in ("available", "partial") and source[2] == rows)
+        if mapped and has_row_id:
+            db.execute(f"DROP TABLE IF EXISTS temp.m_{table}")
+            db.execute(f"CREATE TEMP TABLE m_{table} AS SELECT ordinal, row_id FROM source_rows "
+                       f"WHERE source_id = {int(source[0])} AND subrow = 0")
+        select = ["t.rowid + 1 AS ordinal"] + (
+            ["m.row_id AS row_id" if mapped else "CAST(NULL AS BIGINT) AS row_id"] if has_row_id else []
+        )
+        for _, kind, name in cols:
+            expr = (NEVER_FAIL.get(kind) or SQL_CASTS[kind]).format(v=raw_exprs_t[name]) if name in present_names else "NULL"
+            select.append(f'CAST({expr} AS {TYPES[kind]}) AS "{name}"')
+        join = f"LEFT JOIN m_{table} m ON m.ordinal = t.rowid + 1" if mapped and has_row_id else ""
+        try:
+            if toggle_insertion_order:
+                _set_preserve_insertion_order(db, False)
+            db.execute(f"CREATE TABLE {table} AS SELECT {', '.join(select)} FROM temp.{raw_table} t {join}")
+        finally:
+            if toggle_insertion_order:
+                _set_preserve_insertion_order(db, previous_order)
+        failures = _csv_cast_failures(db, f"temp.{raw_table}", table, probe_cols, casts, rows, raw_exprs=raw_exprs)
+        linked = mapped or not has_row_id
+        return rows, dict(
+            availability="available" if linked else "partial",
+            rows=rows, failures={k: v for k, v in failures.items() if v}, missing=missing,
+        )
+    except duckdb.Error:
+        try:
+            db.execute(f"DROP TABLE IF EXISTS {table}")
+        except duckdb.Error:
+            pass
+        return None
+    finally:
+        if toggle_insertion_order:
+            _set_preserve_insertion_order(db, previous_order)
+        for temp_name in (f"temp.{raw_table}", f"temp.m_{table}"):
+            try:
+                db.execute(f"DROP TABLE IF EXISTS {temp_name}")
+            except duckdb.Error:
+                pass
+
+
+def _write(db, table, path, cols, has_row_id, source, *, shared=None, kind=None, toggle_insertion_order=True):
     """One file -> final table. Row links need the importer to have read the same number of rows."""
     tmp = f"x_{table}"
     csv_file = path.name.endswith(".csv")
     if csv_file:
-        previous_order = _preserve_insertion_order(db)
+        cached = shared.take_csv(kind) if shared is not None and kind is not None else None
+        if cached is not None:
+            result = _write_from_shared_csv(
+                db, table, cols, has_row_id, source, cached,
+                toggle_insertion_order=toggle_insertion_order,
+            )
+            if result is not None:
+                return result
+        previous_order = _preserve_insertion_order(db) if toggle_insertion_order else None
         try:
             # Raw CSV ordinals depend on rowid insertion order.
-            _set_preserve_insertion_order(db, True)
-            missing, present = _read_csv(db, path, cols, tmp, shared=shared, kind=kind)
+            if toggle_insertion_order:
+                _set_preserve_insertion_order(db, True)
+            missing, present = _read_csv(db, path, cols, tmp)
             rows = db.execute(f"SELECT count(*) FROM {tmp}").fetchone()[0]
             mapped = bool(source and source[1] in ("available", "partial") and source[2] == rows)
             casts = {name: (NEVER_FAIL.get(kind) or SQL_CASTS[kind]).format(v=f'"{name}"') for _, kind, name in cols if name in present}
@@ -958,15 +1099,18 @@ def _write(db, table, path, cols, has_row_id, source, *, shared=None, kind=None)
                 select.append(f'CAST({expr} AS {TYPES[kind]}) AS "{name}"')
             join = f"LEFT JOIN m_{table} m ON m.ordinal = t.rowid + 1" if mapped and has_row_id else ""
             try:
-                _set_preserve_insertion_order(db, False)
+                if toggle_insertion_order:
+                    _set_preserve_insertion_order(db, False)
                 db.execute(f"CREATE TABLE {table} AS SELECT {', '.join(select)} FROM {tmp} t {join}")
             finally:
-                _set_preserve_insertion_order(db, previous_order)
+                if toggle_insertion_order:
+                    _set_preserve_insertion_order(db, previous_order)
             failures = _csv_cast_failures(db, tmp, table, probe_cols, casts, rows)
             db.execute(f"DROP TABLE IF EXISTS temp.{tmp}")
             db.execute(f"DROP TABLE IF EXISTS temp.m_{table}")
         finally:
-            _set_preserve_insertion_order(db, previous_order)
+            if toggle_insertion_order:
+                _set_preserve_insertion_order(db, previous_order)
     else:
         import polars as pl
         rows, values, failures, missing = _read_json(path, cols, shared=shared, kind=kind)

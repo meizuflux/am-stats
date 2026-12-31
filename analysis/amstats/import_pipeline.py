@@ -1002,22 +1002,24 @@ def _run_reconcile_stage(ctx: _StageContext) -> str:
 
     _cleanup_temp_db(ctx.temp_db)
     connection = duckdb.connect(str(ctx.temp_db))
-    # This private file is written once and checkpointed at the end; automatic checkpoints
-    # in between only leave dead blocks behind.
-    connection.execute("SET checkpoint_threshold='1TB'")
+    # Keep DuckDB's default checkpoint threshold: deferring checkpoints to 1TB writes
+    # hundreds of MB to an uncompressed WAL only to re-read and compress it at the end.
     ctx.connection = connection
     activity_dir = ctx.inspection["activity_dir"]
     shared = facts.SharedExportData()
-    facts_report = facts.build(
-        connection,
-        activity_dir,
-        ctx.snapshot_id,
-        resolve=True,
-        utc_end=True,
-        supplements=supplements,
-        progress=on_facts_progress,
-        shared=shared,
-    )
+    from amstats.storage import export_tables
+
+    with export_tables.preload_click_activity(connection, activity_dir) as preloaded:
+        facts_report = facts.build(
+            connection,
+            activity_dir,
+            ctx.snapshot_id,
+            resolve=True,
+            utc_end=True,
+            supplements=supplements,
+            progress=on_facts_progress,
+            shared=shared,
+        )
     if facts_report["sources"]["tracks"]["availability"] != "available":
         raise StageFailure(
             stage.id,
@@ -1026,9 +1028,7 @@ def _run_reconcile_stage(ctx: _StageContext) -> str:
             "Download the export again and retry.",
             code="unreadable_library_tracks",
         )
-    from amstats.storage import export_tables
-
-    export_tables.load(connection, activity_dir, shared=shared)
+    export_tables.load(connection, activity_dir, shared=shared, preloaded=preloaded)
     total_records = sum(
         int(info.get("rows") or 0)
         for info in (facts_report.get("sources") or {}).values()

@@ -295,3 +295,111 @@ def test_csv_cast_failure_counts_fallback_when_join_not_one_to_one(tmp_path):
         "play_count": 1,
     }
     assert db.execute("SELECT count(*) FROM export_daily_tracks").fetchone() == (3,)
+
+def test_shared_csv_mirror_reads_directly_without_temp_copy(tmp_path):
+    from amstats.storage import facts
+
+    csv_path = tmp_path / "Apple Music Activity" / "Apple Music - Play History Daily Tracks.csv"
+    write_csv(csv_path, "export_daily_tracks", [
+        {"Track Identifier": "1", "Media type": "AUDIO", "Date Played": "20250101", "Play Count": "2"},
+        {"Track Identifier": "2", "Media type": "AUDIO", "Date Played": "bad", "Play Count": "N/A"},
+        {"Track Identifier": "3", "Media type": "AUDIO", "Date Played": "", "Play Count": "bad"},
+    ])
+    db = make_db([(1, "daily", "available", 3, [10, 11, 12])])
+    db.execute(
+        "CREATE TEMP TABLE _fast_daily AS "
+        "SELECT '1' AS track_id_raw, 'AUDIO' AS media_raw, '20250101' AS date_raw, '2' AS plays_raw "
+        "UNION ALL SELECT '2', 'AUDIO', 'bad', 'N/A' "
+        "UNION ALL SELECT '3', 'AUDIO', '', 'bad'"
+    )
+    shared = facts.SharedExportData()
+    shared.csv_data["daily"] = {
+        "table": "_fast_daily",
+        "header": ["Track Identifier", "Media type", "Date Played", "Play Count"],
+        "columns": {0: "track_id_raw", 1: "media_raw", 2: "date_raw", 3: "plays_raw"},
+    }
+    spy = _SpyConnection(db)
+    report = et.load(spy, tmp_path, shared=shared)
+    assert report["export_daily_tracks"]["availability"] == "available"
+    assert report["export_daily_tracks"]["rows"] == 3
+    assert report["export_daily_tracks"]["failures"] == {"date_played": 1, "play_count": 1}
+    assert not any("CREATE TEMP TABLE x_export_daily_tracks" in q for q in spy.queries)
+    assert not any(
+        r[0] == "_fast_daily"
+        for r in db.execute("SELECT table_name FROM duckdb_tables() WHERE temporary").fetchall()
+    )
+    rows = db.execute(
+        "SELECT ordinal, row_id, track_identifier, date_played, play_count "
+        "FROM export_daily_tracks ORDER BY ordinal"
+    ).fetchall()
+    assert rows == [
+        (1, 10, 1, datetime(2025, 1, 1).date(), 2),
+        (2, 11, 2, None, None),
+        (3, 12, 3, None, None),
+    ]
+
+
+def test_preload_click_activity_loads_and_skips_insertion_order_toggle(tmp_path):
+    csv_path = tmp_path / "Apple_Media_Services" / "Apple Music Activity" / "Apple Music Click Activity.csv"
+    write_csv(csv_path, "export_click_activity", [
+        {"Action Type": "play", "Client Timezone Offset": "-18000"},
+        {"Action Type": "skip", "Client Timezone Offset": "bad"},
+        {"Action Type": "pause", "Client Timezone Offset": ""},
+    ])
+    db = make_db()
+    db.execute("SET preserve_insertion_order=true")
+    with et.preload_click_activity(db, tmp_path) as preloaded:
+        pass
+    assert "export_click_activity" in preloaded
+    report = et.load(db, tmp_path, preloaded=preloaded)
+    assert report["export_click_activity"]["availability"] == "available"
+    assert report["export_click_activity"]["rows"] == 3
+    assert report["export_click_activity"]["failures"] == {"client_timezone_offset": 1}
+    assert db.execute(
+        "SELECT ordinal, action_type, client_timezone_offset "
+        "FROM export_click_activity ORDER BY ordinal"
+    ).fetchall() == [(1, "play", -18000), (2, "skip", None), (3, "pause", None)]
+    assert db.execute("SELECT current_setting('preserve_insertion_order')").fetchone()[0] is True
+
+
+def test_preload_click_activity_falls_back_when_worker_fails(tmp_path):
+    csv_path = tmp_path / "Apple Music Click Activity.csv"
+    write_csv(csv_path, "export_click_activity", [
+        {"Action Type": "play", "Client Timezone Offset": "0"},
+    ])
+    db = make_db()
+    real_write = et._write
+    calls = []
+
+    def fail_first_click(*args, **kwargs):
+        calls.append(kwargs.get("toggle_insertion_order", True))
+        if len(calls) == 1:
+            raise OSError("synthetic worker failure")
+        return real_write(*args, **kwargs)
+
+    et._write = fail_first_click
+    try:
+        with et.preload_click_activity(db, tmp_path) as preloaded:
+            pass
+    finally:
+        et._write = real_write
+    assert calls == [False]
+    assert "export_click_activity" not in preloaded
+    report = et.load(db, tmp_path, preloaded=preloaded)
+    assert report["export_click_activity"]["availability"] == "available"
+    assert report["export_click_activity"]["rows"] == 1
+
+
+def test_preload_click_activity_falls_back_when_thread_start_raises(tmp_path):
+    import threading
+    from unittest import mock
+
+    csv_path = tmp_path / "Apple Music Click Activity.csv"
+    write_csv(csv_path, "export_click_activity", [{"Action Type": "play"}])
+    db = make_db()
+    with mock.patch.object(threading.Thread, "start", side_effect=RuntimeError("no threads")):
+        with et.preload_click_activity(db, tmp_path) as preloaded:
+            pass
+    assert preloaded == {}
+    report = et.load(db, tmp_path, preloaded=preloaded)
+    assert report["export_click_activity"]["rows"] == 1

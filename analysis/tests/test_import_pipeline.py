@@ -1350,6 +1350,63 @@ class FailsafeTests(unittest.TestCase):
             import_pipeline.FORBIDDEN_V1_TABLES,
         )
 
+    def test_reconcile_uses_default_checkpoint_threshold_and_preloads_click_activity(self) -> None:
+        from amstats.storage import export_tables, facts
+
+        with tempfile.TemporaryDirectory(prefix="amstats-reconcile-ckpt-") as td:
+            export_dir = Path(td) / "export"
+            demo.generate_export(export_dir, seed=demo.DEFAULT_SEED, scale="small")
+            out_dir = Path(td) / "out"
+            progress = Path(td) / "progress.jsonl"
+            executed_sql: list[str] = []
+            preload_calls: list[Path] = []
+            load_preloaded: list[object] = []
+            real_connect = duckdb.connect
+            real_preload = export_tables.preload_click_activity
+            real_load = export_tables.load
+
+            class RecordingConnection:
+                def __init__(self, conn):
+                    self._conn = conn
+
+                def execute(self, sql, *args, **kwargs):
+                    executed_sql.append(str(sql))
+                    return self._conn.execute(sql, *args, **kwargs)
+
+                def __getattr__(self, name):
+                    return getattr(self._conn, name)
+
+            def recording_connect(database=":memory:", *args, **kwargs):
+                return RecordingConnection(real_connect(database, *args, **kwargs))
+
+            @contextlib.contextmanager
+            def spy_preload(db, root):
+                preload_calls.append(Path(root))
+                raw = db._conn if isinstance(db, RecordingConnection) else db
+                with real_preload(raw, root) as preloaded:
+                    yield preloaded
+
+            def spy_load(db, root, shared=None, preloaded=None):
+                load_preloaded.append(preloaded)
+                return real_load(db, root, shared=shared, preloaded=preloaded)
+
+            with (
+                mock.patch.object(duckdb, "connect", side_effect=recording_connect),
+                mock.patch.object(export_tables, "preload_click_activity", side_effect=spy_preload),
+                mock.patch.object(export_tables, "load", side_effect=spy_load),
+            ):
+                rc, _ = _run_pipeline_isolated(
+                    input_path=export_dir,
+                    output=out_dir,
+                    progress=progress,
+                )
+
+            self.assertEqual(rc, 0)
+            self.assertFalse(any("checkpoint_threshold" in sql.lower() for sql in executed_sql))
+            self.assertEqual(len(preload_calls), 1)
+            self.assertEqual(len(load_preloaded), 1)
+            self.assertIsInstance(load_preloaded[0], dict)
+
 
 if __name__ == "__main__":
     unittest.main()
