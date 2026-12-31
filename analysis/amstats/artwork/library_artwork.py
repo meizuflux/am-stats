@@ -205,8 +205,15 @@ def export_library_artwork(
     artwork_dir: Path = _shared.AMP_ARTWORK_INPUT_DIR,
     lister: TrackLister | None = None,
     timeout: float = 60.0,
+    artwork_index: _shared.ArtworkDirectoryIndex | None = None,
+    media_scan: _shared.MediaScan | None = None,
 ) -> dict[str, int | bool]:
-    active_lister = lister or default_track_lister
+    if lister is not None:
+        active_lister = lister
+    elif media_scan is not None:
+        active_lister = lambda scan_timeout: media_scan.tracks(scan_timeout, default_track_lister)
+    else:
+        active_lister = default_track_lister
     stats: dict[str, int | bool] = {
         "tracks": 0,
         "matched": 0,
@@ -277,6 +284,7 @@ def export_library_artwork(
 
     # Cache file resolution per artworkd hash string so albums aren't globbed repeatedly.
     resolved_by_hash: dict[str, tuple[str, str, int, int, int, str] | None] = {}
+    index = artwork_index if artwork_index is not None else _shared.ArtworkDirectoryIndex()
 
     for raw_pid, title, artist, album in tracks:
         signed = _artist.decimal_persistent_id_to_signed_int64(raw_pid)
@@ -292,7 +300,9 @@ def export_library_artwork(
 
         cached = resolved_by_hash.get(entry_id)
         if entry_id not in resolved_by_hash:
-            source_file = _shared._find_artwork_file(artwork_dir, hash_string, img_kind, cache_id)
+            source_file = _shared._find_artwork_file(
+                artwork_dir, hash_string, img_kind, cache_id, index=index
+            )
             if source_file is None:
                 resolved_by_hash[entry_id] = None
                 continue

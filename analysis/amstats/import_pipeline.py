@@ -958,6 +958,7 @@ def _run_reconcile_stage(ctx: _StageContext) -> str:
     connection.execute("SET checkpoint_threshold='1TB'")
     ctx.connection = connection
     activity_dir = ctx.inspection["activity_dir"]
+    shared = facts.SharedExportData()
     facts_report = facts.build(
         connection,
         activity_dir,
@@ -966,6 +967,7 @@ def _run_reconcile_stage(ctx: _StageContext) -> str:
         utc_end=True,
         supplements=supplements,
         progress=on_facts_progress,
+        shared=shared,
     )
     if facts_report["sources"]["tracks"]["availability"] != "available":
         raise StageFailure(
@@ -977,7 +979,7 @@ def _run_reconcile_stage(ctx: _StageContext) -> str:
         )
     from amstats.storage import export_tables
 
-    export_tables.load(connection, activity_dir)
+    export_tables.load(connection, activity_dir, shared=shared)
     total_records = sum(
         int(info.get("rows") or 0)
         for info in (facts_report.get("sources") or {}).values()
@@ -1051,11 +1053,17 @@ def _run_optional_artwork_exports(
     Mirrors the former standalone subprocess exit codes without aborting the
     core DB import on failure, and emits aggregate counts / enum IDs only.
     """
+    from amstats.artwork import playlist_artwork
+
+    artwork_index = playlist_artwork.ArtworkDirectoryIndex()
+    media_scan = playlist_artwork.MediaScan()
 
     def _run_library() -> tuple[bool, str]:
         from amstats.artwork import library_artwork
 
-        stats = library_artwork.export_library_artwork(artwork_root)
+        stats = library_artwork.export_library_artwork(
+            artwork_root, artwork_index=artwork_index, media_scan=media_scan
+        )
         line = (
             "Library artwork: "
             f"tracks={stats['tracks']} matched={stats['matched']} "
@@ -1072,7 +1080,7 @@ def _run_optional_artwork_exports(
         from amstats.artwork import playlist_artwork
 
         stats = playlist_artwork.export_playlist_artwork(
-            None, artwork_root / "playlists"
+            None, artwork_root / "playlists", artwork_index=artwork_index
         )
         line = (
             "Playlist artwork: "
@@ -1087,7 +1095,9 @@ def _run_optional_artwork_exports(
     def _run_artists() -> tuple[bool, str]:
         from amstats.artwork import artist_artwork
 
-        stats = artist_artwork.export_artist_artwork(artwork_root / "artists")
+        stats = artist_artwork.export_artist_artwork(
+            artwork_root / "artists", artwork_index=artwork_index, media_scan=media_scan
+        )
         line = (
             "Artist artwork: "
             f"checked={stats['checked']} saved={stats['saved']} "

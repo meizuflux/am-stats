@@ -65,6 +65,55 @@ SORT_KEYS = {
     "track_identifiers": "namespace, track_id, row_id",
 }
 
+SHARED_JSON_KINDS = frozenset({
+    "tracks", "imports", "albums", "artists", "playlists", "import_playlists", "transactions",
+})
+DEFAULT_SHARED_JSON_RECORDS = 50_000
+
+
+class SharedExportData:
+    """Bounded per-import raw parse cache shared with the export_tables mirror."""
+
+    def __init__(self, *, max_json_records: int = DEFAULT_SHARED_JSON_RECORDS) -> None:
+        self.max_json_records = max(0, int(max_json_records))
+        self.json_data: dict[str, list] = {}
+        self._json_records = 0
+        self.csv_data: dict[str, dict[str, object]] = {}
+
+    def cache_json(self, kind: str, records: list) -> None:
+        if self.max_json_records <= 0 or kind in self.json_data:
+            return
+        if self._json_records + len(records) > self.max_json_records:
+            return
+        self.json_data[kind] = records
+        self._json_records += len(records)
+
+    def take_json(self, kind: str) -> list | None:
+        records = self.json_data.pop(kind, None)
+        if records is not None:
+            self._json_records -= len(records)
+        return records
+
+    def take_csv(self, kind: str) -> dict[str, object] | None:
+        return self.csv_data.pop(kind, None)
+
+
+def _shared_csv_extra_indices(kind: str, header, col_index) -> tuple[int, ...]:
+    from amstats.storage import export_tables
+
+    table = {"activity": "export_play_activity", "daily": "export_daily_tracks"}.get(kind)
+    if table is None:
+        return ()
+    export_index = {}
+    for position, name in enumerate(header):
+        export_index.setdefault(name, position)
+    indices = set()
+    for src, _, _ in export_tables._parse(export_tables.COLUMNS[table]):
+        for idx in (col_index.get(src), export_index.get(src)):
+            if idx is not None:
+                indices.add(idx)
+    return tuple(sorted(indices))
+
 
 class Stage:
     """Private unconstrained batches. Fill each final table once, sorted, then check its keys."""
@@ -553,7 +602,7 @@ def _validate_csv_header(path, kind):
     return header, col_index
 
 
-def _load_csv_temp(db, table_name, path, header, col_index, wanted_cols, trimmed=()):
+def _load_csv_temp(db, table_name, path, header, col_index, wanted_cols, trimmed=(), extra_columns=()):
     """Load the wanted columns as raw text, in file order: a row's ordinal is ``rowid + 1``.
 
     Columns in ``trimmed`` also get an ASCII-trimmed ``<alias>_t``. The CSV scan uses every
@@ -571,6 +620,8 @@ def _load_csv_temp(db, table_name, path, header, col_index, wanted_cols, trimmed
         if alias in trimmed:
             raw = "CAST(NULL AS VARCHAR)" if idx is None else f"coalesce(c{idx}, '')"
             select_parts.append(f"trim({raw}, {_ASCII_WS_SQL}) AS {alias}_t")
+    for idx in extra_columns:
+        select_parts.append(f"c{idx} AS c{idx}")
     db.execute(f"DROP TABLE IF EXISTS temp.{table_name}")
     db.execute(f"""
         CREATE TEMP TABLE {table_name} AS
@@ -622,7 +673,7 @@ def _rollback_fast_ingest(stage, kind, saved_row_id, saved_expected, saved_first
     stage.last = saved_last
 
 
-def _ingest_activity_fast(stage, path):
+def _ingest_activity_fast(stage, path, shared=None):
     """DuckDB-vectorized Play Activity ingest with exact Python parity fallback."""
     header, col_index = _validate_csv_header(path, "activity")
     db = stage.db
@@ -663,9 +714,12 @@ def _ingest_activity_fast(stage, path):
     tmp = "_fast_act"
     temps = [tmp, f"{tmp}_dur", f"{tmp}_ts", f"{tmp}_norm", f"{tmp}_txt", f"{tmp}_out"]
     try:
+        extra = _shared_csv_extra_indices("activity", header, col_index) if shared is not None else ()
         untrimmed = {"song_raw", "artist_raw", "album_raw", "transition_raw", "user_transition_raw", "client_raw"}
         _load_csv_temp(db, tmp, path, header, col_index, wanted,
-                       trimmed={alias for alias, _ in wanted} - untrimmed)
+                       trimmed={alias for alias, _ in wanted} - untrimmed, extra_columns=extra)
+        if shared is not None:
+            shared.csv_data["activity"] = {"table": tmp, "header": list(header)}
         # Check for non-ASCII strings in text-only columns to guarantee Python strip() parity.
         txt_cols = (
             "event_type", "media_type", "item_type_raw", "end_reason_raw",
@@ -992,10 +1046,12 @@ def _ingest_activity_fast(stage, path):
             stage.day(max_day)
     finally:
         for name in temps:
+            if shared is not None and name == tmp and shared.csv_data.get("activity", {}).get("table") == tmp:
+                continue
             db.execute(f"DROP TABLE IF EXISTS temp.{name}")
 
 
-def _ingest_daily_fast(stage, path):
+def _ingest_daily_fast(stage, path, shared=None):
     """DuckDB-vectorized Daily Tracks ingest with exact Python parity fallback."""
     header, col_index = _validate_csv_header(path, "daily")
     db = stage.db
@@ -1017,7 +1073,10 @@ def _ingest_daily_fast(stage, path):
     tmp = "_fast_daily"
     temps = [tmp, f"{tmp}_desc", f"{tmp}_hrs", f"{tmp}_txt", f"{tmp}_out"]
     try:
-        _load_csv_temp(db, tmp, path, header, col_index, wanted)
+        extra = _shared_csv_extra_indices("daily", header, col_index) if shared is not None else ()
+        _load_csv_temp(db, tmp, path, header, col_index, wanted, extra_columns=extra)
+        if shared is not None:
+            shared.csv_data["daily"] = {"table": tmp, "header": list(header)}
         # Distinct media/description/hours/text lookups via Python for 100% parity.
         media_vals = [r[0] for r in db.execute(f"SELECT DISTINCT media_raw FROM temp.{tmp} WHERE media_raw IS NOT NULL").fetchall()]
         non_audio_media = {v for v in media_vals if library.clean_display(v).upper() != "AUDIO"}
@@ -1228,12 +1287,17 @@ def _ingest_daily_fast(stage, path):
         stage.day(max_day)
     finally:
         for name in temps:
+            if shared is not None and name == tmp and shared.csv_data.get("daily", {}).get("table") == tmp:
+                continue
             db.execute(f"DROP TABLE IF EXISTS temp.{name}")
 
 
-def read_rows(path, kind):
+def read_rows(path, kind, shared=None):
     if path.suffix == ".zip":
-        yield from library.load_json_zip(path)
+        records = library.load_json_zip(path)
+        if shared is not None and kind in SHARED_JSON_KINDS:
+            shared.cache_json(kind, records)
+        yield from records
         return
     header, _ = _validate_csv_header(path, kind)
     with path.open(encoding="utf-8-sig", newline="") as handle:
@@ -1511,7 +1575,7 @@ def _finalize_import_positions(stage):
         )
 
 
-def ingest(stage, root, supplements=None, progress=None):
+def ingest(stage, root, supplements=None, progress=None, shared=None):
     files = dict(FILES)
     explicit = supplements or {}
     if supplements is not None:
@@ -1542,9 +1606,9 @@ def ingest(stage, root, supplements=None, progress=None):
             saved_first, saved_last = stage.first, stage.last
             try:
                 if kind == "activity":
-                    _ingest_activity_fast(stage, path)
+                    _ingest_activity_fast(stage, path, shared=shared)
                 else:
-                    _ingest_daily_fast(stage, path)
+                    _ingest_daily_fast(stage, path, shared=shared)
                 used_fast = True
             except (duckdb.Error, OSError, ValueError, csv.Error):
                 # Clean up any partial fast-path rows before falling back to row-by-row consume().
@@ -1553,7 +1617,7 @@ def ingest(stage, root, supplements=None, progress=None):
                 )
                 used_fast = False
         if state == "available" and not used_fast:
-            rows = supplemental_rows(path, kind) if kind in EVIDENCE_FILES else read_rows(path, kind)
+            rows = supplemental_rows(path, kind) if kind in EVIDENCE_FILES else read_rows(path, kind, shared=shared)
             with closing(rows):
                 while True:
                     try:
@@ -1642,14 +1706,14 @@ def reconcile(db, expected, totals, child_counts):
     return result
 
 
-def build(db, root, snapshot_id, *, resolve=False, utc_end=False, supplements=None, progress=None):
+def build(db, root, snapshot_id, *, resolve=False, utc_end=False, supplements=None, progress=None, shared=None):
     """Use an empty private connection. No enrichment, snapshot discovery or publication."""
     root = common.locate_activity_dir(root, [FILES["activity"]])
     keys.create(db, BULK)
     insert_rows(db, "metadata", [("schema_version", "2"), ("snapshot_id", str(snapshot_id)),
                                  ("resolver_version", "1" if resolve else "pending"), ("normalization_version", "1")])
     stage = Stage(db)
-    expected = ingest(stage, root, supplements, progress=progress)
+    expected = ingest(stage, root, supplements, progress=progress, shared=shared)
     stage.finish(resolve, utc_end, progress=progress)
     _emit(progress, "reconcile", 0.97)
     report = reconcile(db, expected, stage.expected, stage.child_counts)

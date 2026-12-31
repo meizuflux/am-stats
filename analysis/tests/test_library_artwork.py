@@ -20,7 +20,7 @@ _ANALYSIS_DIR = Path(__file__).resolve().parent.parent
 if str(_ANALYSIS_DIR) not in sys.path:
     sys.path.insert(0, str(_ANALYSIS_DIR))
 
-from amstats.artwork import artist_artwork, library_artwork
+from amstats.artwork import artist_artwork, library_artwork, playlist_artwork
 
 TINY_JPEG = b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00\xff\xd9"
 TINY_PNG = (
@@ -169,6 +169,100 @@ class LibraryArtworkTests(unittest.TestCase):
 
             self.assertEqual(destination.read_bytes(), b"keep-existing")
             self.assertEqual([p.name for p in root.rglob("*.tmp")], [])
+
+    def test_shared_media_scan_enumerates_tracks_and_artists_once(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            db_path, art_dir = _build_synthetic_db(
+                root,
+                [
+                    {"pid": "10", "hash": "TRACKHASH", "kind": 6, "ext": "png", "data": TINY_PNG},
+                    {"pid": "20", "hash": "ARTHASH", "kind": 45, "ext": "jpeg", "data": TINY_JPEG},
+                ],
+            )
+            con = sqlite3.connect(db_path)
+            con.execute("ALTER TABLE ZSOURCEINFO ADD COLUMN ZURL VARCHAR")
+            con.commit()
+            con.close()
+            calls = []
+            combined = json.dumps(
+                {
+                    "tracks": [["10", "Title", "Artist", "Album"]],
+                    "artists": [["20", "Artist Two"]],
+                }
+            )
+
+            def media_lister(_timeout):
+                calls.append(1)
+                return 0, combined, ""
+
+            scan = playlist_artwork.MediaScan(lister=media_lister)
+            with unittest.mock.patch.object(
+                library_artwork,
+                "default_track_lister",
+                side_effect=AssertionError("track lister should not run"),
+            ), unittest.mock.patch.object(
+                artist_artwork,
+                "default_artist_lister",
+                side_effect=AssertionError("artist lister should not run"),
+            ):
+                lib_stats = library_artwork.export_library_artwork(
+                    root / "library", artwork_db=db_path, artwork_dir=art_dir, media_scan=scan
+                )
+                artist_stats = artist_artwork.export_artist_artwork(
+                    root / "artists", artwork_db=db_path, artwork_dir=art_dir, media_scan=scan
+                )
+
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(lib_stats["tracks"], 1)
+            self.assertEqual(lib_stats["entries"], 1)
+            self.assertEqual(lib_stats["errors"], 0)
+            self.assertEqual(artist_stats["saved"], 1)
+            self.assertEqual(artist_stats["errors"], 0)
+
+    def test_shared_media_scan_failure_falls_back_independently(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            db_path, art_dir = _build_synthetic_db(
+                root,
+                [
+                    {"pid": "10", "hash": "TRACKHASH", "kind": 6, "ext": "png", "data": TINY_PNG},
+                    {"pid": "20", "hash": "ARTHASH", "kind": 45, "ext": "jpeg", "data": TINY_JPEG},
+                ],
+            )
+            scan_calls, track_calls, artist_calls = [], [], []
+
+            def combined(_timeout):
+                scan_calls.append(1)
+                return 1, "", "failed"
+
+            def fallback_tracks(_timeout):
+                track_calls.append(1)
+                return 0, json.dumps([["10", "Title", "Artist", "Album"]]), ""
+
+            def fallback_artists(_timeout):
+                artist_calls.append(1)
+                return 1, "", "failed"
+
+            scan = playlist_artwork.MediaScan(lister=combined)
+            with unittest.mock.patch.object(
+                library_artwork, "default_track_lister", side_effect=fallback_tracks
+            ), unittest.mock.patch.object(
+                artist_artwork, "default_artist_lister", side_effect=fallback_artists
+            ):
+                lib_stats = library_artwork.export_library_artwork(
+                    root / "library", artwork_db=db_path, artwork_dir=art_dir, media_scan=scan
+                )
+                artist_stats = artist_artwork.export_artist_artwork(
+                    root / "artists", artwork_db=db_path, artwork_dir=art_dir, media_scan=scan
+                )
+
+            self.assertEqual(len(scan_calls), 1)
+            self.assertEqual(len(track_calls), 1)
+            self.assertEqual(len(artist_calls), 1)
+            self.assertEqual(lib_stats["tracks"], 1)
+            self.assertEqual(lib_stats["errors"], 0)
+            self.assertEqual(artist_stats["errors"], 1)
 
     def test_exports_prefers_embedded_merges_existing_and_is_aggregate_only(self):
         with tempfile.TemporaryDirectory() as tmp:

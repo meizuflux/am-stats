@@ -132,6 +132,8 @@ def _lookup_artist_file(
     cursor: sqlite3.Cursor,
     artwork_dir: Path,
     persistent_id: str,
+    *,
+    index: _shared.ArtworkDirectoryIndex | None = None,
 ) -> Path | None:
     signed_id = decimal_persistent_id_to_signed_int64(persistent_id)
     if signed_id is None:
@@ -141,7 +143,7 @@ def _lookup_artist_file(
         if not isinstance(hash_string, str) or not isinstance(kind, int):
             continue
         cid = cache_id if isinstance(cache_id, int) else None
-        match = _shared._find_artwork_file(artwork_dir, hash_string, kind, cid)
+        match = _shared._find_artwork_file(artwork_dir, hash_string, kind, cid, index=index)
         if match is not None:
             return match
     return None
@@ -156,8 +158,15 @@ def export_artist_artwork(
     artwork_dir: Path = _shared.AMP_ARTWORK_INPUT_DIR,
     lister: ArtistLister | None = None,
     timeout: float = 45.0,
+    artwork_index: _shared.ArtworkDirectoryIndex | None = None,
+    media_scan: _shared.MediaScan | None = None,
 ) -> dict[str, int | bool]:
-    active_lister = lister or default_artist_lister
+    if lister is not None:
+        active_lister = lister
+    elif media_scan is not None:
+        active_lister = lambda scan_timeout: media_scan.artists(scan_timeout, default_artist_lister)
+    else:
+        active_lister = default_artist_lister
     stats: dict[str, int | bool] = {
         "checked": 0,
         "saved": 0,
@@ -212,6 +221,7 @@ def export_artist_artwork(
         stats["errors"] = int(stats["errors"]) + len(pending)
         return stats
 
+    index = artwork_index if artwork_index is not None else _shared.ArtworkDirectoryIndex()
     try:
         cursor = con.cursor()
         for key, pids in pending:
@@ -219,7 +229,7 @@ def export_artist_artwork(
             source_file: Path | None = None
             try:
                 for pid in pids:
-                    source_file = _lookup_artist_file(cursor, artwork_dir, pid)
+                    source_file = _lookup_artist_file(cursor, artwork_dir, pid, index=index)
                     if source_file is not None:
                         break
             except sqlite3.Error:

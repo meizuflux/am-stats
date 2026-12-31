@@ -781,8 +781,11 @@ def _polars_type(kind):
             "date8": pl.Date, "list": pl.List(pl.String)}.get(kind, pl.Datetime("us") if TYPES[kind] == "TIMESTAMP" else pl.String)
 
 
-def _read_json(path, cols):
-    records = [r if isinstance(r, dict) else {} for r in library.load_json_zip(path)]
+def _read_json(path, cols, *, shared=None, kind=None):
+    records = shared.take_json(kind) if shared is not None and kind is not None else None
+    if records is None:
+        records = library.load_json_zip(path)
+    records = [r if isinstance(r, dict) else {} for r in records]
     failures = dict.fromkeys((c[2] for c in cols), 0)
     values = {name: [] for _, _, name in cols}
     for record in records:
@@ -796,8 +799,29 @@ def _read_json(path, cols):
     return len(records), values, failures, missing
 
 
-def _read_csv(db, path, cols, tmp):
+def _read_csv(db, path, cols, tmp, *, shared=None, kind=None):
     """Raw wanted columns into temp table ``tmp`` (file order: ordinal = rowid + 1)."""
+    cached = shared.take_csv(kind) if shared is not None and kind is not None else None
+    if cached is not None:
+        raw_table = cached["table"]
+        header = cached["header"]
+        index = {}
+        for position, name in enumerate(header):
+            index.setdefault(name, position)
+        present = [(position, c) for c in cols if (position := index.get(c[0])) is not None]
+        select = ", ".join(f"nullif(nullif(c{position}, ''), 'N/A') AS \"{c[2]}\"" for position, c in present) or "1 AS _"
+        try:
+            db.execute(f"DROP TABLE IF EXISTS temp.{tmp}")
+            db.execute(f"CREATE TEMP TABLE {tmp} AS SELECT {select} FROM temp.{raw_table}")
+        except duckdb.Error:
+            db.execute(f"DROP TABLE IF EXISTS temp.{tmp}")
+        else:
+            db.execute(f"DROP TABLE IF EXISTS temp.{raw_table}")
+            return [c[0] for c in cols if c[0] not in index], {c[2] for _, c in present}
+        try:
+            db.execute(f"DROP TABLE IF EXISTS temp.{raw_table}")
+        except duckdb.Error:
+            pass
     with path.open(encoding="utf-8-sig", newline="") as handle:
         header = next(csv.reader(handle), [])
     index = {}
@@ -825,7 +849,7 @@ def _ddl(table, cols, with_row_id):
     return f"CREATE TABLE {table} ({', '.join(body)})"
 
 
-def load(db, root):
+def load(db, root, shared=None):
     """Create every export table plus ``export_files``; returns ``{table: info}`` for reporting."""
     root = Path(root)
     found = _find(root)
@@ -843,7 +867,7 @@ def load(db, root):
         if path is not None:
             info["availability"] = "unreadable"
             try:
-                _, info = _write(db, table, path, cols, kind is not None, source)
+                _, info = _write(db, table, path, cols, kind is not None, source, shared=shared, kind=kind)
                 written = True
                 report[table] = info
             except (duckdb.Error, OSError, ValueError, zipfile.BadZipFile, UnicodeDecodeError, csv.Error):
@@ -858,15 +882,15 @@ def load(db, root):
     return report
 
 
-def _write(db, table, path, cols, has_row_id, source):
+def _write(db, table, path, cols, has_row_id, source, *, shared=None, kind=None):
     """One file -> final table. Row links need the importer to have read the same number of rows."""
     tmp = f"x_{table}"
     csv_file = path.name.endswith(".csv")
     if csv_file:
-        missing, present = _read_csv(db, path, cols, tmp)
+        missing, present = _read_csv(db, path, cols, tmp, shared=shared, kind=kind)
         rows = db.execute(f"SELECT count(*) FROM {tmp}").fetchone()[0]
     else:
-        rows, values, failures, missing = _read_json(path, cols)
+        rows, values, failures, missing = _read_json(path, cols, shared=shared, kind=kind)
     mapped = bool(source and source[1] in ("available", "partial") and source[2] == rows)
     if csv_file:
         casts = {name: (NEVER_FAIL.get(kind) or SQL_CASTS[kind]).format(v=f'"{name}"') for _, kind, name in cols if name in present}

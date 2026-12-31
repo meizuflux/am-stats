@@ -91,6 +91,43 @@ class PlaylistArtworkTests(unittest.TestCase):
 
 
 
+    def test_artwork_directory_index_preserves_prefix_order_and_fresh_import_semantics(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            art = root / "artwork"
+            art.mkdir()
+            (art / "abc_sk_6_cid_2.jpg").write_bytes(TINY_JPEG)
+            (art / "abc_sk_6_cid_2.png").write_bytes(TINY_PNG)
+            (art / "abc_sk_6_cid_10.jpg").write_bytes(TINY_JPEG)
+            (art / "other_sk_6_cid_1.jpg").write_bytes(TINY_JPEG)
+            (art / "abc_sk_6_cid_1.jpg").symlink_to(root / "outside.bin")
+            (art / "abc_sk_6_cid_3.jpg").mkdir()
+
+            index = playlist_artwork.ArtworkDirectoryIndex()
+            cases = [
+                ("abc", 6, 2, art / "abc_sk_6_cid_2.jpg"),
+                ("abc", 6, 1, art / "abc_sk_6_cid_10.jpg"),
+                ("abc", 6, 99, art / "abc_sk_6_cid_10.jpg"),
+                ("abc", 6, None, art / "abc_sk_6_cid_10.jpg"),
+                ("abc", 6, 3, art / "abc_sk_6_cid_10.jpg"),
+                ("missing", 6, 1, None),
+                ("bad/hash", 6, 1, None),
+            ]
+            for hash_string, kind, cache_id, expected in cases:
+                with self.subTest(hash_string=hash_string, kind=kind, cache_id=cache_id):
+                    self.assertEqual(index.find(art, hash_string, kind, cache_id), expected)
+                    self.assertEqual(
+                        playlist_artwork._find_artwork_file(art, hash_string, kind, cache_id),
+                        expected,
+                    )
+
+            before = playlist_artwork.ArtworkDirectoryIndex()
+            self.assertIsNone(before.find(art, "fresh", 6, 1))
+            (art / "fresh_sk_6_cid_1.jpg").write_bytes(TINY_JPEG)
+            self.assertIsNone(before.find(art, "fresh", 6, 1))
+            fresh = playlist_artwork.ArtworkDirectoryIndex()
+            self.assertEqual(fresh.find(art, "fresh", 6, 1), art / "fresh_sk_6_cid_1.jpg")
+
     def test_export_reads_artworkd_picks_largest_skips_symlinks_and_handles_force(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

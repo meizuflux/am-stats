@@ -20,6 +20,7 @@ Never prints playlist titles, persistent IDs, hashes, or paths.
 from __future__ import annotations
 
 import argparse
+import bisect
 import hashlib
 import json
 import os
@@ -170,6 +171,42 @@ def existing_cover_path(output_dir: Path, key: str) -> Path | None:
 
 PlaylistLister = Callable[[float], tuple[int, str, str]]
 
+LIST_MEDIA_JXA = """
+ObjC.import("iTunesLibrary");
+var err = $();
+var lib = $.ITLibrary.libraryWithAPIVersionError("1.1", err);
+if (!lib) {
+    throw new Error("ITLibrary unavailable");
+}
+var items = lib.allMediaItems;
+var tracks = [];
+var artists = [];
+var seen = {};
+for (var i = 0; i < items.count; i++) {
+    var it = items.objectAtIndex(i);
+    var pid = it.persistentID ? ObjC.unwrap(it.persistentID.stringValue) : "";
+    if (pid) {
+        var title = it.title ? ObjC.unwrap(it.title) : "";
+        var artist = (it.artist && it.artist.name) ? ObjC.unwrap(it.artist.name) : "";
+        var album = (it.album && it.album.title) ? ObjC.unwrap(it.album.title) : "";
+        tracks.push([pid, title, artist, album]);
+    }
+    var a = it.artist;
+    if (a) {
+        var apid = a.persistentID ? ObjC.unwrap(a.persistentID.stringValue) : "";
+        var name = a.name ? ObjC.unwrap(a.name) : "";
+        if (apid && name) {
+            var key = apid + "\\u001f" + name;
+            if (!seen[key]) {
+                seen[key] = true;
+                artists.push([apid, name]);
+            }
+        }
+    }
+}
+JSON.stringify({tracks: tracks, artists: artists});
+""".strip()
+
 
 def default_playlist_lister(timeout: float) -> tuple[int, str, str]:
     completed = subprocess.run(
@@ -182,30 +219,120 @@ def default_playlist_lister(timeout: float) -> tuple[int, str, str]:
     return completed.returncode, completed.stdout, completed.stderr.strip()
 
 
-def _find_artwork_file(artwork_dir: Path, hash_string: str, kind: int, cache_id: int | None) -> Path | None:
-    if not hash_string or not all(ch.isalnum() or ch in "_-" for ch in hash_string):
-        return None
-    prefixes: list[str] = []
-    if cache_id is not None:
-        prefixes.append(f"{hash_string}_sk_{kind}_cid_{cache_id}.")
-    prefixes.append(f"{hash_string}_sk_{kind}_cid_")
-    for prefix in prefixes:
+def default_media_lister(timeout: float) -> tuple[int, str, str]:
+    completed = subprocess.run(
+        ["/usr/bin/osascript", "-l", "JavaScript", "-e", LIST_MEDIA_JXA],
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+        check=False,
+    )
+    return completed.returncode, completed.stdout, completed.stderr.strip()
+
+
+class MediaScan:
+    """Per-import shared ITLibrary media scan for track and artist listers."""
+
+    def __init__(self, lister: Callable[[float], tuple[int, str, str]] | None = None) -> None:
+        self._lister = lister or default_media_lister
+        self._attempted = False
+        self._data: tuple[list, list] | None = None
+
+    def _scan(self, timeout: float) -> tuple[list, list] | None:
+        if not self._attempted:
+            self._attempted = True
+            try:
+                code, stdout, _stderr = self._lister(timeout)
+            except (subprocess.TimeoutExpired, OSError):
+                code, stdout = 1, ""
+            if code == 0:
+                try:
+                    parsed = json.loads(stdout)
+                except json.JSONDecodeError:
+                    parsed = None
+                if (
+                    isinstance(parsed, dict)
+                    and isinstance(parsed.get("tracks"), list)
+                    and isinstance(parsed.get("artists"), list)
+                ):
+                    self._data = (parsed["tracks"], parsed["artists"])
+        return self._data
+
+    def tracks(self, timeout: float, fallback: Callable[[float], tuple[int, str, str]]) -> tuple[int, str, str]:
+        data = self._scan(timeout)
+        if data is not None:
+            return 0, json.dumps(data[0]), ""
+        return fallback(timeout)
+
+    def artists(self, timeout: float, fallback: Callable[[float], tuple[int, str, str]]) -> tuple[int, str, str]:
+        data = self._scan(timeout)
+        if data is not None:
+            return 0, json.dumps(data[1]), ""
+        return fallback(timeout)
+
+
+class ArtworkDirectoryIndex:
+    """Per-import sorted index of regular non-symlink artwork cache files."""
+
+    def __init__(self) -> None:
+        self._directories: dict[str, list[str] | None] = {}
+
+    def _names(self, artwork_dir: Path) -> list[str] | None:
+        key = os.fspath(artwork_dir)
+        if key in self._directories:
+            return self._directories[key]
+        names: list[str] = []
         try:
-            candidates = sorted(
-                p for p in artwork_dir.glob(f"{prefix}*")
-                if p.is_file() and not p.is_symlink()
-            )
+            with os.scandir(artwork_dir) as entries:
+                for entry in entries:
+                    try:
+                        if entry.is_file(follow_symlinks=False):
+                            names.append(entry.name)
+                    except OSError:
+                        pass
         except OSError:
+            result = None
+        else:
+            names.sort()
+            result = names
+        self._directories[key] = result
+        return result
+
+    def find(self, artwork_dir: Path, hash_string: str, kind: int, cache_id: int | None) -> Path | None:
+        if not hash_string or not all(ch.isalnum() or ch in "_-" for ch in hash_string):
             return None
-        if candidates:
-            return candidates[0]
-    return None
+        names = self._names(artwork_dir)
+        if names is None:
+            return None
+        prefixes: list[str] = []
+        if cache_id is not None:
+            prefixes.append(f"{hash_string}_sk_{kind}_cid_{cache_id}.")
+        prefixes.append(f"{hash_string}_sk_{kind}_cid_")
+        for prefix in prefixes:
+            position = bisect.bisect_left(names, prefix)
+            if position < len(names) and names[position].startswith(prefix):
+                return artwork_dir / names[position]
+        return None
+
+
+def _find_artwork_file(
+    artwork_dir: Path,
+    hash_string: str,
+    kind: int,
+    cache_id: int | None,
+    *,
+    index: ArtworkDirectoryIndex | None = None,
+) -> Path | None:
+    active = index if index is not None else ArtworkDirectoryIndex()
+    return active.find(artwork_dir, hash_string, kind, cache_id)
 
 
 def _lookup_artwork_file(
     cursor: sqlite3.Cursor,
     artwork_dir: Path,
     persistent_id: str,
+    *,
+    index: ArtworkDirectoryIndex | None = None,
 ) -> Path | None:
     signed_id = persistent_id_to_signed_int64(persistent_id)
     if signed_id is None:
@@ -215,7 +342,7 @@ def _lookup_artwork_file(
         if not isinstance(hash_string, str) or not isinstance(kind, int):
             continue
         cid = cache_id if isinstance(cache_id, int) else None
-        match = _find_artwork_file(artwork_dir, hash_string, kind, cid)
+        match = _find_artwork_file(artwork_dir, hash_string, kind, cid, index=index)
         if match is not None:
             return match
     return None
@@ -237,6 +364,7 @@ def export_playlist_artwork(
     artwork_dir: Path = AMP_ARTWORK_INPUT_DIR,
     lister: PlaylistLister | None = None,
     timeout: float = 30.0,
+    artwork_index: ArtworkDirectoryIndex | None = None,
 ) -> dict[str, int | bool]:
     """Export playlist covers into ``output_dir``.
 
@@ -326,6 +454,7 @@ def export_playlist_artwork(
         stats["errors"] = int(stats["errors"]) + len(pending)
         return stats
 
+    index = artwork_index if artwork_index is not None else ArtworkDirectoryIndex()
     try:
         cursor = con.cursor()
         for key, pids in pending:
@@ -333,7 +462,7 @@ def export_playlist_artwork(
             source_file: Path | None = None
             try:
                 for pid in pids:
-                    source_file = _lookup_artwork_file(cursor, artwork_dir, pid)
+                    source_file = _lookup_artwork_file(cursor, artwork_dir, pid, index=index)
                     if source_file is not None:
                         break
             except sqlite3.Error:

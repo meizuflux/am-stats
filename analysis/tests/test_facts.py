@@ -909,3 +909,82 @@ class FactImportTests(FactFixture):
                     db.execute("SELECT COUNT(*) FROM daily_track_counts").fetchone()[0], 1
                 )
 
+
+class SharedExportDataTests(FactFixture):
+    def test_shared_cache_avoids_reparse_and_preserves_export_mirror(self):
+        from amstats.storage import export_tables
+
+        self.archive(library.TRACKS_ZIP, [
+            {"Title": "Track One", "Track Identifier": 1, "Artist": "Artist One",
+             "Album": "Album One", "Track Play Count": 2},
+            {"Title": "Track Two", "Track Identifier": 2, "Artist": "Artist One",
+             "Album": "Album One"},
+        ])
+        shared = facts.SharedExportData()
+        facts.build(self.db, self.root, "shared", shared=shared)
+
+        # If export_tables re-parsed these files it would see the corrupt bytes.
+        (self.root / library.PLAY_ACTIVITY_CSV).write_text("broken\n", encoding="utf-8")
+        (self.root / library.TRACKS_ZIP).write_bytes(b"broken")
+        report = export_tables.load(self.db, self.root, shared=shared)
+
+        self.assertEqual(report["export_play_activity"]["availability"], "available")
+        self.assertEqual(report["export_library_tracks"]["availability"], "available")
+        self.assertEqual(self.query("SELECT count(*) FROM export_play_activity"), [(3,)])
+        self.assertEqual(self.query("SELECT count(*) FROM export_library_tracks"), [(2,)])
+        self.assertEqual(
+            self.query("""SELECT count(*) FROM export_play_activity e
+                JOIN source_rows s ON s.row_id = e.row_id
+                JOIN sources so ON so.source_id = s.source_id
+                WHERE so.source_kind = 'activity'"""),
+            [(3,)],
+        )
+        self.assertEqual(
+            self.query("SELECT title, track_identifier FROM export_library_tracks ORDER BY ordinal"),
+            [("Track One", 1), ("Track Two", 2)],
+        )
+
+    def test_shared_and_standalone_export_tables_match(self):
+        from amstats.storage import export_tables
+
+        self.archive(library.TRACKS_ZIP, [
+            {"Title": "A", "Track Identifier": 1, "Track Play Count": "2",
+             "Favorite Status - Track": True, "Content Type": "Song"},
+            {"Title": "B", "Track Identifier": "oops", "Track Play Count": "bad",
+             "Catalog Identifiers - Track": ["1", "2"]},
+            {"Title": "C", "Track Identifier": 3, "Unknown": None},
+        ])
+        self.archive(library.PLAYLISTS_ZIP, [
+            {"Title": "P", "Playlist Item Identifiers": [1, 2]},
+            {"Title": "Q"},
+            None,
+        ])
+        db_shared = duckdb.connect()
+        db_plain = duckdb.connect()
+        self.addCleanup(db_shared.close)
+        self.addCleanup(db_plain.close)
+        shared = facts.SharedExportData()
+        facts.build(db_shared, self.root, "shared", shared=shared)
+        facts.build(db_plain, self.root, "plain")
+        report_shared = export_tables.load(db_shared, self.root, shared=shared)
+        report_plain = export_tables.load(db_plain, self.root)
+        self.assertEqual(report_shared, report_plain)
+        for table in export_tables.FILES:
+            self.assertEqual(
+                db_shared.execute(f"SELECT * FROM {table} ORDER BY ALL").fetchall(),
+                db_plain.execute(f"SELECT * FROM {table} ORDER BY ALL").fetchall(),
+                table,
+            )
+
+    def test_shared_json_cache_is_bounded_and_falls_back_to_standalone_read(self):
+        from amstats.storage import export_tables
+
+        self.archive(library.TRACKS_ZIP, [
+            {"Title": "Track One", "Track Identifier": 1},
+            {"Title": "Track Two", "Track Identifier": 2},
+        ])
+        shared = facts.SharedExportData(max_json_records=1)
+        facts.build(self.db, self.root, "bounded", shared=shared)
+        (self.root / library.TRACKS_ZIP).write_bytes(b"broken")
+        report = export_tables.load(self.db, self.root, shared=shared)
+        self.assertEqual(report["export_library_tracks"]["availability"], "unreadable")
