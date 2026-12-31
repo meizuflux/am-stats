@@ -46,8 +46,8 @@ final class SettingsTests: XCTestCase {
         XCTAssertEqual(settings.reduceMotionPolicy, .followSystem)
         XCTAssertEqual(settings.reduceMotionPolicy, AppSettings.fallbackReduceMotionPolicy)
         XCTAssertFalse(settings.startWithSidebarCollapsed)
-        XCTAssertTrue(settings.fetchMissingArtworkFromApple)
-        XCTAssertTrue(AppSettings.fallbackFetchMissingArtworkFromApple)
+        XCTAssertFalse(settings.fetchMissingArtworkFromApple)
+        XCTAssertFalse(AppSettings.fallbackFetchMissingArtworkFromApple)
         XCTAssertNil(settings.replayReduceMotionOverride)
     }
 
@@ -122,7 +122,7 @@ final class SettingsTests: XCTestCase {
         XCTAssertEqual(settings.defaultRange, .days30)
         XCTAssertEqual(settings.reduceMotionPolicy, .followSystem)
         XCTAssertFalse(settings.startWithSidebarCollapsed)
-        XCTAssertTrue(settings.fetchMissingArtworkFromApple)
+        XCTAssertFalse(settings.fetchMissingArtworkFromApple)
 
         defaults.set("not-a-number", forKey: AppSettings.Key.defaultRange)
         XCTAssertEqual(settings.defaultRange, .days30)

@@ -28,8 +28,6 @@ extension DashboardWindowController {
         }
         homeHeaderView.updateDate(title: topDateTitle, activeTag: activeDateTag)
 
-        updateResetControlState()
-
         let isHome = currentSection == .overview
         if isHome {
             calendarNeedsRefresh = true

@@ -382,6 +382,13 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
     }
 
     deinit {
+        if let musicDetailSettingsObserver {
+            NotificationCenter.default.removeObserver(musicDetailSettingsObserver)
+        }
+        if let frameObserver = inspectorLayout.frameObserver {
+            NotificationCenter.default.removeObserver(frameObserver)
+        }
+        musicDetailPreloadGate?.cancel()
         NotificationCenter.default.removeObserver(self)
     }
 

@@ -2,9 +2,6 @@ import AppKit
 import simd
 
 
-extension NSAppearance {
-}
-
 extension NSView {
     func resolvedCGColor(_ color: NSColor) -> CGColor {
         var resolved = color.cgColor
