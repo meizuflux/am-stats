@@ -192,6 +192,127 @@ final class HomeChartPresentationTests: XCTestCase {
         XCTAssertEqual(single.segments, [[0]])
     }
 
+    private func heatGrid(_ fill: Int64? = nil) -> [[Int64?]] {
+        Array(repeating: Array(repeating: fill, count: 24), count: 7)
+    }
+
+    func testHeatScaleMatchesLocalTypeComputation() {
+        // Fewer than 12 positives: rank blend off. Floor is the smallest
+        // positive (covered zeros and nils never participate — if the zero
+        // counted, the floor would be 0 and position(60_000) would not be 0),
+        // ceiling is max(maxMilliseconds, largest positive), and position is
+        // pow(linear, 0.9).
+        var small = heatGrid()
+        small[0][0] = 60_000
+        small[1][1] = 120_000
+        small[2][2] = 0
+        let smallScale = HomeHeatScale(cells: small, maxMilliseconds: 120_000)
+        XCTAssertFalse(smallScale.isFlat)
+        XCTAssertEqual(smallScale.position(60_000), 0, accuracy: 0.001)
+        XCTAssertEqual(smallScale.position(120_000), 1, accuracy: 0.001)
+        XCTAssertEqual(smallScale.position(90_000), 0.5359, accuracy: 0.001)
+
+        // No positives at all: floor and ceiling both collapse to 0 -> flat.
+        var empty = heatGrid()
+        empty[3][3] = 0
+        XCTAssertTrue(HomeHeatScale(cells: empty, maxMilliseconds: 0).isFlat)
+
+        // A single distinct covered value is flat (draw uses the solid color).
+        var single = heatGrid()
+        single[4][7] = 42_000
+        XCTAssertTrue(HomeHeatScale(cells: single, maxMilliseconds: 42_000).isFlat)
+
+        // 20 positives (1000...20000) engages the rank blend: floor is the
+        // p5 value 2000 (index round(19*0.05)=1), ceiling is 20000.
+        // position = 0.4*linear + 0.6*rank, rank over sorted positives.
+        var ranked = heatGrid()
+        for i in 0..<20 { ranked[i / 24][i % 24] = Int64((i + 1) * 1_000) }
+        let rankedScale = HomeHeatScale(cells: ranked, maxMilliseconds: 20_000)
+        XCTAssertFalse(rankedScale.isFlat)
+        XCTAssertEqual(rankedScale.position(2_000), 0.0316, accuracy: 0.001)   // linear 0, rank 1/19
+        XCTAssertEqual(rankedScale.position(11_000), 0.5158, accuracy: 0.001)  // linear 0.5, rank 10/19
+        XCTAssertEqual(rankedScale.position(20_000), 1, accuracy: 0.001)       // linear 1, rank 1
+    }
+
+    @MainActor
+    func testHeatPeakCellMatchesFormerScanSemantics() {
+        // Ties keep the earliest cell in day/hour scan order.
+        var tie = heatGrid(0)
+        tie[1][2] = 90_000
+        tie[3][4] = 90_000
+        let tiePeak = HomeHeatmapView.computePeakCell(grid: tie)
+        XCTAssertEqual(tiePeak?.day, 1); XCTAssertEqual(tiePeak?.hour, 2)
+
+        // All covered zeros still reports the first cell (best starts at -1).
+        let zeroPeak = HomeHeatmapView.computePeakCell(grid: heatGrid(0))
+        XCTAssertEqual(zeroPeak?.day, 0); XCTAssertEqual(zeroPeak?.hour, 0)
+
+        // No covered cells at all -> nil; nils are skipped, never treated as 0.
+        XCTAssertNil(HomeHeatmapView.computePeakCell(grid: heatGrid()))
+        var sparse = heatGrid()
+        sparse[0][0] = nil
+        sparse[0][1] = 5_000
+        let sparsePeak = HomeHeatmapView.computePeakCell(grid: sparse)
+        XCTAssertEqual(sparsePeak?.day, 0); XCTAssertEqual(sparsePeak?.hour, 1)
+    }
+
+    @MainActor
+    func testHeatmapUpdateCachesScalePeakAndCellColors() throws {
+        let snapshot = DashboardStore.load(path: InsightTestSupport.dashboardFixtureURL.path).snapshot
+        func databaseState(grid: [[Int64?]]) -> HomeDatabaseState {
+            let summary = ListeningSummary(
+                query: ListeningQuery(startDate: "2024-01-01", endDate: "2024-03-15"),
+                coverage: ListeningDatabaseCoverage(
+                    activityStartDate: "2024-01-01", activityEndDate: "2024-03-15",
+                    dailyTracksAvailable: true, dailyTracksStartDate: "2024-01-01", dailyTracksThroughDate: "2024-03-15"
+                ),
+                activityCoverage: .full, dailyTracksCoverage: .full, durationMilliseconds: 600_000, plays: 90,
+                distinctArtists: 6, distinctSongs: 6, topSongs: [], topArtists: [], dailyActivity: [],
+                heatmap: ListeningHeatmap(values: grid, coverage: .full)
+            )
+            let req = HomeDatabaseRequest(sourcePath: "synthetic", startDate: "2024-01-01", endDate: "2024-03-15", priorStartDate: nil, priorEndDate: nil, priorLabel: nil, priorSuffix: nil, artist: nil)
+            return HomeDatabaseState(request: req, current: summary, prior: nil, playlists: [])
+        }
+        func assertColor(_ color: NSColor?, matches expected: NSColor, file: StaticString = #filePath, line: UInt = #line) {
+            let actual = color?.usingColorSpace(.deviceRGB)
+            let want = expected.usingColorSpace(.deviceRGB)
+            XCTAssertNotNil(actual, file: file, line: line)
+            XCTAssertEqual(actual?.redComponent ?? -1, want?.redComponent ?? -2, accuracy: 0.001, file: file, line: line)
+            XCTAssertEqual(actual?.greenComponent ?? -1, want?.greenComponent ?? -2, accuracy: 0.001, file: file, line: line)
+            XCTAssertEqual(actual?.blueComponent ?? -1, want?.blueComponent ?? -2, accuracy: 0.001, file: file, line: line)
+            XCTAssertEqual(actual?.alphaComponent ?? -1, want?.alphaComponent ?? -2, accuracy: 0.001, file: file, line: line)
+        }
+
+        var grid = heatGrid()
+        grid[0][0] = 0
+        grid[2][5] = 120_000
+        grid[6][23] = 60_000
+        let view = HomeHeatmapView(frame: NSRect(x: 0, y: 0, width: 520, height: 300))
+        view.update(snapshot: snapshot, period: nil, database: databaseState(grid: grid))
+
+        let cachedScale = try XCTUnwrap(view.cachedHeatScale)
+        XCTAssertFalse(cachedScale.isFlat)
+        XCTAssertEqual(cachedScale.position(60_000), 0, accuracy: 0.001)
+        XCTAssertEqual(cachedScale.position(120_000), 1, accuracy: 0.001)
+        XCTAssertEqual(view.cachedPeakCell?.day, 2); XCTAssertEqual(view.cachedPeakCell?.hour, 5)
+        XCTAssertEqual(view.cachedCellColors.count, 7)
+        XCTAssertTrue(view.cachedCellColors.allSatisfy { $0.count == 24 })
+        XCTAssertNil(view.cachedCellColors[0][1], "Missing coverage stays nil (hollow), distinct from covered zero")
+        assertColor(view.cachedCellColors[0][0], matches: Theme.surfaceSubtle.withAlphaComponent(0.22))
+        // Peak cell: position(120_000) = 1 -> top ramp stop.
+        assertColor(view.cachedCellColors[2][5], matches: Theme.raspberry.blended(withFraction: 0.22, of: Theme.raspberrySoft) ?? Theme.raspberry)
+        // 60_000 is the floor: position(60_000) = 0 -> bottom ramp stop.
+        assertColor(view.cachedCellColors[6][23], matches: Theme.canvas.blended(withFraction: 0.72, of: Theme.surfaceSubtle) ?? Theme.surfaceSubtle)
+
+        // A changed grid invalidates and recomputes the cache.
+        var next = heatGrid(0)
+        next[4][7] = 42_000
+        view.update(snapshot: snapshot, period: nil, database: databaseState(grid: next))
+        XCTAssertEqual(view.cachedPeakCell?.day, 4); XCTAssertEqual(view.cachedPeakCell?.hour, 7)
+        XCTAssertEqual(view.cachedHeatScale?.isFlat, true)
+        assertColor(view.cachedCellColors[4][7], matches: Theme.raspberry)
+    }
+
     func testChartPairBreakpointProportionAndBounds() {
         // Pair widths after sidebar and page insets: min window 900pt, typical laptop 1440pt, wide 1920pt.
         let minSupportedWidth: CGFloat = 684

@@ -125,6 +125,10 @@ final class PlaylistArtworkStore: @unchecked Sendable {
     let fallbackDirectoryURL: URL?
     private let keyBuilder: @Sendable (String?) -> String?
     private let cache: BoundedImageCache
+    private let negativeLock = NSLock()
+    private var negativeOrder: [String] = []
+    private var negativeKeys: Set<String> = []
+    private let negativeEntryLimit: Int
 
     init(
         directoryURL: URL,
@@ -137,6 +141,59 @@ final class PlaylistArtworkStore: @unchecked Sendable {
         self.fallbackDirectoryURL = fallbackDirectoryURL
         self.keyBuilder = keyBuilder
         self.cache = BoundedImageCache(maxEntries: cacheEntryLimit, maxBytes: cacheByteLimit)
+        self.negativeEntryLimit = max(1, cacheEntryLimit)
+    }
+
+    /// Memory-only probe; never touches disk.
+    func cachedImage(title: String?) -> NSImage? {
+        guard let key = keyBuilder(title) else { return nil }
+        return cache.get(key)
+    }
+
+    func clearCache() {
+        cache.removeAll()
+        negativeLock.lock()
+        defer { negativeLock.unlock() }
+        negativeOrder.removeAll()
+        negativeKeys.removeAll()
+    }
+
+    private func isNegativeCached(_ key: String) -> Bool {
+        negativeLock.lock()
+        defer { negativeLock.unlock() }
+        guard negativeKeys.contains(key) else { return false }
+        if let index = negativeOrder.firstIndex(of: key) {
+            negativeOrder.remove(at: index)
+            negativeOrder.append(key)
+        }
+        return true
+    }
+
+    private func recordNegative(_ key: String) {
+        negativeLock.lock()
+        defer { negativeLock.unlock() }
+        if negativeKeys.contains(key) {
+            if let index = negativeOrder.firstIndex(of: key) {
+                negativeOrder.remove(at: index)
+                negativeOrder.append(key)
+            }
+            return
+        }
+        negativeKeys.insert(key)
+        negativeOrder.append(key)
+        while negativeOrder.count > negativeEntryLimit {
+            let oldest = negativeOrder.removeFirst()
+            negativeKeys.remove(oldest)
+        }
+    }
+
+    private func removeNegative(_ key: String) {
+        negativeLock.lock()
+        defer { negativeLock.unlock() }
+        guard negativeKeys.remove(key) != nil else { return }
+        if let index = negativeOrder.firstIndex(of: key) {
+            negativeOrder.remove(at: index)
+        }
     }
 
     static func directoryURL(beside snapshotURL: URL, subdirectory: String = "playlists") -> URL {
@@ -147,6 +204,7 @@ final class PlaylistArtworkStore: @unchecked Sendable {
     func image(title: String?) async -> NSImage? {
         guard let key = keyBuilder(title), !Task.isCancelled else { return nil }
         if let cached = cache.get(key) { return cached }
+        if isNegativeCached(key) { return nil }
         let directories = [directoryURL, fallbackDirectoryURL].compactMap { $0 }
         guard !directories.isEmpty else { return nil }
         let task = Task.detached(priority: .userInitiated) { () -> (NSImage, Int)? in
@@ -178,7 +236,14 @@ final class PlaylistArtworkStore: @unchecked Sendable {
         } onCancel: {
             task.cancel()
         }
-        guard !Task.isCancelled, let (image, cost) = result else { return nil }
+        // Cancellation must not poison the negative cache; only a completed
+        // miss (no file in either directory) is recorded.
+        guard !Task.isCancelled else { return nil }
+        guard let (image, cost) = result else {
+            recordNegative(key)
+            return nil
+        }
+        removeNegative(key)
         cache.set(key, image: image, cost: cost)
         return image
     }
