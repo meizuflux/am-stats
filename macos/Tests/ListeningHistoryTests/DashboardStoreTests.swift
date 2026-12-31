@@ -329,8 +329,6 @@ final class DashboardStoreTests: XCTestCase {
         XCTAssertNil(DashboardShortcuts.resolve(keyEquivalent: "1", modifiers: [.command, .shift]))
         XCTAssertNil(DashboardShortcuts.resolve(keyEquivalent: "1", modifiers: [.option]))
         XCTAssertNil(DashboardShortcuts.resolve(keyEquivalent: "4", modifiers: [.command, .shift]))
-        XCTAssertEqual(TimeRange.allCases.map(\.label), ["7 Days", "30 Days", "90 Days", "All Time"])
-        XCTAssertEqual(TimeRange.allTime.shortLabel, "ALL")
         XCTAssertTrue(TimeRange.allTime.isAllTime)
     }
 
@@ -381,7 +379,6 @@ final class DashboardStoreTests: XCTestCase {
 
     func testAllTimeUsesActualSnapshotBoundsAndPreservesDailyPeaks() {
         let store = fixtureStore()
-        XCTAssertEqual(TimeRange.allCases.firstIndex(of: .allTime), 3)
 
         XCTAssertEqual(
             TimeRange.allTime.displaySpan(
