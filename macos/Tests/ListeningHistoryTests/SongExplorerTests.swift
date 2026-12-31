@@ -631,6 +631,48 @@ final class SongExplorerViewTests: XCTestCase {
     }
 
     @MainActor
+    func testControlTextChangeDebouncesSearchAndImmediatePathsStaySynchronous() async throws {
+        let view = SongExplorerView(archive: SongTestSupport.archive(), sourcePath: nil)
+        let (window, _) = InsightTestSupport.host(view, size: NSSize(width: 1080, height: 700))
+        defer { window.close() }
+        func notifyTextChanged() {
+            view.controlTextDidChange(
+                Notification(name: NSControl.textDidChangeNotification, object: view.searchField)
+            )
+        }
+
+        // Keystrokes are debounced: neither keystroke refreshes immediately.
+        view.searchField.stringValue = "cafe"
+        notifyTextChanged()
+        XCTAssertEqual(view.query, "")
+        XCTAssertEqual(view.displayedSongs.count, 150)
+        view.searchField.stringValue = "track 001"
+        notifyTextChanged()
+        XCTAssertEqual(view.query, "")
+
+        // Only the final coalesced text applies once the interval elapses.
+        for _ in 0..<100 where view.query != "track 001" {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTAssertEqual(view.query, "track 001")
+        XCTAssertEqual(view.displayedSongs.map(\.id), ["song-001"])
+
+        // An immediate sort change flushes the pending keystroke synchronously.
+        view.searchField.stringValue = "cafe"
+        notifyTextChanged()
+        XCTAssertEqual(view.query, "track 001")
+        view.setSort(.time)
+        XCTAssertEqual(view.query, "cafe")
+        XCTAssertEqual(view.displayedSongs.map(\.id), ["song-145"])
+
+        // The searchChanged action core remains synchronous.
+        view.searchField.stringValue = "track 002"
+        view.searchChanged(view.searchField)
+        XCTAssertEqual(view.query, "track 002")
+        XCTAssertEqual(view.displayedSongs.map(\.id), ["song-002"])
+    }
+
+    @MainActor
     func testAsyncMissingSongsNeverSticksSpinningAndEmptySongsCompletesCleanly() async throws {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("songs-missing-async-\(UUID().uuidString)", isDirectory: true)

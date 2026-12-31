@@ -143,19 +143,11 @@ extension DashboardWindowController {
     }
 
     private func clearSongsScopedFilterState() {
-        navigationRouter.songsScopedFilter = nil
-        navigationRouter.songsScopedLoadedFilter = nil
-        navigationRouter.songsScopedLoadingFilter = nil
-        navigationRouter.songsScopedLoadToken &+= 1
-        songsView?.explorer.clearScopedFilter()
+        clearSongsScopedFilter()
     }
 
     private func clearArtistsScopedFilterState() {
-        navigationRouter.artistsScopedFilter = nil
-        navigationRouter.artistsScopedLoadedFilter = nil
-        navigationRouter.artistsScopedLoadingFilter = nil
-        navigationRouter.artistsScopedLoadToken &+= 1
-        artistsView?.clearScopedFilter()
+        clearArtistsScopedFilter()
     }
 
     func applyScopedSongsFilterIfReady() {
