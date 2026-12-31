@@ -10,12 +10,12 @@ extension DashboardWindowController {
         content.addSubview(card)
 
         let title = NSTextField(labelWithString: "Dashboard Snapshot Not Loaded")
-        title.font = FontSupport.system(size: 19, weight: .semibold)
+        title.font = Typography.system(19, .semibold)
         title.textColor = Theme.textPrimary
         title.translatesAutoresizingMaskIntoConstraints = false
 
         let detail = NSTextField(wrappingLabelWithString: message)
-        detail.font = FontSupport.system(size: 12.5)
+        detail.font = Typography.system(12.5)
         detail.textColor = Theme.textSecondary
         detail.alignment = .left
         detail.isSelectable = true
@@ -23,7 +23,7 @@ extension DashboardWindowController {
         detail.translatesAutoresizingMaskIntoConstraints = false
 
         let footer = NSTextField(labelWithString: "No listening data is bundled with this app.")
-        footer.font = FontSupport.system(size: 11.5, weight: .medium)
+        footer.font = Typography.system(11.5, .medium)
         footer.textColor = Theme.textTertiary
         footer.translatesAutoresizingMaskIntoConstraints = false
 
@@ -430,11 +430,11 @@ extension DashboardWindowController {
         let container = NSView()
 
         let title = NSTextField(labelWithString: "Genres")
-        title.font = FontSupport.system(size: 14.5, weight: .semibold)
+        title.font = Typography.system(14.5, .semibold)
         title.textColor = Theme.textPrimary
         title.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
-        genreSubtitleLabel.font = FontSupport.system(size: 11.5, weight: .regular)
+        genreSubtitleLabel.font = Typography.system(11.5, .regular)
         genreSubtitleLabel.textColor = Theme.textTertiary
         genreSubtitleLabel.lineBreakMode = .byTruncatingTail
         genreSubtitleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
@@ -457,7 +457,7 @@ extension DashboardWindowController {
         genreNoteBox.isHidden = true
         genreNoteBox.translatesAutoresizingMaskIntoConstraints = false
 
-        genreNoteLabel.font = FontSupport.system(size: 11, weight: .regular)
+        genreNoteLabel.font = Typography.system(11, .regular)
         genreNoteLabel.textColor = Theme.textSecondary
         genreNoteLabel.translatesAutoresizingMaskIntoConstraints = false
         genreNoteBox.addSubview(genreNoteLabel)

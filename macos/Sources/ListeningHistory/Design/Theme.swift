@@ -301,17 +301,6 @@ enum Typography {
     }
 }
 
-enum FontSupport {
-    static func system(size: CGFloat, weight: NSFont.Weight = .regular) -> NSFont {
-        NSFont.systemFont(ofSize: size, weight: weight)
-    }
-
-    static func monospacedDigit(size: CGFloat, weight: NSFont.Weight = .regular) -> NSFont {
-        NSFont.monospacedDigitSystemFont(ofSize: size, weight: weight)
-    }
-
-}
-
 final class CardView: NSView {
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)

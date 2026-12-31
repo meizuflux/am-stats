@@ -58,18 +58,18 @@ final class GenreRowView: NSView {
         dot.layer?.cornerRadius = 3.5
         dot.translatesAutoresizingMaskIntoConstraints = false
 
-        nameLabel.font = FontSupport.system(size: 12.5, weight: .medium)
+        nameLabel.font = Typography.system(12.5, .medium)
         nameLabel.textColor = Theme.textPrimary
         nameLabel.lineBreakMode = .byTruncatingTail
         nameLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         nameLabel.translatesAutoresizingMaskIntoConstraints = false
 
-        durationLabel.font = FontSupport.monospacedDigit(size: 12, weight: .medium)
+        durationLabel.font = Typography.digits(12, .medium)
         durationLabel.textColor = Theme.textSecondary
         durationLabel.alignment = .right
         durationLabel.translatesAutoresizingMaskIntoConstraints = false
 
-        shareLabel.font = FontSupport.monospacedDigit(size: 11.5, weight: .semibold)
+        shareLabel.font = Typography.digits(11.5, .semibold)
         shareLabel.textColor = Theme.textPrimary
         shareLabel.alignment = .right
         shareLabel.translatesAutoresizingMaskIntoConstraints = false

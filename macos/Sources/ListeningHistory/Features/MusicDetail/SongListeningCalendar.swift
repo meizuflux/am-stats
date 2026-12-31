@@ -45,12 +45,12 @@ final class SongListeningCalendar: NSView {
         let countText = "\(count) \(count == 1 ? "day" : "days")"
         if alwaysExpanded {
             let headingLabel = NSTextField(labelWithString: "Listening calendar")
-            headingLabel.font = FontSupport.system(size: 14.5, weight: .semibold)
+            headingLabel.font = Typography.system(14.5, .semibold)
             headingLabel.textColor = Theme.textPrimary
             headingLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
             let countLabel = NSTextField(labelWithString: countText)
-            countLabel.font = FontSupport.monospacedDigit(size: 11.5, weight: .medium)
+            countLabel.font = Typography.digits(11.5, .medium)
             countLabel.textColor = Theme.textTertiary
             countLabel.setContentHuggingPriority(.required, for: .horizontal)
 
@@ -76,7 +76,7 @@ final class SongListeningCalendar: NSView {
             disclosure.action = #selector(toggle)
             let label = HomeLinkButton(title: title, target: disclosure, action: #selector(NSButton.performClick(_:)))
             label.isBordered = false
-            label.font = FontSupport.system(size: 14, weight: .semibold)
+            label.font = Typography.system(14, .semibold)
             label.contentTintColor = Theme.textPrimary
             label.setAccessibilityElement(false)
             let heading = NSStackView(views: [disclosure, label])
@@ -101,9 +101,9 @@ final class SongListeningCalendar: NSView {
             button.action = #selector(navigate(_:))
         }
         monthTitle.alignment = .center
-        monthTitle.font = FontSupport.system(size: 12.5, weight: .semibold)
+        monthTitle.font = Typography.system(12.5, .semibold)
         monthTitle.textColor = Theme.textPrimary
-        summary.font = FontSupport.monospacedDigit(size: 11, weight: .medium)
+        summary.font = Typography.digits(11, .medium)
         summary.textColor = Theme.textSecondary
         summary.lineBreakMode = .byTruncatingTail
 
@@ -158,7 +158,7 @@ final class SongListeningCalendar: NSView {
         swatch.heightAnchor.constraint(equalToConstant: 8).isActive = true
 
         let text = NSTextField(labelWithString: label)
-        text.font = FontSupport.system(size: 10.5, weight: .regular)
+        text.font = Typography.system(10.5, .regular)
         text.textColor = Theme.textTertiary
 
         let row = NSStackView(views: [swatch, text])
@@ -195,7 +195,7 @@ final class SongListeningCalendar: NSView {
         let weekdays = NSStackView(views: weekdayHeaders.map { letter in
             let label = NSTextField(labelWithString: letter)
             label.alignment = .center
-            label.font = FontSupport.system(size: 10, weight: .semibold)
+            label.font = Typography.system(10, .semibold)
             label.textColor = Theme.textTertiary
             return label
         })
@@ -288,7 +288,7 @@ private final class CalendarDayButton: NSButton {
 
         label.stringValue = String(day)
         label.alignment = .center
-        label.font = FontSupport.monospacedDigit(size: 11, weight: intensity != nil ? .semibold : .regular)
+        label.font = Typography.digits(11, intensity != nil ? .semibold : .regular)
         label.textColor = intensity != nil ? Theme.textPrimary : Theme.textTertiary.withAlphaComponent(0.65)
         label.isBezeled = false
         label.drawsBackground = false

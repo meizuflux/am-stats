@@ -44,7 +44,7 @@ final class SongMonthlyTableView: NSView, NSTableViewDataSource, NSTableViewDele
         monthsTitleLabel.translatesAutoresizingMaskIntoConstraints = false
 
         viewToggleButton.isBordered = false
-        viewToggleButton.font = FontSupport.system(size: 11.5, weight: .medium)
+        viewToggleButton.font = Typography.system(11.5, .medium)
         viewToggleButton.contentTintColor = Theme.raspberryDeep
         viewToggleButton.focusRingType = .exterior
         viewToggleButton.target = self
@@ -434,7 +434,7 @@ final class SongMonthlySparkChartView: NSView {
         }
         if !readoutText.isEmpty {
             let attrs: [NSAttributedString.Key: Any] = [
-                .font: FontSupport.monospacedDigit(size: 11, weight: .medium),
+                .font: Typography.digits(11, .medium),
                 .foregroundColor: readoutColor
             ]
             (readoutText as NSString).draw(at: NSPoint(x: 0, y: 0), withAttributes: attrs)
@@ -498,7 +498,7 @@ final class SongMonthlySparkChartView: NSView {
             labelIndices = [0, slots.count / 2, slots.count - 1]
         }
         let labelAttrs: [NSAttributedString.Key: Any] = [
-            .font: FontSupport.system(size: 10, weight: .regular),
+            .font: Typography.system(10, .regular),
             .foregroundColor: Theme.textTertiary
         ]
         for (pos, idx) in labelIndices.enumerated() {

@@ -104,7 +104,7 @@ final class SongDetailPageView: NSView {
 
     private func buildLayout() {
         backButton.isBordered = false
-        backButton.font = FontSupport.system(size: 12.5, weight: .medium)
+        backButton.font = Typography.system(12.5, .medium)
         backButton.contentTintColor = Theme.raspberryDeep
         backButton.imagePosition = .imageLeading
         backButton.imageHugsTitle = true
@@ -158,7 +158,7 @@ final class SongDetailPageView: NSView {
         buildRecordContentView()
         buildDayOnlyHero()
 
-        notesLabel.font = FontSupport.system(size: 11.5, weight: .regular)
+        notesLabel.font = Typography.system(11.5, .regular)
         notesLabel.textColor = Theme.textTertiary
         notesLabel.maximumNumberOfLines = 0
         notesLabel.lineBreakMode = .byWordWrapping
@@ -178,7 +178,7 @@ final class SongDetailPageView: NSView {
         inspectorStack.spacing = 18
         inspectorStack.translatesAutoresizingMaskIntoConstraints = false
 
-        coverageLabel.font = FontSupport.system(size: 11, weight: .regular)
+        coverageLabel.font = Typography.system(11, .regular)
         coverageLabel.textColor = Theme.textTertiary
         coverageLabel.maximumNumberOfLines = 0
         coverageLabel.lineBreakMode = .byWordWrapping
@@ -229,7 +229,7 @@ final class SongDetailPageView: NSView {
         cover.setAccessibilityElement(false)
         cover.translatesAutoresizingMaskIntoConstraints = false
 
-        titleLabel.font = FontSupport.system(size: 24, weight: .bold)
+        titleLabel.font = Typography.system(24, .bold)
         titleLabel.textColor = Theme.textPrimary
         titleLabel.usesSingleLineMode = false
         titleLabel.cell?.wraps = true
@@ -265,19 +265,19 @@ final class SongDetailPageView: NSView {
             artistButton.widthAnchor.constraint(lessThanOrEqualTo: identity.widthAnchor)
         ])
 
-        summaryLabel.font = FontSupport.monospacedDigit(size: 13, weight: .medium)
+        summaryLabel.font = Typography.digits(13, .medium)
         summaryLabel.textColor = Theme.textSecondary
         summaryLabel.lineBreakMode = .byTruncatingTail
         summaryLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
-        singleMonthSummaryLabel.font = FontSupport.system(size: 12, weight: .regular)
+        singleMonthSummaryLabel.font = Typography.system(12, .regular)
         singleMonthSummaryLabel.textColor = Theme.textTertiary
         singleMonthSummaryLabel.maximumNumberOfLines = 2
         singleMonthSummaryLabel.lineBreakMode = .byWordWrapping
         singleMonthSummaryLabel.isHidden = true
         singleMonthSummaryLabel.translatesAutoresizingMaskIntoConstraints = false
 
-        patternsHeadingLabel.font = FontSupport.system(size: 14.5, weight: .semibold)
+        patternsHeadingLabel.font = Typography.system(14.5, .semibold)
         patternsHeadingLabel.textColor = Theme.textPrimary
         patternsHeadingLabel.isHidden = true
         patternsHeadingLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -309,7 +309,7 @@ final class SongDetailPageView: NSView {
         dayOnlyCover.translatesAutoresizingMaskIntoConstraints = false
         dayOnlyCover.setAccessibilityElement(true)
 
-        dayOnlyTitle.font = FontSupport.system(size: 24, weight: .bold)
+        dayOnlyTitle.font = Typography.system(24, .bold)
         dayOnlyTitle.textColor = Theme.textPrimary
         dayOnlyTitle.maximumNumberOfLines = 3
         dayOnlyTitle.lineBreakMode = .byWordWrapping
@@ -318,12 +318,12 @@ final class SongDetailPageView: NSView {
 
         dayOnlyArtistButton.isHidden = true
 
-        dayOnlyArtistLabel.font = FontSupport.system(size: 14, weight: .medium)
+        dayOnlyArtistLabel.font = Typography.system(14, .medium)
         dayOnlyArtistLabel.textColor = Theme.textSecondary
         dayOnlyArtistLabel.lineBreakMode = .byTruncatingTail
         dayOnlyArtistLabel.translatesAutoresizingMaskIntoConstraints = false
 
-        dayOnlyStats.font = FontSupport.monospacedDigit(size: 13, weight: .medium)
+        dayOnlyStats.font = Typography.digits(13, .medium)
         dayOnlyStats.textColor = Theme.textSecondary
         dayOnlyStats.lineBreakMode = .byTruncatingTail
         dayOnlyStats.translatesAutoresizingMaskIntoConstraints = false
@@ -570,7 +570,7 @@ final class SongDetailPageView: NSView {
                 MusicDetailUI.appendFullWidth(HairlineView(axis: .horizontal, color: Theme.hairline), to: inspectorStack)
             }
             let heading = NSTextField(labelWithString: "Appears on")
-            heading.font = FontSupport.system(size: 14.5, weight: .semibold)
+            heading.font = Typography.system(14.5, .semibold)
             heading.textColor = Theme.textPrimary
             MusicDetailUI.appendFullWidth(heading, to: inspectorStack)
             inspectorStack.setCustomSpacing(8, after: heading)
@@ -691,9 +691,9 @@ final class SongDetailPageView: NSView {
         closeButton.isHidden = !isSidebarMode
         columnsView.forceStacked = isSidebarMode
         recordCoverSizeConstraint?.constant = isSidebarMode ? 72 : 88
-        titleLabel.font = FontSupport.system(size: isSidebarMode ? 20 : 24, weight: .bold)
+        titleLabel.font = Typography.system(isSidebarMode ? 20 : 24, .bold)
         dayOnlyCoverSizeConstraint?.constant = isSidebarMode ? 72 : 88
-        dayOnlyTitle.font = FontSupport.system(size: isSidebarMode ? 20 : 24, weight: .bold)
+        dayOnlyTitle.font = Typography.system(isSidebarMode ? 20 : 24, .bold)
     }
 
     @objc private func backPressed() {

@@ -125,7 +125,7 @@ final class RecentSourcesStore {
         dropZone.target = self
         dropZone.action = #selector(chooseExport)
 
-        titleLabel.font = FontSupport.system(size: 32, weight: .semibold)
+        titleLabel.font = Typography.system(32, .semibold)
         titleLabel.textColor = Theme.textPrimary
         titleLabel.alignment = .center
         titleLabel.lineBreakMode = .byWordWrapping
@@ -134,7 +134,7 @@ final class RecentSourcesStore {
         titleLabel.maximumNumberOfLines = 2
         titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
-        errorLabel.font = FontSupport.system(size: 12.5, weight: .semibold)
+        errorLabel.font = Typography.system(12.5, .semibold)
         errorLabel.textColor = Theme.onboardingErrorText
         errorLabel.maximumNumberOfLines = 0
         errorLabel.isSelectable = true
@@ -272,7 +272,7 @@ final class RecentSourcesStore {
         wave.setPhase(.select, running: true)
         wave.setAccessibilityElement(false)
         let prompt = NSTextField(labelWithString: "Choose file or drag here")
-        prompt.font = FontSupport.system(size: 14, weight: .medium)
+        prompt.font = Typography.system(14, .medium)
         prompt.textColor = Theme.textPrimary
         prompt.setAccessibilityElement(false)
         let stack = NSStackView(views: [wave, prompt])

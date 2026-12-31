@@ -821,7 +821,7 @@ final class DayHourlyTimelineView: NSView {
         }
 
         let labelAttrs: [NSAttributedString.Key: Any] = [
-            .font: FontSupport.monospacedDigit(size: 9.5, weight: .medium),
+            .font: Typography.digits(9.5, .medium),
             .foregroundColor: Theme.textTertiary
         ]
         for (hour, text) in [(0, "12 AM"), (6, "6 AM"), (12, "12 PM"), (18, "6 PM"), (24, "12 AM")] {

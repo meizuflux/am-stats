@@ -95,7 +95,7 @@ final class SongDetailView: AppSurfaceView {
         artistLabel.lineBreakMode = .byTruncatingTail
         artistLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
-        singleMonthSummaryLabel.font = FontSupport.system(size: 12, weight: .regular)
+        singleMonthSummaryLabel.font = Typography.system(12, .regular)
         singleMonthSummaryLabel.textColor = Theme.textTertiary
         singleMonthSummaryLabel.maximumNumberOfLines = 2
         singleMonthSummaryLabel.lineBreakMode = .byWordWrapping

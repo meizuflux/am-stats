@@ -23,7 +23,7 @@ private final class CalendarStickyMonthHeader: NSView {
         titleLabel.textColor = Theme.textPrimary
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
 
-        metaLabel.font = FontSupport.monospacedDigit(size: 11.5, weight: .medium)
+        metaLabel.font = Typography.digits(11.5, .medium)
         metaLabel.textColor = Theme.textSecondary
         metaLabel.alignment = .right
         metaLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -139,7 +139,7 @@ private final class CalendarYearPillView: NSControl {
         hoverOverlay.translatesAutoresizingMaskIntoConstraints = false
         addSubview(hoverOverlay)
 
-        titleLabel.font = FontSupport.monospacedDigit(size: 12, weight: .semibold)
+        titleLabel.font = Typography.digits(12, .semibold)
         titleLabel.textColor = Theme.textPrimary
         titleLabel.alignment = .center
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -251,9 +251,9 @@ private final class CalendarYearPillView: NSControl {
 
 @MainActor
 private final class CalendarMonthWheelSlot: NSControl {
-    private static let centerFont = FontSupport.system(size: 11.2, weight: .semibold)
-    private static let activeFont = FontSupport.system(size: 10.6, weight: .medium)
-    private static let outerFont = FontSupport.system(size: 10.2, weight: .regular)
+    private static let centerFont = Typography.system(11.2, .semibold)
+    private static let activeFont = Typography.system(10.6, .medium)
+    private static let outerFont = Typography.system(10.2, .regular)
 
     private let label = NSTextField(labelWithString: "")
     private var monthIndex: Int?
@@ -1075,7 +1075,7 @@ final class CalendarJournalView: NSView {
         legendStack.spacing = 3.5
         legendStack.translatesAutoresizingMaskIntoConstraints = false
         let less = NSTextField(labelWithString: "Less")
-        less.font = FontSupport.system(size: 9, weight: .medium)
+        less.font = Typography.system(9, .medium)
         less.textColor = Theme.textTertiary
         legendStack.addArrangedSubview(less)
 
@@ -1094,7 +1094,7 @@ final class CalendarJournalView: NSView {
             legendStack.addArrangedSubview(dot)
         }
         let more = NSTextField(labelWithString: "More")
-        more.font = FontSupport.system(size: 9, weight: .medium)
+        more.font = Typography.system(9, .medium)
         more.textColor = Theme.textTertiary
         legendStack.addArrangedSubview(more)
 

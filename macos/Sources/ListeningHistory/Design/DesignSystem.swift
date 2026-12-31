@@ -1,6 +1,6 @@
 import AppKit
 
-/// Shared AppKit UI primitives built on `Theme`, `FontSupport`, and layout helpers.
+/// Shared AppKit UI primitives built on `Theme`, `Typography`, and layout helpers.
 
 class AppSurfaceView: NSView {
     var cornerRadius: CGFloat = 16

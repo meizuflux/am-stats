@@ -114,8 +114,8 @@ final class HomeGlassTooltipView: NSView {
     private(set) var contentSize = CGSize.zero
     private(set) var renderedPrimaryLines: [String] = []
     private(set) var primaryFrame = NSRect.zero
-    static let primaryFont = FontSupport.monospacedDigit(size: 11, weight: .semibold)
-    static let secondaryFont = FontSupport.system(size: 10.5, weight: .regular)
+    static let primaryFont = Typography.digits(11, .semibold)
+    static let secondaryFont = Typography.system(10.5, .regular)
 
     static func textWidth(_ text: String, font: NSFont) -> CGFloat {
         ceil((text as NSString).size(withAttributes: [.font: font]).width)

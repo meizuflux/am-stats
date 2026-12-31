@@ -63,7 +63,7 @@ final class SidebarItemButton: NSButton {
         iconView.translatesAutoresizingMaskIntoConstraints = false
 
         captionLabel.stringValue = section.title
-        captionLabel.font = FontSupport.system(size: 13, weight: .medium)
+        captionLabel.font = Typography.system(13, .medium)
         captionLabel.lineBreakMode = .byClipping
         captionLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
         captionLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -121,15 +121,15 @@ final class SidebarItemButton: NSButton {
         if !interactive {
             let muted = Theme.textTertiary
             iconView.contentTintColor = muted; captionLabel.textColor = muted
-            captionLabel.font = FontSupport.system(size: 13, weight: .regular)
+            captionLabel.font = Typography.system(13, .regular)
         } else if selected {
             iconView.contentTintColor = Theme.raspberry
             captionLabel.textColor = InteractionMetrics.warmWhite
-            captionLabel.font = FontSupport.system(size: 13, weight: .semibold)
+            captionLabel.font = Typography.system(13, .semibold)
         } else {
             iconView.contentTintColor = Theme.textSecondary
             captionLabel.textColor = Theme.textPrimary.withAlphaComponent(0.88)
-            captionLabel.font = FontSupport.system(size: 13, weight: .medium)
+            captionLabel.font = Typography.system(13, .medium)
         }
         Interaction.setOpacity(selectionLayer, to: selected ? 1 : 0, inDuration: 0.12, outDuration: 0.12, curve: .enter, key: "home.sidebarSelection", environment: env, windowVisible: window?.isVisible == true)
         applyHover()
@@ -264,7 +264,7 @@ final class SidebarFooterButton: NSButton {
         addSubview(iconView)
 
         captionLabel.stringValue = title
-        captionLabel.font = FontSupport.system(size: 12.5, weight: .medium)
+        captionLabel.font = Typography.system(12.5, .medium)
         captionLabel.lineBreakMode = .byClipping
         captionLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
         captionLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -493,7 +493,7 @@ final class SidebarArchiveSummaryView: NSView {
         let unitColor = Theme.textTertiary.withAlphaComponent(0.9)
 
         NSAttributedString(string: Self.heading, attributes: [
-            .font: FontSupport.system(size: 11, weight: .medium),
+            .font: Typography.system(11, .medium),
             .foregroundColor: unitColor,
             .paragraphStyle: style
         ]).draw(in: NSRect(x: insetX, y: Self.verticalPadding, width: drawWidth, height: Self.lineHeight))
@@ -503,7 +503,7 @@ final class SidebarArchiveSummaryView: NSView {
             let attr = NSMutableAttributedString(
                 string: line.value,
                 attributes: [
-                    .font: FontSupport.monospacedDigit(size: 11.5, weight: .medium),
+                    .font: Typography.digits(11.5, .medium),
                     .foregroundColor: valueColor,
                     .paragraphStyle: style
                 ]
@@ -511,7 +511,7 @@ final class SidebarArchiveSummaryView: NSView {
             attr.append(NSAttributedString(
                 string: " \(line.unit)",
                 attributes: [
-                    .font: FontSupport.system(size: 11.5, weight: .regular),
+                    .font: Typography.system(11.5, .regular),
                     .foregroundColor: unitColor,
                     .paragraphStyle: style
                 ]
@@ -651,7 +651,7 @@ final class HistoryNavigation: NSView {
 
             if let groupTitle = group.title {
                 let header = NSTextField(labelWithString: groupTitle)
-                header.font = FontSupport.system(size: 10.5, weight: .medium)
+                header.font = Typography.system(10.5, .medium)
                 header.textColor = Theme.textTertiary.withAlphaComponent(0.76)
                 header.lineBreakMode = .byTruncatingTail
                 header.setAccessibilityRole(.staticText)

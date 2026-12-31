@@ -779,12 +779,12 @@ final class HomeHeaderView: NSView {
         super.init(frame: frameRect)
         translatesAutoresizingMaskIntoConstraints = false
 
-        titleLabel.font = FontSupport.system(size: 22, weight: .bold)
+        titleLabel.font = Typography.system(22, .bold)
         titleLabel.textColor = Theme.textPrimary
         titleLabel.lineBreakMode = .byTruncatingTail
         titleLabel.setContentHuggingPriority(.required, for: .horizontal)
 
-        spanLabel.font = FontSupport.system(size: 12.5, weight: .regular)
+        spanLabel.font = Typography.system(12.5, .regular)
         spanLabel.textColor = Theme.textTertiary
         spanLabel.lineBreakMode = .byTruncatingTail
         spanLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
@@ -798,7 +798,7 @@ final class HomeHeaderView: NSView {
         datePill.setContentHuggingPriority(.required, for: .horizontal)
         dateButton.controlSize = .regular
         dateButton.isBordered = false
-        dateButton.font = FontSupport.system(size: 12.5, weight: .medium)
+        dateButton.font = Typography.system(12.5, .medium)
         dateButton.contentTintColor = Theme.textPrimary
         dateButton.imagePosition = .imageLeading
         dateButton.setAccessibilityLabel("Listening period")

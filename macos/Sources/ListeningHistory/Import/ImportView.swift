@@ -26,7 +26,7 @@ private final class ImportStatusPill: NSView {
         iconView.setAccessibilityElement(false)
 
         textLabel.stringValue = text
-        textLabel.font = FontSupport.system(size: 12.5, weight: .medium)
+        textLabel.font = Typography.system(12.5, .medium)
         textLabel.textColor = Theme.textPrimary
         textLabel.translatesAutoresizingMaskIntoConstraints = false
 
@@ -642,19 +642,19 @@ final class ImportView: NSView {
         wantsLayer = true
         appearance = DarkAppearance.aqua
 
-        titleLabel.font = FontSupport.system(size: 30, weight: .semibold)
+        titleLabel.font = Typography.system(30, .semibold)
         titleLabel.alignment = .center
         titleLabel.maximumNumberOfLines = 1
         titleLabel.lineBreakMode = .byTruncatingTail
         titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
-        statusLabel.font = FontSupport.system(size: 14.5, weight: .regular)
+        statusLabel.font = Typography.system(14.5, .regular)
         statusLabel.textColor = Theme.textSecondary
         statusLabel.alignment = .center
         statusLabel.maximumNumberOfLines = 1
         statusLabel.lineBreakMode = .byTruncatingTail
 
-        metricLabel.font = FontSupport.monospacedDigit(size: 14, weight: .medium)
+        metricLabel.font = Typography.digits(14, .medium)
         metricLabel.textColor = Theme.textSecondary
         metricLabel.alignment = .center
         metricLabel.isHidden = true
@@ -743,12 +743,12 @@ final class ImportView: NSView {
         errorBox.translatesAutoresizingMaskIntoConstraints = false
         errorBox.isHidden = true
 
-        errorLabel.font = FontSupport.system(size: 13.5, weight: .semibold)
+        errorLabel.font = Typography.system(13.5, .semibold)
         errorLabel.maximumNumberOfLines = 0
         errorLabel.isSelectable = true
         errorLabel.translatesAutoresizingMaskIntoConstraints = false
 
-        errorDetailsLabel.font = FontSupport.system(size: 11.5)
+        errorDetailsLabel.font = Typography.system(11.5)
         errorDetailsLabel.maximumNumberOfLines = 0
         errorDetailsLabel.isSelectable = true
         errorDetailsLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -758,7 +758,7 @@ final class ImportView: NSView {
         errorDetailsToggleButton.action = #selector(toggleErrorDetails)
         errorDetailsToggleButton.isBordered = false
         errorDetailsToggleButton.setButtonType(.momentaryChange)
-        errorDetailsToggleButton.font = FontSupport.system(size: 12, weight: .semibold)
+        errorDetailsToggleButton.font = Typography.system(12, .semibold)
         errorDetailsToggleButton.contentTintColor = Theme.raspberry
         errorDetailsToggleButton.alignment = .left
         errorDetailsToggleButton.translatesAutoresizingMaskIntoConstraints = false
@@ -1362,7 +1362,7 @@ final class ImportView: NSView {
 
             let valueField = NSTextField(labelWithString: item.0)
             valueField.attributedStringValue = NSAttributedString(string: item.0, attributes: [
-                .font: FontSupport.monospacedDigit(size: 27, weight: .semibold),
+                .font: Typography.digits(27, .semibold),
                 .foregroundColor: Theme.textPrimary,
                 .kern: -0.4
             ])
@@ -1370,7 +1370,7 @@ final class ImportView: NSView {
 
             let labelField = NSTextField(labelWithString: item.1)
             labelField.attributedStringValue = NSAttributedString(string: item.1, attributes: [
-                .font: FontSupport.system(size: 10.5, weight: .semibold),
+                .font: Typography.system(10.5, .semibold),
                 .foregroundColor: Theme.textTertiary,
                 .kern: 1.0
             ])
@@ -1488,9 +1488,9 @@ final class ImportView: NSView {
         summaryStack.isHidden = !isReady || lastSummary == nil
 
         titleLabel.font = isReady
-            ? FontSupport.system(size: 34, weight: .bold)
-            : FontSupport.system(size: 30, weight: .semibold)
-        statusLabel.font = FontSupport.system(size: isReady ? 15 : 14.5, weight: .regular)
+            ? Typography.system(34, .bold)
+            : Typography.system(30, .semibold)
+        statusLabel.font = Typography.system(isReady ? 15 : 14.5, .regular)
 
         contentStack.setCustomSpacing(isReady ? 28 : 12, after: statusLabel.superview ?? statusLabel)
         contentPreferredWidthConstraint?.constant = isReady ? 464 : 820

@@ -231,12 +231,12 @@ enum MusicDetailUI {
     ) {
         bar.translatesAutoresizingMaskIntoConstraints = false
         bar.isHidden = true
-        label.font = FontSupport.system(size: 11.5, weight: .medium)
+        label.font = Typography.system(11.5, .medium)
         label.textColor = Theme.textTertiary
         label.lineBreakMode = .byTruncatingTail
         label.translatesAutoresizingMaskIntoConstraints = false
         button.isBordered = false
-        button.font = FontSupport.system(size: 11.5, weight: .semibold)
+        button.font = Typography.system(11.5, .semibold)
         button.contentTintColor = Theme.raspberryDeep
         button.focusRingType = .exterior
         button.target = target

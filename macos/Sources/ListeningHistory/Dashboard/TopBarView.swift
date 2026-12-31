@@ -135,7 +135,7 @@ final class UnifiedTopBarView: NSObject, NSToolbarDelegate {
         titleContainer.wantsLayer = true
         titleContainer.setAccessibilityRole(.group)
 
-        sectionTitleLabel.font = FontSupport.system(size: 14, weight: .semibold)
+        sectionTitleLabel.font = Typography.system(14, .semibold)
         sectionTitleLabel.textColor = Theme.textPrimary
         sectionTitleLabel.alignment = .center
         sectionTitleLabel.lineBreakMode = .byTruncatingTail
@@ -169,12 +169,12 @@ final class UnifiedTopBarView: NSObject, NSToolbarDelegate {
         searchField.isBordered = false
         searchField.drawsBackground = false
         searchField.focusRingType = .none
-        searchField.font = FontSupport.system(size: 12.5, weight: .regular)
+        searchField.font = Typography.system(12.5, .regular)
         searchField.textColor = Theme.textPrimary
         searchField.placeholderAttributedString = NSAttributedString(
             string: "Search songs…",
             attributes: [
-                .font: FontSupport.system(size: 12.5, weight: .regular),
+                .font: Typography.system(12.5, .regular),
                 .foregroundColor: Theme.textTertiary
             ]
         )

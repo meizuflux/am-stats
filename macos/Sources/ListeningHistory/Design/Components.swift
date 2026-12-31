@@ -34,7 +34,7 @@ final class FilterChipButton: NSButton {
         let attr = NSMutableAttributedString(
             string: "\(artistTitle)  ×",
             attributes: [
-                .font: FontSupport.system(size: 11.5, weight: .semibold),
+                .font: Typography.system(11.5, .semibold),
                 .foregroundColor: Theme.raspberryDeep
             ]
         )
@@ -188,7 +188,7 @@ final class AccentButton: NSButton {
         attributedTitle = NSAttributedString(
             string: title,
             attributes: [
-                .font: FontSupport.system(size: 12, weight: activeStyle && isEnabled ? .semibold : .medium),
+                .font: Typography.system(12, activeStyle && isEnabled ? .semibold : .medium),
                 .foregroundColor: color
             ]
         )

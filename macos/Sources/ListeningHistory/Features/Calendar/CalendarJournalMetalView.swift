@@ -582,7 +582,7 @@ final class CalendarJournalMetalView: NSView, MTKViewDelegate {
     }
 
 
-    static let monthHeaderTitleFont = FontSupport.system(size: 17, weight: .semibold)
+    static let monthHeaderTitleFont = Typography.system(17, .semibold)
 
     static func monthMetaText(for month: CalendarJournalMonth, thresholdDays: Int = 14) -> String {
         _ = thresholdDays
@@ -600,10 +600,10 @@ final class CalendarJournalMetalView: NSView, MTKViewDelegate {
         guard !visibleRange.isEmpty else { return }
 
         let titleFont = Self.monthHeaderTitleFont
-        let metaFont = FontSupport.monospacedDigit(size: 11.5, weight: .medium)
-        let weekdayFont = FontSupport.system(size: 10, weight: .medium)
-        let dayNumFont = FontSupport.monospacedDigit(size: 10.5, weight: .semibold)
-        let dayDurFont = FontSupport.monospacedDigit(size: 10, weight: .bold)
+        let metaFont = Typography.digits(11.5, .medium)
+        let weekdayFont = Typography.system(10, .medium)
+        let dayNumFont = Typography.digits(10.5, .semibold)
+        let dayDurFont = Typography.digits(10, .bold)
 
         let weekdayAttrs: [NSAttributedString.Key: Any] = [
             .font: weekdayFont,
@@ -629,7 +629,7 @@ final class CalendarJournalMetalView: NSView, MTKViewDelegate {
                     titleText.draw(at: NSPoint(x: hRect.minX, y: hRect.midY - tSize.height * 0.5 - 2), withAttributes: titleAttrs)
 
                     let subAttrs: [NSAttributedString.Key: Any] = [
-                        .font: FontSupport.system(size: 12, weight: .regular),
+                        .font: Typography.system(12, .regular),
                         .foregroundColor: Theme.textTertiary.withAlphaComponent(0.75)
                     ]
                     subtitleText.draw(at: NSPoint(x: hRect.minX, y: hRect.maxY - 4), withAttributes: subAttrs)

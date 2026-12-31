@@ -231,21 +231,21 @@ final class CalendarDayInspectorView: NSView {
         }
 
         // Header controls (all explicitly Auto Layout managed so labels never clip).
-        dateLabel.font = FontSupport.system(size: 15, weight: .semibold)
+        dateLabel.font = Typography.system(15, .semibold)
         dateLabel.textColor = Theme.textPrimary
         dateLabel.lineBreakMode = .byTruncatingTail
         dateLabel.translatesAutoresizingMaskIntoConstraints = false
 
-        subtitleLabel.font = FontSupport.system(size: 12, weight: .medium)
+        subtitleLabel.font = Typography.system(12, .medium)
         subtitleLabel.textColor = Theme.textTertiary
         subtitleLabel.translatesAutoresizingMaskIntoConstraints = false
 
-        totalLabel.font = FontSupport.monospacedDigit(size: 15, weight: .bold)
+        totalLabel.font = Typography.digits(15, .bold)
         totalLabel.textColor = Theme.raspberryDeep
         totalLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
         totalLabel.translatesAutoresizingMaskIntoConstraints = false
 
-        sessionSummaryLabel.font = FontSupport.monospacedDigit(size: 11.5, weight: .medium)
+        sessionSummaryLabel.font = Typography.digits(11.5, .medium)
         sessionSummaryLabel.textColor = Theme.textSecondary
         sessionSummaryLabel.lineBreakMode = .byTruncatingTail
         sessionSummaryLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
@@ -299,11 +299,11 @@ final class CalendarDayInspectorView: NSView {
         timelineSection.translatesAutoresizingMaskIntoConstraints = false
         timelineSection.isHidden = true
 
-        timelineHeaderLabel.font = FontSupport.system(size: 10, weight: .semibold)
+        timelineHeaderLabel.font = Typography.system(10, .semibold)
         timelineHeaderLabel.textColor = Theme.textTertiary
         timelineHeaderLabel.translatesAutoresizingMaskIntoConstraints = false
 
-        timelineHoverLabel.font = FontSupport.monospacedDigit(size: 11, weight: .medium)
+        timelineHoverLabel.font = Typography.digits(11, .medium)
         timelineHoverLabel.textColor = Theme.textSecondary
         timelineHoverLabel.alignment = .right
         timelineHoverLabel.lineBreakMode = .byTruncatingTail
@@ -374,7 +374,7 @@ final class CalendarDayInspectorView: NSView {
             timelineDivider.bottomAnchor.constraint(equalTo: timelineSection.bottomAnchor)
         ])
 
-        statusBanner.font = FontSupport.system(size: 11, weight: .regular)
+        statusBanner.font = Typography.system(11, .regular)
         statusBanner.textColor = Theme.textTertiary
         statusBanner.maximumNumberOfLines = 1
         statusBanner.lineBreakMode = .byTruncatingTail
@@ -383,7 +383,7 @@ final class CalendarDayInspectorView: NSView {
         statusBanner.translatesAutoresizingMaskIntoConstraints = false
 
         for hdr in [artistsHeader, songsHeader] {
-            hdr.font = FontSupport.system(size: 10, weight: .semibold)
+            hdr.font = Typography.system(10, .semibold)
             hdr.textColor = Theme.textTertiary
             hdr.translatesAutoresizingMaskIntoConstraints = false
         }
@@ -420,7 +420,7 @@ final class CalendarDayInspectorView: NSView {
         artistsScrollView.documentView = artistsDoc
         artistsScrollView.translatesAutoresizingMaskIntoConstraints = false
 
-        unassignedLabel.font = FontSupport.system(size: 11, weight: .regular)
+        unassignedLabel.font = Typography.system(11, .regular)
         unassignedLabel.textColor = Theme.textTertiary
         unassignedLabel.maximumNumberOfLines = 0
         unassignedLabel.isHidden = true
@@ -513,7 +513,7 @@ final class CalendarDayInspectorView: NSView {
         // Quiet-day empty state with quick jump buttons to adjacent active days.
         emptyStateContainer.translatesAutoresizingMaskIntoConstraints = false
         emptyStateContainer.isHidden = true
-        emptyTitleLabel.font = FontSupport.system(size: 13, weight: .medium)
+        emptyTitleLabel.font = Typography.system(13, .medium)
         emptyTitleLabel.textColor = Theme.textSecondary
         emptyTitleLabel.translatesAutoresizingMaskIntoConstraints = false
 
@@ -592,7 +592,7 @@ final class CalendarDayInspectorView: NSView {
     private func configureJumpButton(_ button: NSButton, title: String, action: Selector) {
         button.title = title
         button.isBordered = false
-        button.font = FontSupport.system(size: 11.5, weight: .semibold)
+        button.font = Typography.system(11.5, .semibold)
         button.contentTintColor = Theme.textPrimary
         button.wantsLayer = true
         button.layer?.cornerRadius = 7
@@ -1319,7 +1319,7 @@ private final class ClusterChipButton: NSControl {
         translatesAutoresizingMaskIntoConstraints = false
 
         let label = NSTextField(labelWithString: title)
-        label.font = FontSupport.monospacedDigit(size: 10.5, weight: isSelected ? .semibold : .medium)
+        label.font = Typography.digits(10.5, isSelected ? .semibold : .medium)
         label.textColor = isSelected ? Theme.textPrimary : Theme.textSecondary
         label.translatesAutoresizingMaskIntoConstraints = false
         addSubview(label)
@@ -1391,13 +1391,13 @@ private final class InspectorArtistRow: NSControl {
         translatesAutoresizingMaskIntoConstraints = false
 
         let name = NSTextField(labelWithString: artist.name)
-        name.font = FontSupport.system(size: 12, weight: .medium)
+        name.font = Typography.system(12, .medium)
         name.textColor = artist.isUnassigned ? Theme.textTertiary : Theme.textPrimary
         name.lineBreakMode = .byTruncatingTail
         name.translatesAutoresizingMaskIntoConstraints = false
 
         let dur = NSTextField(labelWithString: FormatSupport.formatDuration(milliseconds: artist.milliseconds))
-        dur.font = FontSupport.monospacedDigit(size: 11, weight: .regular)
+        dur.font = Typography.digits(11, .regular)
         dur.textColor = Theme.textSecondary
         dur.setContentCompressionResistancePriority(.required, for: .horizontal)
         dur.translatesAutoresizingMaskIntoConstraints = false
@@ -1500,19 +1500,19 @@ private final class InspectorSongRow: NSControl {
         translatesAutoresizingMaskIntoConstraints = false
 
         let titleField = NSTextField(labelWithString: title ?? "Untitled / missing metadata")
-        titleField.font = FontSupport.system(size: 12, weight: .medium)
+        titleField.font = Typography.system(12, .medium)
         titleField.textColor = title == nil ? Theme.textTertiary : Theme.textPrimary
         titleField.lineBreakMode = .byTruncatingTail
         titleField.translatesAutoresizingMaskIntoConstraints = false
 
         let artistField = NSTextField(labelWithString: artist ?? "Unknown artist")
-        artistField.font = FontSupport.system(size: 10.5, weight: .regular)
+        artistField.font = Typography.system(10.5, .regular)
         artistField.textColor = Theme.textTertiary
         artistField.lineBreakMode = .byTruncatingTail
         artistField.translatesAutoresizingMaskIntoConstraints = false
 
         let durField = NSTextField(labelWithString: FormatSupport.formatDuration(milliseconds: milliseconds))
-        durField.font = FontSupport.monospacedDigit(size: 11, weight: .medium)
+        durField.font = Typography.digits(11, .medium)
         durField.textColor = Theme.textSecondary
         durField.setContentCompressionResistancePriority(.required, for: .horizontal)
         durField.translatesAutoresizingMaskIntoConstraints = false
@@ -1529,7 +1529,7 @@ private final class InspectorSongRow: NSControl {
             pill.translatesAutoresizingMaskIntoConstraints = false
 
             let label = NSTextField(labelWithString: text)
-            label.font = FontSupport.monospacedDigit(size: 10, weight: weight)
+            label.font = Typography.digits(10, weight)
             label.textColor = textColor
             label.alignment = .center
             label.setContentCompressionResistancePriority(.required, for: .horizontal)

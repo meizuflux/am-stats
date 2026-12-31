@@ -357,7 +357,7 @@ final class SettingsGlassDropdownButton: NSButton {
         glassBacking.translatesAutoresizingMaskIntoConstraints = false
         addSubview(glassBacking)
 
-        captionLabel.font = FontSupport.system(size: 12.5, weight: .medium)
+        captionLabel.font = Typography.system(12.5, .medium)
         captionLabel.textColor = Theme.textPrimary
         captionLabel.lineBreakMode = .byTruncatingTail
         captionLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -410,7 +410,7 @@ final class SettingsGlassDropdownButton: NSButton {
 
     override var intrinsicContentSize: NSSize {
         let textWidth = ceil((currentTitle as NSString).size(withAttributes: [
-            .font: FontSupport.system(size: 12.5, weight: .medium)
+            .font: Typography.system(12.5, .medium)
         ]).width)
         return NSSize(width: max(96, 12 + textWidth + 8 + 12 + 10), height: 30)
     }
@@ -436,7 +436,7 @@ final class SettingsGlassDropdownButton: NSButton {
 
     @objc private func openMenu() {
         let menu = NSMenu()
-        menu.font = FontSupport.system(size: 13, weight: .regular)
+        menu.font = Typography.system(13, .regular)
         for (index, title) in optionTitles.enumerated() {
             let item = NSMenuItem(title: title, action: #selector(menuItemPicked(_:)), keyEquivalent: "")
             item.target = self

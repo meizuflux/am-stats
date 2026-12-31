@@ -302,7 +302,7 @@ final class UtilityRangeControl: NSSegmentedControl {
             }
 
             let attrs: [NSAttributedString.Key: Any] = [
-                .font: FontSupport.system(size: 11.5, weight: weight),
+                .font: Typography.system(11.5, weight),
                 .foregroundColor: textColor,
                 .paragraphStyle: paragraph
             ]
@@ -418,22 +418,22 @@ final class CustomRangePopoverController: NSViewController, NSTextFieldDelegate 
         view = panel
 
         let titleLabel = NSTextField(labelWithString: "Custom range")
-        titleLabel.font = FontSupport.system(size: 13.5, weight: .semibold)
+        titleLabel.font = Typography.system(13.5, .semibold)
         titleLabel.textColor = Theme.textPrimary
         titleLabel.setAccessibilityRole(.staticText)
 
         let subtitleLabel = NSTextField(labelWithString: "Show the last N days ending at the latest recorded date.")
-        subtitleLabel.font = FontSupport.system(size: 11.5, weight: .regular)
+        subtitleLabel.font = Typography.system(11.5, .regular)
         subtitleLabel.textColor = Theme.textSecondary
         subtitleLabel.maximumNumberOfLines = 2
         subtitleLabel.lineBreakMode = .byWordWrapping
         subtitleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         let prefixLabel = NSTextField(labelWithString: "Last")
-        prefixLabel.font = FontSupport.system(size: 12, weight: .regular)
+        prefixLabel.font = Typography.system(12, .regular)
         prefixLabel.textColor = Theme.textSecondary
         let suffixLabel = NSTextField(labelWithString: "days")
-        suffixLabel.font = FontSupport.system(size: 12, weight: .regular)
+        suffixLabel.font = Typography.system(12, .regular)
         suffixLabel.textColor = Theme.textSecondary
 
         daysField.stringValue = "\(initialDays)"
@@ -441,7 +441,7 @@ final class CustomRangePopoverController: NSViewController, NSTextFieldDelegate 
         daysField.drawsBackground = true
         daysField.backgroundColor = Theme.inactiveSurface
         daysField.textColor = Theme.textPrimary
-        daysField.font = FontSupport.monospacedDigit(size: 13.5, weight: .semibold)
+        daysField.font = Typography.digits(13.5, .semibold)
         daysField.alignment = .center
         daysField.focusRingType = .none
         daysField.wantsLayer = true
@@ -489,7 +489,7 @@ final class CustomRangePopoverController: NSViewController, NSTextFieldDelegate 
             presetsRow.addArrangedSubview(button)
         }
 
-        hintLabel.font = FontSupport.system(size: 10.5, weight: .regular)
+        hintLabel.font = Typography.system(10.5, .regular)
         hintLabel.textColor = Theme.textTertiary
         hintLabel.lineBreakMode = .byTruncatingTail
         hintLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)

@@ -46,7 +46,7 @@ final class HomeActivityChartView: NSView {
         setAccessibilityHelp("Use Left and Right arrow keys to inspect periods.")
 
         trimButton.isBordered = false
-        trimButton.font = FontSupport.system(size: 11.5, weight: .medium)
+        trimButton.font = Typography.system(11.5, .medium)
         trimButton.contentTintColor = Theme.textSecondary
         trimButton.focusRingType = .exterior
         trimButton.target = self
@@ -98,7 +98,7 @@ final class HomeActivityChartView: NSView {
     }
 
     private func rebuildPresentation() {
-        let labelFont = FontSupport.system(size: 10.5, weight: .regular)
+        let labelFont = Typography.system(10.5, .regular)
         let input = inputSeries
         presentation = HomeChartPresentation.make(
             series: input,
@@ -588,7 +588,7 @@ final class HomeActivityChartView: NSView {
         let titleStyle = NSMutableParagraphStyle()
         titleStyle.lineBreakMode = .byTruncatingTail
         let titleAttrs: [NSAttributedString.Key: Any] = [
-            .font: FontSupport.system(size: 14.5, weight: .semibold),
+            .font: Typography.system(14.5, .semibold),
             .foregroundColor: Theme.textPrimary,
             .paragraphStyle: titleStyle
         ]
@@ -598,7 +598,7 @@ final class HomeActivityChartView: NSView {
         )
 
         let subtitleAttrs: [NSAttributedString.Key: Any] = [
-            .font: FontSupport.system(size: 11.5, weight: .regular),
+            .font: Typography.system(11.5, .regular),
             .foregroundColor: Theme.textTertiary
         ]
         var subParts: [String] = [presentation.resolution.title]
@@ -621,7 +621,7 @@ final class HomeActivityChartView: NSView {
 
     private func drawAxesAndGrid(in plot: NSRect, context ctx: CGContext) {
         let labelAttrs: [NSAttributedString.Key: Any] = [
-            .font: FontSupport.monospacedDigit(size: 10.5, weight: .regular),
+            .font: Typography.digits(10.5, .regular),
             .foregroundColor: Theme.textTertiary
         ]
 
@@ -675,7 +675,7 @@ final class HomeActivityChartView: NSView {
         ctx.restoreGState()
 
         let xAttrs: [NSAttributedString.Key: Any] = [
-            .font: FontSupport.system(size: 10.5, weight: .regular),
+            .font: Typography.system(10.5, .regular),
             .foregroundColor: Theme.textTertiary
         ]
         for item in presentation.axisLabels {
@@ -691,7 +691,7 @@ final class HomeActivityChartView: NSView {
 
     private func drawCenteredEmptyMessage(_ text: String, in rect: NSRect) {
         let attrs: [NSAttributedString.Key: Any] = [
-            .font: FontSupport.system(size: 12, weight: .regular),
+            .font: Typography.system(12, .regular),
             .foregroundColor: Theme.textTertiary
         ]
         let size = (text as NSString).size(withAttributes: attrs)
@@ -1196,7 +1196,7 @@ final class HomeHeatmapView: NSView {
         for day in 0..<7 {
             let isActiveDay = active?.day == day
             let dayAttrs: [NSAttributedString.Key: Any] = [
-                .font: FontSupport.system(size: 10.5, weight: isActiveDay ? .semibold : .medium),
+                .font: Typography.system(10.5, isActiveDay ? .semibold : .medium),
                 .foregroundColor: isActiveDay ? Theme.textPrimary : Theme.textSecondary
             ]
             let sample = cellFrame(day: day, hour: 0, in: grid)
@@ -1216,7 +1216,7 @@ final class HomeHeatmapView: NSView {
         for hour in ticks {
             let isActiveTick = nearestTick == hour && active != nil
             let hourAttrs: [NSAttributedString.Key: Any] = [
-                .font: FontSupport.system(size: 10, weight: isActiveTick ? .semibold : .regular),
+                .font: Typography.system(10, isActiveTick ? .semibold : .regular),
                 .foregroundColor: isActiveTick ? Theme.textPrimary : Theme.textSecondary
             ]
             let cell = cellFrame(day: 6, hour: hour, in: grid)
@@ -1296,7 +1296,7 @@ final class HomeHeatmapView: NSView {
         style.alignment = .center
         style.lineBreakMode = .byWordWrapping
         let attrs: [NSAttributedString.Key: Any] = [
-            .font: FontSupport.system(size: 11.5, weight: .medium),
+            .font: Typography.system(11.5, .medium),
             .foregroundColor: Theme.textSecondary,
             .paragraphStyle: style
         ]
@@ -1306,13 +1306,13 @@ final class HomeHeatmapView: NSView {
 
     private func drawHeader() {
         let titleAttrs: [NSAttributedString.Key: Any] = [
-            .font: FontSupport.system(size: 14.5, weight: .semibold),
+            .font: Typography.system(14.5, .semibold),
             .foregroundColor: Theme.textPrimary
         ]
         ("When you listen" as NSString).draw(at: NSPoint(x: 0, y: 0), withAttributes: titleAttrs)
 
         let subtitleAttrs: [NSAttributedString.Key: Any] = [
-            .font: FontSupport.system(size: 11.5, weight: .regular),
+            .font: Typography.system(11.5, .regular),
             .foregroundColor: Theme.textTertiary
         ]
         var subtitleMaxWidth = bounds.width
@@ -1322,7 +1322,7 @@ final class HomeHeatmapView: NSView {
                 let peakMs = matrix[peak.day][peak.hour] ?? 0
                 let text = "Peak: \(weekdayLabels[peak.day]) \(hourLabel(peak.hour)) · \(FormatSupport.formatDuration(milliseconds: peakMs))"
                 let peakAttrs: [NSAttributedString.Key: Any] = [
-                    .font: FontSupport.monospacedDigit(size: 11, weight: .medium),
+                    .font: Typography.digits(11, .medium),
                     .foregroundColor: Theme.textTertiary
                 ]
                 let size = (text as NSString).size(withAttributes: peakAttrs)
@@ -1333,7 +1333,7 @@ final class HomeHeatmapView: NSView {
 
             if bounds.width >= 300 {
                 let legendAttrs: [NSAttributedString.Key: Any] = [
-                    .font: FontSupport.system(size: 9, weight: .medium),
+                    .font: Typography.system(9, .medium),
                     .foregroundColor: Theme.textTertiary
                 ]
                 let moreSize = ("More" as NSString).size(withAttributes: legendAttrs)

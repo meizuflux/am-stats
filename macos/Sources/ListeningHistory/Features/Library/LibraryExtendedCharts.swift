@@ -659,7 +659,7 @@ final class PlaylistChordDiagramView: NSView {
             let lx = center.x + cos(arc.mid) * (outerR + 14), ly = center.y + sin(arc.mid) * (outerR + 14)
             let pl = chord.playlists[i], name = pl.title.count > 13 ? String(pl.title.prefix(12)) + "…" : pl.title
             let text = "\(name) (\(pl.count))", attrs: [NSAttributedString.Key: Any] = [
-                .font: FontSupport.system(size: 10.5, weight: hoveredIndex == i ? .semibold : .medium),
+                .font: Typography.system(10.5, hoveredIndex == i ? .semibold : .medium),
                 .foregroundColor: dimmed ? Theme.textTertiary : Theme.textPrimary
             ]
             let size = (text as NSString).size(withAttributes: attrs)

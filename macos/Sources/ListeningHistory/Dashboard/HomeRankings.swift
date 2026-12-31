@@ -80,7 +80,7 @@ final class HomeRankings: NSStackView, NSSearchFieldDelegate {
         back.target = self
         back.action = #selector(closeList)
         back.isBordered = false
-        back.font = FontSupport.system(size: 12.5, weight: .medium)
+        back.font = Typography.system(12.5, .medium)
         back.contentTintColor = Theme.raspberryDeep
         back.imagePosition = .imageLeading
         back.imageHugsTitle = true
@@ -94,7 +94,7 @@ final class HomeRankings: NSStackView, NSSearchFieldDelegate {
         back.setContentHuggingPriority(.required, for: .horizontal)
         back.setContentCompressionResistancePriority(.required, for: .horizontal)
         search.delegate = self
-        resultCount.font = FontSupport.monospacedDigit(size: 11.5, weight: .medium)
+        resultCount.font = Typography.digits(11.5, .medium)
         resultCount.textColor = Theme.textTertiary
         resultCount.setContentHuggingPriority(.required, for: .horizontal)
         resultCount.setContentCompressionResistancePriority(.required, for: .horizontal)
@@ -106,7 +106,7 @@ final class HomeRankings: NSStackView, NSSearchFieldDelegate {
         tools.addArrangedSubview(resultCount)
         tools.isHidden = true
 
-        caption.font = FontSupport.system(size: 11, weight: .regular)
+        caption.font = Typography.system(11, .regular)
         caption.textColor = Theme.textTertiary
         caption.lineBreakMode = .byTruncatingTail
         caption.setContentCompressionResistancePriority(.init(48), for: .horizontal)

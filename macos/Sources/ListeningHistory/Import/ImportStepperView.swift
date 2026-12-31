@@ -315,7 +315,7 @@ final class ImportStepperView: NSView {
         }
 
         let attributes: [NSAttributedString.Key: Any] = [
-            .font: FontSupport.system(size: 11, weight: weight),
+            .font: Typography.system(11, weight),
             .foregroundColor: color
         ]
         let text = NSAttributedString(string: phase.title, attributes: attributes)
