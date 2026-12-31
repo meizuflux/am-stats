@@ -114,14 +114,13 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
     )
     var musicNavigation: MusicNavigationModel { musicDetailCoordinator.navigation }
     var musicDetailView: MusicDetailView? { musicDetailCoordinator.detailView }
-    struct SongsVisitRestore {
-        let query: String?
-        let sort: SongSort?
-        let selectionID: String?
-        let scrollY: CGFloat?
-    }
-    var pendingSongsAction: MusicSongsAction?
-    var pendingSongsVisitRestore: SongsVisitRestore?
+
+    // Scoped-filter coordination extracted from this controller. Owned
+    // strongly here; the coordinator holds only a weak back-reference to
+    // this controller (set in `init` below), so there is no cycle. It owns
+    // the pending Songs action / visit-restore state.
+    let scopedFilterCoordinator = ScopedFilterCoordinator()
+    typealias SongsVisitRestore = ScopedFilterCoordinator.SongsVisitRestore
 
     // Background preloads so opening Songs never blocks UI.
     var usesSynchronousStatisticsCapture = false
@@ -198,6 +197,8 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
         window.center()
 
         super.init(window: window)
+
+        scopedFilterCoordinator.owner = self
 
         if afterImport, let screen = NSScreen.main ?? window.screen {
             // Start a fresh import on the active screen, independent of the last session.

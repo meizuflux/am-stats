@@ -98,48 +98,14 @@ extension DashboardWindowController {
     }
 
     func openSongs(with action: MusicSongsAction) {
-        dismissMusicDetail(restoreFocus: false)
-        pendingSongsAction = action
-        navigation.select(.songs)
-        applyPendingSongsActionIfReady()
+        scopedFilterCoordinator.openSongs(with: action)
     }
 
     func applyPendingSongsActionIfReady() {
-        guard let songs = songsView,
-              songs.explorer.archive != nil || songs.explorer.scopedSelection != nil else { return }
-        if let action = pendingSongsAction {
-            pendingSongsAction = nil
-            pendingSongsVisitRestore = nil
-            songs.select(songID: action.songID, query: action.query)
-        } else if let restore = pendingSongsVisitRestore {
-            pendingSongsVisitRestore = nil
-            applySongsVisitRestore(restore, to: songs)
-        }
+        scopedFilterCoordinator.applyPendingSongsActionIfReady()
     }
 
     func restoreSongsVisit(_ restore: SongsVisitRestore) {
-        let scopedLoading = songsView?.explorer.scopedLoadingForTesting == true
-        if let songs = songsView, songs.explorer.archive != nil, !scopedLoading {
-            pendingSongsVisitRestore = nil
-            applySongsVisitRestore(restore, to: songs)
-        } else {
-            pendingSongsVisitRestore = restore
-            if let songs = songsView {
-                if let sort = restore.sort { songs.explorer.setSort(sort) }
-                if let query = restore.query { songs.explorer.setSearchQuery(query) }
-            }
-        }
-    }
-
-    private func applySongsVisitRestore(_ restore: SongsVisitRestore, to songs: SongsView) {
-        if let sort = restore.sort { songs.explorer.setSort(sort) }
-        if let query = restore.query { songs.explorer.setSearchQuery(query) }
-        if let id = restore.selectionID { songs.explorer.selectSong(id: id) }
-        if let scrollY = restore.scrollY {
-            songs.layoutSubtreeIfNeeded()
-            let clip = songs.scrollView.contentView
-            clip.setBoundsOrigin(NSPoint(x: 0, y: scrollY))
-            songs.scrollView.reflectScrolledClipView(clip)
-        }
+        scopedFilterCoordinator.restoreSongsVisit(restore)
     }
 }
