@@ -121,6 +121,7 @@ private let browseQueryDebounce: Duration = .milliseconds(150)
 @MainActor
 final class BrowseStore<Item: Equatable & Identifiable>: ObservableObject {
     @Published var previewOnly = false
+    @Published var loadFailed = false
     @Published private(set) var query = ""
     @Published private(set) var sortIndex = 0
     @Published private(set) var items: [Item] = []
@@ -235,7 +236,7 @@ protocol MusicBrowseModel: Equatable, Identifiable {
     static func row(_ item: Self, sortIndex: Int) -> MusicBrowseRowModel
     static func coverage(_ index: MusicDetailIndex?) -> String
     static func countText(displayed: Int, total: Int, trimmed: String, index: MusicDetailIndex?, inventory: Bool, scoped: Bool) -> String
-    static func emptyState(displayed: Int, total: Int, trimmed: String, index: MusicDetailIndex?, inventory: Bool) -> (title: String, message: String)?
+    static func emptyState(displayed: Int, total: Int, trimmed: String, index: MusicDetailIndex?, inventory: Bool, loadFailed: Bool) -> (title: String, message: String)?
 }
 
 extension MusicBrowseModel {
@@ -359,7 +360,7 @@ private struct MusicBrowseRootView<Item: MusicBrowseModel>: View {
                         .buttonStyle(.plain)
                         .accessibilityLabel("Show \(FormatSupport.groupedInteger(nextBatch)) more \(Item.title.lowercased())")
                     }
-                    if let empty = Item.emptyState(displayed: store.visible.count, total: store.items.count, trimmed: trimmedQuery, index: index, inventory: index != nil) {
+                    if let empty = Item.emptyState(displayed: store.visible.count, total: store.items.count, trimmed: trimmedQuery, index: index, inventory: index != nil, loadFailed: store.loadFailed && store.scopedBanner == nil) {
                         emptyCard(empty)
                     }
                 }
@@ -427,6 +428,11 @@ private struct MusicBrowseRootView<Item: MusicBrowseModel>: View {
                             .foregroundStyle(Color(nsColor: Theme.textSecondary))
                             .lineLimit(1)
                     }
+                }
+                if Item.self == MusicAlbumBrowseEntry.self && index == nil && store.scopedBanner == nil && store.loadFailed {
+                    Text("Unavailable")
+                        .font(browseFont(Typography.system(12, .medium)))
+                        .foregroundStyle(Color(nsColor: Theme.textSecondary))
                 }
                 let count = Item.countText(
                     displayed: store.visible.count,
@@ -655,7 +661,7 @@ class MusicBrowseHostView<Item: MusicBrowseModel>: NSView {
     private var hostingView: NSHostingView<MusicBrowseRootView<Item>>?
     private var index: MusicDetailIndex?
     private(set) var scopedSelection: HomeSelection?
-    private var savedOrdinaryState: (items: [Item], query: String, sort: Int, previewOnly: Bool)?
+    private var savedOrdinaryState: (items: [Item], query: String, sort: Int, previewOnly: Bool, loadFailed: Bool)?
     var onClearScopedFilter: (() -> Void)?
     var onAllTime: (() -> Void)?
     var scopedItemsForTesting: [Item] { store.items }
@@ -688,11 +694,13 @@ class MusicBrowseHostView<Item: MusicBrowseModel>: NSView {
             if savedOrdinaryState != nil {
                 savedOrdinaryState?.items = items
                 savedOrdinaryState?.previewOnly = false
+                savedOrdinaryState?.loadFailed = false
             }
             refreshRootView()
             return
         }
         store.previewOnly = false
+        store.loadFailed = false
         store.setItems(items)
         refreshRootView()
     }
@@ -702,10 +710,12 @@ class MusicBrowseHostView<Item: MusicBrowseModel>: NSView {
             if savedOrdinaryState != nil {
                 savedOrdinaryState?.items = items
                 savedOrdinaryState?.previewOnly = previewOnly
+                savedOrdinaryState?.loadFailed = false
             }
             return
         }
         store.previewOnly = previewOnly
+        store.loadFailed = false
         store.setItems(items)
     }
 
@@ -717,13 +727,22 @@ class MusicBrowseHostView<Item: MusicBrowseModel>: NSView {
         store.previewOnly = true
     }
 
+    func markOrdinaryLoadFailed() {
+        if scopedSelection != nil {
+            savedOrdinaryState?.loadFailed = true
+            return
+        }
+        store.loadFailed = true
+    }
+
     func beginScopedFilter(_ selection: HomeSelection, banner: ScopedFilterBanner) {
         if scopedSelection == nil {
             savedOrdinaryState = (
                 items: store.items,
                 query: store.query,
                 sort: store.sortIndex,
-                previewOnly: store.previewOnly
+                previewOnly: store.previewOnly,
+                loadFailed: store.loadFailed
             )
         }
         scopedSelection = selection
@@ -756,6 +775,7 @@ class MusicBrowseHostView<Item: MusicBrowseModel>: NSView {
         store.scopedBanner = nil
         if let saved {
             store.previewOnly = saved.previewOnly
+            store.loadFailed = saved.loadFailed
             store.setItems(saved.items)
             store.setQuery(saved.query)
             store.setSort(saved.sort)
@@ -837,7 +857,7 @@ extension MusicArtistBrowseEntry: MusicBrowseModel {
         }
         return "\(MusicBrowseFormat.count(total, singular: "artist")) · All Time"
     }
-    static func emptyState(displayed: Int, total: Int, trimmed: String, index: MusicDetailIndex?, inventory: Bool) -> (title: String, message: String)? {
+    static func emptyState(displayed: Int, total: Int, trimmed: String, index: MusicDetailIndex?, inventory: Bool, loadFailed: Bool) -> (title: String, message: String)? {
         guard index != nil, displayed == 0 else { return nil }
         if !inventory {
             return ("Artists unavailable", "Artist browsing isn't available for this export yet.")
@@ -926,7 +946,10 @@ extension MusicAlbumBrowseEntry: MusicBrowseModel {
         }
         return "\(MusicBrowseFormat.count(total, singular: "album")) · All Time"
     }
-    static func emptyState(displayed: Int, total: Int, trimmed: String, index: MusicDetailIndex?, inventory: Bool) -> (title: String, message: String)? {
+    static func emptyState(displayed: Int, total: Int, trimmed: String, index: MusicDetailIndex?, inventory: Bool, loadFailed: Bool) -> (title: String, message: String)? {
+        if loadFailed, displayed == 0 {
+            return ("Albums unavailable", "Album browsing couldn't be loaded because listening.duckdb could not be read.")
+        }
         guard let index, displayed == 0 else { return nil }
         if index.daysStatus != .available {
             return ("No album history", "Re-import your Apple Music export with daily listening history to browse albums.")

@@ -479,6 +479,76 @@ final class HomeInteractionTests: XCTestCase {
     }
 
     @MainActor
+    func testAlbumsLoadFailureMarksLoadFailedAndRetrySuccessClearsIt() async throws {
+        _ = NSApplication.shared
+        let store = DashboardStore(rawRows: [
+            DashboardRow(date: "2024-01-01", artist: "Artist A", genre: "Rock", milliseconds: 900_000)
+        ], endDate: try XCTUnwrap(CivilDate.parseISO("2024-01-01")))
+        let view = AlbumsBrowseView()
+        let loader = DashboardSectionLoader()
+
+        // A failed index build must surface an explicit unavailable state
+        // instead of leaving Albums blank with no explanation.
+        loader.loadAlbums(into: view, store: store, indexLoader: { _, _ in .failed })
+        await waitUntil { !loader.isLoadingAlbumsForTesting }
+        XCTAssertTrue(view.store.loadFailed)
+        XCTAssertEqual(
+            MusicAlbumBrowseEntry.emptyState(displayed: 0, total: 0, trimmed: "", index: nil, inventory: false, loadFailed: true)?.title,
+            "Albums unavailable"
+        )
+        XCTAssertNil(
+            MusicAlbumBrowseEntry.emptyState(displayed: 0, total: 0, trimmed: "", index: nil, inventory: false, loadFailed: false)
+        )
+
+        // A successful retry clears the failure flag.
+        let index = MusicDetailIndex(store: store, songs: nil, days: nil, songsStatus: .missing, daysStatus: .missing)
+        loader.loadAlbums(into: view, store: store, indexLoader: { _, _ in .loaded(index) })
+        await waitUntil { !loader.isLoadingAlbumsForTesting }
+        XCTAssertFalse(view.store.loadFailed)
+    }
+
+    @MainActor
+    func testAlbumsStaleAndCancelledLoadsStaySilent() async throws {
+        _ = NSApplication.shared
+        let store = DashboardStore(rawRows: [
+            DashboardRow(date: "2024-01-01", artist: "Artist A", genre: "Rock", milliseconds: 900_000)
+        ], endDate: try XCTUnwrap(CivilDate.parseISO("2024-01-01")))
+
+        for result in [MusicDetailLoadResult.stale, .cancelled] {
+            let view = AlbumsBrowseView()
+            let loader = DashboardSectionLoader()
+            loader.loadAlbums(into: view, store: store, indexLoader: { _, _ in result })
+            await waitUntil { !loader.isLoadingAlbumsForTesting }
+            XCTAssertFalse(view.store.loadFailed)
+        }
+    }
+
+    @MainActor
+    func testAlbumsLoadFailureWhileScopedIsSavedNotShownAndRestoredOnClear() async throws {
+        _ = NSApplication.shared
+        let selection = HomeSelection(
+            startDate: "2024-01-05",
+            endDate: "2024-01-05",
+            artist: .none,
+            measure: .artists,
+            scope: MusicDetailScope(kind: .dayRange(startISO: "2024-01-05", endISO: "2024-01-05"), label: "Jan 5, 2024"),
+            activityCoverage: .full,
+            dailyTracksCoverage: .none
+        )
+        let banner = ScopedFilterBanner(detail: selection.filterSummary, message: nil, loading: false, showsAllTime: false)
+        let view = AlbumsBrowseView()
+        view.beginScopedFilter(selection, banner: banner)
+
+        // Scoped mode must not show failure text: the flag is saved with the
+        // ordinary state instead of being applied to the visible store.
+        view.markOrdinaryLoadFailed()
+        XCTAssertFalse(view.store.loadFailed)
+
+        view.clearScopedFilter()
+        XCTAssertTrue(view.store.loadFailed)
+    }
+
+    @MainActor
     func testGenreRowAccessibilityAndKeyboardActivation() {
         let row = GenreRowView()
         let genre = GenreStat(

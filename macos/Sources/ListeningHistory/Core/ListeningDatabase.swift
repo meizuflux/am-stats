@@ -220,39 +220,6 @@ enum ListeningDatabase {
             }
         }
 
-        func unattributedSummary() throws -> [(matchReason: String?, itemType: String?, milliseconds: Int64)] {
-            let result: ResultSet
-            if let first = SubscriptionScope.activeFirstDay(coverage) {
-                // The summary view is not day-addressable; recompute it from the
-                // same predicate, starting at the subscription-era first day.
-                result = try ListeningDatabase.statement(connection, """
-                    SELECT match_reason, item_type, CAST(SUM(duration_ms) AS BIGINT)
-                    FROM v_activity
-                    WHERE ((track_id IS NULL AND recording_id IS NULL)
-                           OR recording_reason = 'activity_only')
-                      AND local_day >= CAST(? AS DATE)
-                    GROUP BY match_reason, item_type
-                    """, [first])
-            } else {
-                result = try connection.query("""
-                    SELECT match_reason, item_type, CAST(SUM(activity_ms) AS BIGINT)
-                    FROM v_home_unattributed_summary
-                    WHERE basis = 'local'
-                    GROUP BY match_reason, item_type
-                    """)
-            }
-            let reasons = result[0].cast(to: String.self)
-            let itemTypes = result[1].cast(to: String.self)
-            let totals = result[2].cast(to: Int64.self)
-            var output: [(matchReason: String?, itemType: String?, milliseconds: Int64)] = []
-            for index in 0..<result.rowCount {
-                let i = DBInt(index)
-                guard let ms = totals[i], ms > 0 else { continue }
-                output.append((reasons[i], itemTypes[i], ms))
-            }
-            return output
-        }
-
         func dayCoverageMap(
             startDate: String? = nil,
             endDate: String? = nil

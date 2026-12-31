@@ -3,48 +3,9 @@ import Foundation
 @MainActor
 final class DashboardSectionLoader {
     private(set) var preloadedSongsData: SongExplorerPreparedData?
-    private var unassignedBreakdownLoaded = false
-    private var unassignedBreakdownSummary: String?
 
     func resetPreloadedData() {
         preloadedSongsData = nil
-    }
-
-    func unassignedBreakdownSummary(sourcePath: String?) -> String? {
-        if unassignedBreakdownLoaded { return unassignedBreakdownSummary }
-        unassignedBreakdownLoaded = true
-        guard let url = ListeningDatabaseLocation.url(beside: sourcePath),
-              let rows = try? ListeningDatabase.withReadOnlySession(at: url, { try $0.unattributedSummary() }) else {
-            return nil
-        }
-        var nonCatalog: Int64 = 0
-        var radio: Int64 = 0
-        var unidentified: Int64 = 0
-        var ambiguous: Int64 = 0
-        var other: Int64 = 0
-        for row in rows {
-            let reason = row.matchReason?.lowercased() ?? ""
-            let itemType = row.itemType?.lowercased() ?? ""
-            if itemType.contains("radio") || itemType.contains("stream") || reason.contains("radio") {
-                radio = SafeMath.saturatingAdd(radio, row.milliseconds)
-            } else if reason.contains("conflict") || reason.contains("ambiguous") {
-                ambiguous = SafeMath.saturatingAdd(ambiguous, row.milliseconds)
-            } else if reason.contains("no_identity") || reason.contains("missing") || reason.contains("unidentified") {
-                unidentified = SafeMath.saturatingAdd(unidentified, row.milliseconds)
-            } else if reason.contains("unmatched") || reason.contains("non_catalog") || reason.contains("not_in_library") {
-                nonCatalog = SafeMath.saturatingAdd(nonCatalog, row.milliseconds)
-            } else {
-                other = SafeMath.saturatingAdd(other, row.milliseconds)
-            }
-        }
-        var parts: [String] = []
-        if nonCatalog > 0 { parts.append("\(FormatSupport.formatDuration(milliseconds: nonCatalog)) non-catalog") }
-        if radio > 0 { parts.append("\(FormatSupport.formatDuration(milliseconds: radio)) radio/stream") }
-        if unidentified > 0 { parts.append("\(FormatSupport.formatDuration(milliseconds: unidentified)) unidentified tracks") }
-        if ambiguous > 0 { parts.append("\(FormatSupport.formatDuration(milliseconds: ambiguous)) ambiguous") }
-        if other > 0 { parts.append("\(FormatSupport.formatDuration(milliseconds: other)) other") }
-        unassignedBreakdownSummary = parts.isEmpty ? nil : parts.joined(separator: " · ")
-        return unassignedBreakdownSummary
     }
 
     private var artistsLoadTask: Task<Void, Never>?
@@ -53,6 +14,7 @@ final class DashboardSectionLoader {
     private var albumsLoadGeneration = 0
 
     var isLoadingArtistsForTesting: Bool { artistsLoadTask != nil }
+    var isLoadingAlbumsForTesting: Bool { albumsLoadTask != nil }
 
     deinit {
         artistsLoadTask?.cancel()
@@ -84,17 +46,32 @@ final class DashboardSectionLoader {
         }
     }
 
-    func loadAlbums(into view: AlbumsBrowseView, store: DashboardStore) {
+    func loadAlbums(
+        into view: AlbumsBrowseView,
+        store: DashboardStore,
+        indexLoader: @escaping @Sendable (DashboardStore, String?) async -> MusicDetailLoadResult = { store, path in
+            await MusicDetailIndexCache.shared.load(store: store, beside: path)
+        }
+    ) {
         albumsLoadTask?.cancel()
         albumsLoadGeneration &+= 1
         let generation = albumsLoadGeneration
         let path = store.sourcePath
         albumsLoadTask = Task { [weak self, weak view] in
-            let result = await MusicDetailIndexCache.shared.load(store: store, beside: path)
+            let result = await indexLoader(store, path)
             guard !Task.isCancelled, self?.albumsLoadGeneration == generation else { return }
             self?.albumsLoadTask = nil
-            guard case .loaded(let index) = result else { return }
-            view?.configure(index: index)
+            switch result {
+            case .loaded(let index):
+                view?.configure(index: index)
+            case .failed:
+                // No album preview exists without the index (album titles
+                // come only from day detail), so surface the failure
+                // explicitly instead of leaving Albums blank.
+                view?.markOrdinaryLoadFailed()
+            case .stale, .cancelled:
+                break
+            }
         }
     }
 }
