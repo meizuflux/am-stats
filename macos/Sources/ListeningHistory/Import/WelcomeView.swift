@@ -16,16 +16,36 @@ enum RecentSourceKind: String, Codable, Sendable {
 
 struct RecentSource: Codable, Equatable, Sendable {
     let path: String
+    let additionalPaths: [String]
     let kind: RecentSourceKind
     let dataDir: String?
     let date: Date
 
+    init(
+        path: String,
+        kind: RecentSourceKind,
+        dataDir: String? = nil,
+        additionalPaths: [String] = [],
+        date: Date = Date()
+    ) {
+        self.path = path
+        self.additionalPaths = additionalPaths
+        self.kind = kind
+        self.dataDir = dataDir
+        self.date = date
+    }
+
     var url: URL { URL(fileURLWithPath: path) }
+    var urls: [URL] { [url] + additionalPaths.map { URL(fileURLWithPath: $0) } }
     var name: String { url.lastPathComponent }
 
     var displayName: String {
         switch kind {
         case .exportFolder:
+            if !additionalPaths.isEmpty {
+                let suffix = additionalPaths.count == 1 ? "+1 ZIP" : "+\(additionalPaths.count) ZIPs"
+                return "\(name) (\(suffix))"
+            }
             return "\(name) (export folder)"
         case .snapshot:
             return name
@@ -55,13 +75,27 @@ final class RecentSourcesStore {
               let decoded = try? JSONDecoder().decode([RecentSource].self, from: data)
         else { return [] }
         let fm = FileManager.default
-        return decoded.filter { fm.fileExists(atPath: $0.path) }
+        return decoded.filter { source in
+            source.urls.allSatisfy { fm.fileExists(atPath: $0.path) }
+        }
     }
 
     @discardableResult
-    func add(path: String, kind: RecentSourceKind, dataDir: String? = nil, date: Date = Date()) -> [RecentSource] {
-        var sources = load().filter { !($0.path == path && $0.kind == kind) }
-        sources.insert(RecentSource(path: path, kind: kind, dataDir: dataDir, date: date), at: 0)
+    func add(
+        path: String,
+        kind: RecentSourceKind,
+        dataDir: String? = nil,
+        additionalPaths: [String] = [],
+        date: Date = Date()
+    ) -> [RecentSource] {
+        let normalizedKey = Set([path] + additionalPaths)
+        var sources = load().filter { existing in
+            !(existing.kind == kind && Set([existing.path] + existing.additionalPaths) == normalizedKey)
+        }
+        sources.insert(
+            RecentSource(path: path, kind: kind, dataDir: dataDir, additionalPaths: additionalPaths, date: date),
+            at: 0
+        )
         if sources.count > Self.maxCount {
             sources = Array(sources.prefix(Self.maxCount))
         }

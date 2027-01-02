@@ -76,6 +76,14 @@ OPTIONAL_EXPORT_FILES = (
     FAVORITES_CSV,
 )
 EXPECTED_EXPORT_FILES = REQUIRED_EXPORT_FILES + OPTIONAL_EXPORT_FILES
+EVIDENCE_EXPORT_FILES = (
+    "Apple Music - Track Play History.csv",
+    "Apple Music - Recently Played Tracks.csv",
+    "Apple Music - Container Details.csv",
+    "Identifier Information.json.zip",
+    "Subscription State Life Cycle.csv",
+)
+COMBINABLE_EXPORT_FILES = EXPECTED_EXPORT_FILES + EVIDENCE_EXPORT_FILES
 
 _BUILD_PROGRESS_WEIGHT = 0.10
 
@@ -239,6 +247,14 @@ class ProgressEmitter:
         if self._current_phase in order and phase in order:
             if order.index(phase) < order.index(self._current_phase):
                 return
+        if self._current_phase is not None:
+            self.emit(
+                {
+                    "type": "phase",
+                    "phase": self._current_phase,
+                    "status": "done",
+                }
+            )
         self._current_phase = phase
         headline, detail = pipeline_stages.PHASE_COPY.get(
             phase, (phase.capitalize(), "")
@@ -584,6 +600,7 @@ def extract_export_zip(
     archive_path: Path,
     *,
     additional_inputs: Sequence[Path] = (),
+    parent_dir: Path | None = None,
     max_members: int = MAX_ZIP_MEMBERS,
     max_total_bytes: int = MAX_ZIP_TOTAL_BYTES,
     max_depth: int = MAX_ZIP_DEPTH,
@@ -595,7 +612,12 @@ def extract_export_zip(
     bombs, and cumulative declared or actual size bombs across all members and
     nested archives up to ``max_depth``.  The caller owns cleanup.
     """
-    destination = Path(tempfile.mkdtemp(prefix="amstats-export-"))
+    destination = Path(
+        tempfile.mkdtemp(
+            prefix=".amstats-export-" if parent_dir is not None else "amstats-export-",
+            dir=str(parent_dir) if parent_dir is not None else None,
+        )
+    )
     budget = _ZipExtractionBudget(
         max_members=max_members,
         max_total_bytes=max_total_bytes,
@@ -617,10 +639,10 @@ def extract_export_zip(
 
 
 def _combine_export_parts(root: Path) -> None:
-    """Combine only recognized files inside our disposable extraction tree."""
+    """Combine recognized core and evidence files inside our disposable extraction tree."""
     files: dict[str, Path] = {}
     for current, _, names in os.walk(root):
-        for name in EXPECTED_EXPORT_FILES:
+        for name in COMBINABLE_EXPORT_FILES:
             if name not in names:
                 continue
             if name in files:
@@ -1375,6 +1397,7 @@ def run_pipeline(
                 temp_extract = extract_export_zip(
                     resolved_input, progress_callback=on_extract_progress,
                     additional_inputs=[Path(path).expanduser() for path in additional_inputs],
+                    parent_dir=output_path,
                 )
                 resolved_input = temp_extract
             else:

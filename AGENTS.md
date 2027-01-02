@@ -26,6 +26,8 @@ Pre-1.0 product iteration — optimize for velocity and correctness, not release
   - **Read-path checks & legacy parity:** Trust `listening.duckdb` on read (beyond `schema_version` and SQL errors); target DuckDB + current manifest only (no legacy JSON fallbacks or v1/v2 manifests for new work).
   - **Brittle UI tests:** Keep math, SQL, reconciliation, and coverage tests thorough; keep evolving-UI tests to concise behavior/navigation/smoke checks.
   - **UI implementation:** Prefer pure SwiftUI (hosted in a single `NSHostingController`) for new or reworked onboarding, import, and settings screens; reserve AppKit + Metal for charts, calendar heatmaps, and high-row lists.
+  - **Internal back-compat shims:** Change internal signatures, helper APIs, and local UserDefaults/cache formats directly and update callers instead of keeping parallel overloads or legacy decoders.
+  - **Process & signal hardening:** Prefer simple structural cleanup (e.g., staging temp files inside the unpublished generation directory) over custom signal handlers, grandchild-reaping timers, DoS line-buffer caps, or subprocess stress tests — and re-filter reviewer findings through this pre-1.0 bar before implementing them.
 
 ## Testing & command safety
 

@@ -484,6 +484,74 @@ class UnifiedPipelineTests(unittest.TestCase):
         self.assertEqual(rc, 2)
         self.assertEqual(events[-1]["message"], "please only import one export")
 
+    def test_complementary_archives_preserve_evidence_files_and_identifier_titles(self) -> None:
+        folder = test_events.write_export(self.root / "split-evidence", [test_events.make_row()])
+        activity_dir = folder / "Apple Music Activity"
+        tph = activity_dir / "Apple Music - Track Play History.csv"
+        tph.write_text("Track Name,Last Played Date,Is User Initiated\nArtist A - Song A,1700000000000,true\n", encoding="utf-8")
+        rpt = activity_dir / "Apple Music - Recently Played Tracks.csv"
+        rpt.write_text("Track Description,Total plays\nArtist A - Song A,1\n", encoding="utf-8")
+        cd = activity_dir / "Apple Music - Container Details.csv"
+        cd.write_text("Container Description,Container Type\nArtist A - Album A,ALBUM\n", encoding="utf-8")
+        playlists_zip = activity_dir / library.PLAYLISTS_ZIP
+        with zipfile.ZipFile(playlists_zip, "w") as archive:
+            archive.writestr(
+                "Apple Music Library Playlists.json",
+                json.dumps([{"Container Identifier": "11", "Public Playlist Identifier": "pl.pub"}]),
+            )
+        id_zip = activity_dir / "Identifier Information.json.zip"
+        with zipfile.ZipFile(id_zip, "w") as archive:
+            archive.writestr("Identifier Information.json", json.dumps([{"Identifier": "pl.pub", "Title": "Apple Mix"}]))
+        sub_csv = activity_dir / "Subscription State Life Cycle.csv"
+        sub_csv.write_text(
+            "Product Type,Subscription State,Subscription State Start Time\n"
+            "Apple Music,Active,2024-01-01T00:00:00Z\n",
+            encoding="utf-8",
+        )
+        tracks = activity_dir / library.TRACKS_ZIP
+        second = self.root / "library-part.zip"
+        with zipfile.ZipFile(second, "w") as archive:
+            archive.write(tracks, "part2/" + tracks.name)
+            archive.write(cd, "part2/" + cd.name)
+            archive.write(rpt, "part2/" + rpt.name)
+        third = self.root / "identifiers-and-sub.zip"
+        with zipfile.ZipFile(third, "w") as archive:
+            archive.write(id_zip, "part3/" + id_zip.name)
+            archive.write(sub_csv, "part3/" + sub_csv.name)
+        for moved in (tracks, cd, rpt, id_zip, sub_csv):
+            moved.unlink()
+        first = make_zip_from_directory(folder, self.root / "plays-part.zip")
+        rc, output, _, _ = self.run_core(
+            input_path=first, additional_inputs=[second, third], name="split-evidence-out"
+        )
+        self.assertEqual(rc, 0)
+        with duckdb.connect(str(output / "listening.duckdb"), read_only=True) as db:
+            avail = dict(db.execute("SELECT source_kind, availability FROM sources").fetchall())
+            self.assertEqual(avail.get("track_play_history"), "available")
+            self.assertEqual(avail.get("recently_played_tracks"), "available")
+            self.assertEqual(avail.get("container_details_album"), "available")
+            linked = db.execute("SELECT count(row_id) FROM export_track_play_history").fetchone()[0]
+            self.assertEqual(linked, 1)
+            resolved_title = db.execute(
+                "SELECT title FROM playlists WHERE public_ref = 'pl.pub'"
+            ).fetchone()
+            self.assertEqual(resolved_title, ("Apple Mix",))
+            sub_rows = db.execute("SELECT count(*) FROM export_subscription_states").fetchone()[0]
+            self.assertEqual(sub_rows, 1)
+        self.assertEqual(list(output.glob(".amstats-export-*")), [])
+
+    def test_phase_transitions_emit_done_before_next_active(self) -> None:
+        rc, _, events, _ = self.shared_cold()
+        self.assertEqual(rc, 0)
+        phase_events = [(e["phase"], e.get("status")) for e in events if e["type"] == "phase"]
+        for completed in ("prepare", "read", "merge", "build"):
+            self.assertIn((completed, "active"), phase_events)
+            self.assertIn((completed, "done"), phase_events)
+            self.assertLess(phase_events.index((completed, "active")), phase_events.index((completed, "done")))
+        self.assertLess(phase_events.index(("prepare", "done")), phase_events.index(("read", "active")))
+        self.assertLess(phase_events.index(("read", "done")), phase_events.index(("merge", "active")))
+        self.assertLess(phase_events.index(("merge", "done")), phase_events.index(("build", "active")))
+
     def test_multiple_complete_exports_rejected_in_folder_and_zip(self) -> None:
         folder = self.root / "multiple"
         test_events.write_export(folder / "one", [test_events.make_row()], daily=False)

@@ -3,7 +3,7 @@ import Foundation
 import UniformTypeIdentifiers
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSWindowDelegate {
     private let options: LaunchOptions
     private let recentStore = RecentSourcesStore()
     private var windowController: DashboardWindowController?
@@ -72,7 +72,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        ArtworkFetchPolicy.setImportInProgress(false)
+        currentImportRunner?.cancel()
+        currentImportRunner = nil
         windowController?.saveSessionState()
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        guard let window = notification.object as? NSWindow, window === onboardingWindow else { return }
+        ArtworkFetchPolicy.setImportInProgress(false)
+        currentImportRunner?.cancel()
+        currentImportRunner = nil
+        currentImportJob = nil
+        pendingDashboardURL = nil
+        openDashboardWhenReady = false
+        pendingInspectionID = nil
+        onboardingWindow = nil
+        welcomeView = nil
+        importView = nil
     }
 
 
@@ -252,6 +269,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             window.backgroundColor = Theme.canvas
             DarkAppearance.apply(to: window)
             window.isReleasedWhenClosed = false
+            window.delegate = self
             window.center()
             window.contentView = view
             onboardingWindow = window
@@ -537,7 +555,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             }
             DispatchQueue.main.async {
                 guard let self, self.currentImportRunner === runner else { return }
-                self.finishImport(result, input: input, dataDir: dataDir)
+                self.finishImport(result, input: input, additionalInputs: additionalInputs, dataDir: dataDir)
             }
         }
     }
@@ -553,13 +571,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         inspectExportAndStartImport(job.inputs, dataDir: job.dataDir)
     }
 
-    private func finishImport(_ result: Result<URL, ImportFailure>, input: URL, dataDir: URL) {
+    private func finishImport(
+        _ result: Result<URL, ImportFailure>,
+        input: URL,
+        additionalInputs: [URL] = [],
+        dataDir: URL
+    ) {
         ArtworkFetchPolicy.setImportInProgress(false)
         currentImportRunner = nil
         switch result {
         case .success(let dashboardURL):
             let published = dashboardURL.deletingLastPathComponent()
-            recentStore.add(path: input.path, kind: .exportFolder, dataDir: published.path)
+            recentStore.add(
+                path: input.path,
+                kind: .exportFolder,
+                dataDir: published.path,
+                additionalPaths: additionalInputs.map(\.path)
+            )
             refreshRecentMenu()
             currentImportJob = nil
             currentDataDir = published
@@ -593,17 +621,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         let fallback = repoRoot.map {
             SnapshotPreparer.resolveInputPath(options.inputPath ?? "temp", repoRoot: $0, cwd: cwd)
         }
-        if let source = reimport.reimportSource(
+        guard let candidates = reimport.reimportCandidateSources(
             opened: opened,
             recent: recentStore.load(),
             fallback: fallback
-        ) {
-            reimport.reimport(selection: source) { input, destination in
-                inspectExportAndStartImport(input, dataDir: destination, replaceExistingWindows: true)
-            }
+        ) else {
+            chooseExportFolder(reimport: reimport, replaceExistingWindows: true)
             return
         }
-        chooseExportFolder(reimport: reimport, replaceExistingWindows: true)
+        // Inspect archives once off-main, falling back to folder picker if the export changed.
+        let token = UUID()
+        pendingInspectionID = token
+        let destination = reimport.root
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let selected = ExportFolderInspector.inspectSelection(candidates)
+            DispatchQueue.main.async {
+                guard let self, self.pendingInspectionID == token, self.currentImportRunner == nil else { return }
+                self.pendingInspectionID = nil
+                if let selected, selected.inspection.isValid {
+                    self.completeExportInspection(
+                        selected.inspection,
+                        input: selected.input,
+                        additionalInputs: selected.additionalInputs,
+                        dataDir: destination,
+                        replaceExistingWindows: true
+                    )
+                } else {
+                    self.chooseExportFolder(reimport: reimport, replaceExistingWindows: true)
+                }
+            }
+        }
     }
 
     private func chooseExportFolder(reimport: SnapshotDataControls? = nil, replaceExistingWindows: Bool = false) {
@@ -655,11 +702,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
 
     private func openRecentSource(_ source: RecentSource) {
+        let urls = source.urls
         let url = source.url
-        guard FileManager.default.fileExists(atPath: url.path) else {
+        guard urls.allSatisfy({ FileManager.default.fileExists(atPath: $0.path) }) else {
             refreshRecentMenu()
             welcomeView?.setRecentSources(recentStore.load())
-            let message = "That recent source is no longer available at \(url.path)."
+            let missing = urls.first { !FileManager.default.fileExists(atPath: $0.path) } ?? url
+            let message = "That recent source is no longer available at \(missing.path)."
             if welcomeView != nil { welcomeView?.setState(.error(message)) } else { showWelcome(error: message) }
             return
         }
@@ -679,13 +728,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             }
             let pinned = SnapshotResolver.isGeneration(dataDir)
             let dashboard = pinned
-                ? try? SnapshotResolver.checkedDashboard(in: dataDir, matching: url)
-                : try? SnapshotResolver.current(in: dataDir, matching: url)
+                ? try? SnapshotResolver.checkedDashboard(in: dataDir, matchingInputs: urls)
+                : try? SnapshotResolver.current(in: dataDir, matchingInputs: urls)
             if let dashboard, SnapshotValidator.isValid(dashboard) {
                 openDashboard(snapshotURL: dashboard)
             } else {
                 let root = pinned ? dataDir.deletingLastPathComponent().deletingLastPathComponent() : dataDir
-                inspectExportAndStartImport(url, dataDir: root)
+                inspectExportAndStartImport(urls, dataDir: root)
             }
         }
     }

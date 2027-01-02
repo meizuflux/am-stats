@@ -220,7 +220,32 @@ enum ExportFolderInspector {
         let candidates = urls.map { Selection(input: $0, inspection: inspect($0)) }
         if candidates.count == 1 { return candidates.first }
         let complete = candidates.filter { $0.inspection.isValid }
-        if complete.count == 1 { return complete[0] }
+        if complete.count == 1 {
+            let primary = complete[0]
+            guard primary.inspection.isArchive else { return primary }
+            let primaryFiles = Set(primary.inspection.foundFiles)
+            let complementary = candidates.filter {
+                $0.input != primary.input
+                    && $0.inspection.isArchive
+                    && !$0.inspection.foundFiles.isEmpty
+                    && primaryFiles.isDisjoint(with: $0.inspection.foundFiles)
+            }
+            if complementary.isEmpty { return primary }
+            let extraNames = complementary.flatMap(\.inspection.foundFiles)
+            guard Set(extraNames).count == extraNames.count else {
+                return Selection(input: first, inspection: ExportFolderInspection(
+                    isArchive: true, foundFiles: [], missingRequiredFiles: requiredFileNames,
+                    optionalFilesPresent: [], missingOptionalFiles: optionalFileNames,
+                    message: "please only import one export"
+                ))
+            }
+            let combined = inspectNames(primary.inspection.foundFiles + extraNames, isArchive: true)
+            return Selection(
+                input: primary.input,
+                inspection: combined,
+                additionalInputs: complementary.map(\.input)
+            )
+        }
 
         let parts = candidates.filter { !$0.inspection.foundFiles.isEmpty }
         let names = parts.flatMap { $0.inspection.foundFiles }
@@ -255,6 +280,13 @@ enum ExportFolderInspector {
         "Apple Music Library Activity.json.zip",
         "Apple Music - Favorites.csv"
     ]
+    static let supplementalFileNames = [
+        "Apple Music - Track Play History.csv",
+        "Apple Music - Recently Played Tracks.csv",
+        "Apple Music - Container Details.csv",
+        "Identifier Information.json.zip",
+        "Subscription State Life Cycle.csv"
+    ]
 
     static func inspect(_ url: URL, fileManager: FileManager = .default) -> ExportFolderInspection {
         var isDirectory: ObjCBool = false
@@ -284,6 +316,7 @@ enum ExportFolderInspector {
         let missingRequired = requiredFileNames.filter { !foundSet.contains($0) }
         let optionalPresent = optionalFileNames.filter { foundSet.contains($0) }
         let missingOptional = optionalFileNames.filter { !foundSet.contains($0) }
+        let supplementalPresent = supplementalFileNames.filter { foundSet.contains($0) }
         let message: String
         if isArchive && names.isEmpty {
             message = "The selected ZIP archive could not be read. Choose the extracted export folder or a valid export ZIP archive."
@@ -296,7 +329,7 @@ enum ExportFolderInspector {
         }
         return ExportFolderInspection(
             isArchive: isArchive,
-            foundFiles: found + optionalPresent,
+            foundFiles: found + optionalPresent + supplementalPresent,
             missingRequiredFiles: missingRequired,
             optionalFilesPresent: optionalPresent,
             missingOptionalFiles: missingOptional,
@@ -326,7 +359,9 @@ enum ExportFolderInspector {
         var found = Set<String>()
         for case let candidate as URL in enumerator {
             let name = candidate.lastPathComponent
-            if requiredFileNames.contains(name) || optionalFileNames.contains(name) {
+            if requiredFileNames.contains(name)
+                || optionalFileNames.contains(name)
+                || supplementalFileNames.contains(name) {
                 if found.insert(name).inserted { names.append(name) }
             }
             if enumerator.level > 6 { enumerator.skipDescendants() }
@@ -677,37 +712,79 @@ final class ProcessImportRunner: ImportProcessRunning, @unchecked Sendable {
             terminateGroup(pid: pid, signal: SIGTERM)
         }
 
-        let stdoutHandle = FileHandle(fileDescriptor: stdoutReadFD, closeOnDealloc: true)
-        let stderrHandle = FileHandle(fileDescriptor: stderrReadFD, closeOnDealloc: true)
         let stdoutBuffer = ImportLineBuffer()
         let stderrBuffer = ImportLineBuffer()
         let stderrLines = ImportLineStore()
-        stdoutHandle.readabilityHandler = { handle in
-            let data = handle.availableData
-            guard !data.isEmpty else { return }
-            for line in stdoutBuffer.append(data) {
+        let drainGroup = DispatchGroup()
+        let ioQueue = DispatchQueue.global(qos: .userInitiated)
+
+        // Drain stdout and stderr on dedicated readers until EOF so pipe reads
+        // never race between async callbacks and post-waitpid flushing.
+        drainGroup.enter()
+        ioQueue.async {
+            defer {
+                close(stdoutReadFD)
+                drainGroup.leave()
+            }
+            var raw = [UInt8](repeating: 0, count: 65_536)
+            while true {
+                let count = raw.withUnsafeMutableBytes { buf in
+                    Darwin.read(stdoutReadFD, buf.baseAddress, buf.count)
+                }
+                if count > 0 {
+                    let chunk = Data(raw[0..<count])
+                    for line in stdoutBuffer.append(chunk) {
+                        onOutput(line)
+                    }
+                } else if count == 0 {
+                    break
+                } else if errno == EINTR {
+                    continue
+                } else {
+                    break
+                }
+            }
+            for line in stdoutBuffer.flush() {
                 onOutput(line)
             }
         }
-        stderrHandle.readabilityHandler = { handle in
-            let data = handle.availableData
-            guard !data.isEmpty else { return }
-            stderrLines.append(contentsOf: stderrBuffer.append(data))
+
+        drainGroup.enter()
+        ioQueue.async {
+            defer {
+                close(stderrReadFD)
+                drainGroup.leave()
+            }
+            var raw = [UInt8](repeating: 0, count: 65_536)
+            while true {
+                let count = raw.withUnsafeMutableBytes { buf in
+                    Darwin.read(stderrReadFD, buf.baseAddress, buf.count)
+                }
+                if count > 0 {
+                    let chunk = Data(raw[0..<count])
+                    stderrLines.append(contentsOf: stderrBuffer.append(chunk))
+                } else if count == 0 {
+                    break
+                } else if errno == EINTR {
+                    continue
+                } else {
+                    break
+                }
+            }
+            stderrLines.append(contentsOf: stderrBuffer.flush())
         }
 
         var status: Int32 = 0
         while waitpid(pid, &status, 0) == -1 && errno == EINTR {}
 
-        stdoutHandle.readabilityHandler = nil
-        stderrHandle.readabilityHandler = nil
-        let stdoutRemainder = stdoutHandle.readDataToEndOfFile()
-        for line in stdoutBuffer.append(stdoutRemainder) + stdoutBuffer.flush() {
-            onOutput(line)
-        }
-        let stderrRemainder = stderrHandle.readDataToEndOfFile()
-        stderrLines.append(contentsOf: stderrBuffer.append(stderrRemainder) + stderrBuffer.flush())
-        try? stdoutHandle.close()
-        try? stderrHandle.close()
+        // Reaped: clear activePID immediately so cancel() can never signal a reused PID.
+        lock.lock()
+        if activePID == pid { activePID = nil }
+        let cancelledBeforeDrain = cancelled
+        lock.unlock()
+
+        drainGroup.wait()
+
         // Deliver stderr diagnostics only after stdout is fully drained so
         // compiler/library warnings can never interleave with JSONL frames.
         for line in stderrLines.takeAll() {
@@ -715,8 +792,7 @@ final class ProcessImportRunner: ImportProcessRunning, @unchecked Sendable {
         }
 
         lock.lock()
-        if activePID == pid { activePID = nil }
-        let wasCancelled = cancelled
+        let wasCancelled = cancelledBeforeDrain || cancelled
         lock.unlock()
         if wasCancelled { throw ImportFailure.cancelled }
         let signalNumber = status & 0x7f
@@ -727,10 +803,10 @@ final class ProcessImportRunner: ImportProcessRunning, @unchecked Sendable {
     }
 
     private func terminateGroup(pid: pid_t, signal: Int32) {
-        // Signal both the group and the leader for safety if the child exited
-        // between spawn and setpgid scheduling.
-        _ = kill(-pid, signal)
-        _ = kill(pid, signal)
+        // Signal the process group; only fall back to the leader if the group does not exist.
+        if kill(-pid, signal) != 0 {
+            _ = kill(pid, signal)
+        }
     }
 
     func cancel() {
@@ -1125,7 +1201,7 @@ struct ImportService: Sendable {
             throw ImportFailure.invalidConfiguration("Could not create data directory: \(error.localizedDescription)")
         }
 
-        let generation = try SnapshotGeneration(root: dataURL, input: inputURL)
+        let generation = try SnapshotGeneration(root: dataURL, input: inputURL, additionalInputs: additionalInputs)
         var published = false
         defer {
             if !published { try? fm.removeItem(at: generation.directory) }

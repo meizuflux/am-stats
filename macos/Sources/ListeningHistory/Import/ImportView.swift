@@ -992,6 +992,9 @@ final class ImportView: NSView {
             case .skipped:
                 stepperView.setPhase(phase, failed: false, completedPhases: completedPhases)
             case .active:
+                for earlier in ImportPhase.allCases where earlier.index < phase.index {
+                    completedPhases.insert(earlier)
+                }
                 titleLabel.stringValue = event.headline ?? phase.defaultHeadline
                 statusLabel.stringValue = event.detail ?? phase.defaultDetail
                 Motion.pulse(titleLabel, duration: Motion.quick)

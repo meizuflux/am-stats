@@ -8,9 +8,9 @@ struct SnapshotGeneration {
     let id = UUID()
     let directory: URL
 
-    init(root: URL, input: URL) throws {
+    init(root: URL, input: URL, additionalInputs: [URL] = []) throws {
         self.root = root
-        source = SnapshotFormat.identity(input)
+        source = SnapshotFormat.identity([input] + additionalInputs)
         directory = SnapshotFormat.directory(in: root, id: id)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
                                                 attributes: [.posixPermissions: 0o700])

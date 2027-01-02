@@ -31,8 +31,12 @@ final class SnapshotDataControlsTests: XCTestCase {
         if fm.fileExists(atPath: repo.path) { try fm.removeItem(at: repo) }
     }
 
-    private func publish(input: URL? = nil, companions: ((URL) throws -> Void)? = nil) throws -> URL {
-        let generation = try SnapshotGeneration(root: root, input: input ?? repo)
+    private func publish(
+        input: URL? = nil,
+        additionalInputs: [URL] = [],
+        companions: ((URL) throws -> Void)? = nil
+    ) throws -> URL {
+        let generation = try SnapshotGeneration(root: root, input: input ?? repo, additionalInputs: additionalInputs)
         let dir = generation.directory
         for (name, key) in ["replay": "periods", "statistics": "periods",
                             "song_behavior": "songs", "insights": "insights"] {
@@ -364,5 +368,50 @@ final class SnapshotDataControlsTests: XCTestCase {
         XCTAssertEqual(finalOrder.last, extra.deletingLastPathComponent().lastPathComponent)
         XCTAssertFalse(fm.fileExists(atPath: pointer.path))
         XCTAssertTrue(try controls.list().isEmpty)
+    }
+
+    func testReimportSourcesMatchesMultiPartZipExport() throws {
+        func makeZip(_ name: String, member: String) throws -> URL {
+            let staging = repo.appendingPathComponent("stage-\(name)", isDirectory: true)
+            try fm.createDirectory(at: staging, withIntermediateDirectories: true)
+            try Data("x".utf8).write(to: staging.appendingPathComponent(member))
+            let zipURL = repo.appendingPathComponent("\(name).zip")
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath: "/usr/bin/zip")
+            proc.currentDirectoryURL = staging
+            proc.arguments = ["-q", zipURL.path, member]
+            try proc.run()
+            proc.waitUntilExit()
+            XCTAssertEqual(proc.terminationStatus, 0)
+            return zipURL
+        }
+        let partA = try makeZip("part-plays", member: ExportFolderInspector.playActivityCSVName)
+        let partB = try makeZip("part-tracks", member: ExportFolderInspector.tracksArchiveName)
+        let dashboard = try publish(input: partA, additionalInputs: [partB])
+        let recent = RecentSource(
+            path: partA.path,
+            kind: .exportFolder,
+            dataDir: dashboard.deletingLastPathComponent().path,
+            additionalPaths: [partB.path],
+            date: Date()
+        )
+        let resolved = try XCTUnwrap(controls.reimportSources(opened: dashboard, recent: [recent], fallback: nil))
+        XCTAssertEqual(resolved.map(\.path), [partA.path, partB.path])
+        XCTAssertEqual(
+            controls.reimportCandidateSources(opened: dashboard, recent: [recent], fallback: nil)?.map(\.path),
+            [partA.path, partB.path]
+        )
+        XCTAssertEqual(
+            try SnapshotResolver.checkedDashboard(in: dashboard.deletingLastPathComponent(), matchingInputs: [partB, partA]).path,
+            dashboard.path
+        )
+
+        // reimportCandidateSources checks provenance + existence without inspecting ZIP contents.
+        try Data("not-a-zip".utf8).write(to: partB)
+        XCTAssertEqual(
+            controls.reimportCandidateSources(opened: dashboard, recent: [recent], fallback: nil)?.map(\.path),
+            [partA.path, partB.path]
+        )
+        XCTAssertNil(controls.reimportSources(opened: dashboard, recent: [recent], fallback: nil))
     }
 }

@@ -16,7 +16,7 @@ xcode_dir := if env("DEVELOPER_DIR", "") != "" {
 swift := if xcode_dir != "" { "env DEVELOPER_DIR=" + quote(xcode_dir) + " swift" } else { "swift" }
 
 # Secondary Swift suites (AppKit UI, navigation, reveal/layout, and slow async/perf tests).
-swift_ui_filter := "(YearPeriodNavigationTests|MusicDetailNavigationTests|WelcomeImportViewTests|ImportHeroProgressTests|ImportRevealTests|SongExplorerViewTests|HomeInteractionTests|HomeRankingTests|DayDetailTests|GenreBreakdownViewTests|SettingsTests|LibraryExtendedLayoutTests|MusicDetailPreloadTests|MusicInspectorLayoutTests|AuditRegressionTests|MusicDetailPerformanceRegressionTests|SongsPerformanceRegressionTests|MusicDetailIndexTests/testLoaderCoalescesConcurrentLoadsAndHonorsCancellation|MusicDetailIndexTests/testCancellingOneSharedLoadWaiterDoesNotAbortOtherWaiters|MusicDetailIndexTests/testCacheClearPreventsInFlightBuildFromRepopulatingCache)"
+swift_ui_filter := "(YearPeriodNavigationTests|MusicDetailNavigationTests|WelcomeImportViewTests|ImportHeroProgressTests|ImportRevealTests|SongExplorerViewTests|HomeInteractionTests|HomeRankingTests|DayDetailTests|GenreBreakdownViewTests|SettingsTests|LibraryExtendedLayoutTests|HomePlaylistRowsTests|MusicDetailPreloadTests|MusicInspectorLayoutTests|AuditRegressionTests|MusicDetailPerformanceRegressionTests|SongsPerformanceRegressionTests|SnapshotDataControlsTests/testDataActionsChooseFreshImportAndIgnoreCancel|MusicDetailIndexTests/testLoaderCoalescesConcurrentLoadsAndHonorsCancellation|MusicDetailIndexTests/testCancellingOneSharedLoadWaiterDoesNotAbortOtherWaiters|MusicDetailIndexTests/testCacheClearPreventsInFlightBuildFromRepopulatingCache)"
 
 # List available recipes.
 [default]

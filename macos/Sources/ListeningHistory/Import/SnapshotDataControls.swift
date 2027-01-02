@@ -66,21 +66,38 @@ struct SnapshotDataControls: Sendable {
         return manifest.source.base64EncodedString()
     }
 
-    func reimportSource(opened: URL?, recent: [RecentSource], fallback: URL?) -> URL? {
+    /// Fast provenance + existence check (never spawns `unzip`). Callers can
+    /// inspect the returned URLs once off the main thread.
+    func reimportCandidateSources(opened: URL?, recent: [RecentSource], fallback: URL?) -> [URL]? {
         guard let expectedSource = manifestSource(for: opened) else { return nil }
         let folder = opened?.resolvingSymlinksInPath().deletingLastPathComponent()
         let candidates = recent.filter { $0.kind == .exportFolder }
-        let pinned = candidates.filter { $0.dataDir == folder?.path }.map(\.url)
-        let pool = pinned + candidates.map(\.url) + [fallback].compactMap { $0 }
+        let pinned = candidates.filter { $0.dataDir == folder?.path }.map(\.urls)
+        let pool: [[URL]] = pinned + candidates.map(\.urls) + [fallback].compactMap { $0 }.map { [$0] }
         var seen = Set<String>()
-        for candidate in pool {
-            let key = candidate.standardizedFileURL.resolvingSymlinksInPath().path
+        for candidate in pool where !candidate.isEmpty {
+            let key = candidate
+                .map { $0.standardizedFileURL.resolvingSymlinksInPath().path }
+                .sorted()
+                .joined(separator: "\0")
             guard seen.insert(key).inserted else { continue }
             guard SnapshotFormat.identity(candidate) == expectedSource,
-                  ExportFolderInspector.looksLikeAppleMusicExport(candidate) else { continue }
+                  candidate.allSatisfy({ fm.fileExists(atPath: $0.path) }) else { continue }
             return candidate
         }
         return nil
+    }
+
+    func reimportSources(opened: URL?, recent: [RecentSource], fallback: URL?) -> [URL]? {
+        guard let candidate = reimportCandidateSources(opened: opened, recent: recent, fallback: fallback),
+              ExportFolderInspector.inspectSelection(candidate)?.inspection.isValid == true else { return nil }
+        return candidate
+    }
+
+    func reimportSource(opened: URL?, recent: [RecentSource], fallback: URL?) -> URL? {
+        guard let sources = reimportSources(opened: opened, recent: recent, fallback: fallback),
+              sources.count == 1 else { return nil }
+        return sources[0]
     }
 
     func reimport(selection: URL?, start: (URL, URL) -> Void) {

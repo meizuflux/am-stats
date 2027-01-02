@@ -658,6 +658,27 @@ final class ImportResolutionTests: XCTestCase {
         XCTAssertTrue(split.inspection.isValid)
         XCTAssertEqual(split.input, plays)
         XCTAssertEqual(split.additionalInputs, [library])
+        // Evidence-only and supplemental ZIPs are retained alongside split or complete primaries.
+        let evidence = root.appendingPathComponent("evidence.zip")
+        try writeStoredZip(entries: [("Apple Music - Track Play History.csv", Data())], to: evidence)
+        let subZip = root.appendingPathComponent("subscription.zip")
+        try writeStoredZip(entries: [("Subscription State Life Cycle.csv", Data())], to: subZip)
+        let splitWithEvidence = try XCTUnwrap(
+            ExportFolderInspector.inspectSelection([library, unrelatedWrapperZip, evidence, plays])
+        )
+        XCTAssertTrue(splitWithEvidence.inspection.isValid)
+        XCTAssertEqual(splitWithEvidence.input, plays)
+        XCTAssertEqual(Set(splitWithEvidence.additionalInputs), Set([library, evidence]))
+        let dailyZip = root.appendingPathComponent("daily.zip")
+        try writeStoredZip(entries: [("Apple Music - Play History Daily Tracks.csv", Data())], to: dailyZip)
+        let completeWithExtras = try XCTUnwrap(
+            ExportFolderInspector.inspectSelection([music, dailyZip, subZip, other])
+        )
+        XCTAssertTrue(completeWithExtras.inspection.isValid)
+        XCTAssertEqual(completeWithExtras.input, music)
+        XCTAssertEqual(Set(completeWithExtras.additionalInputs), Set([dailyZip, subZip]))
+        XCTAssertTrue(completeWithExtras.inspection.optionalFilesPresent.contains("Apple Music - Play History Daily Tracks.csv"))
+
         XCTAssertTrue(try XCTUnwrap(ExportFolderInspector.inspectSelection([plays, music])).inspection.isValid)
         let multiple = try XCTUnwrap(ExportFolderInspector.inspectSelection([zipURL, wrapperZip]))
         XCTAssertFalse(multiple.inspection.isValid)
@@ -1262,6 +1283,38 @@ final class ImportServiceTests: XCTestCase {
             "Expected stderr line to remain available for diagnostics, got \(captured)"
         )
     }
+
+    func testProcessImportRunnerDrainsMultiChunkJSONLWithoutLoss() throws {
+        let runner = ProcessImportRunner(terminationGraceSeconds: 0.2)
+        let lines = LockedBox<[String]>([])
+        // Emit >130 KB (exceeding the 64 KiB read buffer) plus an unterminated trailing line.
+        let script = """
+        i=1
+        while [ "$i" -le 2000 ]; do
+            printf '{"v":1,"type":"log","tsMs":%d,"message":"payload-padding-line-%04d"}\n' "$i" "$i"
+            i=$((i + 1))
+        done
+        printf '{"v":1,"type":"log","tsMs":2001,"message":"trailing-no-newline"}'
+        """
+        let command = ImportCommand(
+            id: "multi-chunk",
+            title: "Multi-chunk drain",
+            executable: "/bin/sh",
+            arguments: ["-c", script],
+            isOptional: false
+        )
+        let code = try runner.run(command, environment: ["PATH": "/usr/bin:/bin"]) { line in
+            lines.withValue { $0.append(line) }
+        }
+        XCTAssertEqual(code, 0)
+        let captured = lines.current
+        XCTAssertEqual(captured.count, 2001)
+        for index in 1...2000 {
+            let expected = String(format: #"{"v":1,"type":"log","tsMs":%d,"message":"payload-padding-line-%04d"}"#, index, index)
+            XCTAssertEqual(captured[index - 1], expected)
+        }
+        XCTAssertEqual(captured.last, #"{"v":1,"type":"log","tsMs":2001,"message":"trailing-no-newline"}"#)
+    }
 }
 
 
@@ -1356,6 +1409,19 @@ final class RecentSourcesStoreTests: XCTestCase {
         // Missing files are filtered from loads.
         try FileManager.default.removeItem(at: paths[5])
         XCTAssertFalse(store.load().contains(where: { $0.path == paths[5].path }))
+
+        // Multi-part ZIP recent entries preserve additionalPaths, decode legacy JSON,
+        // and disappear if any part is missing.
+        let partA = root.appendingPathComponent("part-a.zip")
+        let partB = root.appendingPathComponent("part-b.zip")
+        try Data("a".utf8).write(to: partA)
+        try Data("b".utf8).write(to: partB)
+        store.add(path: partA.path, kind: .exportFolder, dataDir: "/tmp/gen-ab", additionalPaths: [partB.path])
+        let multi = try XCTUnwrap(store.load().first)
+        XCTAssertEqual(multi.urls.map(\.path), [partA.path, partB.path])
+        XCTAssertEqual(SnapshotFormat.identity([partA, partB]), SnapshotFormat.identity([partB, partA]))
+        try FileManager.default.removeItem(at: partB)
+        XCTAssertFalse(store.load().contains(where: { $0.path == partA.path }))
 
         // Snapshot and folder kinds are distinct entries.
         store.add(path: paths[9].path, kind: .snapshot, dataDir: nil)
@@ -1684,6 +1750,28 @@ final class WelcomeImportViewTests: XCTestCase {
         view.apply(.succeeded(dataDir: "/tmp/data"))
         XCTAssertTrue(view.returnToDashboardButton.isHidden)
         XCTAssertFalse(view.openDashboardButton.isHidden)
+    }
+
+    @MainActor
+    func testStepperMarksPriorPhasesCompletedOnActiveTransitions() {
+        let view = ImportView(frame: NSRect(x: 0, y: 0, width: 960, height: 720))
+        view.configure(steps: [], inputPath: "/tmp/export", dataDir: "/tmp/data")
+        view.apply(event: .phase(tsMs: 1, phase: .prepare, status: .active))
+        XCTAssertEqual(view.stepperView.nodeStates[.select], .completed)
+        XCTAssertEqual(view.stepperView.nodeStates[.prepare], .active)
+
+        view.apply(event: .phase(tsMs: 2, phase: .read, status: .active))
+        XCTAssertEqual(view.stepperView.nodeStates[.prepare], .completed)
+        XCTAssertEqual(view.stepperView.nodeStates[.read], .active)
+
+        view.apply(event: .phase(tsMs: 3, phase: .merge, status: .active))
+        XCTAssertEqual(view.stepperView.nodeStates[.prepare], .completed)
+        XCTAssertEqual(view.stepperView.nodeStates[.read], .completed)
+        XCTAssertEqual(view.stepperView.nodeStates[.merge], .active)
+
+        view.apply(event: .phase(tsMs: 4, phase: .build, status: .active))
+        XCTAssertEqual(view.stepperView.nodeStates[.merge], .completed)
+        XCTAssertEqual(view.stepperView.nodeStates[.build], .active)
     }
 
 }

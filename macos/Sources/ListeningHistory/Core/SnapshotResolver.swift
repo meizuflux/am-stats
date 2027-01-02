@@ -29,8 +29,12 @@ enum SnapshotResolver {
     /// A flat database without a pointer is safe for default launch, but cannot
     /// prove which export it belongs to.
     static func current(in root: URL, matching input: URL? = nil) throws(SnapshotValidationError) -> URL {
+        try current(in: root, matchingInputs: input.map { [$0] })
+    }
+
+    static func current(in root: URL, matchingInputs inputs: [URL]?) throws(SnapshotValidationError) -> URL {
         let pointer = root.appendingPathComponent("current.json")
-        if !FileManager.default.fileExists(atPath: pointer.path), input == nil {
+        if !FileManager.default.fileExists(atPath: pointer.path), inputs == nil {
             return root.appendingPathComponent(databaseFileName)
         }
         guard let data = try? Data(contentsOf: pointer),
@@ -38,7 +42,7 @@ enum SnapshotResolver {
             throw SnapshotValidationError("No readable current import.")
         }
         let directory = SnapshotFormat.directory(in: root, id: current.id)
-        return try checkedDashboard(in: directory, matching: input)
+        return try checkedDashboard(in: directory, matchingInputs: inputs)
     }
 
     static func isGeneration(_ directory: URL) -> Bool {
@@ -78,11 +82,14 @@ enum SnapshotResolver {
         validationLock.withLock { validationCache.removeAll() }
     }
 
-    private static func validatedManifest(in directory: URL, matching input: URL?) throws(SnapshotValidationError) -> Manifest {
+    private static func validatedManifest(in directory: URL, matchingInputs inputs: [URL]?) throws(SnapshotValidationError) -> Manifest {
         let standardized = directory.standardizedFileURL
-        let key = ValidationKey(fingerprint: directoryFingerprint(standardized), inputIdentity: input.map { SnapshotFormat.identity($0) })
+        let key = ValidationKey(
+            fingerprint: directoryFingerprint(standardized),
+            inputIdentity: inputs.flatMap { $0.isEmpty ? nil : SnapshotFormat.identity($0) }
+        )
         if let cached = validationLock.withLock({ validationCache[key] }) { return cached }
-        let manifest = try validateManifest(in: standardized, matching: input)
+        let manifest = try validateManifest(in: standardized, matchingInputs: inputs)
         validationLock.withLock {
             if validationCache.count >= maxValidationCacheEntries { validationCache.removeAll(keepingCapacity: true) }
             validationCache[key] = manifest
@@ -90,13 +97,14 @@ enum SnapshotResolver {
         return manifest
     }
 
-    private static func validateManifest(in directory: URL, matching input: URL?) throws(SnapshotValidationError) -> Manifest {
+    private static func validateManifest(in directory: URL, matchingInputs inputs: [URL]?) throws(SnapshotValidationError) -> Manifest {
         let file = directory.appendingPathComponent("manifest.json")
+        let expectedIdentity = inputs.flatMap { $0.isEmpty ? nil : SnapshotFormat.identity($0) }
         guard let data = try? Data(contentsOf: file),
               let manifest = try? JSONDecoder().decode(Manifest.self, from: data),
               manifest.version == SnapshotFormat.version,
               manifest.id.uuidString == directory.lastPathComponent,
-              input.map({ SnapshotFormat.identity($0) == manifest.source }) ?? true else {
+              expectedIdentity.map({ $0 == manifest.source }) ?? true else {
             throw SnapshotValidationError("Import manifest missing or source mismatch.")
         }
         let databaseFile = directory.appendingPathComponent(databaseFileName)
@@ -111,15 +119,17 @@ enum SnapshotResolver {
     }
 
     static func checkedDashboard(in directory: URL, matching input: URL?) throws(SnapshotValidationError) -> URL {
-        _ = try validatedManifest(in: directory, matching: input)
+        try checkedDashboard(in: directory, matchingInputs: input.map { [$0] })
+    }
+
+    static func checkedDashboard(in directory: URL, matchingInputs inputs: [URL]?) throws(SnapshotValidationError) -> URL {
+        _ = try validatedManifest(in: directory, matchingInputs: inputs)
         return directory.appendingPathComponent(databaseFileName)
     }
 
-
-
     /// Returns the verified private DuckDB snapshot URL when listed in the manifest.
     static func verifiedListeningDatabase(in directory: URL) -> URL? {
-        guard let manifest = try? validatedManifest(in: directory, matching: nil),
+        guard let manifest = try? validatedManifest(in: directory, matchingInputs: nil),
               manifest.database != nil else { return nil }
         return directory.appendingPathComponent(databaseFileName)
     }
