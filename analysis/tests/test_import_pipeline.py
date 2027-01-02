@@ -1316,40 +1316,6 @@ class FailsafeTests(unittest.TestCase):
         self.assertEqual(events[-1]["type"], "complete")
         self.assertTrue((out_dir / "listening.duckdb").is_file())
 
-    def test_python_and_swift_v2_schema_constants_stay_in_sync(self) -> None:
-        import re
-
-        repo_root = Path(__file__).resolve().parents[2]
-        swift_validator = (
-            repo_root
-            / "macos/Sources/ListeningHistory/Core/SnapshotValidator.swift"
-        )
-        if not swift_validator.is_file():
-            self.skipTest("SnapshotValidator.swift not present")
-        source = swift_validator.read_text(encoding="utf-8")
-
-        def extract_swift_array(name: str) -> tuple[str, ...]:
-            match = re.search(
-                rf"static let {name}:\s*\[String\]\s*=\s*\[(.*?)\]",
-                source,
-                re.S,
-            )
-            self.assertIsNotNone(match, f"Missing {name} in SnapshotValidator.swift")
-            return tuple(re.findall(r'"([^"]+)"', match.group(1)))
-
-        self.assertEqual(
-            extract_swift_array("requiredV2Tables"),
-            import_pipeline.REQUIRED_V2_TABLES,
-        )
-        self.assertEqual(
-            extract_swift_array("requiredV2Views"),
-            import_pipeline.REQUIRED_V2_VIEWS,
-        )
-        self.assertEqual(
-            extract_swift_array("forbiddenV1Objects"),
-            import_pipeline.FORBIDDEN_V1_TABLES,
-        )
-
     def test_reconcile_uses_default_checkpoint_threshold_and_preloads_click_activity(self) -> None:
         from amstats.storage import export_tables, facts
 

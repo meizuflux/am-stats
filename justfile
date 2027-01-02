@@ -15,6 +15,9 @@ xcode_dir := if env("DEVELOPER_DIR", "") != "" {
 }
 swift := if xcode_dir != "" { "env DEVELOPER_DIR=" + quote(xcode_dir) + " swift" } else { "swift" }
 
+# Secondary Swift suites (AppKit UI, navigation, reveal/layout, and slow async/perf tests).
+swift_ui_filter := "(YearPeriodNavigationTests|MusicDetailNavigationTests|WelcomeImportViewTests|ImportHeroProgressTests|ImportRevealTests|SongExplorerViewTests|HomeInteractionTests|HomeRankingTests|DayDetailTests|GenreBreakdownViewTests|SettingsTests|LibraryExtendedLayoutTests|MusicDetailPreloadTests|MusicInspectorLayoutTests|AuditRegressionTests|MusicDetailPerformanceRegressionTests|SongsPerformanceRegressionTests|MusicDetailIndexTests/testLoaderCoalescesConcurrentLoadsAndHonorsCancellation|MusicDetailIndexTests/testCancellingOneSharedLoadWaiterDoesNotAbortOtherWaiters|MusicDetailIndexTests/testCacheClearPreventsInFlightBuildFromRepopulatingCache)"
+
 # List available recipes.
 [default]
 default:
@@ -71,31 +74,44 @@ duckdb-build:
     bash scripts/build_local_duckdb.sh
 
 
-# Run all offline checks: Python tests, Swift tests, and bridge tests.
+# Fast pre-1.0 gate: core Python, core Swift (no AppKit UI/perf), and bridge tests.
+[group('tests')]
+check-core: test-python test-swift-core test-bridge
+
+# Run all offline checks: core Python tests, full Swift tests, and bridge tests.
 [group('tests')]
 check: test test-bridge
 
-# Run all Python and Swift tests.
+# Run all core Python and full Swift tests.
 [group('tests')]
 test: test-python test-swift
 
-# Run all Python tests in parallel with pytest-xdist (set PYTEST_WORKERS to override; default 6 avoids worker startup churn).
+# Run core Python tests in parallel (excludes experiments/ caches; set PYTEST_WORKERS to override).
 [group('tests')]
 test-python:
-    {{py_test}} analysis/tests -n {{ if env("PYTEST_WORKERS", "") != "" { env("PYTEST_WORKERS") } else { "6" } }}
+    {{py_test}} analysis/tests --ignore=analysis/tests/test_export_cache.py --ignore=analysis/tests/test_event_cache.py -n {{ if env("PYTEST_WORKERS", "") != "" { env("PYTEST_WORKERS") } else { "6" } }}
 
-# Run the Swift package tests in parallel (uses SwiftPM's CPU-count default; set SWIFT_TEST_WORKERS to cap).
+# Run experiments/ cache tests separately from the app's core Python gate.
+[group('tests')]
+test-python-experiments:
+    {{py_test}} analysis/tests/test_export_cache.py analysis/tests/test_event_cache.py
+
+# Run all Swift package tests in parallel (core + UI/perf; set SWIFT_TEST_WORKERS to cap).
 [group('tests')]
 test-swift:
-    {{swift}} test --package-path macos --disable-index-store --parallel {{ if env("SWIFT_TEST_WORKERS", "") != "" { "--num-workers " + env("SWIFT_TEST_WORKERS", "") } else { "" } }}
+    {{swift}} test --package-path macos --disable-index-store --parallel {{ if env("SWIFT_TEST_WORKERS", "") != "" { "--num-workers " + env("SWIFT_TEST_WORKERS") } else { "" } }}
 
-# Fast core Swift tests for tight iteration: parallel, skipping UI-heavy classes and slow async cache/cancellation tests (full gate: `just test-swift`; set SWIFT_TEST_WORKERS to cap).
+# Fast core Swift tests for tight iteration (data, SQL, store, import, artwork; no AppKit UI/perf).
 [group('tests')]
 test-swift-core:
-    {{swift}} test --package-path macos --disable-index-store --parallel {{ if env("SWIFT_TEST_WORKERS", "") != "" { "--num-workers " + env("SWIFT_TEST_WORKERS", "") } else { "" } }} --skip '(YearPeriodNavigationTests|MusicDetailNavigationTests|WelcomeImportViewTests|SongExplorerViewTests|HomeInteractionTests|HomeRankingTests|DayDetailTests|ImportRevealTests|MusicDetailIndexTests/testLoaderCoalescesConcurrentLoadsAndHonorsCancellation|MusicDetailIndexTests/testCancellingOneSharedLoadWaiterDoesNotAbortOtherWaiters|MusicDetailIndexTests/testCacheClearPreventsInFlightBuildFromRepopulatingCache)'
+    {{swift}} test --package-path macos --disable-index-store --parallel {{ if env("SWIFT_TEST_WORKERS", "") != "" { "--num-workers " + env("SWIFT_TEST_WORKERS") } else { "" } }} --skip '{{swift_ui_filter}}'
+
+# Secondary AppKit UI, navigation, layout, and slow async/perf Swift tests.
+[group('tests')]
+test-swift-ui:
+    {{swift}} test --package-path macos --disable-index-store --parallel {{ if env("SWIFT_TEST_WORKERS", "") != "" { "--num-workers " + env("SWIFT_TEST_WORKERS") } else { "" } }} --filter '{{swift_ui_filter}}'
 
 # Run the MusicLibraryBridge Swift package tests.
 [group('tests')]
 test-bridge:
     {{swift}} test --package-path macos/MusicLibraryBridge --disable-index-store
-

@@ -156,6 +156,55 @@ final class SnapshotDataControlsTests: XCTestCase {
         }
     }
 
+    func testHeadlessImportForcedInvalidExportAndBundledRuntime() throws {
+        let export = repo.appendingPathComponent("valid-export", isDirectory: true)
+        try fm.createDirectory(at: export, withIntermediateDirectories: true)
+        for name in [ExportFolderInspector.playActivityCSVName, ExportFolderInspector.tracksArchiveName] {
+            try Data().write(to: export.appendingPathComponent(name))
+        }
+        let existing = try publish(input: export)
+        let empty = repo.appendingPathComponent("empty-export", isDirectory: true)
+        try fm.createDirectory(at: empty, withIntermediateDirectories: true)
+
+        // Forced --generate runs even when a valid snapshot for the same input exists.
+        var runs = 0
+        let regenerated = try SnapshotDataControls.headless(
+            options: LaunchOptions(args: ["app", "--input", export.path, "--data-dir", root.path, "--generate"]),
+            force: false, repository: repo, cwd: repo
+        ) { input, destination in
+            runs += 1
+            XCTAssertEqual(input.standardizedFileURL.path, export.standardizedFileURL.path)
+            XCTAssertEqual(destination.standardizedFileURL.path, root.standardizedFileURL.path)
+            return try publish(input: input)
+        }
+        XCTAssertEqual(runs, 1)
+        XCTAssertNotEqual(regenerated.path, existing.path)
+
+        // Bundled runtime without a repository checkout is allowed when --data-dir is explicit.
+        let bundledOut = try SnapshotDataControls.headless(
+            options: LaunchOptions(args: ["app", "--input", export.path, "--data-dir", root.path, "--import-only"]),
+            force: true, repository: nil, cwd: repo, hasBundledRuntime: true
+        ) { input, _ in
+            runs += 1
+            return try publish(input: input)
+        }
+        XCTAssertEqual(runs, 2)
+        XCTAssertTrue(fm.fileExists(atPath: bundledOut.path))
+
+        // Invalid export folder throws invalidExport without invoking run.
+        XCTAssertThrowsError(try SnapshotDataControls.headless(
+            options: LaunchOptions(args: ["app", "--input", empty.path, "--data-dir", root.path, "--import-only"]),
+            force: true, repository: repo, cwd: repo
+        ) { _, _ in
+            XCTFail("Invalid export should not invoke import")
+            return existing
+        }) { error in
+            guard case .invalidExport = error as? ImportFailure else {
+                return XCTFail("Expected invalidExport, got \(error)")
+            }
+        }
+    }
+
     @MainActor
     func testDataActionsChooseFreshImportAndIgnoreCancel() throws {
         _ = NSApplication.shared

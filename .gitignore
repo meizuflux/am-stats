@@ -1,4 +1,5 @@
 temp/
+.worktrees/
 .DS_Store
 /.archive/
 

@@ -126,10 +126,11 @@ struct SnapshotDataControls: Sendable {
         catch is Failure { throw ImportFailure.validationFailed("Data folder unavailable or busy.") }
     }
 
-    // Resolve reads before acquiring a writer lock. Keep the explicit snapshot
-    // and cache precedence of SnapshotPreparer, including forced generation.
+    // Resolve reads before acquiring a writer lock, honoring explicit snapshots,
+    // --no-generate, existing valid generations, and forced rebuilds.
     static func headless(
         options: LaunchOptions, force: Bool, repository: URL?, cwd: URL,
+        hasBundledRuntime: Bool = BundledRuntimeResolver.resolve() != nil,
         run: (URL, URL) throws -> URL
     ) throws -> URL {
         let forced = force || options.generate || options.importOnly
@@ -143,7 +144,7 @@ struct SnapshotDataControls: Sendable {
         if options.noGenerate { return try SnapshotGeneration.current(in: root, matching: input) }
         if !forced, let current = try? SnapshotGeneration.current(in: root, matching: input),
            SnapshotValidator.isValid(current) { return current }
-        guard repository != nil else {
+        guard repository != nil || hasBundledRuntime else {
             throw ImportFailure.invalidConfiguration("Could not locate the am-stats repository. Set AM_STATS_ROOT.")
         }
         guard ExportFolderInspector.looksLikeAppleMusicExport(input) else {

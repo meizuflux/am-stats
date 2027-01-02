@@ -5,11 +5,11 @@ Guidance for coding agents and Orca orchestration workers in `am-stats`.
 ## Repository
 
 - **Layout:** `macos/Sources/ListeningHistory/` (Swift/AppKit + Metal macOS app), `macos/MusicLibraryBridge/` (local artwork bridge), `analysis/amstats/` (offline Python 3.13 pipeline via `uv`), `macos/Tests/`, and `analysis/tests/`.
-- **Gitignore:** Keep `temp/` and `analysis/local/` gitignored.
+- **Gitignore:** Keep `temp/`, `.worktrees/`, and `analysis/local/` gitignored.
 - **Commands:**
   - Focused tests: `env PYTHONPATH=analysis uv run --project analysis --extra ml python -m pytest <path>` (or `python -m unittest <module>`) or `swift test --package-path macos --filter <TestName>`
-  - Suites: `just test-python`, `just test-swift-core` (fast iteration), `just test-swift` (full), `just test-bridge`; cap Swift workers with `SWIFT_TEST_WORKERS`
-  - Full offline gate: `just check`
+  - Suites: `just test-python` (core `amstats`), `just test-python-experiments`, `just test-swift-core` (fast core, no AppKit UI/perf), `just test-swift-ui` (AppKit UI/navigation/perf), `just test-swift` (full), `just test-bridge`; cap Swift workers with `SWIFT_TEST_WORKERS`
+  - Gates: `just check-core` (fast pre-1.0 gate), `just check` (full integration gate)
 
 ## Pre-1.0 standards
 
@@ -25,6 +25,7 @@ Pre-1.0 product iteration — optimize for velocity and correctness, not release
   - **Local key hashing:** Content-hash image filenames are fine; no new cross-language SHA-256 key-hashing layers for `analysis/local/`.
   - **Read-path checks & legacy parity:** Trust `listening.duckdb` on read (beyond `schema_version` and SQL errors); target DuckDB + current manifest only (no legacy JSON fallbacks or v1/v2 manifests for new work).
   - **Brittle UI tests:** Keep math, SQL, reconciliation, and coverage tests thorough; keep evolving-UI tests to concise behavior/navigation/smoke checks.
+  - **UI implementation:** Prefer pure SwiftUI (hosted in a single `NSHostingController`) for new or reworked onboarding, import, and settings screens; reserve AppKit + Metal for charts, calendar heatmaps, and high-row lists.
 
 ## Testing & command safety
 
